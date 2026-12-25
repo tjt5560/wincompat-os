@@ -7,10 +7,85 @@
 # the account), WINEPREFIX /var/lib/wcos-app/.wine, shell /usr/sbin/nologin (/bin/false if absent). The systemd image
 # creates the same account (kernel/systemd-image/guest/wcos-app.sysusers.conf); keep them in sync.
 set -euo pipefail
+
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+
+STAGE_TMP=""
+_cleanup_stage_tmp() { [ -z "$STAGE_TMP" ] || rm -rf "$STAGE_TMP"; }
+trap _cleanup_stage_tmp EXIT INT TERM
+if [ "$#" -ne 1 ]; then
+  echo "usage: install-guest.sh ROOTFS_DIR" >&2
+  exit 2
+fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
-D="${1:?usage: install-guest.sh ROOTFS_DIR}"; WORK="${WORK:-$HERE/work}"
+ROOT="$(cd "$HERE/../.." && pwd)"
+D="$1"; WORK="${WORK:-$HERE/work}"
+_reject_unsafe_path "ROOTFS_DIR" "$D"
+_reject_unsafe_path "WORK" "$WORK"
+if [ "$D" = "/" ] || [ -L "$D" ] || [ -p "$D" ] || [ ! -d "$D" ]; then
+  echo "error: ROOTFS_DIR must be an existing non-root directory: $D" >&2
+  exit 2
+fi
+if [ -e "$WORK" ] && { [ -L "$WORK" ] || [ -p "$WORK" ] || [ ! -d "$WORK" ]; }; then
+  echo "error: WORK must be a regular directory: $WORK" >&2
+  exit 2
+fi
 APP_USER=wcos-app; APP_ID=1001; APP_HOME=/var/lib/wcos-app
-[ -d "$D/etc" ] || { echo "install-guest: $D is not a rootfs tree"; exit 1; }
+[ -d "$D/etc" ] || { echo "install-guest: $D is not a rootfs tree" >&2; exit 2; }
 sudo install -d "$D/opt/wcos/apps" "$D/results"
 sudo install -m 0644 "$WORK"/apps/*.exe "$D/opt/wcos/apps/"
 sudo install -m 0755 "$HERE/guest/wcos-guest-init" "$D/sbin/wcos-guest-init"
@@ -18,7 +93,7 @@ sudo install -m 0755 "$HERE/guest/wcos-wine-tests.sh" "$HERE/guest/wcos-diag.sh"
 # Security's scan broker (modules, rules, config, unit, bus activation and policy), copied unchanged
 "$HERE/install-security.sh" "$D"
 # Compat's launcher scan-hook client, next to where wcos-run-helper goes (copied unchanged)
-SCANC="$HERE/../../compat/launcher/wcos_scan.py"
+SCANC="$ROOT/compat/launcher/wcos_scan.py"
 [ -f "$SCANC" ] || { echo "install-guest: missing compat/launcher/wcos_scan.py"; exit 1; }
 sudo install -D -o root -g root -m 0644 "$SCANC" "$D/usr/libexec/wcos/wcos_scan.py"
 # Pinned app folders (portable apps unpacked by compat/apps/fetch-apps.sh into $WORK/app-cache/appdirs)

@@ -12,24 +12,93 @@
 # Usage: build-wine-prefix-template.sh ROOTFS_DIR
 # Env:   FORCE_WINE_TEMPLATE=1  rebuild even if .wcos-template-version matches
 set -euo pipefail
-D="${1:?usage: build-wine-prefix-template.sh ROOTFS_DIR}"
-[ -d "$D/etc" ] || { echo "build-wine-prefix-template: $D is not a rootfs tree"; exit 1; }
+
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+if [ "$#" -ne 1 ]; then
+  echo "usage: build-wine-prefix-template.sh ROOTFS_DIR" >&2
+  exit 2
+fi
+case "${FORCE_WINE_TEMPLATE:-0}" in
+  0|1) ;;
+  *) echo "error: FORCE_WINE_TEMPLATE must be 0 or 1" >&2; exit 2 ;;
+esac
+D="$1"
+_reject_unsafe_path "ROOTFS_DIR" "$D"
+if [ "$D" = "/" ] || [ -L "$D" ] || [ -p "$D" ] || [ ! -d "$D" ]; then
+  echo "error: ROOTFS_DIR must be an existing non-root directory: $D" >&2
+  exit 2
+fi
+[ -d "$D/etc" ] || { echo "build-wine-prefix-template: $D is not a rootfs tree" >&2; exit 2; }
 
 TPL="$D/usr/share/wcos/wine-prefix-template"
 STAMP="$TPL/.wcos-template-version"
 APP_ID=1001
 APP_HOME=/var/lib/wcos-app
 
-BUILD_REL="/tmp/wcos-prefix-build.$$"
-BUILD_HOST="$D$BUILD_REL"
+BUILD_REL=""
+BUILD_HOST=""
 MOUNTED_PROC=0
 MOUNTED_DEV=0
 cleanup() {
   if [ "$MOUNTED_DEV" = 1 ]; then sudo umount -l "$D/dev" 2>/dev/null || true; fi
   if [ "$MOUNTED_PROC" = 1 ]; then sudo umount -l "$D/proc" 2>/dev/null || true; fi
-  sudo rm -rf "$BUILD_HOST" 2>/dev/null || true
+  [ -z "$BUILD_HOST" ] || sudo rm -rf "$BUILD_HOST" 2>/dev/null || true
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 # Mount minimal /proc before invoking wine (Wine reads /proc/self/exe to locate ntdll.so)
 sudo mkdir -p "$D/proc" "$D/dev"
@@ -40,14 +109,18 @@ fi
 
 WINE_VER="$(sudo chroot "$D" wine --version)"
 if [ "${FORCE_WINE_TEMPLATE:-0}" != 1 ] \
-  && [ -f "$STAMP" ] \
-  && [ "$(cat "$STAMP")" = "$WINE_VER" ] \
+  && [ ! -L "$STAMP" ] && [ ! -p "$STAMP" ] && [ -f "$STAMP" ] \
+  && [ "$(head -c 256 "$STAMP")" = "$WINE_VER" ] \
   && [ -f "$TPL/system.reg" ] \
   && [ -f "$TPL/.update-timestamp" ]; then
   echo "wine-prefix-template: up to date ($WINE_VER, $(sudo du -sh "$TPL" | cut -f1))"
   exit 0
 fi
 
+sudo mkdir -p "$D/tmp"
+BUILD_HOST="$(sudo mktemp -d "$D/tmp/wcos-prefix-build.XXXXXX")"
+BUILD_REL="/tmp/$(basename "$BUILD_HOST")"
+sudo chmod 0700 "$BUILD_HOST"
 sudo mkdir -p "$BUILD_HOST/prefix" "$BUILD_HOST/xdg"
 sudo chown -R "$APP_ID:$APP_ID" "$BUILD_HOST"
 sudo chmod 0700 "$BUILD_HOST/prefix" "$BUILD_HOST/xdg"

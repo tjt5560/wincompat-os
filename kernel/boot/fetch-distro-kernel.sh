@@ -4,14 +4,87 @@
 # linux-image-amd64 (no build needed). Output: kernel/boot/work/vmlinuz-distro
 # plus binfmt_misc.ko (it is a module in Debian's config, built-in in ours).
 set -euo pipefail
+
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+if [ "$#" -gt 0 ]; then
+  echo "usage: fetch-distro-kernel.sh" >&2
+  exit 2
+fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
-WORK="$HERE/work/distro"; mkdir -p "$WORK"; cd "$WORK"
+WORK="$HERE/work/distro"
+_reject_unsafe_path "WORK" "$WORK"
+_reject_unsafe_path "vmlinuz-distro" "$HERE/work/vmlinuz-distro"
+_reject_unsafe_path "binfmt_misc.ko" "$HERE/work/binfmt_misc.ko"
+for out_target in "$HERE/work/vmlinuz-distro" "$HERE/work/binfmt_misc.ko"; do
+  if [ -L "$out_target" ] || [ -p "$out_target" ] || [ -d "$out_target" ]; then
+    echo "error: refusing non-regular output target: $out_target" >&2
+    exit 2
+  fi
+done
+mkdir -p "$WORK"; cd "$WORK"
+ROOT_TMP="$(mktemp -d "$WORK/root.XXXXXX")"
+chmod 700 "$ROOT_TMP"
+trap 'rm -rf "$ROOT_TMP"' EXIT INT TERM
 PKG="$(apt-cache depends linux-image-amd64 | awk '/Depends: linux-image-[0-9]/{print $2; exit}')"
 [ -n "$PKG" ] || { echo "cannot resolve linux-image-amd64"; exit 1; }
 ls "$PKG"_*.deb >/dev/null 2>&1 || apt-get download "$PKG"
-rm -rf root && mkdir root && dpkg-deb -x "$PKG"_*.deb root
-cp root/boot/vmlinuz-* "$HERE/work/vmlinuz-distro"
-KO="$(find root/lib/modules root/usr/lib/modules -name 'binfmt_misc.ko*' 2>/dev/null | head -1 || true)"
+dpkg-deb -x "$PKG"_*.deb "$ROOT_TMP"
+cp "$ROOT_TMP"/boot/vmlinuz-* "$HERE/work/vmlinuz-distro"
+KO="$(find "$ROOT_TMP/lib/modules" "$ROOT_TMP/usr/lib/modules" -name 'binfmt_misc.ko*' 2>/dev/null | head -1 || true)"
 case "$KO" in
   *.xz) xz -dc "$KO" > "$HERE/work/binfmt_misc.ko" ;;
   *.zst) zstd -dc "$KO" > "$HERE/work/binfmt_misc.ko" ;;
