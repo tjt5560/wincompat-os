@@ -3,5 +3,7 @@
 # Copyright (c) 2026 tjt5560
 # Offline, PII-scrubbed WCOS System Check wrapper.
 set -euo pipefail
+IFS=$'\n\t'
+umask 077
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 exec python3 "$HERE/wcos_system_check.py" "$@"

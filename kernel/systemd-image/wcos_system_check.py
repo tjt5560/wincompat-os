@@ -63,6 +63,14 @@ SENSITIVE_KEY_TOKENS = (
     "ip_address",
     "ipv4",
     "ipv6",
+    "bssid",
+    "ssid",
+    "essid",
+    "partuuid",
+    "fs_uuid",
+    "disk_uuid",
+    "wwid",
+    "eui64",
 )
 
 UUID_RE = re.compile(
@@ -80,7 +88,9 @@ IPV6_RE = re.compile(
 )
 SERIAL_KV_RE = re.compile(r"(?i)\b(serial(?:[_\s-]*number)?|s/n)\s*([:=])\s*[A-Za-z0-9._-]+")
 HOST_KV_RE = re.compile(r"(?i)\b(hostname|host_name|user|username)\s*([:=])\s*[A-Za-z0-9._-]+")
-LINUX_HOME_RE = re.compile(r"/home/[^/\s\"']+")
+SSID_KV_RE = re.compile(r'(?i)\b(e?ssid)\s*([:=])\s*(?:"[^"]*"|\'[^\']*\'|[^\s,;]+)')
+LINUX_HOME_RE = re.compile(r"/(?:var/)?home/[^/\s\"']+")
+MEDIA_USER_RE = re.compile(r"/(?:run/)?media/[^/\s\"']+")
 MACOS_HOME_RE = re.compile(r"/Users/[^/\s\"']+")
 WIN_HOME_RE = re.compile(r"(?i)([A-Z]:\\+Users\\+)[^\\\s\"']+")
 SAFE_GENERIC_TOKENS = frozenset({"root", "wcos", "live", "user", "localhost", "linux", "box"})
@@ -124,13 +134,20 @@ def _assert_no_traversal_or_symlink(path: Path, label: str, *, allow_virtual: bo
     while True:
         if cur.is_symlink():
             raise SystemCheckError(f"symlinked parent refused for {label}: {cur}")
+        if cur.exists() and not cur.is_dir():
+            raise SystemCheckError(f"non-directory ancestor refused for {label}: {cur}")
         if cur == cur.parent:
             break
         cur = cur.parent
     if os.path.lexists(raw):
         st = os.lstat(raw)
-        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode):
-            raise SystemCheckError(f"FIFO/socket refused for {label}: {path}")
+        if (
+            stat.S_ISFIFO(st.st_mode)
+            or stat.S_ISSOCK(st.st_mode)
+            or stat.S_ISBLK(st.st_mode)
+            or stat.S_ISCHR(st.st_mode)
+        ):
+            raise SystemCheckError(f"special file refused for {label}: {path}")
 
 
 def _strict_json_loads(raw: str) -> Any:
@@ -202,7 +219,9 @@ def scrub_text(text: str, *, extra_tokens: tuple[str, ...] = ()) -> str:
     out = IPV6_RE.sub("<ipv6>", out)
     out = SERIAL_KV_RE.sub(r"\1\2[REDACTED:ID]", out)
     out = HOST_KV_RE.sub(r"\1\2<redacted>", out)
+    out = SSID_KV_RE.sub(r"\1\2<redacted>", out)
     out = LINUX_HOME_RE.sub("/home/[REDACTED:USER]", out)
+    out = MEDIA_USER_RE.sub("/media/[REDACTED:USER]", out)
     out = MACOS_HOME_RE.sub("/Users/[REDACTED:USER]", out)
     out = WIN_HOME_RE.sub(r"\1[REDACTED:USER]", out)
     for tok in extra_tokens:
@@ -263,7 +282,11 @@ def inspect_modules_and_firmware(
     unbound_pci: list[dict[str, Any]] = []
     pci_dir = sysfs_root / "bus" / "pci" / "devices"
     if pci_dir.is_dir() and not pci_dir.is_symlink():
-        for dev in sorted(pci_dir.iterdir(), key=lambda p: p.name):
+        try:
+            pci_entries = sorted(pci_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            pci_entries = []
+        for dev in pci_entries:
             cls_raw = _read_small_text(dev / "class")
             cls_prefix = cls_raw[:4].lower() if len(cls_raw) >= 4 else ""
             subsystem = PCI_CLASS_SUBSYSTEMS.get(cls_prefix)
@@ -294,7 +317,11 @@ def inspect_modules_and_firmware(
     usb_devices: list[dict[str, Any]] = []
     usb_dir = sysfs_root / "bus" / "usb" / "devices"
     if usb_dir.is_dir() and not usb_dir.is_symlink():
-        for dev in sorted(usb_dir.iterdir(), key=lambda p: p.name):
+        try:
+            usb_entries = sorted(usb_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            usb_entries = []
+        for dev in usb_entries:
             id_vendor = _read_small_text(dev / "idVendor")
             id_product = _read_small_text(dev / "idProduct")
             if not id_vendor or not id_product:
@@ -318,10 +345,13 @@ def inspect_modules_and_firmware(
     for cand in fw_dirs:
         if cand is not None and cand.is_dir() and not cand.is_symlink():
             fw_root_used = str(cand)
-            for root_walk, _dirs, files in os.walk(cand, followlinks=False):
-                fw_file_count += len(files)
-                if fw_file_count >= 50000:
-                    break
+            try:
+                for _root_walk, _dirs, files in os.walk(cand, followlinks=False):
+                    fw_file_count += len(files)
+                    if fw_file_count >= 50000:
+                        break
+            except OSError:
+                pass
             break
 
     status = "pass"
@@ -355,19 +385,22 @@ def inspect_dmesg_errors(
         if not dmesg_file.is_file():
             raise SystemCheckError(f"dmesg file not found: {dmesg_file}")
         fd = os.open(dmesg_file, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
+        owned_fd = True
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
                 raise SystemCheckError(f"dmesg file must be a regular file: {dmesg_file}")
             if st.st_size > MAX_DMESG_BYTES:
                 raise SystemCheckError(f"dmesg file exceeds size cap ({MAX_DMESG_BYTES} bytes)")
+            owned_fd = False
             with os.fdopen(fd, "rb") as fh:
                 raw = fh.read(MAX_DMESG_BYTES).decode("utf-8", errors="replace")
         except Exception:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+            if owned_fd:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
             raise
         source = "file"
     elif allow_live_dmesg:
@@ -502,7 +535,22 @@ def _is_writable_safe_dir(path: Path) -> bool:
         _assert_no_traversal_or_symlink(path, "output candidate")
     except SystemCheckError:
         return False
-    return path.is_dir() and os.access(path, os.W_OK | os.X_OK)
+    if not path.is_dir() or not os.access(path, os.W_OK | os.X_OK):
+        return False
+    probe = path / f".wcos-syscheck-probe-{secrets.token_hex(6)}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
+    try:
+        fd = os.open(probe, flags, 0o600)
+    except OSError:
+        return False
+    try:
+        os.close(fd)
+    finally:
+        try:
+            os.unlink(probe)
+        except OSError:
+            pass
+    return True
 
 
 def choose_output_base(
@@ -795,6 +843,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     path_flags = {
         "--out-dir", "--usb-mount", "--desktop-dir", "--tmp-dir",
