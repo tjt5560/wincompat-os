@@ -47,6 +47,8 @@ def _reject_constant(val: str):
 
 
 def encode(obj: dict) -> bytes:
+    if not isinstance(obj, dict):
+        raise IpcError("message must be a JSON object")
     try:
         body = json.dumps(obj, separators=(",", ":"), allow_nan=False).encode("utf-8")
     except (TypeError, ValueError) as e:
@@ -61,6 +63,9 @@ def send_msg(sock: socket.socket, obj: dict, fds=()) -> None:
     fds = list(fds)
     if len(fds) > MAX_FDS:
         raise IpcError("too many fds")
+    for fd in fds:
+        if isinstance(fd, bool) or not isinstance(fd, int) or fd < 0:
+            raise IpcError(f"invalid fd: {fd!r}")
     try:
         sent = socket.send_fds(sock, [buf], fds) if fds else sock.send(buf)
         if sent < len(buf):
@@ -82,8 +87,12 @@ def _close_all(fds):
 def recv_msg(sock: socket.socket, expect_fds=(0,)):
     """Return (object, [fds]). expect_fds: allowed fd counts (int or tuple). The caller must still
     check that the count matches the op. Raises IpcClosed / IpcError / TimeoutError."""
+    if isinstance(expect_fds, bool):
+        raise IpcError("invalid expect_fds")
     allowed = (expect_fds,) if isinstance(expect_fds, int) else tuple(expect_fds)
-    max_allowed = max(allowed) if allowed else 0
+    if not allowed or any(isinstance(x, bool) or not isinstance(x, int) or x < 0 or x > MAX_FDS for x in allowed):
+        raise IpcError(f"invalid expect_fds: {expect_fds!r}")
+    max_allowed = max(allowed)
     ctrunc = getattr(socket, "MSG_CTRUNC", 0)
     fds: list = []
     try:

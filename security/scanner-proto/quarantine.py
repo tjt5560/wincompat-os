@@ -35,8 +35,48 @@ MAX_STORE_BYTES = 128 << 20      # all quarantined files together
 KEEP_FREE = 200 << 20            # left on the disk for updates
 
 
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
 class QuarantineError(Exception):
     pass
+
+
+def _no_dups(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_constant(tok: str):
+    raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
+
+
+def _check_safe_path(path: str, label: str, *, check_final_symlink: bool = True) -> str:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise QuarantineError(f"invalid {label}: empty or NUL byte")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise QuarantineError(f"refusing '..' traversal in {label}: {path}")
+    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise QuarantineError(f"refusing system path in {label}: {path}")
+    absp = os.path.abspath(path)
+    parts = [p for p in absp.split(os.sep) if p]
+    check_parts = parts if check_final_symlink else parts[:-1]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for part in check_parts:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise QuarantineError(f"refusing symlink component in {label}: {cur}")
+    return absp
 
 
 def _scramble(data: bytes) -> bytes:
@@ -56,6 +96,7 @@ def _fsync_dir(path: str) -> None:
 
 
 def ensure_store(store: str) -> None:
+    store = _check_safe_path(store, "quarantine store")
     if os.path.islink(store):
         raise QuarantineError(f"quarantine store {store} is a symlink; refusing")
     try:
@@ -105,6 +146,7 @@ def store_usage(store: str) -> dict:
 def cleanup_orphans(store: str) -> list[str]:
     """Remove orphan .qbin blobs that have no matching .json record (e.g. after power loss).
     Never touches any valid .json/.qbin pair or non-QID files. Returns removed filenames."""
+    store = _check_safe_path(store, "quarantine store")
     if not os.path.isdir(store):
         return []
     removed: list[str] = []
@@ -164,7 +206,8 @@ def quarantine_file(path: str, store: str, detections: list | None = None,
     expect_sha256: the digest the scanner computed. If the file's content no longer matches it, the
     file changed after it was scanned and is not quarantined (it may be a different, innocent file).
     """
-    path = os.path.abspath(path)
+    path = _check_safe_path(path, "source path")
+    store = _check_safe_path(store, "quarantine store")
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOCTTY)
     except OSError as e:
@@ -225,7 +268,7 @@ def quarantine_file(path: str, store: str, detections: list | None = None,
             "detections": detections or [],
         }
         tmp = meta_path + ".tmp"
-        _write_new(tmp, json.dumps(meta, indent=2).encode("utf-8"), created)
+        _write_new(tmp, json.dumps(meta, indent=2, allow_nan=False).encode("utf-8"), created)
         _fsync_dir(store)                    # blob + tmp entries durable before the record appears
         os.replace(tmp, meta_path)           # metadata appears atomically, last
         created.remove(tmp)
@@ -304,13 +347,18 @@ def _read_meta(path: str):
     if len(raw) > MAX_META_BYTES:
         raise ValueError("record too large")
     try:
-        return json.loads(raw.decode("utf-8"))
+        return json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_no_dups,
+            parse_constant=_reject_constant,
+        )
     except RecursionError:
         raise ValueError("record nested too deeply") from None
 
 
 def list_quarantine(store: str) -> list:
     """Every record is validated; invalid ones are listed as corrupt (never raises for bad content)."""
+    store = _check_safe_path(store, "quarantine store")
     if not os.path.isdir(store):
         return []
     out = []
@@ -328,6 +376,7 @@ def list_quarantine(store: str) -> list:
 
 
 def _load(store: str, qid: str) -> tuple[dict, str]:
+    store = _check_safe_path(store, "quarantine store")
     if not isinstance(qid, str) or not QID_RE.match(qid):
         raise QuarantineError(f"invalid quarantine id: {qid!r}")
     meta_path = os.path.join(store, qid + ".json")
@@ -347,11 +396,18 @@ def restore_file(store: str, qid: str, dest: str | None = None, overwrite: bool 
     setgid/sticky bits dropped). The temporary file is created exclusively next to the target, so a
     pre-planted symlink at a predictable temp name cannot redirect the write.
     """
+    store = _check_safe_path(store, "quarantine store")
     meta, blob = _load(store, qid)
-    target = os.path.abspath(dest or meta["original_path"])
-    rstore, rdir = os.path.realpath(store), os.path.realpath(os.path.dirname(target))
+    raw_target = dest if dest is not None else meta["original_path"]
+    if not isinstance(raw_target, str) or not raw_target or "\x00" in raw_target:
+        raise QuarantineError("invalid restore target: empty or NUL byte")
+    rstore = os.path.realpath(store)
+    rdir = os.path.realpath(os.path.dirname(os.path.abspath(raw_target)))
     if rdir == rstore or rdir.startswith(rstore + os.sep):
         raise QuarantineError("refusing to restore into the quarantine store")
+    target = _check_safe_path(raw_target, "restore target", check_final_symlink=not overwrite)
+    if os.path.isdir(target) and not os.path.islink(target):
+        raise QuarantineError(f"refusing to overwrite directory: {target}")
     if os.path.lexists(target) and not overwrite:
         raise QuarantineError(f"refusing to overwrite existing file: {target}")
     try:

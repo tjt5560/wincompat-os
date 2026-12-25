@@ -132,17 +132,39 @@ def validate_privacy_defaults(privacy: Any) -> dict[str, Any]:
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 
-def _reject_forbidden_system_path(path: str) -> None:
+def _reject_constant(tok: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
+
+
+def _check_safe_path(path: str, label: str = "path") -> str:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise InstallerTrustError("io", f"invalid {label}")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise InstallerTrustError("io", f"refusing '..' traversal in {label}: {path}")
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
                 raise InstallerTrustError("io", f"refusing to access system path: {path}")
+    absp = os.path.abspath(path)
+    parts = [p for p in absp.split(os.sep) if p]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for part in parts:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise InstallerTrustError("io", f"refusing symlink component in {label}: {cur}")
+    return absp
+
+
+def _reject_forbidden_system_path(path: str) -> None:
+    _check_safe_path(path, "path")
 
 
 def _open_dir_nofollow(path: str) -> int:
-    if not path or "\x00" in path:
-        raise InstallerTrustError("io", "invalid directory path")
-    _reject_forbidden_system_path(path)
+    path = _check_safe_path(path, "directory")
     if os.path.islink(path):
         raise InstallerTrustError("io", f"directory must not be a symlink: {path}")
     try:
@@ -181,7 +203,11 @@ def _read_regular_at(dfd: int, name: str, max_bytes: int) -> bytes:
 
 def _parse_manifest_json(raw: bytes) -> dict[str, Any]:
     try:
-        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=defs._no_dups)
+        doc = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=defs._no_dups,
+            parse_constant=_reject_constant,
+        )
     except (UnicodeDecodeError, ValueError, defs.DefinitionsError) as e:
         raise InstallerTrustError("bad_manifest", f"invalid manifest JSON: {e}") from None
     if not isinstance(doc, dict):
@@ -536,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
                 expected_build_manifest_sha256=args.build_manifest_sha256,
             )
             if args.json:
-                print(json.dumps(doc, sort_keys=True))
+                print(json.dumps(doc, sort_keys=True, allow_nan=False))
             else:
                 print(
                     f"INSTALLER-IMAGE-VERIFY: OK version={doc['image_version']} "
@@ -545,15 +571,20 @@ def main(argv: list[str] | None = None) -> int:
                 )
             return 0
         if args.cmd == "check-privacy":
-            parent = os.path.dirname(os.path.abspath(args.file))
-            name = os.path.basename(args.file)
+            safe_file = _check_safe_path(args.file, "privacy_file")
+            parent = os.path.dirname(safe_file)
+            name = os.path.basename(safe_file)
             dfd = _open_dir_nofollow(parent)
             try:
                 raw = _read_regular_at(dfd, name, MAX_MANIFEST_BYTES)
             finally:
                 os.close(dfd)
             try:
-                data = json.loads(raw.decode("utf-8"), object_pairs_hook=defs._no_dups)
+                data = json.loads(
+                    raw.decode("utf-8"),
+                    object_pairs_hook=defs._no_dups,
+                    parse_constant=_reject_constant,
+                )
             except (UnicodeDecodeError, ValueError, defs.DefinitionsError) as e:
                 raise InstallerTrustError("privacy_policy", f"invalid JSON: {e}") from None
             validate_privacy_defaults(data)

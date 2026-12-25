@@ -144,8 +144,8 @@ class AmsiBrokerStub:
         scan_fn: Callable[[int, str], dict] | None = None,
         max_buffer_bytes: int = MAX_AMSI_BUFFER_BYTES,
     ):
-        if max_buffer_bytes < 1:
-            raise ValueError("max_buffer_bytes must be >= 1")
+        if isinstance(max_buffer_bytes, bool) or not isinstance(max_buffer_bytes, int) or max_buffer_bytes < 1:
+            raise ValueError("max_buffer_bytes must be an int >= 1")
         self._scan_fn = scan_fn
         self.max_buffer_bytes = max_buffer_bytes
         self.degraded = False
@@ -221,6 +221,10 @@ class AmsiBrokerStub:
         sha256 = raw_sha if isinstance(raw_sha, str) else ""
 
         if verdict == "clean":
+            if norm_dets:
+                return self._fail_closed(
+                    "protocol_error", app_name, content_name, session_id, sealed_memfd=sealed_memfd
+                )
             self.degraded = False
             self.last_error = ""
             return AmsiScanVerdict(
@@ -308,11 +312,11 @@ class AmsiBrokerStub:
             return self._fail_closed(
                 "invalid_buffer_type", s_app, s_content, s_sess, mark_degraded=False
             )
-        raw = bytes(data)
-        if len(raw) > self.max_buffer_bytes:
+        if len(data) > self.max_buffer_bytes:
             return self._fail_closed(
                 "buffer_too_large", s_app, s_content, s_sess, mark_degraded=False
             )
+        raw = bytes(data)
         try:
             fd, sealed = _create_sealed_memfd(raw)
         except OSError:
