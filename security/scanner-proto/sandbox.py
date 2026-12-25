@@ -202,13 +202,25 @@ _ALLOWED_PROC_WRITES = frozenset({
 def _read_file(path: str, limit: int = 4096) -> str:
     if (
         not isinstance(path, str)
-        or not path
+        or not path.strip()
         or "\x00" in path
         or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path)
         or ".." in path.replace("\\", "/").split("/")
     ):
         return ""
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        return ""
+    try:
+        lst = os.lstat(path)
+        if (
+            stat.S_ISLNK(lst.st_mode)
+            or stat.S_ISFIFO(lst.st_mode)
+            or stat.S_ISSOCK(lst.st_mode)
+            or stat.S_ISBLK(lst.st_mode)
+            or stat.S_ISCHR(lst.st_mode)
+        ):
+            return ""
+    except OSError:
         return ""
     cap = min(limit, 1 << 20)
     flags = (
@@ -246,7 +258,14 @@ def _write_proc(path: str, text: str) -> None:
     )
     fd = os.open(path, flags)
     try:
-        os.write(fd, text.encode("ascii"))
+        raw = text.encode("ascii")
+        view = memoryview(raw)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write to procfs")
+            written += n
     finally:
         os.close(fd)
 
@@ -406,6 +425,7 @@ def _emit(d: dict, prefix: str) -> None:
 
 def apply(address_space_mb: int = 4096, cpu_seconds: int = 300, drop_uid: int = 65534,
           want_net_ns: bool = True, require_uid_drop: bool = False, drop_gid=None) -> dict:
+    os.umask(0o077)
     """Apply the sandbox. The process must be single-threaded (checked first, SandboxError otherwise).
     Order (each step is needed by the next):
       1. network namespace with unshare(CLONE_NEWNET), which needs CAP_SYS_ADMIN, so it comes first

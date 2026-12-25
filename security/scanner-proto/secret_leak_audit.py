@@ -22,6 +22,7 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import stat
 import sys
 import tempfile
@@ -126,10 +127,17 @@ def _build_rules() -> list[tuple[str, re.Pattern[str]]]:
 SECRET_RULES: list[tuple[str, re.Pattern[str]]] = _build_rules()
 
 
+def _parse_cli_path(raw: str | Path, label: str) -> Path:
+    s = os.fspath(raw) if isinstance(raw, Path) else raw
+    if not isinstance(s, str) or not s.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in s):
+        raise ValueError(f"{label}: empty, whitespace-only, or control character refused")
+    return Path(s)
+
+
 def _check_safe_path(path: Path, label: str) -> None:
     s = os.fspath(path)
-    if not isinstance(s, str) or not s or "\x00" in s:
-        raise ValueError(f"{label}: empty or NUL byte refused")
+    if not isinstance(s, str) or not s.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in s):
+        raise ValueError(f"{label}: empty, whitespace-only, or control character refused")
     if ".." in s.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: refusing '..' traversal: {s}")
     for cand in (os.path.normpath(os.path.abspath(s)), os.path.realpath(s)):
@@ -138,7 +146,8 @@ def _check_safe_path(path: Path, label: str) -> None:
                 raise ValueError(f"{label}: refusing system path: {s}")
     abs_p = Path(os.path.abspath(s))
     cur = Path(abs_p.anchor)
-    for part in abs_p.parts[1:]:
+    parts = abs_p.parts[1:]
+    for idx, part in enumerate(parts):
         cur = cur / part
         try:
             st = os.lstat(cur)
@@ -146,11 +155,15 @@ def _check_safe_path(path: Path, label: str) -> None:
             break
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"{label}: refusing symlink: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"{label}: refusing special file: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"{label}: refusing non-directory ancestor: {cur}")
 
 
 def _read_regular_text(path: Path, label: str) -> str:
     _check_safe_path(path, label)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(str(path), flags)
     owned = True
     try:
@@ -181,16 +194,26 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     if out_path.exists() and out_path.is_dir():
         raise ValueError(f"out_path is a directory: {out_path}")
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    payload = (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-secret-audit-", dir=str(parent))
+    payload = (json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    tmp_name = str(parent / f".wcos-secret-audit-{secrets.token_hex(6)}.tmp")
+    wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
+    fd = os.open(tmp_name, wflags, 0o600)
     try:
         os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(payload)
-            f.flush()
-            os.fsync(f.fileno())
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write while persisting secret leak audit")
+            written += n
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
         os.replace(tmp_name, str(out_path))
     except Exception:
+        if fd >= 0:
+            os.close(fd)
         try:
             os.unlink(tmp_name)
         except OSError:
@@ -330,19 +353,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--out", default=None, help="Optional atomic 0600 JSON output path")
     ap.add_argument("--json", action="store_true")
+    os.umask(0o077)
     args = ap.parse_args(argv)
 
     try:
+        repo_root = _parse_cli_path(args.repo_root, "repo_root")
+        out_path = _parse_cli_path(args.out, "out_path") if args.out is not None else None
         doc = run_secret_leak_audit(
-            Path(args.repo_root),
-            out_path=Path(args.out) if args.out else None,
+            repo_root,
+            out_path=out_path,
         )
     except Exception as exc:
         print(f"PHASE6-SECRET-LEAK-AUDIT: FAIL ({exc})", file=sys.stderr)
         return 2
 
     if args.json:
-        print(json.dumps(doc, indent=2, sort_keys=True))
+        print(json.dumps(doc, indent=2, sort_keys=True, allow_nan=False))
     else:
         status = "PASS" if doc["passed"] else "FAIL"
         print(

@@ -70,10 +70,17 @@ class PreflightError(RuntimeError):
         self.message = message
 
 
+def _parse_cli_path(raw: str | Path, label: str) -> Path:
+    s = os.fspath(raw) if isinstance(raw, Path) else raw
+    if not isinstance(s, str) or not s.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in s):
+        raise PreflightError(label, "empty, whitespace-only, or control-char path")
+    return Path(s)
+
+
 def _check_safe_path(path: Path, label: str) -> None:
-    raw = str(path)
-    if not raw or "\x00" in raw:
-        raise PreflightError(label, "empty or NUL path")
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise PreflightError(label, "empty, whitespace-only, or control-char path")
     if ".." in raw.replace("\\", "/").split("/"):
         raise PreflightError(label, f"refusing '..' traversal: {raw}")
     absp = os.path.abspath(raw)
@@ -83,7 +90,7 @@ def _check_safe_path(path: Path, label: str) -> None:
                 raise PreflightError(label, f"refusing system path: {cand}")
     parts = [p for p in absp.split(os.sep) if p]
     cur = os.sep if absp.startswith(os.sep) else ""
-    for part in parts:
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part) if cur else part
         try:
             st = os.lstat(cur)
@@ -91,6 +98,10 @@ def _check_safe_path(path: Path, label: str) -> None:
             break
         if stat.S_ISLNK(st.st_mode):
             raise PreflightError(label, f"refusing symlink component: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise PreflightError(label, f"refusing special file component: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise PreflightError(label, f"refusing non-directory ancestor: {cur}")
 
 
 def _read_regular_text(path: Path, label: str, max_bytes: int = MAX_DOC_BYTES) -> str:
@@ -469,12 +480,13 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Fail closed (exit 2) unless public_release_ready is True (all human gates resolved)",
     )
+    os.umask(0o077)
     args = ap.parse_args(argv)
 
     try:
-        report = run_release_security_preflight(Path(args.repo_root))
+        report = run_release_security_preflight(_parse_cli_path(args.repo_root, "repo_root"))
         if args.out is not None:
-            _atomic_write_0600_json(Path(args.out), report)
+            _atomic_write_0600_json(_parse_cli_path(args.out, "output_path"), report)
     except PreflightError as exc:
         print(f"release-security-preflight: {exc}", file=sys.stderr)
         return 2

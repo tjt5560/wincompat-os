@@ -85,10 +85,17 @@ def _eicar_bytes() -> bytes:
     return b"".join(parts)
 
 
+def _parse_cli_path(raw: str | Path, label: str) -> Path:
+    s = os.fspath(raw) if isinstance(raw, Path) else raw
+    if not isinstance(s, str) or not s.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in s):
+        raise ReleaseAuditError(label, "empty, whitespace-only, or control-char path")
+    return Path(s)
+
+
 def _check_safe_path(path: Path, label: str) -> None:
-    raw = str(path)
-    if not raw or "\x00" in raw:
-        raise ReleaseAuditError(label, "empty or NUL path")
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ReleaseAuditError(label, "empty, whitespace-only, or control-char path")
     if ".." in raw.replace("\\", "/").split("/"):
         raise ReleaseAuditError(label, f"refusing '..' traversal: {raw}")
     absp = os.path.abspath(raw)
@@ -98,7 +105,7 @@ def _check_safe_path(path: Path, label: str) -> None:
                 raise ReleaseAuditError(label, f"refusing system path: {cand}")
     parts = [p for p in absp.split(os.sep) if p]
     cur = os.sep if absp.startswith(os.sep) else ""
-    for part in parts:
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part) if cur else part
         try:
             st = os.lstat(cur)
@@ -106,6 +113,10 @@ def _check_safe_path(path: Path, label: str) -> None:
             break
         if stat.S_ISLNK(st.st_mode):
             raise ReleaseAuditError(label, f"refusing symlink component: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ReleaseAuditError(label, f"refusing special file component: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise ReleaseAuditError(label, f"refusing non-directory ancestor: {cur}")
 
 
 def _read_regular_bytes(path: Path, label: str, max_bytes: int = MAX_TEXT_BYTES) -> bytes:
@@ -821,11 +832,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--out", default=None, help="Optional atomic 0600 JSON output path")
     ap.add_argument("--json", action="store_true")
+    os.umask(0o077)
     args = ap.parse_args(argv)
 
     try:
         doc = run_release_security_audit(
-            Path(args.repo_root),
+            _parse_cli_path(args.repo_root, "repo_root"),
             iso_path=Path(args.iso) if args.iso else None,
             sha256_path=Path(args.sha256) if args.sha256 else None,
             sig_path=Path(args.sig) if args.sig else None,
@@ -833,7 +845,7 @@ def main(argv: list[str] | None = None) -> int:
             require_signature=args.require_signature,
             require_authenticode=args.require_authenticode,
             check_host_env=args.check_host_env,
-            out_path=Path(args.out) if args.out else None,
+            out_path=_parse_cli_path(args.out, "output_path") if args.out is not None else None,
         )
     except Exception as exc:
         print(f"PHASE6-RELEASE-SECURITY-AUDIT: FAIL ({exc})", file=sys.stderr)
