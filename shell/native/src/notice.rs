@@ -15,7 +15,50 @@ use crate::geometry::{Edge, START_GAP};
 use crate::start::small_label;
 
 /// More than this many waiting are dropped, so an app can't fill the screen with them.
-const MAX_WAITING: usize = 8;
+pub const MAX_WAITING: usize = 8;
+/// Maximum body lines rendered in a single notice card.
+pub const MAX_NOTICE_LINES: usize = 16;
+/// Maximum action buttons rendered in a single notice card.
+pub const MAX_NOTICE_ACTIONS: usize = 8;
+/// Maximum byte length of any sanitized notice title or body line.
+pub const MAX_NOTICE_TEXT_BYTES: usize = 512;
+
+/// Strip control characters / NUL and cap byte length for notice labels.
+pub fn sanitize_notice_text(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if out.len() + ch.len_utf8() > MAX_NOTICE_TEXT_BYTES {
+            break;
+        }
+        out.push(ch);
+    }
+    out.trim().to_string()
+}
+
+/// Return a bounded, control-char-free copy of a `Card`.
+pub fn sanitize_card(card: &Card) -> Card {
+    let title = sanitize_notice_text(&card.title);
+    let lines = card
+        .lines
+        .iter()
+        .take(MAX_NOTICE_LINES)
+        .map(|l| sanitize_notice_text(l))
+        .filter(|l| !l.is_empty())
+        .collect();
+    let actions = card.actions.iter().take(MAX_NOTICE_ACTIONS).cloned().collect();
+    Card {
+        title: if title.is_empty() {
+            "Notice".into()
+        } else {
+            title
+        },
+        lines,
+        actions,
+    }
+}
 const WIDTH: i32 = 340;
 
 pub struct Notice {
@@ -66,6 +109,8 @@ impl Notices {
     }
 
     pub fn show(self: &Rc<Self>, notice: Notice) {
+        let mut notice = notice;
+        notice.card = sanitize_card(&notice.card);
         let same = self.current_card.borrow().as_ref() == Some(&notice.card)
             || self.waiting.borrow().iter().any(|n| n.card == notice.card);
         if same || self.waiting.borrow().len() >= MAX_WAITING {
@@ -173,5 +218,31 @@ fn apply_notice_anchors(win: &gtk::ApplicationWindow, edge: Edge, rtl: bool) {
     for e in [crate::ls_edge(edge), side] {
         win.set_anchor(e, true);
         win.set_margin(e, START_GAP);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_card_strips_control_chars_and_bounds_counts() {
+        let card = Card {
+            title: "App\x00\x1bTitle\n".into(),
+            lines: (0..30).map(|i| format!("line-{i}\x07")).collect(),
+            actions: vec![Action::Dismiss; 20],
+        };
+        let clean = sanitize_card(&card);
+        assert_eq!(clean.title, "AppTitle");
+        assert_eq!(clean.lines.len(), MAX_NOTICE_LINES);
+        assert!(!clean.lines[0].contains('\x07'));
+        assert_eq!(clean.actions.len(), MAX_NOTICE_ACTIONS);
+
+        let empty = sanitize_card(&Card {
+            title: "\x00\r\n".into(),
+            lines: vec![],
+            actions: vec![],
+        });
+        assert_eq!(empty.title, "Notice");
     }
 }

@@ -11,8 +11,14 @@ pub enum Edge {
     Right,
 }
 
+/// Maximum byte length accepted by `Edge::parse`.
+pub const MAX_EDGE_PARSE_BYTES: usize = 32;
+
 impl Edge {
     pub fn parse(s: &str) -> Option<Edge> {
+        if s.len() > MAX_EDGE_PARSE_BYTES || s.chars().any(|c| c.is_control() && !c.is_ascii_whitespace()) {
+            return None;
+        }
         match s.trim().to_ascii_lowercase().as_str() {
             "bottom" => Some(Edge::Bottom),
             "top" => Some(Edge::Top),
@@ -156,13 +162,13 @@ pub fn start_placement(edge: Edge, screen_w: i32, screen_h: i32) -> StartPlaceme
     let thick = edge.thickness();
     let (avail_w, avail_h) = if edge.vertical() {
         (
-            screen_w - thick - gap - side_margin,
-            screen_h - 2 * side_margin,
+            screen_w.saturating_sub(thick).saturating_sub(gap).saturating_sub(side_margin),
+            screen_h.saturating_sub(2 * side_margin),
         )
     } else {
         (
-            screen_w - 2 * side_margin,
-            screen_h - thick - gap - side_margin,
+            screen_w.saturating_sub(2 * side_margin),
+            screen_h.saturating_sub(thick).saturating_sub(gap).saturating_sub(side_margin),
         )
     };
     StartPlacement {
@@ -270,13 +276,13 @@ pub fn tray_placement(edge: Edge, screen_w: i32, screen_h: i32) -> StartPlacemen
     let thick = edge.thickness();
     let (avail_w, avail_h) = if edge.vertical() {
         (
-            screen_w - thick - gap - side_margin,
-            screen_h - 2 * side_margin,
+            screen_w.saturating_sub(thick).saturating_sub(gap).saturating_sub(side_margin),
+            screen_h.saturating_sub(2 * side_margin),
         )
     } else {
         (
-            screen_w - 2 * side_margin,
-            screen_h - thick - gap - side_margin,
+            screen_w.saturating_sub(2 * side_margin),
+            screen_h.saturating_sub(thick).saturating_sub(gap).saturating_sub(side_margin),
         )
     };
     StartPlacement {
@@ -377,7 +383,8 @@ pub fn popup_item_rect(
         mon.y
     };
     let px = |v: f64| (v * s).round() as i32;
-    let (x, y, w, h) = item;
+    let clean = |v: f64| if v.is_finite() { v } else { 0.0 };
+    let (x, y, w, h) = (clean(item.0), clean(item.1), clean(item.2), clean(item.3));
     let (x0, y0) = (px(ox as f64 + x), px(oy as f64 + y));
     Rect {
         x: x0,
@@ -405,24 +412,24 @@ pub fn work_area(screen_w: i32, screen_h: i32, edge: Edge) -> WorkArea {
             x: 0,
             y: 0,
             width: screen_w.max(1),
-            height: (screen_h - t).max(1),
+            height: screen_h.saturating_sub(t).max(1),
         },
         Edge::Top => WorkArea {
             x: 0,
             y: t.min(screen_h.saturating_sub(1)),
             width: screen_w.max(1),
-            height: (screen_h - t).max(1),
+            height: screen_h.saturating_sub(t).max(1),
         },
         Edge::Left => WorkArea {
             x: t.min(screen_w.saturating_sub(1)),
             y: 0,
-            width: (screen_w - t).max(1),
+            width: screen_w.saturating_sub(t).max(1),
             height: screen_h.max(1),
         },
         Edge::Right => WorkArea {
             x: 0,
             y: 0,
-            width: (screen_w - t).max(1),
+            width: screen_w.saturating_sub(t).max(1),
             height: screen_h.max(1),
         },
     }
@@ -504,7 +511,7 @@ impl SnapLayout {
                 make(1, x + half_w, y, rem_w, h),
             ],
             SnapLayout::TwoThirds => {
-                let major = (w * 2) / 3;
+                let major = ((w as i64 * 2) / 3) as i32;
                 let minor = w - major;
                 vec![
                     make(0, x, y, major, h),
@@ -571,10 +578,10 @@ impl SnapPickerState {
     pub fn open_for_window(&mut self, window_id: u64, anchor_x: i32, anchor_y: i32, area: WorkArea) {
         let pw = SNAP_PICKER_WIDTH.min(area.width.max(1));
         let ph = SNAP_PICKER_HEIGHT.min(area.height.max(1));
-        let max_x = area.x + (area.width - pw).max(0);
-        let max_y = area.y + (area.height - ph).max(0);
-        let px = (anchor_x - pw / 2).clamp(area.x, max_x);
-        let py = (anchor_y + 8).clamp(area.y, max_y);
+        let max_x = area.x.saturating_add(area.width.saturating_sub(pw).max(0));
+        let max_y = area.y.saturating_add(area.height.saturating_sub(ph).max(0));
+        let px = anchor_x.saturating_sub(pw / 2).clamp(area.x, max_x);
+        let py = anchor_y.saturating_add(8).clamp(area.y, max_y);
         self.open = true;
         self.target_window_id = Some(window_id);
         self.popup = Some(SnapPickerPopup {
@@ -951,5 +958,30 @@ mod tests {
         assert_eq!(zone.layout, SnapLayout::FourQuarters);
         assert_eq!(zone.index, 3);
         assert!(!picker.open);
+    }
+
+    #[test]
+    fn saturating_geometry_and_edge_parse_bounds() {
+        assert_eq!(Edge::parse(&"bottom".repeat(10)), None);
+        assert_eq!(Edge::parse("bottom\0"), None);
+        let p = start_placement(Edge::Bottom, i32::MIN, i32::MIN);
+        assert!(p.width >= 1 && p.height >= 1);
+        let wa = work_area(i32::MIN, i32::MIN, Edge::Top);
+        assert!(wa.width >= 1 && wa.height >= 1);
+        let big = WorkArea { x: 0, y: 0, width: i32::MAX, height: 1000 };
+        let zones = SnapLayout::TwoThirds.zones(big);
+        assert_eq!(zones.len(), 2);
+        assert!(zones[0].width > 0 && zones[1].width > 0);
+        let mut picker = SnapPickerState::default();
+        picker.open_for_window(1, i32::MAX, i32::MAX, big);
+        assert!(picker.open);
+        let r = popup_item_rect(
+            Edge::Bottom,
+            Rect { x: 0, y: 0, w: 1280, h: 720 },
+            (1280, 52),
+            (f64::NAN, f64::INFINITY, 10.0, 10.0),
+            1.0,
+        );
+        assert_eq!((r.w, r.h), (10, 10));
     }
 }

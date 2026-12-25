@@ -10,6 +10,31 @@ use crate::json::{self, Value};
 
 /// Longest report read. Anything longer is dropped.
 pub const MAX_LINE_BYTES: usize = 64 * 1024;
+/// Maximum number of lines emitted from a single `Lines::push` chunk.
+pub const MAX_LINES_PER_PUSH: usize = 256;
+/// Maximum byte length of a sanitized card title.
+pub const MAX_CARD_TITLE_BYTES: usize = 200;
+/// Maximum byte length of an `app_id` passed to `match_window`.
+pub const MAX_APP_ID_BYTES: usize = 256;
+
+fn sanitize_card_text(s: &str, max_bytes: usize, fallback: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if out.len() + ch.len_utf8() > max_bytes {
+            break;
+        }
+        out.push(ch);
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppFacts {
@@ -137,10 +162,10 @@ impl Lines {
         for &b in bytes {
             if b == b'\n' {
                 let line = std::mem::take(&mut self.line);
-                if !std::mem::take(&mut self.skip) {
+                if !std::mem::take(&mut self.skip) && out.len() < MAX_LINES_PER_PUSH {
                     out.extend(String::from_utf8(line));
                 }
-            } else if self.line.len() >= MAX_LINE_BYTES {
+            } else if b == 0 || self.line.len() >= MAX_LINE_BYTES {
                 self.skip = true;
             } else {
                 self.line.push(b);
@@ -207,6 +232,9 @@ fn facts(event: &Value) -> Option<AppFacts> {
 
 /// None for a report we don't know or can't read; the desktop then says nothing about it.
 pub fn parse(line: &str) -> Option<Event> {
+    if line.len() > MAX_LINE_BYTES || line.contains('\0') {
+        return None;
+    }
     let v = json::parse(line).ok()?;
     let file = || compat::string(&v, "file", 100).unwrap_or_else(|| "This app".into());
     match compat::field(&v, "event")? {
@@ -288,7 +316,7 @@ pub fn card(event: Event) -> Option<Card> {
 /// may then only be asking to save, so the text doesn't call it stuck.
 pub fn still_open(title: &str, stuck: bool) -> Card {
     Card {
-        title: title.into(),
+        title: sanitize_card_text(title, MAX_CARD_TITLE_BYTES, "This app"),
         lines: vec![
             if stuck {
                 "This app isn't responding. You can keep waiting, or end it and lose unsaved work."
@@ -304,6 +332,13 @@ pub fn still_open(title: &str, stuck: bool) -> Card {
 /// The one app a window belongs to: Wine names a window after its program file. None if no app
 /// or more than one fits, because ending the wrong app would lose someone's work.
 pub fn match_window<'a>(app_id: &str, exes: impl Iterator<Item = &'a str>) -> Option<usize> {
+    if app_id.is_empty()
+        || app_id.len() > MAX_APP_ID_BYTES
+        || app_id.contains('\0')
+        || app_id.chars().any(|c| c.is_control())
+    {
+        return None;
+    }
     let wanted = app_id.to_lowercase();
     let mut hits = exes
         .enumerate()
@@ -314,7 +349,7 @@ pub fn match_window<'a>(app_id: &str, exes: impl Iterator<Item = &'a str>) -> Op
 
 pub fn could_not_open(name: &str) -> Card {
     Card {
-        title: name.into(),
+        title: sanitize_card_text(name, MAX_CARD_TITLE_BYTES, "This app"),
         lines: vec!["This app couldn't be opened.".into()],
         actions: vec![Action::Dismiss],
     }
@@ -479,5 +514,20 @@ mod tests {
         ] {
             assert_eq!(parse_status(&bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn rejects_oversized_nul_and_control_char_inputs() {
+        assert_eq!(parse(&" ".repeat(MAX_LINE_BYTES + 1)), None);
+        assert_eq!(parse("{\"event\":\"not-started\"}\0"), None);
+        let c = still_open("Bad\x07\nTitle", true);
+        assert_eq!(c.title, "BadTitle");
+        assert_eq!(could_not_open("\x00\x1b").title, "This app");
+        let exes = ["/opt/app.exe"];
+        assert_eq!(match_window("app.exe\0", exes.into_iter()), None);
+        assert_eq!(
+            match_window(&"a".repeat(MAX_APP_ID_BYTES + 1), exes.into_iter()),
+            None
+        );
     }
 }

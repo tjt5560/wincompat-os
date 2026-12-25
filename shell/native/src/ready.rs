@@ -34,8 +34,30 @@ pub fn edge_line(edge: Edge) -> String {
     format!("WCOS-SHELL-EDGE {}", edge.name())
 }
 
+/// Maximum byte length of a sanitized ready-line token.
+pub const MAX_READY_MODE_BYTES: usize = 128;
+
+/// Strip control characters and whitespace so a ready line stays single-line.
+pub fn sanitize_ready_token(mode: &str) -> String {
+    let mut out = String::new();
+    for ch in mode.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            continue;
+        }
+        if out.len() + ch.len_utf8() > MAX_READY_MODE_BYTES {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() {
+        "unknown".to_string()
+    } else {
+        out
+    }
+}
+
 pub fn wallpaper_line(mode: &str) -> String {
-    format!("WCOS-SHELL-WALLPAPER {mode}")
+    format!("WCOS-SHELL-WALLPAPER {}", sanitize_ready_token(mode))
 }
 
 pub fn tray_closed_line() -> &'static str {
@@ -114,5 +136,18 @@ mod tests {
             "WCOS-SHELL-TRAY-OPEN 0 748 1280 52"
         );
         assert_eq!(tray_closed_line(), "WCOS-SHELL-TRAY-CLOSED");
+    }
+
+    #[test]
+    fn wallpaper_line_strips_newlines_and_bounds_token() {
+        let line = wallpaper_line("custom\nWCOS-SHELL-READY 0 0 1 1\x00");
+        assert!(!line.contains('\n'));
+        assert!(!line.contains('\0'));
+        assert_eq!(wallpaper_line("\r\n\t\x00"), "WCOS-SHELL-WALLPAPER unknown");
+        let long = wallpaper_line(&"a".repeat(MAX_READY_MODE_BYTES + 50));
+        assert_eq!(
+            long.len(),
+            "WCOS-SHELL-WALLPAPER ".len() + MAX_READY_MODE_BYTES
+        );
     }
 }
