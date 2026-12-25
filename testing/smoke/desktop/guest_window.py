@@ -5,32 +5,114 @@ this only runs them in step with the host, which works the keyboard and mouse fr
 Notepad++: the host opens it from Start."""
 import importlib.machinery
 import importlib.util
+import os
+import pathlib
+import stat
 import sys
 
-loader = importlib.machinery.SourceFileLoader("guest_npp", "/usr/local/sbin/wcos-npp")
-npp = importlib.util.module_from_spec(importlib.util.spec_from_loader("guest_npp", loader))
-loader.exec_module(npp)
+DEFAULT_NPP_PATH = "/usr/local/sbin/wcos-npp"
+MAX_NPP_BYTES = 4 * 1024 * 1024
+_VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
+_USR_MERGE_DIRS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
+_npp_cache = None
 
 
-def opened():
-    text, rc = npp.wintext("window", npp.TITLE, "600")
-    ok = npp.tried("window", lambda: npp.judge_window(text, rc))
-    return npp.tried("text", lambda: npp.judge_text(text)) and ok
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
 
 
-def main():
-    host = npp.Host()
+def _is_virtual_fs(path_str: str) -> bool:
+    return any(path_str == p or path_str.startswith(p + "/") for p in _VIRTUAL_PREFIXES)
+
+
+def _assert_safe_npp_path(raw) -> pathlib.Path:
+    s = os.fspath(raw)
+    if not isinstance(s, str) or not s or "\x00" in s or _has_control_chars(s):
+        raise ValueError("npp helper path must be a non-empty path without NUL or control characters")
+    p = pathlib.Path(s)
+    if ".." in p.parts:
+        raise ValueError(f"npp helper path must not contain '..' traversal: {s!r}")
+    if _is_virtual_fs(s):
+        raise ValueError(f"npp helper path must not point into /dev, /proc, or /sys: {s!r}")
+    resolved = os.path.realpath(s)
+    if _is_virtual_fs(resolved):
+        raise ValueError(f"npp helper path resolves into /dev, /proc, or /sys: {resolved!r}")
+    cur = p
+    while True:
+        cur_s = str(cur)
+        if cur_s in ("", "/", "."):
+            break
+        if os.path.islink(cur_s) and cur_s not in _USR_MERGE_DIRS:
+            raise ValueError(f"npp helper path must not be or traverse a symlink: {cur_s!r}")
+        try:
+            st = os.lstat(cur_s)
+        except FileNotFoundError:
+            pass
+        else:
+            if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+                raise ValueError(f"npp helper path must not be or traverse a special file: {cur_s!r}")
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
+    fd = os.open(p, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"npp helper path is not a regular file: {p}")
+        if st.st_size > MAX_NPP_BYTES:
+            raise ValueError(f"npp helper exceeds {MAX_NPP_BYTES} bytes: {p}")
+    finally:
+        os.close(fd)
+    return p
+
+
+def load_npp(path=DEFAULT_NPP_PATH):
+    global _npp_cache
+    p = _assert_safe_npp_path(path)
+    if _npp_cache is not None and path == DEFAULT_NPP_PATH:
+        return _npp_cache
+    loader = importlib.machinery.SourceFileLoader("guest_npp", str(p))
+    spec = importlib.util.spec_from_loader("guest_npp", loader)
+    if spec is None:
+        raise RuntimeError(f"failed to build module spec for {p}")
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    if path == DEFAULT_NPP_PATH:
+        _npp_cache = mod
+    return mod
+
+
+def opened(npp_mod=None):
+    mod = load_npp() if npp_mod is None else npp_mod
+    text, rc = mod.wintext("window", mod.TITLE, "600")
+    ok = mod.tried("window", lambda: mod.judge_window(text, rc))
+    return mod.tried("text", lambda: mod.judge_text(text)) and ok
+
+
+def main(argv=None, npp_mod=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args:
+        print("usage: guest_window.py (takes no arguments)", file=sys.stderr)
+        return 2
+    try:
+        mod = load_npp() if npp_mod is None else npp_mod
+    except (OSError, ValueError) as e:
+        print(f"NPP-GUEST: FAIL loading guest_npp helper: {e}", file=sys.stderr)
+        return 2
+    host = mod.Host()
     host.wait("begin")
-    ok = [npp.tried("files", npp.files)]
-    ok.append(npp.tried("clean-start", lambda: [f"already running: {p['name']}" for p in npp.app_processes()]))
+    ok = [mod.tried("files", mod.files)]
+    ok.append(mod.tried("clean-start", lambda: [f"already running: {p['name']}" for p in mod.app_processes()]))
     host.wait("opened")
-    ok += [opened(), npp.prove()]
+    ok += [opened(mod), mod.prove()]
     host.wait("moved")          # the same app, still on the restricted socket, after the window was moved and restored
-    ok.append(npp.tried("after-move", lambda: npp.judge_wayland(npp.app_processes())
-                        + npp.judge_compositor(npp.desktop_windows())))
+    ok.append(mod.tried("after-move", lambda: mod.judge_wayland(mod.app_processes())
+                        + mod.judge_compositor(mod.desktop_windows())))
     host.wait("closed")
     # An app that was never open is "gone" too, so that must not count.
-    ok.append(npp.gone() if all(ok) else npp.report("close", ["not judged: an earlier check failed"]))
+    ok.append(mod.gone() if all(ok) else mod.report("close", ["not judged: an earlier check failed"]))
     print("NPP-GUEST: done", flush=True)
     return 0 if all(ok) else 1
 

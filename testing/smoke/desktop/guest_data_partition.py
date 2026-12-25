@@ -7,10 +7,12 @@ Each check prints:
     DATA-GUEST: CHECK <name> PASS|FAIL - <detail>
 """
 import errno
+import math
 import os
 import pathlib
-import subprocess
 import shutil
+import stat
+import subprocess
 import sys
 import tempfile
 
@@ -19,9 +21,105 @@ BIND_PATHS = ("/home", "/var/lib/wcos-app", "/var/tmp")
 ALL_DATA_PATHS = (DATA_ROOT, *BIND_PATHS)
 DEFAULT_SENTINEL = "/var/wcos-data/home/wcos-persist-sentinel.txt"
 
+MAX_MOUNTINFO_BYTES = 4 * 1024 * 1024
+MAX_SENTINEL_BYTES = 4096
+MAX_TOKEN_LEN = 256
+MAX_CHUNK_BYTES = 64 * 1024 * 1024
+MAX_CHUNKS = 1_000_000
+MAX_INODE_FILES = 1_000_000
+
+_VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
+_USR_MERGE_DIRS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _is_virtual_fs(path_str: str) -> bool:
+    return any(path_str == p or path_str.startswith(p + "/") for p in _VIRTUAL_PREFIXES)
+
+
+def _assert_safe_path(raw, label="path"):
+    s = os.fspath(raw)
+    if not isinstance(s, str) or not s or "\x00" in s or _has_control_chars(s):
+        raise ValueError(f"{label} must be a non-empty path without NUL or control characters")
+    p = pathlib.Path(s)
+    if ".." in p.parts:
+        raise ValueError(f"{label} must not contain '..' traversal: {s!r}")
+    if _is_virtual_fs(s):
+        raise ValueError(f"{label} must not point into /dev, /proc, or /sys: {s!r}")
+    resolved = os.path.realpath(s)
+    if _is_virtual_fs(resolved):
+        raise ValueError(f"{label} resolves into /dev, /proc, or /sys: {resolved!r}")
+    cur = p
+    while True:
+        cur_s = str(cur)
+        if cur_s in ("", "/", "."):
+            break
+        if os.path.islink(cur_s) and cur_s not in _USR_MERGE_DIRS:
+            raise ValueError(f"{label} must not be or traverse a symlink: {cur_s!r}")
+        try:
+            st = os.lstat(cur_s)
+        except FileNotFoundError:
+            pass
+        else:
+            if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+                raise ValueError(f"{label} must not be or traverse a special file: {cur_s!r}")
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return p
+
+
+def _read_regular_text(path, max_bytes=MAX_SENTINEL_BYTES, label="file"):
+    p = _assert_safe_path(path, label)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
+    fd = os.open(p, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label} is not a regular file: {p}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label} exceeds {max_bytes} bytes: {p}")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label} exceeds {max_bytes} bytes: {p}")
+            chunks.append(chunk)
+        return b"".join(chunks).decode("utf-8", errors="replace")
+    finally:
+        os.close(fd)
+
+
+def _read_mountinfo(path="/proc/self/mountinfo"):
+    with open(path, "rb") as f:
+        data = f.read(MAX_MOUNTINFO_BYTES + 1)
+    if len(data) > MAX_MOUNTINFO_BYTES:
+        raise ValueError(f"mountinfo exceeds {MAX_MOUNTINFO_BYTES} bytes")
+    return data.decode("utf-8", errors="replace")
+
+
+def _validate_token(token):
+    if not isinstance(token, str) or not token or len(token) > MAX_TOKEN_LEN:
+        raise ValueError(f"token must be 1..{MAX_TOKEN_LEN} characters")
+    if "\x00" in token or _has_control_chars(token) or any(ch.isspace() for ch in token):
+        raise ValueError("token must not contain NUL, control, or whitespace characters")
+    return token
+
 
 def parse_mountinfo(text):
     """Parse /proc/self/mountinfo into {mount_point: dict}."""
+    if not isinstance(text, str):
+        raise ValueError("mountinfo text must be a string")
+    if "\x00" in text or len(text.encode("utf-8", errors="replace")) > MAX_MOUNTINFO_BYTES:
+        raise ValueError("mountinfo text is invalid or exceeds size cap")
     mounts = {}
     for line in text.splitlines():
         if " - " not in line:
@@ -75,8 +173,12 @@ def check_mounts(mountinfo_text):
 
 def check_unwritable_paths(root_dir, uid, gid, skip_prefixes=()):
     """DN-0006 test 2 (+ Testing addition 5): verify no directory under root_dir on the same device is writable by uid/gid."""
-    root_dir = pathlib.Path(root_dir)
-    root_dev = root_dir.stat().st_dev
+    if isinstance(uid, bool) or not isinstance(uid, int) or uid < 0:
+        raise ValueError(f"uid must be a non-negative integer, got {uid!r}")
+    if isinstance(gid, bool) or not isinstance(gid, int) or gid < 0:
+        raise ValueError(f"gid must be a non-negative integer, got {gid!r}")
+    root_dir = _assert_safe_path(root_dir, "root_dir")
+    root_dev = root_dir.lstat().st_dev
     writable = []
     for cur, dirs, _files in os.walk(root_dir, followlinks=False):
         cur_p = pathlib.Path(cur)
@@ -106,7 +208,7 @@ def check_empty_mountpoints(paths):
     """DN-0006 Testing addition 4: when the data partition is missing/damaged, nothing was written under the 3 paths on /."""
     problems = []
     for p in paths:
-        path = pathlib.Path(p)
+        path = _assert_safe_path(p, "mountpoint")
         if not path.exists():
             continue
         entries = [e.name for e in path.iterdir()]
@@ -134,15 +236,24 @@ def check_missing_or_damaged(mountinfo_text, empty_paths=BIND_PATHS, log_text=""
 
 def write_persist_sentinel(path, token):
     """Write and fsync a sentinel file on the app-data partition (for reboot, rollback, and power-loss checks)."""
-    p = pathlib.Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    p = _assert_safe_path(path, "sentinel path")
+    tok = _validate_token(token)
+    p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix=".wcos-sentinel.", dir=str(p.parent))
     try:
-        os.write(fd, (token + "\n").encode("utf-8"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    dir_fd = os.open(p.parent, os.O_RDONLY)
+        os.fchmod(tmp_fd, 0o600)
+        os.write(tmp_fd, (tok + "\n").encode("utf-8"))
+        os.fsync(tmp_fd)
+    except BaseException:
+        os.close(tmp_fd)
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    os.close(tmp_fd)
+    os.replace(tmp_name, p)
+    dir_fd = os.open(p.parent, os.O_RDONLY | os.O_CLOEXEC)
     try:
         os.fsync(dir_fd)
     finally:
@@ -151,23 +262,29 @@ def write_persist_sentinel(path, token):
 
 def check_persist_sentinel(path, expected_token):
     """DN-0006 test 3 / test 5: verify synced sentinel survived reboot, A/B rollback, or power-cut."""
-    p = pathlib.Path(path)
-    if not p.is_file():
+    try:
+        p = _assert_safe_path(path, "sentinel path")
+    except ValueError as e:
+        return [f"unsafe sentinel path: {e}"]
+    if not p.exists():
         return [f"sentinel missing: {p}"]
-    got = p.read_text(encoding="utf-8", errors="replace").strip()
+    try:
+        got = _read_regular_text(p, MAX_SENTINEL_BYTES, "sentinel").strip()
+    except (OSError, ValueError) as e:
+        return [f"sentinel unreadable: {e}"]
     if got != expected_token:
         return [f"sentinel mismatch: got {got!r}, expected {expected_token!r}"]
     return []
 
 
-
 def run_persist_reboot(sentinel_path, token, reboot_fn=None):
     """Two-boot persistence check for QEMU_REBOOT=1: boot 1 writes sentinel + reboots, boot 2 verifies."""
-    p = pathlib.Path(sentinel_path)
+    p = _assert_safe_path(sentinel_path, "sentinel path")
+    tok = _validate_token(token)
     if p.exists():
-        bad = check_persist_sentinel(p, token)
+        bad = check_persist_sentinel(p, tok)
         return 0 if report("persist-reboot-rollback", bad) else 1
-    write_persist_sentinel(p, token)
+    write_persist_sentinel(p, tok)
     print(f"DATA-GUEST: STEP persist-write done ({p}), rebooting", flush=True)
     if reboot_fn is not None:
         reboot_fn()
@@ -175,8 +292,12 @@ def run_persist_reboot(sentinel_path, token, reboot_fn=None):
         subprocess.run(["systemctl", "reboot"], check=True)
     return 0
 
+
 def check_grow(data_root=DATA_ROOT, min_mib=4096, sentinel_path=None, expected_token=None, statvfs_fn=os.statvfs):
     """DN-0006 test 7: verify /var/wcos-data grew past min_mib while preserving existing files."""
+    if isinstance(min_mib, bool) or not isinstance(min_mib, (int, float)) or not math.isfinite(min_mib) or min_mib < 0:
+        raise ValueError(f"min_mib must be a non-negative finite number, got {min_mib!r}")
+    _assert_safe_path(data_root, "data_root")
     problems = []
     try:
         st = statvfs_fn(data_root)
@@ -199,8 +320,14 @@ def check_grow_noop(size_before_bytes, size_after_bytes):
 
 def check_full_by_size(data_root=DATA_ROOT, chunk_bytes=1024 * 1024, max_chunks=2048, write_fn=None):
     """DN-0006 test 8 (bytes): fill data_root to ENOSPC, verify clean failure, permanently delete, verify recovery."""
+    _assert_safe_path(data_root, "data_root")
+    if isinstance(chunk_bytes, bool) or not isinstance(chunk_bytes, int) or not (1 <= chunk_bytes <= MAX_CHUNK_BYTES):
+        raise ValueError(f"chunk_bytes must be 1..{MAX_CHUNK_BYTES}")
+    if isinstance(max_chunks, bool) or not isinstance(max_chunks, int) or not (1 <= max_chunks <= MAX_CHUNKS):
+        raise ValueError(f"max_chunks must be 1..{MAX_CHUNKS}")
     problems = []
     td = pathlib.Path(tempfile.mkdtemp(prefix="wcos-fill-bytes-", dir=data_root))
+    os.chmod(td, 0o700)
     hit_enospc = False
     chunk = b"\x5a" * chunk_bytes
     try:
@@ -210,9 +337,11 @@ def check_full_by_size(data_root=DATA_ROOT, chunk_bytes=1024 * 1024, max_chunks=
                 if write_fn is not None:
                     write_fn(target, chunk)
                 else:
-                    with open(target, "wb") as f:
-                        f.write(chunk)
-                        f.flush()
+                    fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                    try:
+                        os.write(fd, chunk)
+                    finally:
+                        os.close(fd)
             except OSError as e:
                 if e.errno == errno.ENOSPC:
                     hit_enospc = True
@@ -223,10 +352,14 @@ def check_full_by_size(data_root=DATA_ROOT, chunk_bytes=1024 * 1024, max_chunks=
             problems.append(f"did not hit ENOSPC within {max_chunks} chunks")
         # Permanent delete must free space so a follow-up write succeeds.
         shutil.rmtree(td, ignore_errors=False)
-        td.mkdir(parents=True, exist_ok=True)
+        td.mkdir(mode=0o700, parents=True, exist_ok=True)
         probe = td / "recovered.txt"
         try:
-            probe.write_text("ok\n", encoding="utf-8")
+            fd = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                os.write(fd, b"ok\n")
+            finally:
+                os.close(fd)
         except OSError as e:
             problems.append(f"write after permanent delete failed: {e}")
     finally:
@@ -236,8 +369,12 @@ def check_full_by_size(data_root=DATA_ROOT, chunk_bytes=1024 * 1024, max_chunks=
 
 def check_full_by_inodes(data_root=DATA_ROOT, max_files=250000, create_fn=None):
     """DN-0006 test 8 (inodes): exhaust inodes to ENOSPC, verify clean failure, permanently delete, verify recovery."""
+    _assert_safe_path(data_root, "data_root")
+    if isinstance(max_files, bool) or not isinstance(max_files, int) or not (1 <= max_files <= MAX_INODE_FILES):
+        raise ValueError(f"max_files must be 1..{MAX_INODE_FILES}")
     problems = []
     td = pathlib.Path(tempfile.mkdtemp(prefix="wcos-fill-inodes-", dir=data_root))
+    os.chmod(td, 0o700)
     hit_enospc = False
     try:
         for i in range(max_files):
@@ -246,7 +383,7 @@ def check_full_by_inodes(data_root=DATA_ROOT, max_files=250000, create_fn=None):
                 if create_fn is not None:
                     create_fn(target)
                 else:
-                    fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
                     os.close(fd)
             except OSError as e:
                 if e.errno == errno.ENOSPC:
@@ -257,10 +394,14 @@ def check_full_by_inodes(data_root=DATA_ROOT, max_files=250000, create_fn=None):
         if not hit_enospc and not problems:
             problems.append(f"did not hit ENOSPC within {max_files} files")
         shutil.rmtree(td, ignore_errors=False)
-        td.mkdir(parents=True, exist_ok=True)
+        td.mkdir(mode=0o700, parents=True, exist_ok=True)
         probe = td / "recovered.txt"
         try:
-            probe.write_text("ok\n", encoding="utf-8")
+            fd = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                os.write(fd, b"ok\n")
+            finally:
+                os.close(fd)
         except OSError as e:
             problems.append(f"inode creation after permanent delete failed: {e}")
     finally:
@@ -279,41 +420,45 @@ def main(argv=None):
     if not args:
         print(
             "usage: guest_data_partition.py "
-            "<mounts|persist-write TOKEN|persist-check TOKEN|persist-reboot TOKEN|missing-partition|damaged-partition|grow|full-by-size|full-by-inodes>",
+            "<mounts|persist-write TOKEN|persist-check TOKEN|persist-reboot TOKEN|missing-partition|damaged-partition|grow [TOKEN]|full-by-size|full-by-inodes>",
             file=sys.stderr,
         )
         return 2
     cmd = args[0]
-    if cmd == "mounts":
-        bad = check_mounts(pathlib.Path("/proc/self/mountinfo").read_text())
-        return 0 if report("mounts", bad) else 1
-    if cmd == "persist-write" and len(args) == 2:
-        write_persist_sentinel(DEFAULT_SENTINEL, args[1])
-        return 0
-    if cmd == "persist-check" and len(args) == 2:
-        bad = check_persist_sentinel(DEFAULT_SENTINEL, args[1])
-        return 0 if report("persist-reboot-rollback", bad) else 1
-    if cmd == "persist-reboot" and len(args) == 2:
-        return run_persist_reboot(DEFAULT_SENTINEL, args[1])
-    if cmd in ("missing-partition", "damaged-partition"):
-        bad = check_missing_or_damaged(pathlib.Path("/proc/self/mountinfo").read_text())
-        return 0 if report(cmd, bad) else 1
-    if cmd == "grow":
-        token = args[1] if len(args) > 1 else None
-        bad = check_grow(
-            DATA_ROOT,
-            min_mib=4096,
-            sentinel_path=DEFAULT_SENTINEL if token else None,
-            expected_token=token,
-        )
-        return 0 if report("grow-8gib", bad) else 1
-    if cmd == "full-by-size":
-        bad = check_full_by_size(DATA_ROOT)
-        return 0 if report("full-by-size", bad) else 1
-    if cmd == "full-by-inodes":
-        bad = check_full_by_inodes(DATA_ROOT)
-        return 0 if report("full-by-inodes", bad) else 1
-    print(f"unknown subcommand: {cmd}", file=sys.stderr)
+    try:
+        if cmd == "mounts" and len(args) == 1:
+            bad = check_mounts(_read_mountinfo())
+            return 0 if report("mounts", bad) else 1
+        if cmd == "persist-write" and len(args) == 2:
+            write_persist_sentinel(DEFAULT_SENTINEL, _validate_token(args[1]))
+            return 0
+        if cmd == "persist-check" and len(args) == 2:
+            bad = check_persist_sentinel(DEFAULT_SENTINEL, _validate_token(args[1]))
+            return 0 if report("persist-reboot-rollback", bad) else 1
+        if cmd == "persist-reboot" and len(args) == 2:
+            return run_persist_reboot(DEFAULT_SENTINEL, _validate_token(args[1]))
+        if cmd in ("missing-partition", "damaged-partition") and len(args) == 1:
+            bad = check_missing_or_damaged(_read_mountinfo())
+            return 0 if report(cmd, bad) else 1
+        if cmd == "grow" and len(args) in (1, 2):
+            token = _validate_token(args[1]) if len(args) == 2 else None
+            bad = check_grow(
+                DATA_ROOT,
+                min_mib=4096,
+                sentinel_path=DEFAULT_SENTINEL if token else None,
+                expected_token=token,
+            )
+            return 0 if report("grow-8gib", bad) else 1
+        if cmd == "full-by-size" and len(args) == 1:
+            bad = check_full_by_size(DATA_ROOT)
+            return 0 if report("full-by-size", bad) else 1
+        if cmd == "full-by-inodes" and len(args) == 1:
+            bad = check_full_by_inodes(DATA_ROOT)
+            return 0 if report("full-by-inodes", bad) else 1
+    except ValueError as e:
+        print(f"guest_data_partition.py: invalid argument: {e}", file=sys.stderr)
+        return 2
+    print(f"unknown subcommand or wrong argument count: {' '.join(args)}", file=sys.stderr)
     return 2
 
 

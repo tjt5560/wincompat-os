@@ -5155,3 +5155,62 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["testing", "fast"]
 timeout = 30
+[[test]]
+name = "compat.app-installer-cli-gate-and-profile-boundary-contract-unit"
+description = "Compat app_installer, compat_cli, compat_gate, and compat_profile boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_app_installer_cli_gate_and_profile_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["compat", "fast"]
+timeout = 30
+
+[[test]]
+name = "compat.report-crash-undo-and-setup-manifest-strict-boundary-contract-unit"
+description = "Compat compat_report, crash_explainer, prefix_undo, and setup_manifest strict boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_report_crash_undo_and_setup_manifest_strict_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["compat", "fast"]
+timeout = 30
+
+[[test]]
+name = "installer.live-usb-answer-plan-and-repart-boundary-contract-unit"
+description = "Installer live_usb_builder, answer_file, install_plan, and repart_validate boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_live_usb_answer_plan_and_repart_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["kernel", "fast"]
+timeout = 30
+
+[[test]]
+name = "security.center-status-ab-slot-receipts-and-hook-strict-boundary-contract-unit"
+description = "Security security_center_status, ab_slot_policy, app_receipts, and archive_scan_hook strict boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_center_status_ab_slot_receipts_and_hook_strict_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["security", "fast"]
+timeout = 30
+
+[[test]]
+name = "shell.events-geometry-notice-and-ready-boundary-contract-unit"
+description = "Shell events, geometry, notice, and ready Rust module boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_events_geometry_notice_and_ready_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["shell", "fast"]
+timeout = 30
+
+[[test]]
+name = "testing.guest-corpus-data-desktop-and-window-boundary-contract-unit"
+description = "Testing guest_corpus, guest_data_partition, guest_desktop, and guest_window boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_guest_corpus_data_desktop_and_window_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["testing", "fast"]
+timeout = 30

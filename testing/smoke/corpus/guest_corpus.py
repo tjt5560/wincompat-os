@@ -10,6 +10,7 @@ Every line that matters starts with "CORPUS-GUEST:" or "WCOS-WINE:".
 import os
 import pathlib
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -24,6 +25,99 @@ BM_ALLOWED = {
     "wine 0", "wine 1", "wcos-pe -1",
 }
 
+MAX_STATUS_BYTES = 32 * 1024 * 1024
+MAX_LIST_BYTES = 8 * 1024 * 1024
+MAX_APP_BYTES = 64 * 1024 * 1024
+MAX_SERIAL_BYTES = 256
+MAX_DONOR_FILES = 50_000
+MAX_KEEP_LINES = 10_000
+MAX_FIFO_LINE_BYTES = 1024
+
+_PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]{0,127}$")
+_SERIAL_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_DEVNAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
+_USR_MERGE_DIRS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _is_virtual_fs(path_str: str) -> bool:
+    return any(path_str == p or path_str.startswith(p + "/") for p in _VIRTUAL_PREFIXES)
+
+
+def _assert_safe_path(raw: str | os.PathLike[str], label: str = "path", *, allow_virtual: bool = False) -> pathlib.Path:
+    s = os.fspath(raw)
+    if not isinstance(s, str) or not s or "\x00" in s or _has_control_chars(s):
+        raise ValueError(f"{label} must be a non-empty path without NUL or control characters")
+    p = pathlib.Path(s)
+    if ".." in p.parts:
+        raise ValueError(f"{label} must not contain '..' traversal: {s!r}")
+    if not allow_virtual:
+        if _is_virtual_fs(s):
+            raise ValueError(f"{label} must not point into /dev, /proc, or /sys: {s!r}")
+        resolved = os.path.realpath(s)
+        if _is_virtual_fs(resolved):
+            raise ValueError(f"{label} resolves into /dev, /proc, or /sys: {resolved!r}")
+    cur = p
+    while True:
+        cur_s = str(cur)
+        if cur_s in ("", "/", "."):
+            break
+        if os.path.islink(cur_s) and cur_s not in _USR_MERGE_DIRS:
+            raise ValueError(f"{label} must not be or traverse a symlink: {cur_s!r}")
+        try:
+            st = os.lstat(cur_s)
+        except FileNotFoundError:
+            pass
+        else:
+            if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+                raise ValueError(f"{label} must not be or traverse a special file: {cur_s!r}")
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return p
+
+
+def _read_regular_bytes(path: str | os.PathLike[str], max_bytes: int, label: str = "file") -> bytes:
+    p = _assert_safe_path(path, label)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
+    fd = os.open(p, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label} is not a regular file: {p}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label} exceeds {max_bytes} bytes: {p}")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label} exceeds {max_bytes} bytes: {p}")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _is_safe_donor_member(line: str) -> bool:
+    if not line or not line.startswith("/") or line == "/.":
+        return False
+    if "\x00" in line or _has_control_chars(line):
+        return False
+    if ".." in pathlib.Path(line).parts:
+        return False
+    if _is_virtual_fs(line):
+        return False
+    return True
+
 
 def say(msg):
     print(f"CORPUS-GUEST: {msg}", flush=True)
@@ -31,6 +125,10 @@ def say(msg):
 
 def packages(status_text):
     """{name: set of names it depends on} for the installed packages in a dpkg status file (first alternative only)."""
+    if not isinstance(status_text, str):
+        raise ValueError("dpkg status must be a string")
+    if "\x00" in status_text or len(status_text.encode("utf-8", errors="replace")) > MAX_STATUS_BYTES:
+        raise ValueError("dpkg status is invalid or exceeds size cap")
     out = {}
     for block in status_text.split("\n\n"):
         name = re.search(r"^Package: (\S+)", block, re.M)
@@ -44,6 +142,9 @@ def packages(status_text):
 
 def missing_packages(image_status, donor_status, want=WANT_PKGS):
     """Packages to take from the donor: the closure of `want`, minus what the image has."""
+    for pkg in want:
+        if not isinstance(pkg, str) or not _PKG_RE.fullmatch(pkg):
+            raise ValueError(f"unsafe package name: {pkg!r}")
     have, donor = packages(image_status), packages(donor_status)
     absent = [p for p in want if p not in donor and p not in have]
     if absent:
@@ -58,10 +159,20 @@ def missing_packages(image_status, donor_status, want=WANT_PKGS):
     return sorted(need - set(have))
 
 
-def disk(serial):
-    for s in pathlib.Path("/sys/block").glob("*/serial"):
-        if s.read_text().strip() == serial:
-            return f"/dev/{s.parent.name}"
+def disk(serial, sys_block="/sys/block"):
+    if not isinstance(serial, str) or not _SERIAL_RE.fullmatch(serial):
+        raise ValueError(f"unsafe disk serial: {serial!r}")
+    for s in sorted(pathlib.Path(sys_block).glob("*/serial")):
+        dev_name = s.parent.name
+        if not _DEVNAME_RE.fullmatch(dev_name) or dev_name in (".", ".."):
+            continue
+        try:
+            with open(s, "rb") as f:
+                raw = f.read(MAX_SERIAL_BYTES)
+        except OSError:
+            continue
+        if raw.decode("utf-8", errors="replace").strip() == serial:
+            return f"/dev/{dev_name}"
     raise SystemExit(f"CORPUS-GUEST: FAIL no disk with serial {serial}")
 
 
@@ -71,21 +182,31 @@ def run(*cmd, **kw):
 
 def add_x_server():
     status = "var/lib/dpkg/status"
-    pkgs = missing_packages(pathlib.Path("/", status).read_text(), (DONOR / status).read_text())
+    image_status = _read_regular_bytes(pathlib.Path("/", status), MAX_STATUS_BYTES, "image dpkg status").decode("utf-8", errors="replace")
+    donor_status = _read_regular_bytes(DONOR / status, MAX_STATUS_BYTES, "donor dpkg status").decode("utf-8", errors="replace")
+    pkgs = missing_packages(image_status, donor_status)
     files, info = [], DONOR / "var/lib/dpkg/info"
     for p in pkgs:
-        lists = [f for f in (info / f"{p}.list", info / f"{p}:amd64.list") if f.exists()]
+        if not _PKG_RE.fullmatch(p):
+            raise SystemExit(f"CORPUS-GUEST: FAIL unsafe package name {p!r}")
+        lists = [f for f in (info / f"{p}.list", info / f"{p}:amd64.list") if f.is_file() and not f.is_symlink()]
         if not lists:
             raise SystemExit(f"CORPUS-GUEST: FAIL donor disk has no file list for {p}")
-        for line in lists[0].read_text().splitlines():
+        list_text = _read_regular_bytes(lists[0], MAX_LIST_BYTES, f"{p}.list").decode("utf-8", errors="replace")
+        for line in list_text.splitlines():
+            if not _is_safe_donor_member(line):
+                continue
             src = DONOR / line.lstrip("/")
-            if line != "/." and not line.startswith(("/usr/share/doc", "/usr/share/man")) and \
+            if not line.startswith(("/usr/share/doc", "/usr/share/man")) and \
                (src.is_symlink() or src.is_file()) and not os.path.lexists(line):
                 files.append(line.lstrip("/"))
-    listing = "\0".join(files).encode()
+                if len(files) > MAX_DONOR_FILES:
+                    raise SystemExit(f"CORPUS-GUEST: FAIL donor file count exceeds {MAX_DONOR_FILES}")
+    listing = "\0".join(files).encode("utf-8")
     tar = subprocess.Popen(["tar", "-C", str(DONOR), "--null", "-T", "-", "-cf", "-"],
                            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     out = subprocess.Popen(["tar", "-C", "/", "--skip-old-files", "-xf", "-"], stdin=tar.stdout)
+    assert tar.stdout is not None and tar.stdin is not None
     tar.stdout.close()
     tar.stdin.write(listing)
     tar.stdin.close()
@@ -99,39 +220,55 @@ def serve_binfmt():
     """Same contract as wcos-guest-init: a FIFO pair that accepts only the test's own registrations."""
     req, ack = "/run/wcos/bm.req", "/run/wcos/bm.ack"
     for f in (req, ack):
+        _assert_safe_path(pathlib.Path(f).parent, "binfmt fifo dir")
+        if os.path.islink(f):
+            raise SystemExit(f"CORPUS-GUEST: FAIL symlink at {f}")
         os.mkfifo(f, 0o600)
         run("chown", f"{APP_USER}:{APP_USER}", f)
 
     def loop():
         while True:
-            with open(req) as f:
-                line = f.readline().rstrip("\n")
+            with open(req, encoding="utf-8", errors="replace") as f:
+                line = f.readline(MAX_FIFO_LINE_BYTES).rstrip("\n")
             rc = 1
             if line in BM_ALLOWED:
                 name, value = line.split(" ", 1)
                 try:
-                    pathlib.Path(BM, name).write_text(value + "\n")
+                    pathlib.Path(BM, name).write_text(value + "\n", encoding="utf-8")
                     rc = 0
                 except OSError:
                     pass
-            with open(ack, "w") as f:
+            with open(ack, "w", encoding="utf-8") as f:
                 f.write(f"{rc}\n")
     threading.Thread(target=loop, daemon=True).start()
 
 
-def main():
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args:
+        print("usage: guest_corpus.py (takes no arguments)", file=sys.stderr)
+        return 2
     for path, serial, opts in ((PAYLOAD, "wcoscorpus", "rw"), (DONOR, "wcosdonor", "ro,noload")):
-        path.mkdir(parents=True, exist_ok=True)
+        _assert_safe_path(path, "mount path")
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
         run("mount", "-t", "ext4", "-o", opts, disk(serial), str(path))
     image_7zr = pathlib.Path("/opt/wcos/apps/7zr.exe")
-    same = image_7zr.is_file() and image_7zr.read_bytes() == (PAYLOAD / "opt/apps/7zr.exe").read_bytes()
+    payload_7zr = PAYLOAD / "opt/apps/7zr.exe"
+    same = (
+        image_7zr.is_file()
+        and not image_7zr.is_symlink()
+        and payload_7zr.is_file()
+        and not payload_7zr.is_symlink()
+        and _read_regular_bytes(image_7zr, MAX_APP_BYTES, "image 7zr.exe")
+        == _read_regular_bytes(payload_7zr, MAX_APP_BYTES, "payload 7zr.exe")
+    )
     say(f"7zr.exe in the image matches the corpus: {'yes' if same else 'NO'}")
     run("mount", "--bind", str(PAYLOAD / "opt"), "/opt/wcos")
     add_x_server()
-    RESULTS.mkdir(exist_ok=True)
+    RESULTS.mkdir(mode=0o755, exist_ok=True)
     run("chown", f"{APP_USER}:{APP_USER}", str(RESULTS))
     run("install", "-d", "-m", "1777", "/tmp/.X11-unix")
-    if os.path.exists("/dev/ntsync"):
+    if os.path.exists("/dev/ntsync") and not os.path.islink("/dev/ntsync"):
         run("chgrp", APP_USER, "/dev/ntsync")
         run("chmod", "g+rw", "/dev/ntsync")
     serve_binfmt()
@@ -142,9 +279,10 @@ def main():
                           "sh", "/opt/wcos/wcos-wine-tests.sh"],
                          env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     keep = []
+    assert p.stdout is not None
     for line in p.stdout:
         print(line, end="", flush=True)
-        if re.match(r"WCOS-WINE: (CHECK|summary|done)", line):
+        if re.match(r"WCOS-WINE: (CHECK|summary|done)", line) and len(keep) < MAX_KEEP_LINES:
             keep.append(line.strip())
     rc = p.wait()
     # Said twice on purpose: kernel messages can cut a serial line in half, so the host reads both copies.

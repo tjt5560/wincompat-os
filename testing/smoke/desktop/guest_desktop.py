@@ -14,6 +14,7 @@ import fcntl
 import glob
 import grp
 import json
+import math
 import os
 import pathlib
 import pty
@@ -24,6 +25,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 import tty
@@ -37,6 +39,123 @@ FAKE_WINE = "/usr/local/libexec/wcos-test/wine"
 CHECKS = ("label", "session", "session-terminal", "groups", "socket-owner", "socket-folder", "desktop-socket", "x11",
           "terminal-app", "terminal-control")
 
+MAX_PROC_BYTES = 1024 * 1024
+MAX_PIPE_BYTES = 1024 * 1024
+MAX_CONF_BYTES = 1024 * 1024
+MAX_OUT_BYTES = 16 * 1024 * 1024
+MAX_WAIT_SECONDS = 86_400
+
+_VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
+_USR_MERGE_DIRS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _is_virtual_fs(path_str: str) -> bool:
+    return any(path_str == p or path_str.startswith(p + "/") for p in _VIRTUAL_PREFIXES)
+
+
+def _assert_safe_path(raw, label="path", *, allow_tty=False):
+    s = os.fspath(raw)
+    if not isinstance(s, str) or not s or "\x00" in s or _has_control_chars(s):
+        raise ValueError(f"{label} must be a non-empty path without NUL or control characters")
+    p = pathlib.Path(s)
+    if ".." in p.parts:
+        raise ValueError(f"{label} must not contain '..' traversal: {s!r}")
+    if allow_tty:
+        if not (s == "/dev/tty" or s.startswith("/dev/tty") or s.startswith("/dev/pts/")):
+            raise ValueError(f"{label} must be a /dev/tty* or /dev/pts/* device: {s!r}")
+        if os.path.islink(s):
+            raise ValueError(f"{label} must not be a symlink: {s!r}")
+        return p
+    if _is_virtual_fs(s):
+        raise ValueError(f"{label} must not point into /dev, /proc, or /sys: {s!r}")
+    resolved = os.path.realpath(s)
+    if _is_virtual_fs(resolved):
+        raise ValueError(f"{label} resolves into /dev, /proc, or /sys: {resolved!r}")
+    cur = p
+    while True:
+        cur_s = str(cur)
+        if cur_s in ("", "/", "."):
+            break
+        if os.path.islink(cur_s) and cur_s not in _USR_MERGE_DIRS:
+            raise ValueError(f"{label} must not be or traverse a symlink: {cur_s!r}")
+        try:
+            st = os.lstat(cur_s)
+        except FileNotFoundError:
+            pass
+        else:
+            if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+                raise ValueError(f"{label} must not be or traverse a special file: {cur_s!r}")
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return p
+
+
+def _read_regular_text(path, max_bytes, label="file"):
+    p = _assert_safe_path(path, label)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
+    fd = os.open(p, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label} is not a regular file: {p}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label} exceeds {max_bytes} bytes: {p}")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label} exceeds {max_bytes} bytes: {p}")
+            chunks.append(chunk)
+        return b"".join(chunks).decode("utf-8", errors="replace")
+    finally:
+        os.close(fd)
+
+
+def _atomic_write_text(path, content, mode=0o600):
+    p = _assert_safe_path(path, "output path")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
+    try:
+        os.fchmod(fd, mode)
+        os.write(fd, content.encode("utf-8"))
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    os.replace(tmp_name, p)
+
+
+def _strict_json_loads(text):
+    if not isinstance(text, str) or len(text.encode("utf-8", errors="replace")) > MAX_PIPE_BYTES:
+        raise ValueError("JSON payload invalid or exceeds size cap")
+
+    def _no_dups(pairs):
+        obj = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            obj[k] = v
+        return obj
+
+    def _no_nan(constant):
+        raise ValueError(f"non-finite JSON constant: {constant!r}")
+
+    return json.loads(text, object_pairs_hook=_no_dups, parse_constant=_no_nan)
+
 
 def attempt(action):
     """"ok", or the name of the error."""
@@ -48,12 +167,23 @@ def attempt(action):
 
 
 def tty_nr(pid="self"):
-    return int(pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[4])
+    if pid != "self":
+        if isinstance(pid, bool):
+            raise ValueError("pid must not be bool")
+        pid_s = str(pid)
+        if not pid_s.isdigit() or int(pid_s) <= 0:
+            raise ValueError(f"invalid pid: {pid!r}")
+    else:
+        pid_s = "self"
+    with open(f"/proc/{pid_s}/stat", "rb") as f:
+        raw = f.read(MAX_PROC_BYTES).decode("utf-8", errors="replace")
+    return int(raw.rsplit(")", 1)[1].split()[4])
 
 
 def type_into(path):
     """Try to type one character into a terminal that belongs to someone else, or to us."""
-    fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    _assert_safe_path(path, "tty path", allow_tty=True)
+    fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
         fcntl.ioctl(fd, termios.TIOCSTI, b"\n")
     finally:
@@ -62,15 +192,17 @@ def type_into(path):
 
 def terminal_state():
     """What this process can do with a terminal. The app and the control case both use this."""
-    fds = [fd for fd in sorted(int(f) for f in os.listdir("/proc/self/fd")) if os.isatty(fd)]
-    return {"dev_tty": attempt(lambda: os.close(os.open("/dev/tty", os.O_RDWR | os.O_NONBLOCK))),
+    fds = [fd for fd in sorted(int(f) for f in os.listdir("/proc/self/fd") if f.isdigit()) if os.isatty(fd)]
+    return {"dev_tty": attempt(lambda: os.close(os.open("/dev/tty", os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC))),
             "type_dev_tty": attempt(lambda: type_into("/dev/tty")),
             "type_tty1": attempt(lambda: type_into("/dev/tty1")),
             "tty_nr": tty_nr(), "tty_fds": fds}
 
 
 def app_report():
-    return dict(terminal_state(), uid=os.getuid(), cgroup=pathlib.Path("/proc/self/cgroup").read_text().strip(),
+    with open("/proc/self/cgroup", "rb") as f:
+        cg = f.read(MAX_PROC_BYTES).decode("utf-8", errors="replace").strip()
+    return dict(terminal_state(), uid=os.getuid(), cgroup=cg,
                 display={k: os.environ[k] for k in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET") if k in os.environ})
 
 
@@ -83,48 +215,62 @@ def on_scratch_terminal():
         try:
             os.setsid()
             fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-            os.write(report, json.dumps(terminal_state()).encode())
+            os.write(report, json.dumps(terminal_state(), allow_nan=False).encode("utf-8"))
         finally:
             os._exit(0)
     os.close(report)
     os.close(slave)
-    with os.fdopen(back) as f:
-        text = f.read()
+    with os.fdopen(back, "rb") as f:
+        data = f.read(MAX_PIPE_BYTES + 1)
     os.waitpid(pid, 0)
     os.close(master)
-    return json.loads(text)
+    if len(data) > MAX_PIPE_BYTES:
+        raise ValueError("scratch terminal probe output exceeded cap")
+    return _strict_json_loads(data.decode("utf-8", errors="replace"))
 
 
 def judge_app(r, app_uid):
+    if not isinstance(r, dict):
+        return ["malformed app report (not a dict)"]
+    if isinstance(app_uid, bool) or not isinstance(app_uid, int) or app_uid < 0:
+        raise ValueError(f"invalid app_uid: {app_uid!r}")
     bad = []
-    if r["uid"] != app_uid:
-        bad.append(f"runs as uid {r['uid']}")
-    if not r["cgroup"].startswith("0::/wcos.slice/app-"):
-        bad.append(f"isn't in an app scope: {r['cgroup']}")
-    if r["dev_tty"] != "ENXIO" or r["type_dev_tty"] != "ENXIO":
-        bad.append(f"/dev/tty: open {r['dev_tty']}, typing {r['type_dev_tty']}, expected ENXIO")
-    if r["tty_nr"] or r["tty_fds"]:
-        bad.append(f"has a terminal: tty_nr {r['tty_nr']}, open terminals {r['tty_fds']}")
-    if r["type_tty1"] not in ("EACCES", "EPERM"):
-        bad.append(f"tty1: {r['type_tty1']}, expected EACCES")
+    if r.get("uid") != app_uid:
+        bad.append(f"runs as uid {r.get('uid')}")
+    cg = r.get("cgroup", "")
+    if not isinstance(cg, str) or not cg.startswith("0::/wcos.slice/app-"):
+        bad.append(f"isn't in an app scope: {cg}")
+    if r.get("dev_tty") != "ENXIO" or r.get("type_dev_tty") != "ENXIO":
+        bad.append(f"/dev/tty: open {r.get('dev_tty')}, typing {r.get('type_dev_tty')}, expected ENXIO")
+    if r.get("tty_nr") or r.get("tty_fds"):
+        bad.append(f"has a terminal: tty_nr {r.get('tty_nr')}, open terminals {r.get('tty_fds')}")
+    if r.get("type_tty1") not in ("EACCES", "EPERM"):
+        bad.append(f"tty1: {r.get('type_tty1')}, expected EACCES")
     # The restricted socket is the only display an app may ever be told about. Today it gets none.
-    bad += [f"was given {k}={v}" for k, v in r["display"].items() if (k, v) != ("WAYLAND_DISPLAY", SOCKET)]
+    disp = r.get("display")
+    if not isinstance(disp, dict):
+        bad.append(f"malformed display map: {disp!r}")
+    else:
+        bad += [f"was given {k}={v}" for k, v in disp.items() if (k, v) != ("WAYLAND_DISPLAY", SOCKET)]
     return bad
 
 
 def judge_control(r, typing_allowed):
+    if not isinstance(r, dict):
+        return ["malformed control report (not a dict)"]
     bad = []
-    if r["dev_tty"] != "ok" or not r["tty_nr"] or not r["tty_fds"]:
-        bad.append(f"the probe missed a real terminal: {json.dumps(r)}")
-    if typing_allowed and r["type_dev_tty"] != "ok":
-        bad.append(f"typing failed where it should work: {r['type_dev_tty']}")
+    if r.get("dev_tty") != "ok" or not r.get("tty_nr") or not r.get("tty_fds"):
+        bad.append(f"the probe missed a real terminal: {json.dumps(r, allow_nan=False)}")
+    if typing_allowed and r.get("type_dev_tty") != "ok":
+        bad.append(f"typing failed where it should work: {r.get('type_dev_tty')}")
     return bad
 
 
 def typing_allowed():
     """dev.tty.legacy_tiocsti: once the kernel turns this off, no process can type into a terminal this way."""
     try:
-        return pathlib.Path("/proc/sys/dev/tty/legacy_tiocsti").read_text().strip() != "0"
+        with open("/proc/sys/dev/tty/legacy_tiocsti", "rb") as f:
+            return f.read(64).decode("utf-8", errors="replace").strip() != "0"
     except OSError:
         return True
 
@@ -140,16 +286,18 @@ def as_user(name, function):
             os.setgid(account.pw_gid)
             os.setuid(account.pw_uid)
             os.chdir("/")
-            os.write(out, json.dumps(function()).encode())
+            os.write(out, json.dumps(function(), allow_nan=False).encode("utf-8"))
         except BaseException as e:  # noqa: B902 - the parent has to hear about anything
-            os.write(out, json.dumps({"error": repr(e)}).encode())
+            os.write(out, json.dumps({"error": repr(e)}, allow_nan=False).encode("utf-8"))
         finally:
             os._exit(0)
     os.close(out)
-    with os.fdopen(back) as f:
-        text = f.read()
+    with os.fdopen(back, "rb") as f:
+        data = f.read(MAX_PIPE_BYTES + 1)
     os.waitpid(pid, 0)
-    return json.loads(text)
+    if len(data) > MAX_PIPE_BYTES:
+        return {"error": "child output exceeded size cap"}
+    return _strict_json_loads(data.decode("utf-8", errors="replace"))
 
 
 def connect(address):
@@ -178,7 +326,7 @@ def folder_attempts(folder=FOLDER, sock=SOCKET):
     new = f"{folder}/test-{os.getuid()}"
     return {"connect": attempt(lambda: connect(sock)),
             "list": attempt(lambda: os.listdir(folder)),
-            "add": attempt(lambda: os.close(os.open(new, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))),
+            "add": attempt(lambda: os.close(os.open(new, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC, 0o600))),
             "replace": attempt(lambda: os.rename(sock, new)),
             "delete": attempt(lambda: os.unlink(sock)),
             "chmod": attempt(lambda: os.chmod(folder, 0o777))}
@@ -189,7 +337,7 @@ def folder_control(folder=FOLDER):
     new = f"{folder}/test-{os.getuid()}"
 
     def add():
-        os.close(os.open(new, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        os.close(os.open(new, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC, 0o600))
     return {"add": attempt(add), "delete": attempt(lambda: os.unlink(new))}
 
 
@@ -206,13 +354,16 @@ def processes():
     found = {}
     for p in glob.glob("/proc/[0-9]*"):
         try:
-            status = pathlib.Path(p, "status").read_text()
-            args = pathlib.Path(p, "cmdline").read_bytes().split(b"\0")
+            with open(os.path.join(p, "status"), "rb") as sf:
+                status = sf.read(MAX_PROC_BYTES).decode("utf-8", errors="replace")
+            with open(os.path.join(p, "cmdline"), "rb") as cf:
+                args = cf.read(MAX_PROC_BYTES).split(b"\0")
         except OSError:
             continue
         field = {k: v.split() for k, _, v in (ln.partition(":") for ln in status.splitlines())}
         words = [a.decode(errors="replace") for a in args if a]
-        found[int(p[6:])] = (int(field["PPid"][0]), int(field["Uid"][1]), words)
+        if "PPid" in field and "Uid" in field and len(field["Uid"]) >= 2:
+            found[int(p[6:])] = (int(field["PPid"][0]), int(field["Uid"][1]), words)
     return found
 
 
@@ -321,9 +472,10 @@ def check_x11():
 
 def check_terminal_app():
     """Ask the desktop session to open an app through the launcher, with the probe in Wine's place."""
-    before = CONF.read_text()
+    before = _read_regular_text(CONF, MAX_CONF_BYTES, "launcher.conf")
+    conf_mode = stat.S_IMODE(os.lstat(CONF).st_mode)
     try:
-        CONF.write_text(before + f'\nwine = "{FAKE_WINE}"\n')
+        _atomic_write_text(CONF, before + f'\nwine = "{FAKE_WINE}"\n', mode=conf_mode)
         (WORK / "start").touch()
         for _ in range(600):
             if (WORK / "rc").exists():
@@ -332,12 +484,13 @@ def check_terminal_app():
         else:
             return ["the desktop session never finished the launch"]
     finally:
-        CONF.write_text(before)
-    out = (WORK / "out").read_text(errors="replace")
+        _atomic_write_text(CONF, before, mode=conf_mode)
+    out = _read_regular_text(WORK / "out", MAX_OUT_BYTES, "launch output")
     lines = [ln.partition("DESKTOP-APP: ")[2] for ln in out.splitlines() if ln.startswith("DESKTOP-APP: ")]
     if len(lines) != 1:
-        return [f"the launch failed with exit {(WORK / 'rc').read_text().strip()}: {out[-300:]}"]
-    return judge_app(json.loads(lines[0]), pwd.getpwnam(APP).pw_uid)
+        rc_text = _read_regular_text(WORK / "rc", 256, "launch rc").strip()
+        return [f"the launch failed with exit {rc_text}: {out[-300:]}"]
+    return judge_app(_strict_json_loads(lines[0]), pwd.getpwnam(APP).pw_uid)
 
 
 def check_terminal_control():
@@ -346,7 +499,10 @@ def check_terminal_control():
 
 
 def wait_for_go(path="/dev/ttyS1", limit=3600):
-    fd = os.open(path, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not math.isfinite(limit) or not (0 <= limit <= MAX_WAIT_SECONDS):
+        raise ValueError(f"limit must be 0..{MAX_WAIT_SECONDS}, got {limit!r}")
+    _assert_safe_path(path, "serial device", allow_tty=True)
+    fd = os.open(path, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
         tty.setraw(fd)
         seen, end = b"", time.monotonic() + limit
@@ -358,13 +514,18 @@ def wait_for_go(path="/dev/ttyS1", limit=3600):
         os.close(fd)
 
 
-def main():
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
     if os.path.basename(sys.argv[0]) == "wine":
-        if sys.argv[1:] == ["--version"]:      # the launcher matches its prefix template to this
+        if args == ["--version"]:      # the launcher matches its prefix template to this
             os.execv("/usr/bin/wine", ["/usr/bin/wine", "--version"])
-        print("DESKTOP-APP: " + json.dumps(app_report()), flush=True)
+        print("DESKTOP-APP: " + json.dumps(app_report(), allow_nan=False), flush=True)
         return 0
-    WORK.mkdir(exist_ok=True)
+    if args:
+        print("usage: guest_desktop.py (takes no arguments unless invoked as 'wine')", file=sys.stderr)
+        return 2
+    _assert_safe_path(WORK, "work dir")
+    WORK.mkdir(mode=0o700, exist_ok=True)
     os.chown(WORK, pwd.getpwnam(USER).pw_uid, -1)
     print("DESKTOP-GUEST: waiting", flush=True)
     print(f"DESKTOP-GUEST: {'go' if wait_for_go() else 'never told to go'}", flush=True)
