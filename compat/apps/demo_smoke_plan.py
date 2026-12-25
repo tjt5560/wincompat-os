@@ -130,24 +130,65 @@ GRACEFUL_ALTERNATIVE_MAPPINGS: tuple[dict[str, Any], ...] = (
 )
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
+def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
 def _check_not_system_path(path: pathlib.Path, label: str) -> None:
-    s = str(path)
-    for prefix in FORBIDDEN_SYSTEM_PREFIXES:
-        if s == prefix or s.startswith(prefix + "/"):
-            raise ValueError(f"{label}: refusing system path {path}")
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing parent traversal {path}")
+    for cand in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_SYSTEM_PREFIXES:
+            if cand == prefix or cand.startswith(prefix + "/"):
+                raise ValueError(f"{label}: refusing system path {path}")
+    cur = pathlib.Path(os.path.abspath(str(path)))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            ast_st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast_st.st_mode):
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+
+
+def _read_regular_text_bounded(path: pathlib.Path, label: str, max_bytes: int = 4 * 1024 * 1024) -> str:
+    _check_not_system_path(path, label)
+    st = os.lstat(str(path))
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{label}: refusing unsafe path {path}")
+    if st.st_size > max_bytes:
+        raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+    fd = os.open(
+        str(path),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC,
+    )
+    try:
+        raw = os.read(fd, max_bytes + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+    return raw.decode("utf-8")
 
 
 def _load_compat_center(cc_path: pathlib.Path = DEFAULT_COMPAT_CENTER) -> dict[str, dict[str, Any]]:
-    _check_not_system_path(cc_path, "compat_center")
-    st = os.lstat(str(cc_path))
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"compat_center: refusing unsafe path {cc_path}")
-    fd = os.open(str(cc_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    try:
-        raw = os.read(fd, 4 * 1024 * 1024)
-    finally:
-        os.close(fd)
-    data = json.loads(raw.decode("utf-8"))
+    raw_text = _read_regular_text_bounded(cc_path, "compat_center")
+    data = json.loads(
+        raw_text,
+        parse_constant=_reject_json_constant,
+        object_pairs_hook=_strict_json_pairs,
+    )
     apps = data.get("apps", [])
     if not isinstance(apps, list):
         raise ValueError("compat_center.json missing apps list")
@@ -344,11 +385,23 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
     tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}"
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
     try:
+        os.fchmod(fd, mode)
         os.write(fd, content.encode("utf-8"))
         os.fsync(fd)
-    finally:
         os.close(fd)
-    os.replace(str(tmp), str(dest))
+        fd = -1
+        os.replace(str(tmp), str(dest))
+    except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(str(tmp))
+        except OSError:
+            pass
+        raise
 
 
 
@@ -507,7 +560,7 @@ def main(argv: list[str] | None = None) -> int:
             _atomic_write_text(args.write_compat_list, cl_text, mode=0o644)
         if args.check_compat_list is not None:
             expected = render_compatibility_list_markdown(compat_center_path=args.compat_center)
-            actual = args.check_compat_list.read_text(encoding="utf-8")
+            actual = _read_regular_text_bounded(args.check_compat_list, "compat_list")
             if actual != expected:
                 raise ValueError(f"{args.check_compat_list} is out of sync with {args.compat_center}")
     except (OSError, ValueError) as exc:

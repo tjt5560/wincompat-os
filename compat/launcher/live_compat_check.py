@@ -46,25 +46,50 @@ def _load_module(name: str, path: pathlib.Path) -> Any:
     return mod
 
 
-def _read_regular_text(path: pathlib.Path, label: str) -> str:
-    for candidate in (str(path), str(path.resolve(strict=False))):
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
+def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _read_regular_text(path: pathlib.Path, label: str, *, max_bytes: int = MAX_CONF_BYTES) -> str:
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing parent traversal {path}")
+    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
             if candidate == pref or candidate.startswith(pref + "/"):
                 raise ValueError(f"{label}: refusing system path {path}")
+    cur = pathlib.Path(os.path.abspath(str(path)))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            ast_st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast_st.st_mode):
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
     st = os.lstat(str(path))
     if stat.S_ISLNK(st.st_mode):
         raise ValueError(f"{label}: refusing symlink {path}")
     if not stat.S_ISREG(st.st_mode):
         raise ValueError(f"{label}: refusing non-regular file {path}")
-    if st.st_size > MAX_CONF_BYTES:
-        raise ValueError(f"{label}: file exceeds {MAX_CONF_BYTES} bytes")
+    if st.st_size > max_bytes:
+        raise ValueError(f"{label}: file exceeds {max_bytes} bytes")
     fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
-        raw = os.read(fd, MAX_CONF_BYTES + 1)
+        raw = os.read(fd, max_bytes + 1)
     finally:
         os.close(fd)
-    if len(raw) > MAX_CONF_BYTES:
-        raise ValueError(f"{label}: file exceeds {MAX_CONF_BYTES} bytes")
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label}: file exceeds {max_bytes} bytes")
     return raw.decode("utf-8")
 
 
@@ -197,7 +222,8 @@ def verify_tester_scenarios(
     pf_mod = _load_module("installer_preflight", REPO_ROOT / "compat" / "launcher" / "installer_preflight.py")
     rep_mod = _load_module("compat_report", REPO_ROOT / "compat" / "apps" / "compat_report.py")
 
-    cc = json.loads(compat_center_path.read_text(encoding="utf-8"))
+    cc_raw = _read_regular_text(compat_center_path, "compat_center", max_bytes=4 * 1024 * 1024)
+    cc = json.loads(cc_raw, parse_constant=_reject_json_constant, object_pairs_hook=_strict_json_pairs)
     apps = cc["apps"]
     by_id = {a["id"]: a for a in apps}
 

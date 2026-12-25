@@ -712,8 +712,23 @@ def _check_peloader_sanity(
             }
 
     if r_ok.returncode == 0:
+        def _reject_const(tok: str) -> Any:
+            raise ValueError(f"disallowed JSON constant: {tok}")
+
+        def _strict_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            out: dict[str, Any] = {}
+            for k, v in pairs:
+                if k in out:
+                    raise ValueError(f"duplicate JSON key: {k!r}")
+                out[k] = v
+            return out
+
         try:
-            parsed = json.loads(r_ok.stdout)
+            parsed = json.loads(
+                r_ok.stdout,
+                parse_constant=_reject_const,
+                object_pairs_hook=_strict_pairs,
+            )
         except ValueError:
             parsed = {}
         if isinstance(parsed, dict) and parsed.get("schema") == "wcos-peload/report-v1":
@@ -801,9 +816,11 @@ def write_report_atomic(path: str | os.PathLike[str], report: dict[str, Any]) ->
     if not parent.exists():
         parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         os.chmod(str(parent), 0o700)
-    # Re-check ancestors after mkdir
+    # Re-check ancestors after mkdir and refuse directory targets
     _assert_safe_path(safe, "out")
-    payload = (json.dumps(report, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    if safe.exists() and safe.is_dir():
+        raise UnsafePathError(f"out: path is a directory: {safe}")
+    payload = (json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
 
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-compat-check-", suffix=".tmp", dir=str(parent))
     try:

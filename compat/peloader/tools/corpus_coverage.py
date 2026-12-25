@@ -18,6 +18,9 @@ their parse status on the bundle row.
 exits 1 with a unified diff if stale (returns 77 SKIP if no corpus binaries are fetched).
 """
 import argparse, difflib, hashlib, json, os, subprocess, sys
+import pathlib
+import stat
+import tempfile
 import tomllib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,11 +39,92 @@ def run(peload, path):
     return json.loads(p.stdout), None
 
 
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+_MAX_TEXT_BYTES = 4 * 1024 * 1024
+
+
+def _assert_safe_path(path, label="path"):
+    p = pathlib.Path(os.fspath(path))
+    if ".." in p.parts:
+        raise ValueError(f"{label}: refusing parent traversal {path}")
+    for cand in (str(p), os.path.abspath(str(p)), str(p.resolve(strict=False))):
+        for pref in _FORBIDDEN_SYS_PREFIXES:
+            if cand == pref or cand.startswith(pref + "/"):
+                raise ValueError(f"{label}: refusing system path {path}")
+    cur = pathlib.Path(os.path.abspath(str(p)))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            ast_st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast_st.st_mode):
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+    if p.is_symlink():
+        raise ValueError(f"{label}: refusing symlink {path}")
+    return p
+
+
+def _read_regular_bytes(path, label, max_bytes=_MAX_TEXT_BYTES):
+    p = _assert_safe_path(path, label)
+    fd = os.open(
+        str(p),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+    )
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+        raw = os.read(fd, max_bytes + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+    return raw
+
+
+def _atomic_write_text(path, text, mode=0o644):
+    p = _assert_safe_path(path, "output")
+    if p.exists() and p.is_dir():
+        raise ValueError(f"output: path is a directory {path}")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=str(p.parent))
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, str(p))
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def sha256(path):
+    p = _assert_safe_path(path, "binary")
     h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
+    fd = os.open(
+        str(p),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+    )
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"binary: refusing non-regular file {path}")
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                break
             h.update(chunk)
+    finally:
+        os.close(fd)
     return h.hexdigest()
 
 
@@ -75,8 +159,7 @@ def summarise(rep):
 
 
 def collect(peload, work_dir, corpus_path, all_images=False):
-    with open(corpus_path, "rb") as f:
-        corpus = tomllib.load(f)
+    corpus = tomllib.loads(_read_regular_bytes(corpus_path, "corpus.toml").decode("utf-8"))
     rows = []
     dll_stats = {}  # dll -> {apps: set, imports: int, delay_imports: int}
     api_stats = {}  # dll!fn -> {apps: set, implemented: bool}
@@ -262,7 +345,7 @@ def main():
         if not os.path.isfile(target):
             print("corpus_coverage: missing report %s" % target, file=sys.stderr)
             return 1
-        got = open(target, encoding="utf-8").read()
+        got = _read_regular_bytes(target, "report").decode("utf-8")
         if got != want:
             diff = "".join(difflib.unified_diff(
                 got.splitlines(True), want.splitlines(True),
@@ -278,8 +361,7 @@ def main():
     if a.write:
         target = a.out or DEFAULT_REPORT
         out = render_report(rows, summary)
-        with open(target, "w", encoding="utf-8") as f:
-            f.write(out)
+        _atomic_write_text(target, out, mode=0o644)
         print("corpus_coverage: wrote %s (%d/%d binaries, %d unique DLLs, %d unique APIs)" % (
             target, summary["parsed"], summary["total_entries"], summary["unique_dlls"], summary["unique_apis"]))
         return 0
@@ -297,8 +379,7 @@ def main():
         out = render_table(rows)
 
     if a.out:
-        with open(a.out, "w", encoding="utf-8") as f:
-            f.write(out)
+        _atomic_write_text(a.out, out, mode=0o600)
     else:
         sys.stdout.write(out)
     return 0
