@@ -14,6 +14,52 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="${1:-}"
+  printf '%s' "$s" | sed -E 's#(/(home|Users|run/media|media)/)[^/[:space:]",;]+#/<user-dir>#g' | tr '\000-\037\177' ' '
+}
+
+_reject_readonly_dir() {
+  local label="$1" p="$2"
+  local cur="$p"
+  while [ ! -e "$cur" ] && [ ! -L "$cur" ]; do
+    local parent
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ]; then
+      break
+    fi
+    cur="$parent"
+  done
+  if [ -e "$cur" ]; then
+    local mode_oct=""
+    mode_oct="$(stat -c '%a' -- "$cur" 2>/dev/null || true)"
+    if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#222) == 0 )); then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$cur")" >&2
+      exit 2
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+      if ! python3 -c 'import os, sys; st = os.statvfs(sys.argv[1]); sys.exit(1 if (st.f_flag & getattr(os, "ST_RDONLY", 1)) else 0)' "$cur" 2>/dev/null; then
+        echo "error: refusing read-only filesystem for ${label}: $(_scrub_path "$cur")" >&2
+        exit 2
+      fi
+    fi
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  local mode_oct=""
+  mode_oct="$(stat -c '%a' -- "$p" 2>/dev/null || true)"
+  if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#444) == 0 )); then
+    echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+  if [ ! -r "$p" ]; then
+    echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
   if [ -z "${p//[[:space:]]/}" ]; then
@@ -22,7 +68,7 @@ _reject_unsafe_path() {
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $p" >&2
+      echo "error: refusing control character in ${label}: $(_scrub_path "$p")" >&2
       exit 2
       ;;
   esac
@@ -33,7 +79,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $(_scrub_path "$p")" >&2
           exit 2
         fi
       done
@@ -42,16 +88,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $(_scrub_path "$p")" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
-  if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ] || { [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; }; then
+    echo "error: refusing special file in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -61,7 +107,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -73,7 +119,7 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
@@ -81,7 +127,7 @@ _reject_unsafe_path() {
 }
 
 STAGE_TMP=""
-_cleanup_stage_tmp() { [ -z "$STAGE_TMP" ] || rm -rf "$STAGE_TMP"; }
+_cleanup_stage_tmp() { [ -z "${STAGE_TMP:-}" ] || rm -rf -- "$STAGE_TMP"; }
 trap _cleanup_stage_tmp EXIT INT TERM
 if [ "$#" -ne 1 ]; then
   echo "usage: install-security.sh ROOTFS_DIR" >&2
@@ -91,27 +137,40 @@ HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 D="$1"
 _reject_unsafe_path "ROOTFS_DIR" "$D"
 if [ "$D" = "/" ] || [ -L "$D" ] || [ -p "$D" ] || [ ! -d "$D" ]; then
-  echo "error: ROOTFS_DIR must be an existing non-root directory: $D" >&2
+  echo "error: ROOTFS_DIR must be an existing non-root directory: $(_scrub_path "$D")" >&2
   exit 2
 fi
+_reject_readonly_dir "ROOTFS_DIR" "$D"
 SP="$ROOT/security/scanner-proto"
 MODS="wcos_dbus wcos_broker wcos_scan engine_worker ipc sandbox archive_scan quarantine definitions crash_rollback amsi_stub behavioural_rules behavioural_cli wcos_update_check"
+IFS=' ' read -r -a MODS_ARR <<< "$MODS"
 need=("$SP/rules" "$SP/dbus/broker.guest.json" "$SP/systemd/wcos-security-broker.service"
       "$SP/dbus/org.wcos.Security1.service" "$SP/dbus/org.wcos.Security1.conf")
-for m in $MODS; do need+=("$SP/$m.py"); done
+for m in "${MODS_ARR[@]}"; do need+=("$SP/$m.py"); done
 miss=0
-for p in "${need[@]}"; do [ -e "$p" ] || { echo "install-security: missing ${p#"$ROOT"/}"; miss=1; }; done
-[ "$(find "$SP/rules" -type f | wc -l)" -gt 0 ] || { echo "install-security: security/scanner-proto/rules is empty"; miss=1; }
-[ $miss = 0 ] || exit 1
+for p in "${need[@]}"; do
+  _reject_unsafe_path "security-source" "$p"
+  if [ ! -e "$p" ]; then
+    echo "install-security: missing ${p#"$ROOT"/}" >&2
+    miss=1
+  elif [ -f "$p" ]; then
+    _reject_unreadable_file "security-source" "$p"
+  fi
+done
+if [ ! -d "$SP/rules" ] || [ "$(find "$SP/rules" -maxdepth 4 -type f | wc -l)" -eq 0 ]; then
+  echo "install-security: security/scanner-proto/rules is empty" >&2
+  miss=1
+fi
+[ "$miss" = 0 ] || exit 1
 L="$D/usr/lib/wcos/security"
 sudo install -d -m 0755 "$L" "$D/etc/wcos/security" "$D/usr/lib/systemd/system" \
   "$D/usr/share/dbus-1/system-services" "$D/usr/share/dbus-1/system.d"
-for m in $MODS; do sudo install -o root -g root -m 0644 "$SP/$m.py" "$L/"; done
-sudo rm -rf "$L/rules"
-(cd "$SP" && find rules -type d) | while read -r d; do sudo install -d -o root -g root -m 0755 "$L/$d"; done
-(cd "$SP" && find rules -type f) | while read -r f; do sudo install -o root -g root -m 0644 "$SP/$f" "$L/$f"; done
+for m in "${MODS_ARR[@]}"; do sudo install -o root -g root -m 0644 "$SP/$m.py" "$L/"; done
+sudo rm -rf -- "$L/rules"
+(cd "$SP" && find rules -maxdepth 4 -type d) | while IFS= read -r d; do sudo install -d -o root -g root -m 0755 "$L/$d"; done
+(cd "$SP" && find rules -maxdepth 4 -type f) | while IFS= read -r f; do sudo install -o root -g root -m 0644 "$SP/$f" "$L/$f"; done
 sudo install -o root -g root -m 0644 "$SP/dbus/broker.guest.json" "$D/etc/wcos/security/broker.json"
 sudo install -o root -g root -m 0644 "$SP/systemd/wcos-security-broker.service" "$D/usr/lib/systemd/system/"
 sudo install -o root -g root -m 0644 "$SP/dbus/org.wcos.Security1.service" "$D/usr/share/dbus-1/system-services/"
 sudo install -o root -g root -m 0644 "$SP/dbus/org.wcos.Security1.conf" "$D/usr/share/dbus-1/system.d/"
-echo "install-security: broker files installed into $D"
+echo "install-security: broker files installed into $(_scrub_path "$D")"

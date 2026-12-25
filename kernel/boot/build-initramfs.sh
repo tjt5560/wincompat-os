@@ -9,6 +9,52 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="${1:-}"
+  printf '%s' "$s" | sed -E 's#(/(home|Users|run/media|media)/)[^/[:space:]",;]+#/<user-dir>#g' | tr '\000-\037\177' ' '
+}
+
+_reject_readonly_dir() {
+  local label="$1" p="$2"
+  local cur="$p"
+  while [ ! -e "$cur" ] && [ ! -L "$cur" ]; do
+    local parent
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ]; then
+      break
+    fi
+    cur="$parent"
+  done
+  if [ -e "$cur" ]; then
+    local mode_oct=""
+    mode_oct="$(stat -c '%a' -- "$cur" 2>/dev/null || true)"
+    if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#222) == 0 )); then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$cur")" >&2
+      exit 2
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+      if ! python3 -c 'import os, sys; st = os.statvfs(sys.argv[1]); sys.exit(1 if (st.f_flag & getattr(os, "ST_RDONLY", 1)) else 0)' "$cur" 2>/dev/null; then
+        echo "error: refusing read-only filesystem for ${label}: $(_scrub_path "$cur")" >&2
+        exit 2
+      fi
+    fi
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  local mode_oct=""
+  mode_oct="$(stat -c '%a' -- "$p" 2>/dev/null || true)"
+  if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#444) == 0 )); then
+    echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+  if [ ! -r "$p" ]; then
+    echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
   if [ -z "${p//[[:space:]]/}" ]; then
@@ -17,7 +63,7 @@ _reject_unsafe_path() {
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $p" >&2
+      echo "error: refusing control character in ${label}: $(_scrub_path "$p")" >&2
       exit 2
       ;;
   esac
@@ -28,7 +74,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $(_scrub_path "$p")" >&2
           exit 2
         fi
       done
@@ -37,16 +83,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $(_scrub_path "$p")" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
-  if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ] || { [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; }; then
+    echo "error: refusing special file in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -56,7 +102,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -68,12 +114,13 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
   fi
 }
+
 if [ "$#" -gt 0 ]; then
   echo "usage: build-initramfs.sh" >&2
   exit 2
@@ -82,33 +129,57 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 WORK="$HERE/work"
 _reject_unsafe_path "WORK" "$WORK"
+_reject_readonly_dir "WORK" "$WORK"
+_reject_unsafe_path "initramfs" "$WORK/initramfs.cpio.gz"
+_reject_unsafe_path "initramfs-distro" "$WORK/initramfs-distro.cpio.gz"
+if [ -d "$WORK/initramfs.cpio.gz" ] || [ -d "$WORK/initramfs-distro.cpio.gz" ]; then
+  echo "error: refusing directory at initramfs output path" >&2
+  exit 2
+fi
+_reject_unsafe_path "init" "$HERE/init"
+[ -f "$HERE/init" ] || { echo "error: missing init script: $(_scrub_path "$HERE/init")" >&2; exit 2; }
+_reject_unreadable_file "init" "$HERE/init"
+
 mkdir -p "$WORK"
 STAGE="$(mktemp -d "$WORK/initramfs-root.XXXXXX")"
-chmod 700 "$STAGE"
-trap 'rm -rf "$STAGE"' EXIT INT TERM
+TMP_OUT=""
+chmod 700 "$STAGE" 2>/dev/null || true
+_cleanup() {
+  [ -z "${TMP_OUT:-}" ] || rm -f -- "$TMP_OUT"
+  [ -z "${STAGE:-}" ] || rm -rf -- "$STAGE"
+}
+trap _cleanup EXIT INT TERM
 mkdir -p "$STAGE"/{bin,sbin,proc,sys,dev,tmp,opt/wcos}
-BB="$(command -v busybox)"; file -L "$BB" | grep -q "statically linked" || { echo "need static busybox (apt install busybox-static)"; exit 1; }
-cp "$BB" "$STAGE/bin/busybox"
+BB="$(command -v busybox)"; file -L "$BB" | grep -q "statically linked" || { echo "need static busybox (apt install busybox-static)" >&2; exit 1; }
+cp -- "$BB" "$STAGE/bin/busybox"
 make -s -C "$ROOT/compat/peloader" static
-cp "$ROOT/compat/peloader/build/wcos-peload.static" "$STAGE/bin/wcos-peload"
+cp -- "$ROOT/compat/peloader/build/wcos-peload.static" "$STAGE/bin/wcos-peload"
 ln -s wcos-peload "$STAGE/bin/wcos-binfmt"
-cp "$ROOT"/compat/peloader/fixtures/bin/{hello_min,msgbox}.exe "$STAGE/opt/wcos/"
-cp "$HERE/init" "$STAGE/init"; chmod +x "$STAGE/init"
+cp -- "$ROOT"/compat/peloader/fixtures/bin/{hello_min,msgbox}.exe "$STAGE/opt/wcos/"
+cp -- "$HERE/init" "$STAGE/init"; chmod +x "$STAGE/init"
 # WCOS image: no kernel modules at all (binfmt_misc is built in; a foreign .ko only prints
 # "section size must match" into the console).
-(cd "$STAGE" && find . -print0 | cpio --null -o -H newc --quiet | gzip -9) > "$WORK/initramfs.cpio.gz"
-echo "initramfs: $WORK/initramfs.cpio.gz ($(du -h "$WORK/initramfs.cpio.gz" | cut -f1)) sha256 $(sha256sum "$WORK/initramfs.cpio.gz" | cut -c1-16)"
+TMP_OUT="$(mktemp "$WORK/.initramfs.cpio.gz.tmp.XXXXXX")"
+(cd "$STAGE" && find . -print0 | cpio --null -o -H newc --quiet | gzip -9) > "$TMP_OUT"
+mv -f -- "$TMP_OUT" "$WORK/initramfs.cpio.gz"
+TMP_OUT=""
+echo "initramfs: $(_scrub_path "$WORK/initramfs.cpio.gz") ($(du -h "$WORK/initramfs.cpio.gz" | cut -f1)) sha256 $(sha256sum "$WORK/initramfs.cpio.gz" | cut -c1-16)"
 # Distro image, used only by boot.qemu.distro-kernel: same files plus the Debian kernel's own
 # binfmt_misc.ko under lib/modules/<uname -r>/, built only when the module's vermagic matches that kernel.
-rm -f "$WORK/initramfs-distro.cpio.gz"
-if [ ! -L "$WORK/binfmt_misc.ko" ] && [ ! -p "$WORK/binfmt_misc.ko" ] && [ -f "$WORK/binfmt_misc.ko" ] && [ ! -p "$WORK/vmlinuz-distro" ] && [ -f "$WORK/vmlinuz-distro" ]; then
-  MV="$(head -c 4194304 "$WORK/binfmt_misc.ko" | strings | sed -n 's/^vermagic=\([^ ]*\).*/\1/p' | head -1)"
-  KV="$(file -bL "$WORK/vmlinuz-distro" | sed -n 's/.*, version \([^ ]*\) .*/\1/p')"
+rm -f -- "$WORK/initramfs-distro.cpio.gz"
+if [ ! -L "$WORK/binfmt_misc.ko" ] && [ ! -p "$WORK/binfmt_misc.ko" ] && [ -f "$WORK/binfmt_misc.ko" ] && [ ! -L "$WORK/vmlinuz-distro" ] && [ ! -p "$WORK/vmlinuz-distro" ] && [ -f "$WORK/vmlinuz-distro" ]; then
+  _reject_unreadable_file "binfmt_misc.ko" "$WORK/binfmt_misc.ko"
+  _reject_unreadable_file "vmlinuz-distro" "$WORK/vmlinuz-distro"
+  MV="$(head -c 4194304 -- "$WORK/binfmt_misc.ko" | strings | sed -n 's/^vermagic=\([^ ]*\).*/\1/p' | head -1)"
+  KV="$(file -bL -- "$WORK/vmlinuz-distro" | sed -n 's/.*, version \([^ ]*\) .*/\1/p')"
   if [ -n "$MV" ] && [ "$MV" = "$KV" ]; then
-    mkdir -p "$STAGE/lib/modules/$KV"; cp "$WORK/binfmt_misc.ko" "$STAGE/lib/modules/$KV/"
-    (cd "$STAGE" && find . -print0 | cpio --null -o -H newc --quiet | gzip -9) > "$WORK/initramfs-distro.cpio.gz"
-    rm -rf "${STAGE:?}/lib"
-    echo "initramfs: $WORK/initramfs-distro.cpio.gz (binfmt_misc.ko for $KV) sha256 $(sha256sum "$WORK/initramfs-distro.cpio.gz" | cut -c1-16)"
+    mkdir -p "$STAGE/lib/modules/$KV"; cp -- "$WORK/binfmt_misc.ko" "$STAGE/lib/modules/$KV/"
+    TMP_OUT="$(mktemp "$WORK/.initramfs-distro.cpio.gz.tmp.XXXXXX")"
+    (cd "$STAGE" && find . -print0 | cpio --null -o -H newc --quiet | gzip -9) > "$TMP_OUT"
+    mv -f -- "$TMP_OUT" "$WORK/initramfs-distro.cpio.gz"
+    TMP_OUT=""
+    rm -rf -- "${STAGE:?}/lib"
+    echo "initramfs: $(_scrub_path "$WORK/initramfs-distro.cpio.gz") (binfmt_misc.ko for $KV) sha256 $(sha256sum "$WORK/initramfs-distro.cpio.gz" | cut -c1-16)"
   else
     echo "initramfs: binfmt_misc.ko vermagic '${MV:-none}' != vmlinuz-distro '${KV:-unknown}', distro image NOT built" >&2
   fi

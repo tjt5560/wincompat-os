@@ -8,6 +8,52 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="${1:-}"
+  printf '%s' "$s" | sed -E 's#(/(home|Users|run/media|media)/)[^/[:space:]",;]+#/<user-dir>#g' | tr '\000-\037\177' ' '
+}
+
+_reject_readonly_dir() {
+  local label="$1" p="$2"
+  local cur="$p"
+  while [ ! -e "$cur" ] && [ ! -L "$cur" ]; do
+    local parent
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ]; then
+      break
+    fi
+    cur="$parent"
+  done
+  if [ -e "$cur" ]; then
+    local mode_oct=""
+    mode_oct="$(stat -c '%a' -- "$cur" 2>/dev/null || true)"
+    if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#222) == 0 )); then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$cur")" >&2
+      exit 2
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+      if ! python3 -c 'import os, sys; st = os.statvfs(sys.argv[1]); sys.exit(1 if (st.f_flag & getattr(os, "ST_RDONLY", 1)) else 0)' "$cur" 2>/dev/null; then
+        echo "error: refusing read-only filesystem for ${label}: $(_scrub_path "$cur")" >&2
+        exit 2
+      fi
+    fi
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  local mode_oct=""
+  mode_oct="$(stat -c '%a' -- "$p" 2>/dev/null || true)"
+  if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#444) == 0 )); then
+    echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+  if [ ! -r "$p" ]; then
+    echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
   if [ -z "${p//[[:space:]]/}" ]; then
@@ -16,7 +62,7 @@ _reject_unsafe_path() {
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $p" >&2
+      echo "error: refusing control character in ${label}: $(_scrub_path "$p")" >&2
       exit 2
       ;;
   esac
@@ -27,7 +73,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $(_scrub_path "$p")" >&2
           exit 2
         fi
       done
@@ -36,16 +82,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $(_scrub_path "$p")" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
-  if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ] || { [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; }; then
+    echo "error: refusing special file in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -55,7 +101,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -67,7 +113,7 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
@@ -75,7 +121,11 @@ _reject_unsafe_path() {
 }
 
 STAGE_TMP=""
-_cleanup_stage_tmp() { [ -z "$STAGE_TMP" ] || rm -rf "$STAGE_TMP"; }
+IMG_TMP=""
+_cleanup_stage_tmp() {
+  [ -z "${IMG_TMP:-}" ] || rm -f -- "$IMG_TMP"
+  [ -z "${STAGE_TMP:-}" ] || rm -rf -- "$STAGE_TMP"
+}
 trap _cleanup_stage_tmp EXIT INT TERM
 if [ "$#" -gt 0 ]; then
   echo "usage: build-rootfs.sh" >&2
@@ -87,16 +137,21 @@ case "${WCOS_SKIP_WINE_TEMPLATE:-0}" in
 esac
 HEADROOM_MB="${ROOTFS_HEADROOM_MB:-6144}"
 if ! [[ "$HEADROOM_MB" =~ ^[1-9][0-9]*$ ]] || [ "$HEADROOM_MB" -gt 65536 ]; then
-  echo "error: ROOTFS_HEADROOM_MB must be an integer 1..65536 (got '$HEADROOM_MB')" >&2
+  echo "error: ROOTFS_HEADROOM_MB must be an integer 1..65536 (got '$(_scrub_path "$HEADROOM_MB")')" >&2
   exit 2
 fi
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 WORK="$HERE/work"; DIR="$WORK/rootfs-wine"; IMG="$WORK/rootfs-wine.ext4"
 _reject_unsafe_path "WORK" "$WORK"
+_reject_readonly_dir "WORK" "$WORK"
 _reject_unsafe_path "DIR" "$DIR"
 _reject_unsafe_path "IMG" "$IMG"
+if [ -e "$DIR" ] && [ ! -d "$DIR" ]; then
+  echo "error: refusing non-directory DIR target: $(_scrub_path "$DIR")" >&2
+  exit 2
+fi
 if [ -L "$IMG" ] || [ -p "$IMG" ] || [ -d "$IMG" ]; then
-  echo "error: refusing non-regular IMG target: $IMG" >&2
+  echo "error: refusing non-regular IMG target: $(_scrub_path "$IMG")" >&2
   exit 2
 fi
 "$ROOT/compat/apps/fetch-apps.sh"
@@ -104,7 +159,7 @@ fi
 PKGS="mount,util-linux,wine,wine64,wine32:i386,xvfb,x11-apps,x11-utils,netpbm,procps,kmod,psmisc,coreutils,ca-certificates,fonts-dejavu-core,python3-dbus-next,dbus-daemon,dbus-system-bus-common"
 start=$(date +%s)
 if [ ! -f "$DIR/.complete" ]; then
-  sudo rm -rf "$DIR"
+  sudo rm -rf -- "$DIR"
   sudo mmdebstrap --mode=root --variant=apt --architectures=amd64,i386 \
     --include="$PKGS" --aptopt='APT::Install-Recommends "false"' \
     --customize-hook='rm -rf "$1"/var/cache/apt/archives/*.deb "$1"/var/lib/apt/lists/*' \
@@ -116,8 +171,10 @@ WORK="$WORK" "$HERE/install-guest.sh" "$DIR"   # guest init, tests, apps, wcos-a
 [ "${WCOS_SKIP_WINE_TEMPLATE:-0}" = 1 ] || "$HERE/build-wine-prefix-template.sh" "$DIR"
 # sparse image: fixed headroom for the Wine prefix, installs and test data
 SIZE_MB=$(( $(sudo du -sm "$DIR" | cut -f1) + HEADROOM_MB ))
-rm -f "$IMG"
-truncate -s "${SIZE_MB}M" "$IMG"
-sudo mkfs.ext4 -q -F -L wcosroot -d "$DIR" "$IMG"
-sudo chown "$(id -u):$(id -g)" "$IMG"
-echo "rootfs: $IMG (${SIZE_MB} MB, wine $(sudo chroot "$DIR" wine --version 2>/dev/null || echo '?')) in $(( $(date +%s) - start ))s"
+IMG_TMP="$(mktemp "$WORK/.rootfs-wine.ext4.tmp.XXXXXX")"
+truncate -s "${SIZE_MB}M" -- "$IMG_TMP"
+sudo mkfs.ext4 -q -F -L wcosroot -d "$DIR" "$IMG_TMP"
+sudo chown "$(id -u):$(id -g)" "$IMG_TMP"
+mv -f -- "$IMG_TMP" "$IMG"
+IMG_TMP=""
+echo "rootfs: $(_scrub_path "$IMG") (${SIZE_MB} MB, wine $(sudo chroot "$DIR" wine --version 2>/dev/null || echo '?')) in $(( $(date +%s) - start ))s"
