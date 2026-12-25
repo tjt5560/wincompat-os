@@ -43,6 +43,9 @@ def _is_forbidden_virtual_path(path: pathlib.Path) -> bool:
 
 
 def _assert_safe_profile_path(path: pathlib.Path) -> None:
+    raw_s = str(path)
+    if not raw_s.strip() or "\x00" in raw_s:
+        raise ValueError("refusing empty or NUL profile path")
     if ".." in path.parts:
         raise ValueError(f"refusing '..' traversal in profile path: {path}")
     if _is_forbidden_virtual_path(path):
@@ -76,13 +79,25 @@ def _strict_json_loads(raw: str) -> dict:
     return data
 
 
-def _read_text(path: pathlib.Path) -> str | None:
+def _read_text(path: pathlib.Path, max_bytes: int = 65536) -> str | None:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = -1
     try:
-        if not path.is_file() or path.is_symlink():
+        fd = os.open(path, flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             return None
-        return path.read_text(encoding="utf-8").strip()
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            return None
+        return raw.decode("utf-8", errors="replace").strip()
     except OSError:
         return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def _read_int(path: pathlib.Path) -> int | None:
@@ -95,8 +110,10 @@ def _read_int(path: pathlib.Path) -> int | None:
         return None
 
 
-def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o640) -> None:
+def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
     _assert_safe_profile_path(path)
+    if path.exists() and path.is_dir():
+        raise ValueError(f"refusing to overwrite directory: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.parent / f".wcos-disp-{secrets.token_hex(8)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -171,7 +188,7 @@ def load_profile(profile_file: pathlib.Path) -> dict:
     if not profile_file.exists():
         return {"schema": PROFILE_SCHEMA, "telemetry_enabled": False, "outputs": {}}
     try:
-        fd = os.open(profile_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(profile_file, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
     except OSError as exc:
         raise ValueError(f"cannot open display profile: {exc}") from exc
     fd_owned = True

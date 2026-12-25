@@ -63,6 +63,9 @@ def _is_forbidden_virtual_path(path: pathlib.Path) -> bool:
 
 
 def _assert_safe_root(path: pathlib.Path, label: str) -> pathlib.Path:
+    raw_s = str(path)
+    if not raw_s.strip() or "\x00" in raw_s:
+        raise ValueError(f"{label} must not be empty or contain NUL")
     if ".." in path.parts:
         raise ValueError(f"{label} must not contain '..' traversal: {path}")
     if _is_forbidden_virtual_path(path):
@@ -101,21 +104,29 @@ def _strict_json_loads(raw: str) -> dict:
 
 
 def _sha256_file(path: pathlib.Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        while True:
-            chunk = fh.read(65536)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest()
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"not a regular file: {path}")
+        h = hashlib.sha256()
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest()
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
-    if path.is_symlink():
-        raise ValueError(f"refusing to overwrite symlink: {path}")
-    if path.parent.is_symlink():
-        raise ValueError(f"refusing symlinked parent directory: {path.parent}")
+    _assert_safe_root(path, "output")
+    if path.exists() and path.is_dir():
+        raise ValueError(f"refusing to overwrite directory: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.parent / f".wcos-fh-{secrets.token_hex(8)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -172,7 +183,7 @@ def _load_manifest(snap_dir: pathlib.Path) -> dict:
     if mf.is_symlink() or not mf.is_file():
         raise ValueError(f"missing or symlinked manifest in {snap_dir.name}")
     try:
-        fd = os.open(mf, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(mf, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
     except OSError as exc:
         raise ValueError(f"cannot open manifest in {snap_dir.name}: {exc}") from exc
     fd_owned = True
@@ -450,7 +461,12 @@ def restore_path(
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
             fd = os.open(tmp_path, flags, 0o600)
             try:
-                with os.fdopen(fd, "wb") as out_fh, src.open("rb") as in_fh:
+                src_fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
+                if not stat.S_ISREG(os.fstat(src_fd).st_mode):
+                    os.close(src_fd)
+                    os.close(fd)
+                    raise ValueError(f"refusing non-regular snapshot source: {src}")
+                with os.fdopen(fd, "wb") as out_fh, os.fdopen(src_fd, "rb") as in_fh:
                     shutil.copyfileobj(in_fh, out_fh, length=65536)
                     out_fh.flush()
                     os.fsync(out_fh.fileno())

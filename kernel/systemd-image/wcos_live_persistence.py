@@ -84,10 +84,9 @@ def _strict_json_loads(raw: str) -> dict:
 
 
 def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
-    if path.is_symlink():
-        raise ValueError(f"refusing to overwrite symlink: {path}")
-    if path.parent.is_symlink():
-        raise ValueError(f"refusing symlinked parent directory: {path.parent}")
+    _validate_persist_root(path)
+    if path.exists() and path.is_dir():
+        raise ValueError(f"refusing to overwrite directory: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.parent / f".wcos-lp-{secrets.token_hex(8)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -108,6 +107,9 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
 
 
 def _validate_persist_root(persist_root: pathlib.Path) -> pathlib.Path:
+    raw_s = str(persist_root)
+    if not raw_s.strip() or "\x00" in raw_s:
+        raise ValueError("persist_root must not be empty or contain NUL")
     if ".." in persist_root.parts:
         raise ValueError(f"persist_root must not contain '..' traversal: {persist_root}")
     if _is_forbidden_virtual_path(persist_root):
@@ -184,7 +186,7 @@ def get_status(persist_root: pathlib.Path) -> dict:
             "error": "PERSISTENCE.json is a symlink",
         }
     try:
-        fd = os.open(meta_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(meta_path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
     except OSError as exc:
         return {
             "schema": SCHEMA_VERSION,
