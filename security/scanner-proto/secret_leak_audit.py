@@ -127,32 +127,50 @@ SECRET_RULES: list[tuple[str, re.Pattern[str]]] = _build_rules()
 
 
 def _check_safe_path(path: Path, label: str) -> None:
-    resolved_str = os.path.abspath(str(path))
-    for bad in ("/dev", "/proc", "/sys"):
-        if resolved_str == bad or resolved_str.startswith(bad + "/"):
-            raise ValueError(f"{label}: refusing system path: {resolved_str}")
-    if path.is_symlink():
-        raise ValueError(f"{label}: refusing symlink: {path}")
+    s = os.fspath(path)
+    if not isinstance(s, str) or not s or "\x00" in s:
+        raise ValueError(f"{label}: empty or NUL byte refused")
+    if ".." in s.replace("\\", "/").split("/"):
+        raise ValueError(f"{label}: refusing '..' traversal: {s}")
+    for cand in (os.path.normpath(os.path.abspath(s)), os.path.realpath(s)):
+        for bad in ("/dev", "/proc", "/sys"):
+            if cand == bad or cand.startswith(bad + "/"):
+                raise ValueError(f"{label}: refusing system path: {s}")
+    abs_p = Path(os.path.abspath(s))
+    cur = Path(abs_p.anchor)
+    for part in abs_p.parts[1:]:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: refusing symlink: {cur}")
 
 
 def _read_regular_text(path: Path, label: str) -> str:
     _check_safe_path(path, label)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(str(path), flags)
+    owned = True
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}: not a regular file: {path}")
         if st.st_size > MAX_SCAN_BYTES:
             raise ValueError(f"{label}: file exceeds {MAX_SCAN_BYTES} bytes: {path}")
+        owned = False
         with os.fdopen(fd, "rb") as f:
-            raw = f.read()
+            raw = f.read(MAX_SCAN_BYTES + 1)
+        if len(raw) > MAX_SCAN_BYTES:
+            raise ValueError(f"{label}: read exceeded {MAX_SCAN_BYTES} bytes: {path}")
         return raw.decode("utf-8", errors="replace")
     except Exception:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        if owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         raise
 
 
@@ -160,7 +178,9 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     _check_safe_path(out_path, "out_path")
     parent = out_path.parent
     _check_safe_path(parent, "out_dir")
-    parent.mkdir(parents=True, exist_ok=True)
+    if out_path.exists() and out_path.is_dir():
+        raise ValueError(f"out_path is a directory: {out_path}")
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-secret-audit-", dir=str(parent))
     try:

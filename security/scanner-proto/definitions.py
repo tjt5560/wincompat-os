@@ -229,9 +229,36 @@ def parse_key_file(data: bytes) -> bytes:
     return raw
 
 
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _check_safe_path(path: str, label: str = "path") -> str:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise DefinitionsError("io", f"invalid {label}: empty or NUL byte")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise DefinitionsError("io", f"refusing '..' traversal in {label}: {path}")
+    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise DefinitionsError("io", f"refusing system path in {label}: {path}")
+    abs_p = os.path.abspath(path)
+    parts = [p for p in abs_p.split(os.sep) if p]
+    cur = os.sep if abs_p.startswith(os.sep) else ""
+    for part in parts:
+        cur = os.path.join(cur, part)
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise DefinitionsError("io", f"refusing symlink component in {label}: {cur}")
+    return abs_p
+
+
 def load_keys(keys_dir: str) -> dict:
     """{key_id: raw public key} from <key_id>.pub files; <key_id>.revoked marks a revoked key.
     Any inconsistent file is an error: a trust store is never half-loaded."""
+    _check_safe_path(keys_dir, "keys_dir")
     keys = {}
     dflags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC
     try:
@@ -408,6 +435,7 @@ def verify_and_parse(manifest_bytes: bytes, sig_bytes: bytes, keys: dict, backen
 
 def _open_under(root: str, rel: str) -> int:
     """Open root/rel read-only without following any symlink in any component."""
+    _check_safe_path(root, "root")
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC)
     try:
         parts = rel.split("/")
@@ -635,6 +663,7 @@ class DefinitionStore:
             raise DefinitionsError("corrupt", f"state.json is invalid ({e}); not applying anything until it is repaired") from None
 
     def _save_state(self, s: dict):
+        _check_safe_path(self.root, "store root")
         if os.path.islink(self.root):
             raise DefinitionsError("io", "store root must not be a symlink")
         if os.path.islink(self._state_path()):
@@ -659,6 +688,7 @@ class DefinitionStore:
         os.makedirs(self.slots, mode=0o755, exist_ok=True)
 
     def _lock(self):
+        _check_safe_path(self.root, "store root")
         if os.path.islink(self.root):
             raise DefinitionsError("io", "store root must not be a symlink")
         os.makedirs(self.root, mode=0o755, exist_ok=True)
@@ -748,6 +778,7 @@ class DefinitionStore:
 
     # -- apply
     def apply(self, source_dir: str) -> dict:
+        _check_safe_path(source_dir, "source_dir")
         fd = self._lock()
         staging = None
         try:

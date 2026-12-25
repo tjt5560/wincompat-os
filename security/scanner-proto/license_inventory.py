@@ -104,16 +104,29 @@ BUNDLED_COMPONENT_SPECS = (
 
 
 def _check_safe_path(path: Path, label: str) -> None:
-    s = str(path)
-    if any(s == p.rstrip("/") or s.startswith(p) for p in UNSAFE_PREFIXES):
-        raise ValueError(f"{label}: unsafe device/pseudo-fs path refused: {s}")
-    if path.is_symlink():
-        raise ValueError(f"{label}: symlink refused: {s}")
+    s = os.fspath(path)
+    if not isinstance(s, str) or not s or "\x00" in s:
+        raise ValueError(f"{label}: empty or NUL byte refused")
+    if ".." in s.replace("\\", "/").split("/"):
+        raise ValueError(f"{label}: '..' traversal refused: {s}")
+    for cand in (os.path.normpath(os.path.abspath(s)), os.path.realpath(s)):
+        if any(cand == p.rstrip("/") or cand.startswith(p) for p in UNSAFE_PREFIXES):
+            raise ValueError(f"{label}: unsafe device/pseudo-fs path refused: {s}")
+    abs_p = Path(os.path.abspath(s))
+    cur = Path(abs_p.anchor)
+    for part in abs_p.parts[1:]:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: symlink refused: {cur}")
 
 
 def _read_regular_bytes(path: Path, label: str, max_bytes: int = MAX_FILE_BYTES) -> bytes:
     _check_safe_path(path, label)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
@@ -142,7 +155,9 @@ def _atomic_write_json_0600(out_path: Path, payload: dict[str, Any]) -> None:
     _check_safe_path(parent, "out_path.parent")
     if parent.exists() and not parent.is_dir():
         raise ValueError(f"out_path parent is not a directory: {parent}")
-    parent.mkdir(parents=True, exist_ok=True)
+    if out_path.exists() and out_path.is_dir():
+        raise ValueError(f"out_path is a directory: {out_path}")
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     raw = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-licinv-", dir=str(parent))
     try:

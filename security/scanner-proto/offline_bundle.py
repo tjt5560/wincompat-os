@@ -89,8 +89,35 @@ def _validate_member_path(raw_name: str, is_dir: bool) -> str:
     raise BundleError("bad_bundle", f"unexpected file outside definition-set layout: {norm!r}")
 
 
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _check_safe_path(path: str, *, code: str = "io", label: str = "path") -> str:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise BundleError(code, f"invalid {label}: empty or NUL byte")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise BundleError(code, f"refusing '..' traversal in {label}: {path}")
+    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise BundleError(code, f"refusing system path in {label}: {path}")
+    abs_p = os.path.abspath(path)
+    parts = [p for p in abs_p.split(os.sep) if p]
+    cur = os.sep if abs_p.startswith(os.sep) else ""
+    for part in parts:
+        cur = os.path.join(cur, part)
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise BundleError(code, f"refusing symlink component in {label}: {cur}")
+    return abs_p
+
+
 def _ensure_real_dir(path: str, *, code: str = "io", label: str = "directory") -> None:
     """Verify path is an existing real (non-symlink) directory via O_DIRECTORY|O_NOFOLLOW."""
+    _check_safe_path(path, code=code, label=label)
     dflags = (
         os.O_RDONLY
         | getattr(os, "O_DIRECTORY", 0)
@@ -115,6 +142,7 @@ def _write_all(fd: int, data: bytes) -> None:
 
 
 def _open_bundle_nofollow(path: str, max_bundle_bytes: int) -> bytes:
+    _check_safe_path(path, code="io", label="bundle")
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -417,6 +445,7 @@ def import_bundle(
     max_total_bytes: int = MAX_TOTAL_EXTRACTED_BYTES,
 ) -> dict[str, Any]:
     """Safely extract, verify, and atomically activate an offline bundle into DefinitionStore A/B slots."""
+    _check_safe_path(store_dir, code="io", label="store_dir")
     if os.path.islink(store_dir):
         raise BundleError("io", "store directory must not be a symlink")
     keys = defs.load_keys(keys_dir)
