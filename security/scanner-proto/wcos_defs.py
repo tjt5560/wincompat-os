@@ -28,8 +28,13 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 
 def _check_safe_path(path: str, label: str = "path") -> str:
-    if not isinstance(path, str) or not path or "\x00" in path:
-        raise d.DefinitionsError("invalid_path", f"invalid {label}: empty or NUL byte")
+    if (
+        not isinstance(path, str)
+        or not path
+        or "\x00" in path
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path)
+    ):
+        raise d.DefinitionsError("invalid_path", f"invalid {label}: empty, NUL, or control character")
     if ".." in path.replace("\\", "/").split("/"):
         raise d.DefinitionsError("invalid_path", f"refusing '..' traversal in {label}: {path}")
     absp = os.path.abspath(path)
@@ -47,6 +52,8 @@ def _check_safe_path(path: str, label: str = "path") -> str:
             break
         if stat.S_ISLNK(st.st_mode):
             raise d.DefinitionsError("invalid_path", f"refusing symlink component in {label}: {cur}")
+        if cur == absp and not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise d.DefinitionsError("invalid_path", f"refusing special file in {label}: {cur}")
     return absp
 
 
@@ -70,21 +77,20 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     try:
         keys_dir = _check_safe_path(a.keys, "--keys")
+        source_dir = _check_safe_path(a.source, "--source") if hasattr(a, "source") else None
+        store_dir = _check_safe_path(a.store, "--store") if hasattr(a, "store") else None
+        rv = getattr(a, "rust_verifier", None)
+        if rv is not None:
+            rv = _check_safe_path(rv, "--rust-verifier")
         keys = d.load_keys(keys_dir)
         if a.cmd == "verify":
-            source_dir = _check_safe_path(a.source, "--source")
             m = d.verify_set(source_dir, keys)
             out = {"valid": True, "sequence": m["sequence"], "version": m["version"], "expires": m["expires"],
                    "files": len(m["files"])}
         else:
-            store_dir = _check_safe_path(a.store, "--store")
-            rv = getattr(a, "rust_verifier", None)
-            if rv is not None:
-                rv = _check_safe_path(rv, "--rust-verifier")
             store = d.DefinitionStore(store_dir, keys, health_check=d.engine_health_check if getattr(a, "health_check", False) else None,
                                       rust_verifier=d.RustVerifier(rv, keys_dir) if rv is not None else None)
             if a.cmd == "apply":
-                source_dir = _check_safe_path(a.source, "--source")
                 out = store.apply(source_dir)
             elif a.cmd == "rollback":
                 out = store.rollback("manual")

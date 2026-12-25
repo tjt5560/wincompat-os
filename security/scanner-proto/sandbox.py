@@ -31,6 +31,7 @@ import errno
 import os
 import platform
 import resource
+import stat
 import struct
 import sys
 
@@ -199,7 +200,13 @@ _ALLOWED_PROC_WRITES = frozenset({
 
 
 def _read_file(path: str, limit: int = 4096) -> str:
-    if not isinstance(path, str) or not path or "\x00" in path or ".." in path.split("/"):
+    if (
+        not isinstance(path, str)
+        or not path
+        or "\x00" in path
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path)
+        or ".." in path.replace("\\", "/").split("/")
+    ):
         return ""
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
         return ""
@@ -209,12 +216,17 @@ def _read_file(path: str, limit: int = 4096) -> str:
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     try:
         fd = os.open(path, flags)
     except OSError:
         return ""
     try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            return ""
         with os.fdopen(fd, "rb") as f:
             return f.read(cap).decode("utf-8", "replace")
     except OSError:
@@ -224,9 +236,14 @@ def _read_file(path: str, limit: int = 4096) -> str:
 def _write_proc(path: str, text: str) -> None:
     if path not in _ALLOWED_PROC_WRITES:
         raise ValueError(f"refusing _write_proc target: {path!r}")
-    if not isinstance(text, str) or "\x00" in text:
+    if not isinstance(text, str) or not text or "\x00" in text or any(ord(c) < 0x20 or ord(c) == 0x7F for c in text):
         raise ValueError("invalid _write_proc payload")
-    flags = os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_WRONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     fd = os.open(path, flags)
     try:
         os.write(fd, text.encode("ascii"))
@@ -410,6 +427,10 @@ def apply(address_space_mb: int = 4096, cpu_seconds: int = 300, drop_uid: int = 
     ):
         if isinstance(val, bool) or not isinstance(val, int) or not (lo <= val <= hi):
             raise SandboxError(f"invalid {name}: {val!r}")
+    if not isinstance(want_net_ns, bool):
+        raise SandboxError(f"invalid want_net_ns: {want_net_ns!r}")
+    if not isinstance(require_uid_drop, bool):
+        raise SandboxError(f"invalid require_uid_drop: {require_uid_drop!r}")
     if require_uid_drop and drop_uid == 0:
         raise SandboxError("refusing drop_uid=0 when require_uid_drop is True")
     st = {"rlimits": False, "net_ns": False, "uid_dropped": False, "no_new_privs": False,

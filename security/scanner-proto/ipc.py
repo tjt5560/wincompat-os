@@ -59,12 +59,16 @@ def encode(obj: dict) -> bytes:
 
 
 def send_msg(sock: socket.socket, obj: dict, fds=()) -> None:
+    if sock is None:
+        raise IpcError("socket must not be None")
     buf = encode(obj)
+    if isinstance(fds, (str, bytes, bytearray)):
+        raise IpcError("fds must be a sequence of integer file descriptors")
     fds = list(fds)
     if len(fds) > MAX_FDS:
         raise IpcError("too many fds")
     for fd in fds:
-        if isinstance(fd, bool) or not isinstance(fd, int) or fd < 0:
+        if isinstance(fd, bool) or not isinstance(fd, int) or fd < 0 or fd > 1_048_576:
             raise IpcError(f"invalid fd: {fd!r}")
     try:
         sent = socket.send_fds(sock, [buf], fds) if fds else sock.send(buf)
@@ -133,6 +137,11 @@ def recv_msg(sock: socket.socket, expect_fds=(0,)):
             raise IpcError("body is not valid UTF-8 JSON") from None
         if not isinstance(obj, dict):
             raise IpcError("body is not a JSON object")
+        for fd in fds:
+            try:
+                os.set_inheritable(fd, False)
+            except OSError:
+                raise IpcError("cannot mark received fd close-on-exec") from None
         return obj, fds
     except (ConnectionResetError, BrokenPipeError):
         _close_all(fds)

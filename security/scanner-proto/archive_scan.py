@@ -291,8 +291,10 @@ def clean_name(raw: str, limit: int) -> str:
     """Printable, bounded form of an attacker-controlled name (report only, never a path)."""
     if not isinstance(raw, str):
         raise TypeError("archive member name must be str")
-    cap = max(1, int(limit))
-    s = "".join(ch if ch.isprintable() and ch != "\x00" else "?" for ch in raw)
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("archive member name limit must be an int >= 1")
+    cap = min(limit, 65536)
+    s = "".join(ch if ch.isprintable() and ord(ch) >= 0x20 and ch != "\x7f" else "?" for ch in raw)
     return s if len(s) <= cap else s[:cap] + "..."
 
 
@@ -327,6 +329,10 @@ def _validate_limits(limits: Limits) -> None:
         val = getattr(limits, field_name)
         if isinstance(val, bool) or not isinstance(val, int) or val < minimum:
             raise ValueError(f"limits.{field_name} must be an int >= {minimum}")
+    if limits.max_depth > 64:
+        raise ValueError("limits.max_depth must be <= 64")
+    if limits.max_name_len > 65536:
+        raise ValueError("limits.max_name_len must be <= 65536")
 
 
 def scan_archive(data: bytes, scan_blob, limits: Limits | None = None) -> dict | None:
@@ -389,7 +395,12 @@ def _walk_embedded(ctx: Ctx, data: bytes, found, loose: bool, prefix: str, depth
 
 def _member(ctx: Ctx, path: str, blob: bytes, depth: int):
     try:
-        for d in ctx.scan_blob(blob):
+        dets = ctx.scan_blob(blob)
+        if dets is None or isinstance(dets, (str, bytes, dict)):
+            raise ScanBlobError("scan_blob returned non-sequence detections")
+        for d in dets:
+            if not isinstance(d, dict):
+                raise ScanBlobError("scan_blob returned non-object detection entry")
             ctx.detections.append({**d, "member": path})
     except ScanBlobError as e:
         ctx.problem("engine_error", str(e), path)
