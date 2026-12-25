@@ -168,23 +168,49 @@ def _strict_json_loads(raw: str) -> Any:
     return json.loads(raw, object_pairs_hook=_no_dup_pairs, parse_constant=_reject_constant)
 
 
+def _parse_cli_path(raw: str | Path) -> Path:
+    if isinstance(raw, Path):
+        raw_s = str(raw)
+    elif isinstance(raw, str):
+        raw_s = raw
+    else:
+        raise ValueError("invalid receipts path")
+    if not raw_s.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_s):
+        raise ValueError("receipts path must be non-empty and free of control characters")
+    return Path(raw_s)
+
+
 def _reject_system_path(path: Path) -> None:
     raw = str(path)
-    if not raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+    if not raw.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise ValueError("invalid receipts path")
-    if ".." in path.parts:
+    if ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing parent-traversal path: {path}")
-    for candidate in (raw, os.path.realpath(raw)):
+    for candidate in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
             raise ValueError(f"refusing system path: {path}")
-    if path.is_symlink():
-        raise ValueError(f"refusing symlinked receipts path: {path}")
+    try:
+        st_self = os.lstat(raw)
+    except FileNotFoundError:
+        st_self = None
+    if st_self is not None:
+        if stat.S_ISLNK(st_self.st_mode):
+            raise ValueError(f"refusing symlinked receipts path: {path}")
+        if stat.S_ISFIFO(st_self.st_mode) or stat.S_ISSOCK(st_self.st_mode) or stat.S_ISBLK(st_self.st_mode) or stat.S_ISCHR(st_self.st_mode):
+            raise ValueError(f"refusing special file receipts path: {path}")
     cur = Path(os.path.abspath(raw)).parent
     seen: set[str] = set()
     while str(cur) not in seen:
         seen.add(str(cur))
-        if cur.is_symlink():
-            raise ValueError(f"refusing symlinked receipts ancestor: {cur}")
+        try:
+            st_cur = os.lstat(str(cur))
+        except FileNotFoundError:
+            st_cur = None
+        if st_cur is not None:
+            if stat.S_ISLNK(st_cur.st_mode):
+                raise ValueError(f"refusing symlinked receipts ancestor: {cur}")
+            if not stat.S_ISDIR(st_cur.st_mode):
+                raise ValueError(f"refusing non-directory receipts ancestor: {cur}")
         if cur.parent == cur:
             break
         cur = cur.parent
@@ -235,7 +261,13 @@ def _write_lines_atomic(path: Path, lines: list[bytes], mode: int = 0o640) -> No
     try:
         os.fchmod(fd, mode)
         if payload:
-            os.write(fd, payload)
+            view = memoryview(payload)
+            written = 0
+            while written < len(view):
+                n = os.write(fd, view[written:])
+                if n <= 0:
+                    raise OSError("short write while persisting receipts")
+                written += n
         os.fsync(fd)
         os.close(fd)
         fd = -1
@@ -359,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="app_receipts.py",
         description="WCOS P7-26 clean-room local app activity receipts ring buffer & CLI.",
     )
-    parser.add_argument("--path", type=Path, default=DEFAULT_RECEIPTS_PATH, help="Receipts JSONL path.")
+    parser.add_argument("--path", type=str, default=str(DEFAULT_RECEIPTS_PATH), help="Receipts JSONL path.")
     parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES, help="Ring buffer byte cap.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -381,8 +413,10 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("clear", help="One-click clear all receipts.")
 
+    os.umask(0o077)
     args = parser.parse_args(argv)
     try:
+        args.path = _parse_cli_path(args.path)
         if args.max_bytes < 1 or args.max_bytes > 128 * 1024 * 1024:
             raise ValueError("--max-bytes must be between 1 and 134217728")
         if args.cmd == "query" and (args.limit < 1 or args.limit > 10000):

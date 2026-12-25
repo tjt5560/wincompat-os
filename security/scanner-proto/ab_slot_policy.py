@@ -582,22 +582,36 @@ def _reject_constant(token: str) -> Any:
 
 
 def _check_safe_path(path: str, label: str = "state path") -> None:
-    if not isinstance(path, str) or not path or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+    if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
         raise ABSlotPolicyError("io", f"invalid {label}")
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if ".." in parts:
         raise ABSlotPolicyError("io", f"{label} must not contain '..': {path}")
-    for candidate in (path, os.path.realpath(path)):
+    for candidate in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
             raise ABSlotPolicyError("io", f"{label} must not point into /dev, /proc, or /sys: {path}")
-    if os.path.islink(path):
-        raise ABSlotPolicyError("io", f"{label} must not be a symlink: {path}")
+    try:
+        st_self = os.lstat(path)
+    except FileNotFoundError:
+        st_self = None
+    if st_self is not None:
+        if stat.S_ISLNK(st_self.st_mode):
+            raise ABSlotPolicyError("io", f"{label} must not be a symlink: {path}")
+        if stat.S_ISFIFO(st_self.st_mode) or stat.S_ISSOCK(st_self.st_mode) or stat.S_ISBLK(st_self.st_mode) or stat.S_ISCHR(st_self.st_mode):
+            raise ABSlotPolicyError("io", f"{label} must not be a special file: {path}")
     cur = os.path.dirname(os.path.abspath(path))
     seen: set[str] = set()
     while cur and cur not in seen:
         seen.add(cur)
-        if os.path.islink(cur):
-            raise ABSlotPolicyError("io", f"{label} has symlinked ancestor: {cur}")
+        try:
+            st_cur = os.lstat(cur)
+        except FileNotFoundError:
+            st_cur = None
+        if st_cur is not None:
+            if stat.S_ISLNK(st_cur.st_mode):
+                raise ABSlotPolicyError("io", f"{label} has symlinked ancestor: {cur}")
+            if not stat.S_ISDIR(st_cur.st_mode):
+                raise ABSlotPolicyError("io", f"{label} has non-directory ancestor: {cur}")
         parent = os.path.dirname(cur)
         if parent == cur:
             break
@@ -698,6 +712,7 @@ def main(argv: list[str] | None = None) -> int:
     p_fail.add_argument("--out", required=True)
     p_fail.add_argument("--reason", default="health_check_failed")
 
+    os.umask(0o077)
     args = ap.parse_args(argv)
     try:
         if args.cmd == "validate-state":
@@ -721,6 +736,8 @@ def main(argv: list[str] | None = None) -> int:
             }, allow_nan=False))
             return 0
         if args.cmd == "stage":
+            _check_safe_path(args.bundle, "bundle path")
+            _check_safe_path(args.keys, "keys path")
             cur = load_state_file(args.state)
             nxt, manifest, fd = stage_verified_bundle(
                 cur,

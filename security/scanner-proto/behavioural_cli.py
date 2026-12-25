@@ -43,7 +43,7 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 
 def _assert_safe_path(path: str, *, label: str = "path") -> str:
-    if not isinstance(path, str) or not path or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+    if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
         raise ValueError(f"invalid {label}: empty or control character")
     if ".." in path.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {path}")
@@ -55,7 +55,7 @@ def _assert_safe_path(path: str, *, label: str = "path") -> str:
     drive, rest = os.path.splitdrive(abs_p)
     parts = [p for p in rest.split(os.sep) if p]
     cur = (drive + os.sep) if abs_p.startswith(os.sep) else drive
-    for part in parts:
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part)
         try:
             st = os.lstat(cur)
@@ -63,6 +63,10 @@ def _assert_safe_path(path: str, *, label: str = "path") -> str:
             break
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink component in {label}: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file component in {label}: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {cur}")
     return abs_p
 
 
@@ -259,7 +263,7 @@ def replay_stream(
     lines_seen = 0
     by_rule: collections.Counter = collections.Counter()
 
-    out_fh = _open_output_nosymlink(out_path) if out_path else None
+    out_fh = _open_output_nosymlink(out_path) if out_path is not None else None
     try:
         for _, raw, err in iter_bounded_lines(stream, max_line_bytes=max_line_bytes, max_lines=max_lines):
             lines_seen += 1
@@ -444,6 +448,7 @@ def main(argv: list[str] | None = None) -> int:
     p_al.add_argument("--json", action="store_true", help="Emit structured Security Center UI v1 JSON")
     p_al.set_defaults(func=_cmd_alerts)
 
+    os.umask(0o077)
     args = p.parse_args(argv)
     try:
         return args.func(args)

@@ -149,16 +149,30 @@ class RuleConfig:
     trusted_app_ids: frozenset = frozenset()
 
     def __post_init__(self):
-        if isinstance(self.doc_window_s, bool) or not isinstance(self.doc_window_s, (int, float)) or self.doc_window_s <= 0 or not math.isfinite(self.doc_window_s):
-            raise ValueError("doc_window_s must be positive and finite")
-        if isinstance(self.doc_threshold, bool) or not isinstance(self.doc_threshold, int) or self.doc_threshold < 2:
-            raise ValueError("doc_threshold must be >= 2")
-        if isinstance(self.alert_cooldown_s, bool) or not isinstance(self.alert_cooldown_s, (int, float)) or self.alert_cooldown_s < 0 or not math.isfinite(self.alert_cooldown_s):
-            raise ValueError("alert_cooldown_s must be non-negative and finite")
-        for bname in ("max_tracked_pids", "max_events_per_pid", "max_alert_history"):
+        if isinstance(self.doc_window_s, bool) or not isinstance(self.doc_window_s, (int, float)) or self.doc_window_s <= 0 or self.doc_window_s > 86400.0 or not math.isfinite(self.doc_window_s):
+            raise ValueError("doc_window_s must be positive, finite, and <= 86400")
+        if isinstance(self.doc_threshold, bool) or not isinstance(self.doc_threshold, int) or self.doc_threshold < 2 or self.doc_threshold > 8192:
+            raise ValueError("doc_threshold must be between 2 and 8192")
+        if isinstance(self.alert_cooldown_s, bool) or not isinstance(self.alert_cooldown_s, (int, float)) or self.alert_cooldown_s < 0 or self.alert_cooldown_s > 86400.0 or not math.isfinite(self.alert_cooldown_s):
+            raise ValueError("alert_cooldown_s must be non-negative, finite, and <= 86400")
+        caps = {
+            "max_tracked_pids": 65536,
+            "max_events_per_pid": 8192,
+            "max_alert_history": 8192,
+        }
+        for bname, cap in caps.items():
             bv = getattr(self, bname)
-            if isinstance(bv, bool) or not isinstance(bv, int) or bv < 1:
-                raise ValueError("state bounds must be >= 1")
+            if isinstance(bv, bool) or not isinstance(bv, int) or bv < 1 or bv > cap:
+                raise ValueError(f"{bname} must be between 1 and {cap}")
+        for tid in self.trusted_app_ids:
+            if not isinstance(tid, str) or not tid.strip() or len(tid) > 128 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in tid):
+                raise ValueError(f"invalid trusted_app_id: {tid!r}")
+
+
+def _clean_label(raw: str, max_len: int = MAX_PATH_LEN) -> str:
+    if not isinstance(raw, str):
+        return ""
+    return "".join(ch for ch in raw if ord(ch) >= 0x20 and ord(ch) != 0x7F).strip()[:max_len]
 
 
 def _norm_path(raw: str) -> str:
@@ -280,9 +294,11 @@ class BehaviouralEvaluator:
             st = _PidState(self.cfg.max_events_per_pid)
             self._pids[ev.pid] = st
         if ev.exe:
-            st.exe = _norm_path(ev.exe)
+            st.exe = _norm_path(ev.exe) or _clean_label(ev.exe, max_len=MAX_PATH_LEN)
         if ev.app_id:
-            st.app_id = ev.app_id[:64]
+            cleaned_app = _clean_label(ev.app_id, max_len=64)
+            if cleaned_app:
+                st.app_id = cleaned_app
         st.uid = ev.uid
         return st
 

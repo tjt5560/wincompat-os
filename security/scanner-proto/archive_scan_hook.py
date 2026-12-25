@@ -56,23 +56,49 @@ def validate_member_name(name: str) -> str:
     return cleaned
 
 
+def _parse_cli_path(raw: str | Path) -> Path:
+    if isinstance(raw, Path):
+        raw_s = str(raw)
+    elif isinstance(raw, str):
+        raw_s = raw
+    else:
+        raise ValueError("invalid archive path")
+    if not raw_s.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_s):
+        raise ValueError("archive path must be non-empty and free of control characters")
+    return Path(raw_s)
+
+
 def _reject_system_path(path: Path) -> None:
     raw = str(path)
-    if not raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+    if not raw.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise ValueError(f"invalid path: {path!r}")
     if ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal path: {path}")
     for candidate in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
             raise ValueError(f"refusing system path: {path}")
-    if path.is_symlink():
-        raise ValueError(f"refusing symlinked path: {path}")
+    try:
+        st_self = os.lstat(raw)
+    except FileNotFoundError:
+        st_self = None
+    if st_self is not None:
+        if stat.S_ISLNK(st_self.st_mode):
+            raise ValueError(f"refusing symlinked path: {path}")
+        if stat.S_ISFIFO(st_self.st_mode) or stat.S_ISSOCK(st_self.st_mode) or stat.S_ISBLK(st_self.st_mode) or stat.S_ISCHR(st_self.st_mode):
+            raise ValueError(f"refusing special file path: {path}")
     cur = Path(os.path.abspath(raw)).parent
     seen: set[str] = set()
     while str(cur) not in seen:
         seen.add(str(cur))
-        if cur.is_symlink():
-            raise ValueError(f"refusing symlinked ancestor: {cur}")
+        try:
+            st_cur = os.lstat(str(cur))
+        except FileNotFoundError:
+            st_cur = None
+        if st_cur is not None:
+            if stat.S_ISLNK(st_cur.st_mode):
+                raise ValueError(f"refusing symlinked ancestor: {cur}")
+            if not stat.S_ISDIR(st_cur.st_mode):
+                raise ValueError(f"refusing non-directory ancestor: {cur}")
         if cur.parent == cur:
             break
         cur = cur.parent
@@ -204,9 +230,15 @@ def extract_and_scan_member(
         if len(data) > MAX_MEMBER_BYTES:
             raise ValueError("extracted member exceeds MAX_MEMBER_BYTES")
 
-        fd = os.open(str(out_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o400)
+        fd = os.open(str(out_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0), 0o400)
         try:
-            os.write(fd, data)
+            view = memoryview(data)
+            written = 0
+            while written < len(view):
+                n = os.write(fd, view[written:])
+                if n <= 0:
+                    raise OSError("short write while extracting archive member")
+                written += n
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -236,8 +268,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_ls = sub.add_parser("inspect", help="Inspect .zip/.tar archive read-only with zip-slip/bomb checks.")
-    p_ls.add_argument("archive", type=Path)
+    p_ls.add_argument("archive", type=str)
 
+    os.umask(0o077)
     args = parser.parse_args(argv)
     if args.cmd == "inspect":
         try:
