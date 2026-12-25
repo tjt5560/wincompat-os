@@ -345,6 +345,7 @@ def run_guest(
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="DN-0005 real-installer scan-on-open gate host driver")
     ap.add_argument("--image", type=pathlib.Path, default=None, help="Path to WCOS_DATA=1 guest image")
     ap.add_argument("--installer", type=pathlib.Path, default=DEFAULT_INSTALLER_CACHE)

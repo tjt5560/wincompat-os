@@ -624,6 +624,7 @@ def run_suite(
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Guest runner for DN-0005 real-installer gate test")
     ap.add_argument("--fixture-dir", type=pathlib.Path, required=True)
     ap.add_argument(

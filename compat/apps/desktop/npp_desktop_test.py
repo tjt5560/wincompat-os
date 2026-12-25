@@ -250,6 +250,7 @@ def boot(image, out, limit):
 
 
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Notepad++ on the desktop image, through the restricted socket.")
     ap.add_argument("--image", type=pathlib.Path, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
     ap.add_argument("--timeout", type=int, default=900, help="seconds allowed for each stage (default 900)")

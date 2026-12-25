@@ -24,8 +24,8 @@ _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
 def _assert_safe_watch_path(raw: str) -> str:
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise ValueError("watch path: empty or control-character path")
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError("watch path: empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise ValueError(f"watch path: refusing parent traversal {raw}")
@@ -38,10 +38,23 @@ def _assert_safe_watch_path(raw: str) -> str:
         if anc == pathlib.Path(anc.anchor):
             break
         try:
-            if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
-                raise ValueError(f"watch path: refusing symlinked ancestor {anc}")
+            anc_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"watch path: refusing non-directory ancestor {anc}") from exc
+        if stat.S_ISLNK(anc_st.st_mode):
+            raise ValueError(f"watch path: refusing symlinked ancestor {anc}")
+        if not stat.S_ISDIR(anc_st.st_mode):
+            raise ValueError(f"watch path: refusing non-directory ancestor {anc}")
+    try:
+        t_st = os.lstat(raw)
+    except NotADirectoryError as exc:
+        raise ValueError(f"watch path: refusing non-directory ancestor in {raw}") from exc
+    if stat.S_ISLNK(t_st.st_mode):
+        raise ValueError(f"watch path: refusing symlink {raw}")
+    if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
+        raise ValueError(f"watch path: refusing special file {raw}")
     fd = os.open(
         raw,
         os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
@@ -56,6 +69,7 @@ def _assert_safe_watch_path(raw: str) -> str:
 
 
 def main(argv=None):
+    os.umask(0o077)
     args = sys.argv[1:] if argv is None else list(argv)
     if "--" not in args:
         sys.exit(__doc__)
