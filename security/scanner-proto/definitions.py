@@ -24,6 +24,7 @@ import base64
 import ctypes
 import binascii
 import datetime
+import errno
 import fcntl
 import hashlib
 import json
@@ -64,6 +65,60 @@ TS_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 PATH_RE = re.compile(r"(hashes\.json|rules/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(yar|yara))")
 TOP_KEYS = {"format", "type", "sequence", "version", "created", "expires", "key_id", "min_engine", "files"}
 FILE_KEYS = {"path", "size", "sha256", "license", "source"}
+
+
+_USER_PATH_RE = re.compile(
+    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+"
+)
+_FAT_CHMOD_ERRNOS = frozenset(
+    e for e in (
+        errno.EPERM,
+        getattr(errno, "EOPNOTSUPP", errno.EPERM),
+        getattr(errno, "ENOTSUP", errno.EPERM),
+        errno.EINVAL,
+    )
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _is_readonly_dir(path: str) -> bool:
+    cur = os.path.abspath(path)
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return False
+            cur = parent
+            continue
+        except OSError:
+            return True
+        if not stat.S_ISDIR(st.st_mode):
+            return True
+        if (st.st_mode & 0o222) == 0:
+            return True
+        try:
+            sv = os.statvfs(cur)
+            if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+                return True
+        except OSError:
+            pass
+        return not os.access(cur, os.W_OK | os.X_OK)
+    return False
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as e:
+        if e.errno not in _FAT_CHMOD_ERRNOS:
+            raise
 
 
 class DefinitionsError(Exception):
@@ -264,12 +319,12 @@ def load_keys(keys_dir: str) -> dict:
     try:
         dfd = os.open(keys_dir, dflags)
     except OSError as e:
-        raise DefinitionsError("io", f"cannot read key directory {keys_dir}: {e}") from None
+        raise DefinitionsError("io", f"cannot read key directory {_scrub_user_path(keys_dir)}: {_scrub_user_path(e)}") from None
     try:
         try:
             names = sorted(os.listdir(dfd))
         except OSError as e:
-            raise DefinitionsError("io", f"cannot read key directory {keys_dir}: {e}") from None
+            raise DefinitionsError("io", f"cannot read key directory {_scrub_user_path(keys_dir)}: {_scrub_user_path(e)}") from None
         rflags = (
             os.O_RDONLY
             | getattr(os, "O_NOFOLLOW", 0)
@@ -462,8 +517,11 @@ def read_exact(root: str, rel: str, size: int | None = None, limit: int = MAX_FI
     except OSError as e:
         raise DefinitionsError("file_mismatch" if size is not None else "io", f"cannot open {rel}: {e.strerror or e}") from None
     with os.fdopen(fd, "rb") as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
             raise DefinitionsError("file_mismatch", f"{rel} is not a regular file")
+        if (st.st_mode & 0o444) == 0:
+            raise DefinitionsError("io", f"{rel} is not readable")
         cap = size if size is not None else limit
         data = f.read(cap + 1)
     if len(data) > cap or (size is not None and len(data) != size):
@@ -480,9 +538,23 @@ def _fsync_dir(path: str):
 
 
 def _write_file(path: str, data: bytes, mode: int = 0o644):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent and _is_readonly_dir(parent):
+        raise DefinitionsError("io", f"cannot write {_scrub_user_path(path)}: read-only or unwritable directory")
+    wflags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | os.O_NOFOLLOW
+        | os.O_CLOEXEC
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    try:
+        fd = os.open(path, wflags, mode)
+    except OSError as e:
+        raise DefinitionsError("io", f"cannot write {_scrub_user_path(path)}: {e.strerror or e}") from None
     with os.fdopen(fd, "wb") as f:
-        os.fchmod(f.fileno(), mode)      # whatever the caller's umask is: the update check must be able to read state.json
+        _best_effort_fchmod(f.fileno(), mode)      # whatever the caller's umask is: the update check must be able to read state.json
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
@@ -666,6 +738,8 @@ class DefinitionStore:
         _check_safe_path(self.root, "store root")
         if os.path.islink(self.root):
             raise DefinitionsError("io", "store root must not be a symlink")
+        if _is_readonly_dir(self.root):
+            raise DefinitionsError("io", f"store root is read-only or unwritable: {_scrub_user_path(self.root)}")
         if os.path.islink(self._state_path()):
             raise DefinitionsError("corrupt", "state.json must not be a symlink")
         tmp = os.path.join(self.root, f".state-{secrets.token_hex(4)}.tmp")
@@ -691,7 +765,12 @@ class DefinitionStore:
         _check_safe_path(self.root, "store root")
         if os.path.islink(self.root):
             raise DefinitionsError("io", "store root must not be a symlink")
-        os.makedirs(self.root, mode=0o755, exist_ok=True)
+        if _is_readonly_dir(self.root):
+            raise DefinitionsError("io", f"store root is read-only or unwritable: {_scrub_user_path(self.root)}")
+        try:
+            os.makedirs(self.root, mode=0o755, exist_ok=True)
+        except OSError as e:
+            raise DefinitionsError("io", f"cannot create store root {_scrub_user_path(self.root)}: {e.strerror or e}") from None
         lflags = (
             os.O_RDWR
             | os.O_CREAT

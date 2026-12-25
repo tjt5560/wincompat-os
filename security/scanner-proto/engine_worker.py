@@ -17,6 +17,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import socket
 import stat
 import sys
@@ -31,17 +32,25 @@ import wcos_scan as ws  # noqa: E402
 
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+_USER_PATH_RE = re.compile(
+    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
 def _validate_worker_path(path: str, label: str = "path") -> str:
     if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
         raise ValueError(f"invalid {label}: empty, whitespace-only, or control character")
+    sp = _scrub_user_path(path)
     if ".." in path.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing '..' traversal in {label}: {path}")
+        raise ValueError(f"refusing '..' traversal in {label}: {sp}")
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise ValueError(f"refusing system path in {label}: {path}")
+                raise ValueError(f"refusing system path in {label}: {sp}")
     abs_p = os.path.abspath(path)
     parts = [p for p in abs_p.split(os.sep) if p]
     cur = os.sep if abs_p.startswith(os.sep) else ""
@@ -49,14 +58,14 @@ def _validate_worker_path(path: str, label: str = "path") -> str:
         cur = os.path.join(cur, part)
         try:
             st = os.lstat(cur)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink component in {label}: {cur}")
+            raise ValueError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"refusing special file component in {label}: {cur}")
+            raise ValueError(f"refusing special file component in {label}: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"refusing non-directory ancestor in {label}: {cur}")
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return abs_p
 
 
@@ -66,14 +75,20 @@ def read_fd(fd: int, max_bytes: int):
         return None, "invalid file descriptor"
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
         return None, "invalid size limit"
-    st = os.fstat(fd)
+    try:
+        st = os.fstat(fd)
+    except OSError as e:
+        return None, f"cannot stat file descriptor: {e.strerror or type(e).__name__}"
     if not stat.S_ISREG(st.st_mode):
         return None, "not a regular file"
     if st.st_size > max_bytes:
         return None, "larger than size limit"
     chunks, total = [], 0
     while True:
-        b = os.read(fd, 1 << 20)
+        try:
+            b = os.read(fd, 1 << 20)
+        except OSError as e:
+            return None, f"read error: {e.strerror or type(e).__name__}"
         if not b:
             break
         total += len(b)
@@ -201,9 +216,13 @@ def main(argv=None) -> int:
         for rp in (a.rules or ()):
             _validate_worker_path(rp, "rules")
     except ValueError as exc:
-        print(f"engine-worker: {exc}", file=sys.stderr)
+        print(f"engine-worker: {_scrub_user_path(exc)}", file=sys.stderr)
         raise SystemExit(2) from None
-    sock = socket.socket(fileno=a.fd)
+    try:
+        sock = socket.socket(fileno=a.fd)
+    except OSError as exc:
+        print(f"engine-worker: invalid socket fd: {_scrub_user_path(exc)}", file=sys.stderr)
+        raise SystemExit(2) from None
     try:
         return _run_worker(a, sock)
     finally:
@@ -234,7 +253,7 @@ def _run_worker(a, sock: socket.socket) -> int:
             rules_source = "compiled"
     except ws.RuleError as e:
         _close_quiet(compiled_fd)
-        ipc.send_msg(sock, {"v": ipc.PROTO, "op": "hello", "ok": False, "error": str(e)})
+        ipc.send_msg(sock, {"v": ipc.PROTO, "op": "hello", "ok": False, "error": _scrub_user_path(e)})
         return 2
     try:
         warm_up(rules, hashes, limits)
@@ -247,7 +266,7 @@ def _run_worker(a, sock: socket.socket) -> int:
         traceback.print_exc()
         try:
             ipc.send_msg(sock, {"v": ipc.PROTO, "op": "hello", "ok": False,
-                                "error": f"worker setup failed: {type(e).__name__}: {e}"[:200]})
+                                "error": _scrub_user_path(f"worker setup failed: {type(e).__name__}: {e}")[:200]})
         except (ipc.IpcError, OSError):
             pass
         return 4
@@ -300,7 +319,7 @@ def _run_worker(a, sock: socket.socket) -> int:
                 raise ValueError(f"unsupported op or fd count: {op!r}/{len(fds)}")
         except Exception as e:  # report, stay alive: the broker decides what a failure means
             reply = {"v": ipc.PROTO, "id": rid if type(rid) is int else 0, "ok": False,
-                     "error": {"code": "engine_error", "message": f"{type(e).__name__}: {e}"[:300]}}
+                     "error": {"code": "engine_error", "message": _scrub_user_path(f"{type(e).__name__}: {e}")[:300]}}
         finally:
             for fd in fds:
                 try:

@@ -13,6 +13,7 @@ import dataclasses
 import math
 import os
 import posixpath
+import re
 
 MAX_PATH_LEN = 512
 MAX_EVIDENCE_PATHS = 5
@@ -136,6 +137,21 @@ class BehaviouralAlert:
             "evidence": dict(self.evidence),
         }
 
+    def to_redacted_dict(self) -> dict:
+        d = self.to_dict()
+        d["exe"] = _scrub_user_path(d["exe"])
+        d["reason"] = _scrub_user_path(d["reason"])
+        ev_clean: dict = {}
+        for k, v in d["evidence"].items():
+            if isinstance(v, str):
+                ev_clean[k] = _scrub_user_path(v)
+            elif isinstance(v, list):
+                ev_clean[k] = [_scrub_user_path(x) if isinstance(x, str) else x for x in v]
+            else:
+                ev_clean[k] = v
+        d["evidence"] = ev_clean
+        return d
+
 
 @dataclasses.dataclass(frozen=True)
 class RuleConfig:
@@ -164,6 +180,8 @@ class RuleConfig:
             bv = getattr(self, bname)
             if isinstance(bv, bool) or not isinstance(bv, int) or bv < 1 or bv > cap:
                 raise ValueError(f"{bname} must be between 1 and {cap}")
+        if not isinstance(self.trusted_app_ids, (set, frozenset, tuple, list)):
+            raise ValueError("trusted_app_ids must be a collection of strings")
         for tid in self.trusted_app_ids:
             if not isinstance(tid, str) or not tid.strip() or len(tid) > 128 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in tid):
                 raise ValueError(f"invalid trusted_app_id: {tid!r}")
@@ -175,11 +193,23 @@ def _clean_label(raw: str, max_len: int = MAX_PATH_LEN) -> str:
     return "".join(ch for ch in raw if ord(ch) >= 0x20 and ord(ch) != 0x7F).strip()[:max_len]
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _norm_path(raw: str) -> str:
     """Normalize POSIX or Wine backslash paths into a bounded slash-separated string."""
-    if not isinstance(raw, str) or not raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+    if not isinstance(raw, str) or not raw or len(raw) > MAX_PATH_LEN * 4:
         return ""
-    s = raw[:MAX_PATH_LEN].replace("\\", "/")
+    s = raw[:MAX_PATH_LEN]
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in s):
+        return ""
+    s = s.replace("\\", "/")
     if s.startswith("/"):
         return posixpath.normpath(s)
     return s
@@ -318,6 +348,8 @@ class BehaviouralEvaluator:
         return alert
 
     def process(self, ev: ProcessEvent) -> list[BehaviouralAlert]:
+        if not isinstance(ev, ProcessEvent):
+            raise TypeError("ev must be a ProcessEvent")
         """Evaluate one event and return any alerts triggered (0 or more)."""
         if not isinstance(ev, ProcessEvent):
             raise TypeError("expected ProcessEvent")

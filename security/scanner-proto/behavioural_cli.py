@@ -10,10 +10,12 @@ Clean-room, local-only, zero network I/O:
 from __future__ import annotations
 
 import argparse
+import errno
 import collections
 import json
 import math
 import os
+import re
 import stat
 import sys
 from typing import BinaryIO, Iterator
@@ -40,17 +42,70 @@ class LineTooLongError(ValueError):
 
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+_USER_PATH_RE = re.compile(
+    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+"
+)
+_FAT_CHMOD_ERRNOS = frozenset(
+    e for e in (
+        errno.EPERM,
+        getattr(errno, "EOPNOTSUPP", errno.EPERM),
+        getattr(errno, "ENOTSUP", errno.EPERM),
+        errno.EINVAL,
+    )
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _is_readonly_dir(path: str) -> bool:
+    cur = os.path.abspath(path)
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return False
+            cur = parent
+            continue
+        except OSError:
+            return True
+        if not stat.S_ISDIR(st.st_mode):
+            return True
+        if (st.st_mode & 0o222) == 0:
+            return True
+        try:
+            sv = os.statvfs(cur)
+            if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+                return True
+        except OSError:
+            pass
+        return not os.access(cur, os.W_OK | os.X_OK)
+    return False
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as e:
+        if e.errno not in _FAT_CHMOD_ERRNOS:
+            raise
 
 
 def _assert_safe_path(path: str, *, label: str = "path") -> str:
     if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
         raise ValueError(f"invalid {label}: empty or control character")
+    sp = _scrub_user_path(path)
     if ".." in path.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing '..' traversal in {label}: {path}")
+        raise ValueError(f"refusing '..' traversal in {label}: {sp}")
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise ValueError(f"refusing system path in {label}: {path}")
+                raise ValueError(f"refusing system path in {label}: {sp}")
     abs_p = os.path.abspath(path)
     drive, rest = os.path.splitdrive(abs_p)
     parts = [p for p in rest.split(os.sep) if p]
@@ -59,14 +114,14 @@ def _assert_safe_path(path: str, *, label: str = "path") -> str:
         cur = os.path.join(cur, part)
         try:
             st = os.lstat(cur)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink component in {label}: {cur}")
+            raise ValueError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"refusing special file component in {label}: {cur}")
+            raise ValueError(f"refusing special file component in {label}: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"refusing non-directory ancestor in {label}: {cur}")
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return abs_p
 
 
@@ -218,12 +273,15 @@ def iter_bounded_lines(
 
 def _open_input_nosymlink(path: str):
     abs_p = _assert_safe_path(path, label="input")
+    sp = _scrub_user_path(path)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(abs_p, flags)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"input is not a regular file: {path}")
+            raise ValueError(f"input is not a regular file: {sp}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(f"input is not readable: {sp}")
     except Exception:
         os.close(fd)
         raise
@@ -232,16 +290,19 @@ def _open_input_nosymlink(path: str):
 
 def _open_output_nosymlink(path: str):
     abs_p = _assert_safe_path(path, label="output")
+    sp = _scrub_user_path(path)
     parent = os.path.dirname(abs_p)
     if parent:
+        if _is_readonly_dir(parent):
+            raise OSError(errno.EROFS, f"output directory is read-only or unwritable: {_scrub_user_path(parent)}")
         os.makedirs(parent, mode=0o700, exist_ok=True)
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(abs_p, flags, 0o600)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"output is not a regular file: {path}")
-        os.fchmod(fd, 0o600)
+            raise ValueError(f"output is not a regular file: {sp}")
+        _best_effort_fchmod(fd, 0o600)
     except Exception:
         os.close(fd)
         raise
@@ -452,8 +513,8 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     try:
         return args.func(args)
-    except (OSError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except (OSError, ValueError, RecursionError) as exc:
+        print(f"error: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
 
 
