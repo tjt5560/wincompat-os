@@ -36,7 +36,7 @@ DEFAULT_COMPAT_CENTER = REPO_ROOT / "compat" / "apps" / "compat_center.json"
 
 REQUIRED_OFFLINE_DLLS = ("mscoree", "mshtml", "winemenubuilder.exe")
 MAX_CONF_BYTES = 64 * 1024
-_USER_PATH_PII_RE = re.compile(r"(?:/(?:home|run/media|media)/[^/\s\x27\x22)]+|C:\\Users\\[^\\\s\x27\x22)]+)")
+_USER_PATH_PII_RE = re.compile(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)")
 
 
 def _scrub_user_paths(text: str) -> str:
@@ -70,7 +70,7 @@ def _check_safe_path_boundary(path: pathlib.Path | str, label: str) -> pathlib.P
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
     p_obj = pathlib.Path(raw)
-    if ".." in p_obj.parts:
+    if ".." in p_obj.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: refusing parent traversal {raw}")
     for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
@@ -110,6 +110,8 @@ def _read_regular_text(path: pathlib.Path, label: str, *, max_bytes: int = MAX_C
         raise ValueError(f"{label}: refusing symlink {path}")
     if not stat.S_ISREG(st.st_mode):
         raise ValueError(f"{label}: refusing non-regular file {path}")
+    if (st.st_mode & 0o444) == 0:
+        raise ValueError(f"{label}: refusing unreadable file {path}")
     if st.st_size > max_bytes:
         raise ValueError(f"{label}: file exceeds {max_bytes} bytes")
     fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))

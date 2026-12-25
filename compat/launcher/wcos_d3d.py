@@ -135,7 +135,7 @@ def _check_safe_path(path: str | os.PathLike[str]) -> Path:
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing empty, whitespace-only, or control-character path")
     p_obj = Path(raw)
-    if ".." in p_obj.parts:
+    if ".." in p_obj.parts or ".." in raw.replace("\\", "/").split("/"):
         raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing parent traversal path")
     for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
@@ -180,6 +180,8 @@ def _read_regular_file_capped(path: str | os.PathLike[str], max_bytes: int = MAX
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise _HwcheckReadError(HWERR_NOT_REGULAR, "not a regular file")
+        if (st.st_mode & 0o444) == 0:
+            raise _HwcheckReadError(HWERR_IO_ERROR, "report is unreadable")
         if st.st_size > max_bytes:
             raise _HwcheckReadError(HWERR_OVERSIZED, "file exceeds size cap")
         chunks: list[bytes] = []

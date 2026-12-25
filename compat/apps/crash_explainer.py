@@ -391,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         def _scrub(text: object) -> str:
             return re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(text))
 
-        if ".." in sf.parts:
+        if ".." in sf.parts or ".." in str(sf).replace("\\", "/").split("/"):
             print(f"crash-explainer: error: refusing parent traversal: {_scrub(sf)}", file=sys.stderr)
             return 2
         if not str(sf).strip() or _has_control_chars(str(sf)) or "\x00" in str(sf):
@@ -452,6 +452,9 @@ def main(argv: list[str] | None = None) -> int:
                 st = os.fstat(fd)
                 if not stat.S_ISREG(st.st_mode):
                     print(f"crash-explainer: error: refusing non-regular stderr file: {_scrub(sf)}", file=sys.stderr)
+                    return 2
+                if (st.st_mode & 0o444) == 0:
+                    print(f"crash-explainer: error: refusing unreadable stderr file: {_scrub(sf)}", file=sys.stderr)
                     return 2
                 raw = os.read(fd, 65536)
             finally:

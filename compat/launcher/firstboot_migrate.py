@@ -81,7 +81,7 @@ def _check_not_system_path(path: pathlib.Path | str, label: str) -> pathlib.Path
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: empty, whitespace-only, or control-character path")
     p_obj = pathlib.Path(raw)
-    if ".." in p_obj.parts:
+    if ".." in p_obj.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: refusing parent traversal {raw}")
     for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
@@ -119,6 +119,8 @@ def _read_regular_text_bounded(path: pathlib.Path, label: str, max_bytes: int = 
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}: refusing non-regular file {path}")
+        if (st.st_mode & 0o444) == 0:
+            raise ValueError(f"{label}: refusing unreadable file {path}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
         raw = os.read(fd, max_bytes + 1)
@@ -404,17 +406,20 @@ def write_handoff_json(handoff: dict[str, Any], out_path: pathlib.Path) -> pathl
     if out_path.exists() and not out_path.is_file():
         raise ValueError(f"refusing non-regular output path: {out_path}")
 
-    if out_path.parent.exists():
+    probe = out_path.parent
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    if probe.exists():
         try:
-            if os.statvfs(str(out_path.parent)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(errno.EROFS, "output directory is read-only", str(out_path.parent))
+            if os.statvfs(str(probe)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", str(probe))
         except OSError as exc:
             if exc.errno == errno.EROFS:
                 raise
-        st_par = os.lstat(str(out_path.parent))
-        if (st_par.st_mode & 0o222) == 0 or not os.access(str(out_path.parent), os.W_OK | os.X_OK):
-            raise PermissionError(errno.EACCES, "output directory is not writable", str(out_path.parent))
-    else:
+        st_par = os.lstat(str(probe))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(probe), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", str(probe))
+    if not out_path.parent.exists():
         out_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     tmp = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     data = (json.dumps(handoff, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
@@ -467,7 +472,7 @@ def main(argv: list[str] | None = None) -> int:
         cc_path = _check_not_system_path(args.compat_center, "compat_center")
         out_path = _check_not_system_path(args.out, "handoff_output") if args.out is not None else None
     except ValueError as exc:
-        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+        msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)", "<user-dir>", str(exc))
         print(f"FIRSTBOOT-MIGRATE: FAIL ({msg})", file=sys.stderr)
         return 2
 
@@ -479,7 +484,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             write_handoff_json(handoff, out_path)
         except (OSError, ValueError) as exc:
-            msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+            msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)", "<user-dir>", str(exc))
             print(f"FIRSTBOOT-MIGRATE: FAIL ({msg})", file=sys.stderr)
             return 2
 

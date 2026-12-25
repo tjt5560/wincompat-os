@@ -165,7 +165,7 @@ def run_gate(
         raw_path = str(path)
         if not raw_path or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_path):
             raise ValueError(f"{label}: refusing empty or control-char path")
-        if ".." in path.parts:
+        if ".." in path.parts or ".." in raw_path.replace("\\", "/").split("/"):
             raise ValueError(f"{label}: refusing parent traversal in {path}")
         for cand in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
             for pref in ("/dev", "/proc", "/sys"):
@@ -186,6 +186,8 @@ def run_gate(
             raise ValueError(f"{label}: refusing symlink {path}")
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}: refusing non-regular file {path}")
+        if (st.st_mode & 0o444) == 0:
+            raise ValueError(f"{label}: refusing unreadable file {path}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
         fd = os.open(

@@ -56,7 +56,7 @@ def _check_safe_path_boundary(path: pathlib.Path | str, label: str = "path") -> 
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw)
-    if ".." in p.parts:
+    if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: refusing parent traversal in {raw}")
     for candidate in (raw, os.path.abspath(raw), str(p.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
@@ -249,17 +249,20 @@ def run_phase5_compat_preflight(
 def write_preflight_evidence(evidence: dict[str, Any], out_path: pathlib.Path) -> None:
     """Atomically write evidence JSON with mode 0600 and O_NOFOLLOW."""
     out_path = _check_safe_output_path(out_path)
-    if out_path.parent.exists():
+    probe = out_path.parent
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    if probe.exists():
         try:
-            if os.statvfs(str(out_path.parent)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(errno.EROFS, "output directory is read-only", str(out_path.parent))
+            if os.statvfs(str(probe)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", str(probe))
         except OSError as exc:
             if exc.errno == errno.EROFS:
                 raise
-        st_par = os.lstat(str(out_path.parent))
-        if (st_par.st_mode & 0o222) == 0 or not os.access(str(out_path.parent), os.W_OK | os.X_OK):
-            raise PermissionError(errno.EACCES, "output directory is not writable", str(out_path.parent))
-    else:
+        st_par = os.lstat(str(probe))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(probe), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", str(probe))
+    if not out_path.parent.exists():
         out_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = (json.dumps(evidence, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     tmp = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
@@ -317,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
         if out_path is not None:
             write_preflight_evidence(ev, out_path)
     except (OSError, ValueError) as exc:
-        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+        msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)", "<user-dir>", str(exc))
         print(f"phase5-compat-preflight: error: {msg}", file=sys.stderr)
         return 2
 

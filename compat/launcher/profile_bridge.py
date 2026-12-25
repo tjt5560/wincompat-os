@@ -63,7 +63,7 @@ def _assert_safe_path(path: Path | str) -> Path:
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise BridgeError("refusing empty, whitespace-only, or control-character path")
     p_obj = Path(raw)
-    if ".." in p_obj.parts:
+    if ".." in p_obj.parts or ".." in raw.replace("\\", "/").split("/"):
         raise BridgeError(f"refusing parent traversal path: {raw}")
     for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
@@ -109,7 +109,7 @@ def read_hwcheck_tier(hwcheck_path: Path = DEFAULT_HWCHECK_PATH, fallback: str =
         return fallback
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_HWCHECK_BYTES:
+        if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0 or st.st_size > MAX_HWCHECK_BYTES:
             return fallback
         chunks: list[bytes] = []
         total = 0

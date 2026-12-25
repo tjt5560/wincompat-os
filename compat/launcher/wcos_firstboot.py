@@ -139,7 +139,7 @@ def _check_not_system_path(path: str | pathlib.Path, label: str) -> None:
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise PrefixError("prefix-corrupt", f"refusing empty, whitespace-only, or control-character path for {label}", errno.EINVAL)
     p_obj = pathlib.Path(raw)
-    if ".." in p_obj.parts:
+    if ".." in p_obj.parts or ".." in raw.replace("\\", "/").split("/"):
         raise PrefixError("prefix-corrupt", f"refusing parent traversal path for {label}: {raw}", errno.EINVAL)
     for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
@@ -187,6 +187,8 @@ def _read_regular_text_bounded(path: str | pathlib.Path, max_bytes: int, label: 
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise PrefixError("prefix-corrupt", f"{label} is not a regular file: {path}", errno.EINVAL)
+        if (st.st_mode & 0o444) == 0:
+            raise PrefixError("prefix-corrupt", f"{label} is unreadable: {path}", errno.EACCES)
         if st.st_size > max_bytes:
             raise PrefixError("prefix-corrupt", f"{label} exceeds size limit: {path}", errno.EFBIG)
         chunks: list[bytes] = []

@@ -132,7 +132,7 @@ def _has_unsafe_path_boundary(path: str) -> str | None:
     if not path or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         return "Refusing empty, whitespace-only, or control-character target path."
     p = pathlib.Path(path)
-    if ".." in p.parts:
+    if ".." in p.parts or ".." in path.replace("\\", "/").split("/"):
         return "Refusing parent traversal in target path."
     for cand in (path, os.path.abspath(path), str(p.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):

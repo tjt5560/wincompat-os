@@ -82,7 +82,7 @@ def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
     raw = str(path)
     if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise InstallError(f"empty, whitespace-only, or control-character path refused: {path!r}", code="forbidden-path")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise InstallError(f"refusing parent traversal in path: {path}", code="forbidden-path")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
@@ -142,6 +142,8 @@ def _validate_pe_binary(src: Path) -> tuple[str, int, str]:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise InstallError(f"installer source is not a regular file: {src}", code="not-regular-file")
+        if (st.st_mode & 0o444) == 0:
+            raise InstallError(f"installer source is unreadable: {src}", code="unreadable-file")
         if st.st_size < 64:
             raise InstallError(f"file too small to be a PE executable: {src}", code="not-pe")
         if st.st_size > MAX_EXE_BYTES:
@@ -184,17 +186,20 @@ def _atomic_write_text(target: Path, content: str, mode: int) -> None:
             raise InstallError(f"refusing non-regular target: {target}", code="forbidden-path")
     except FileNotFoundError:
         pass
-    if target.parent.exists():
+    probe = target.parent
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    if probe.exists():
         try:
-            if os.statvfs(str(target.parent)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(errno.EROFS, "output directory is read-only", str(target.parent))
+            if os.statvfs(str(probe)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", str(probe))
         except OSError as exc:
             if exc.errno == errno.EROFS:
                 raise
-        st_par = os.lstat(str(target.parent))
-        if (st_par.st_mode & 0o222) == 0 or not os.access(str(target.parent), os.W_OK | os.X_OK):
-            raise PermissionError(errno.EACCES, "output directory is not writable", str(target.parent))
-    else:
+        st_par = os.lstat(str(probe))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(probe), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", str(probe))
+    if not target.parent.exists():
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
     try:
@@ -579,11 +584,11 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(list_apps(state_root=args.state_root), indent=2, sort_keys=True, allow_nan=False))
             return 0
     except InstallError as exc:
-        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+        msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)", "<user-dir>", str(exc))
         print(f"wcos-app-installer: {exc.code}: {msg}", file=sys.stderr)
         return 2
     except OSError as exc:
-        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc.strerror or exc))
+        msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)", "<user-dir>", str(exc.strerror or exc))
         print(f"wcos-app-installer: io-error: {msg}", file=sys.stderr)
         return 2
     return 2

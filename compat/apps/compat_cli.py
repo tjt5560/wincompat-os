@@ -17,6 +17,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import pathlib
 import shlex
 import stat
@@ -102,7 +103,7 @@ def _assert_safe_path_no_symlinks(path: pathlib.Path, label: str) -> None:
     raw = str(path)
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: refusing parent traversal {path}")
     for cand in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
@@ -142,6 +143,8 @@ def _check_safe_regular_file(path: pathlib.Path, label: str) -> None:
         raise ValueError(f"{label}: refusing symlink {path}")
     if not stat.S_ISREG(st.st_mode):
         raise ValueError(f"{label}: refusing non-regular file {path}")
+    if (st.st_mode & 0o444) == 0:
+        raise ValueError(f"{label}: refusing unreadable file {path}")
 
 
 def _sha256_regular_file(path: pathlib.Path) -> str:
@@ -1152,7 +1155,8 @@ def main(argv: list[str] | None = None) -> int:
                 sys.stdout.write(_strict_json_dumps(res, indent=2, sort_keys=True) + "\n")
             return 0
     except (OSError, ValueError) as exc:
-        print(f"compat-cli: {format_plain_error(exc)}", file=sys.stderr)
+        msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)", "<user-dir>", format_plain_error(exc))
+        print(f"compat-cli: {msg}", file=sys.stderr)
         return 2
     return 0
 
