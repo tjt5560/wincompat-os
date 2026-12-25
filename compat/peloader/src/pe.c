@@ -29,6 +29,7 @@ static int is_pow2(uint32_t v) { return v && !(v & (v - 1)); }
 
 int pe_parse(pe_image *img, const uint8_t *d, size_t n, char *err, size_t errlen)
 {
+    if (!img || !d) return fail(err, errlen, "null image or input buffer");
     memset(img, 0, sizeof *img);
     img->data = d;
     img->size = n;
@@ -84,7 +85,7 @@ int pe_parse(pe_image *img, const uint8_t *d, size_t n, char *err, size_t errlen
 
     if (!is_pow2(img->section_alignment) || !is_pow2(img->file_alignment))
         return fail(err, errlen, "section/file alignment not a power of two (0x%x/0x%x)", img->section_alignment, img->file_alignment);
-    if (img->size_of_image == 0 || img->size_of_image > (1u << 30))
+    if (img->size_of_image == 0 || img->size_of_image > PE_MAX_IMAGE_SIZE)
         return fail(err, errlen, "implausible SizeOfImage 0x%x", img->size_of_image);
     if (img->size_of_headers > n || img->size_of_headers > img->size_of_image)
         return fail(err, errlen, "SizeOfHeaders 0x%x out of range", img->size_of_headers);
@@ -114,6 +115,7 @@ int pe_parse(pe_image *img, const uint8_t *d, size_t n, char *err, size_t errlen
 
 const pe_section *pe_section_for_rva(const pe_image *img, uint32_t rva)
 {
+    if (!img || img->nsections > PE_MAX_SECTIONS) return NULL;
     for (unsigned i = 0; i < img->nsections; i++) {
         const pe_section *s = &img->sections[i];
         uint32_t vsz = s->virtual_size ? s->virtual_size : s->raw_size;
@@ -124,11 +126,14 @@ const pe_section *pe_section_for_rva(const pe_image *img, uint32_t rva)
 
 const uint8_t *pe_rva_ptr(const pe_image *img, uint32_t rva, uint32_t len)
 {
-    if ((uint64_t)rva + len <= img->size_of_headers) return img->data + rva;
+    if (!img || !img->data) return NULL;
+    if ((uint64_t)rva + len <= img->size_of_headers && (uint64_t)rva + len <= img->size)
+        return img->data + rva;
     const pe_section *s = pe_section_for_rva(img, rva);
     if (!s) return NULL;
     uint64_t off_in = (uint64_t)rva - s->virtual_address;
     if (off_in + len > s->raw_size) return NULL; /* not file-backed (bss) */
+    if ((uint64_t)s->raw_offset + off_in + len > img->size) return NULL;
     return img->data + s->raw_offset + off_in;
 }
 
@@ -162,6 +167,7 @@ const char *pe_rva_str(const pe_image *img, uint32_t rva)
 
 long pe_foreach_import(const pe_image *img, pe_import_cb cb, void *ctx, char *err, size_t errlen)
 {
+    if (!img) return fail(err, errlen, "null image");
     if (img->ndirs <= PE_DIR_IMPORT || img->dirs[PE_DIR_IMPORT].size == 0) return 0;
     uint32_t rva = img->dirs[PE_DIR_IMPORT].rva;
     uint32_t tsz = img->is64 ? 8 : 4;
@@ -200,6 +206,8 @@ long pe_foreach_import(const pe_image *img, pe_import_cb cb, void *ctx, char *er
                 if (!hn || !imp.name) return fail(err, errlen, "%s: thunk %u bad hint/name", dll, j);
                 imp.hint_or_ordinal = rd16(hn);
             }
+            if ((uint64_t)count >= PE_MAX_IMPORTS)
+                return fail(err, errlen, "import count exceeds limit (%u)", PE_MAX_IMPORTS);
             count++;
             if (cb && cb(&imp, ctx)) return count;
         }
@@ -210,6 +218,7 @@ long pe_foreach_import(const pe_image *img, pe_import_cb cb, void *ctx, char *er
 
 long pe_foreach_reloc(const pe_image *img, pe_reloc_cb cb, void *ctx, char *err, size_t errlen)
 {
+    if (!img) return fail(err, errlen, "null image");
     if (img->ndirs <= PE_DIR_BASERELOC || img->dirs[PE_DIR_BASERELOC].size == 0) return 0;
     uint32_t rva = img->dirs[PE_DIR_BASERELOC].rva, size = img->dirs[PE_DIR_BASERELOC].size;
     long count = 0;
@@ -231,6 +240,8 @@ long pe_foreach_reloc(const pe_image *img, pe_reloc_cb cb, void *ctx, char *err,
             uint32_t trva = 0;
             if (type != PE_REL_ABSOLUTE && rva_add(page, v & 0xfff, &trva) != 0)
                 return fail(err, errlen, "reloc entry %u at +0x%x target beyond 4 GiB", k, off);
+            if ((uint64_t)count >= PE_MAX_RELOCS)
+                return fail(err, errlen, "relocation count exceeds limit (%u)", PE_MAX_RELOCS);
             count++;
             if (cb && cb(trva, type, ctx)) return count;
         }
@@ -253,6 +264,7 @@ static int va_to_rva(const pe_image *img, uint64_t va, uint32_t *rva)
 
 int pe_export_header(const pe_image *img, pe_export_info *o, char *err, size_t errlen)
 {
+    if (!img || !o) return fail(err, errlen, "null image or export info");
     memset(o, 0, sizeof *o);
     if (img->ndirs <= PE_DIR_EXPORT || img->dirs[PE_DIR_EXPORT].size == 0) return 0;
     o->present = 1;

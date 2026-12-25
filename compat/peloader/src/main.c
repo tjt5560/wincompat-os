@@ -29,9 +29,45 @@ static int is_forbidden_sys_path(const char *p)
     return 0;
 }
 
+static int has_dotdot_component(const char *p)
+{
+    if (!p || !*p) return 1;
+    const char *s = p;
+    while (*s) {
+        while (*s == '/') s++;
+        if (!*s) break;
+        const char *e = s;
+        while (*e && *e != '/') e++;
+        if ((e - s) == 2 && s[0] == '.' && s[1] == '.') return 1;
+        s = e;
+    }
+    return 0;
+}
+
+static int has_symlink_ancestor(const char *path)
+{
+    char buf[PATH_MAX];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof buf) return 1;
+    memcpy(buf, path, len + 1);
+    for (;;) {
+        char *slash = strrchr(buf, '/');
+        if (!slash) break;
+        if (slash == buf) break;
+        *slash = '\0';
+        if (buf[0] == '\0' || strcmp(buf, ".") == 0) break;
+        struct stat st;
+        if (lstat(buf, &st) == 0 && S_ISLNK(st.st_mode)) return 1;
+    }
+    return 0;
+}
+
 static uint8_t *slurp(const char *path, size_t *n)
 {
+    if (!path || !*path || !n) { errno = EINVAL; return NULL; }
+    if (has_dotdot_component(path)) { errno = EACCES; return NULL; }
     if (is_forbidden_sys_path(path)) { errno = EACCES; return NULL; }
+    if (has_symlink_ancestor(path)) { errno = ELOOP; return NULL; }
     struct stat lst;
     if (lstat(path, &lst) != 0) return NULL;
     if (S_ISLNK(lst.st_mode)) { errno = ELOOP; return NULL; }
@@ -46,7 +82,7 @@ static uint8_t *slurp(const char *path, size_t *n)
     if (fstat(fd, &st) != 0) { int e = errno; close(fd); errno = e; return NULL; }
     if (!S_ISREG(st.st_mode)) { close(fd); errno = S_ISDIR(st.st_mode) ? EISDIR : EINVAL; return NULL; }
     if (st.st_size <= 0) { close(fd); errno = EINVAL; return NULL; }
-    if (st.st_size > (1 << 30)) { close(fd); errno = EFBIG; return NULL; }
+    if ((uint64_t)st.st_size > PE_MAX_IMAGE_SIZE) { close(fd); errno = EFBIG; return NULL; }
     size_t want = (size_t)st.st_size, got = 0;
     uint8_t *buf = malloc(want);
     if (!buf) { close(fd); errno = ENOMEM; return NULL; }
@@ -392,24 +428,32 @@ int main(int argc, char **argv)
     if (pe_parse(&img, buf, n, err, sizeof err) != 0) {
         fprintf(stderr, "wcos-peload: %s: %s\n", path, err);
         if (json) { printf("{\"schema\": \"wcos-peload/report-v1\", \"file\": "); json_str(path); printf(", \"error\": "); json_str(err); printf("}\n"); }
+        free(buf);
         return 2;
     }
-    if (json && do_run) { fprintf(stderr, "wcos-peload: --json cannot be combined with --run\n"); return 2; }
+    if (json && do_run) { fprintf(stderr, "wcos-peload: --json cannot be combined with --run\n"); free(buf); return 2; }
     if (do_report) { if (json) report_json(&img, path, coverage); else report(&img, coverage); }
-    if (!do_run) return 0;
+    if (!do_run) { free(buf); return 0; }
 
     pe_load_opts o = {.force_relocate = force_reloc, .lenient = lenient, .resolve = win32_resolve,
                       .unimplemented_stub = win32_unimplemented_stub()};
     pe_loaded l;
-    if (pe_load(&img, &o, &l, err, sizeof err) != 0) { fprintf(stderr, "wcos-peload: load failed: %s\n", err); return 2; }
+    if (pe_load(&img, &o, &l, err, sizeof err) != 0) { fprintf(stderr, "wcos-peload: load failed: %s\n", err); free(buf); return 2; }
     if (getenv("WCOS_PELOAD_VERBOSE"))
         fprintf(stderr, "wcos-peload: mapped at %p (delta %+lld, %ld relocs, %ld imports bound)\n", (void *)l.base,
                 (long long)l.delta, l.relocs_applied, l.imports_bound);
-    /* Build a Windows-style command line from the remaining args. */
-    char cmd[4096] = "";
-    for (int k = i; k < argc; k++) {
-        strncat(cmd, argv[k], sizeof cmd - strlen(cmd) - 2);
-        if (k + 1 < argc) strncat(cmd, " ", sizeof cmd - strlen(cmd) - 1);
+    /* Build a Windows-style command line from the remaining args (overflow-safe). */
+    char cmd[4096];
+    size_t pos = 0;
+    cmd[0] = '\0';
+    for (int k = i; k < argc && pos + 1 < sizeof cmd; k++) {
+        size_t alen = strlen(argv[k]);
+        size_t avail = sizeof cmd - 1 - pos;
+        if (alen > avail) alen = avail;
+        memcpy(cmd + pos, argv[k], alen);
+        pos += alen;
+        if (k + 1 < argc && pos + 1 < sizeof cmd) cmd[pos++] = ' ';
+        cmd[pos] = '\0';
     }
     int code = win32_run_exe(l.entry, cmd);
     pe_unload(&l);
