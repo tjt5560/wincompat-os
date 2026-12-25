@@ -519,9 +519,17 @@ def build_status(
 _HOME_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"/home/[A-Za-z0-9._-]+(?:/[^\s'\"]*)?"),
     re.compile(r"/Users/[A-Za-z0-9._-]+(?:/[^\s'\"]*)?"),
+    re.compile(r"/run/media/[A-Za-z0-9._-]+(?:/[^\s'\"]*)?"),
+    re.compile(r"/media/[A-Za-z0-9._-]+(?:/[^\s'\"]*)?"),
     re.compile(r"[A-Za-z]:\\Users\\[A-Za-z0-9._-]+(?:\\[^\s'\"]*)?"),
 )
 _EMAIL_PATTERN = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_MAC_PATTERN = re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b")
+_IPV4_PATTERN = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b")
+_IPV6_PATTERN = re.compile(r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{1,4}:(?:[0-9A-Fa-f]{0,4}:){1,6}[0-9A-Fa-f]{0,4}|::(?:[0-9A-Fa-f]{1,4}:){0,5}[0-9A-Fa-f]{1,4})(?![0-9A-Fa-f:])")
+_HOST_SERIAL_KV_PATTERN = re.compile(
+    r"(?i)\b(hostname|machine[_-]?id|(?:(?:board|chassis|product|disk|nvme|system|bios|dmi)[_-]?)?serial(?:[_-]?number)?|(?:product|system)[_-]?uuid)(\s*[:=]\s*)([^\s,;\"'}\)\]]+)"
+)
 _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"),
     re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
@@ -533,13 +541,17 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 
 def redact_explanation_text(text: str) -> str:
-    """Strip local user paths, emails, and secret-shaped tokens from user-facing text."""
+    """Strip local user paths, removable-media usernames, emails, MAC/IP addresses, hostnames/serials, and secrets."""
     out = str(text or "")
     for pat in _SECRET_PATTERNS:
         out = pat.sub("<redacted-secret>", out)
     for pat in _HOME_PATH_PATTERNS:
         out = pat.sub("<user-home>", out)
     out = _EMAIL_PATTERN.sub("<redacted-email>", out)
+    out = _MAC_PATTERN.sub("<redacted-mac>", out)
+    out = _IPV4_PATTERN.sub("<redacted-ip>", out)
+    out = _IPV6_PATTERN.sub("<redacted-ip>", out)
+    out = _HOST_SERIAL_KV_PATTERN.sub(r"\1\2<redacted-id>", out)
     return out
 
 

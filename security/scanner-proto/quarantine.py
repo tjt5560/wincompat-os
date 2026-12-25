@@ -154,7 +154,10 @@ def cleanup_orphans(store: str) -> list[str]:
     if not os.path.isdir(store):
         return []
     removed: list[str] = []
-    entries = set(os.listdir(store))
+    try:
+        entries = set(os.listdir(store))
+    except OSError as e:
+        raise QuarantineError(f"cannot list quarantine store {store}: {e}") from None
     for name in sorted(entries):
         if not name.endswith(".qbin"):
             continue
@@ -220,6 +223,14 @@ def quarantine_file(path: str, store: str, detections: list | None = None,
     if not stat.S_ISREG(st.st_mode):
         os.close(fd)
         raise QuarantineError(f"not a regular file: {path}")
+    try:
+        src_vfs = os.statvfs(os.path.dirname(path) or ".")
+        st_rdonly = getattr(os, "ST_RDONLY", 1)
+        if src_vfs.f_flag & st_rdonly:
+            os.close(fd)
+            raise QuarantineError(f"cannot quarantine {path} from read-only media; file left in place")
+    except OSError:
+        pass
     try:
         ensure_store(store)
         check_room(store, st.st_size)        # before reading, so a huge file can't use up memory

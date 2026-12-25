@@ -551,6 +551,25 @@ def counters_from_json(doc: dict) -> list:
     return rows
 
 
+def netfilter_available(nft: Nft) -> dict:
+    """Fail-closed bare-metal probe for nft binary and kernel nf_tables module availability."""
+    try:
+        doc = nft.ruleset_json()
+    except FirewallError as e:
+        msg = str(e)
+        low = msg.lower()
+        if "no such file or directory" in low and ("cannot run" in low or nft.binary in msg):
+            reason = "nft_binary_missing"
+        elif any(tok in low for tok in ("protocol not supported", "operation not supported", "netlink", "nf_tables", "module")):
+            reason = "kernel_netfilter_unavailable"
+        elif "permission denied" in low or "operation not permitted" in low:
+            reason = "permission_denied"
+        else:
+            reason = "netfilter_unavailable"
+        return {"available": False, "table_present": False, "reason": reason, "detail": msg[:240]}
+    return {"available": True, "table_present": our_table_exists(doc), "reason": "ok", "detail": ""}
+
+
 def status(nft: Nft) -> dict:
     doc = nft.ruleset_json()
     present = our_table_exists(doc)

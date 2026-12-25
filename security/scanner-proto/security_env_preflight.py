@@ -110,7 +110,10 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     payload = (json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     tmp_name = str(parent / f".wcos-sec-env-{secrets.token_hex(6)}.tmp")
     wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
-    fd = os.open(tmp_name, wflags, 0o600)
+    try:
+        fd = os.open(tmp_name, wflags, 0o600)
+    except OSError as exc:
+        raise EnvPreflightError("io", f"cannot create output file in {parent} (read-only or unwritable): {exc}") from None
     try:
         os.fchmod(fd, 0o600)
         view = memoryview(payload)
@@ -124,6 +127,14 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
         os.close(fd)
         fd = -1
         os.replace(tmp_name, str(out_path))
+    except OSError as exc:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise EnvPreflightError("io", f"cannot write output file {out_path}: {exc}") from None
     except Exception:
         if fd >= 0:
             os.close(fd)
