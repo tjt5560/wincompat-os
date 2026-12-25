@@ -15,59 +15,102 @@ IFS='
 	'
 umask 077
 
-if [ "$#" -ne 1 ]; then
-  echo "usage: $0 nonroot|scopes|firewall" >&2
+_scrub_pii() {
+  printf '%s' "$1" | sed -E \
+    -e 's#/home/[^/[:space:]'\''":]+#/<user-dir>#g' \
+    -e 's#/Users/[^/[:space:]'\''":]+#/<user-dir>#g' \
+    -e 's#[A-Za-z]:\\Users\\[^\\[:space:]'\''":]+#<user-dir>#g' \
+    -e 's#[A-Za-z]:/Users/[^/[:space:]'\''":]+#<user-dir>#g'
+}
+
+_die_usage() {
+  echo "phase1: $(_scrub_pii "$1")" >&2
   exit 2
+}
+
+if [ "$#" -ne 1 ]; then
+  _die_usage "usage: pending.sh nonroot|scopes|firewall"
 fi
+
+case "$1" in
+  *[[:cntrl:]]*)
+    _die_usage "argument contains control characters" ;;
+esac
 
 _p1_reject_unsafe_path() {
   _label="$1"
   _p="$2"
   if [ -z "$(printf '%s' "$_p" | tr -d '[:space:]')" ]; then
-    echo "phase1: $_label is empty or whitespace-only" >&2
-    exit 2
+    _die_usage "$_label is empty or whitespace-only"
   fi
   case "$_p" in
     ""|*[[:cntrl:]]*)
-      echo "phase1: $_label is empty or contains control characters" >&2
-      exit 2 ;;
+      _die_usage "$_label is empty or contains control characters" ;;
     ..|../*|*/..|*/../*)
-      echo "phase1: $_label refuses parent traversal: $_p" >&2
-      exit 2 ;;
+      _die_usage "$_label refuses parent traversal: $_p" ;;
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "phase1: $_label refuses system path: $_p" >&2
-      exit 2 ;;
+      _die_usage "$_label refuses system path: $_p" ;;
   esac
   if [ -L "$_p" ] || [ -p "$_p" ] || [ -S "$_p" ] || [ -b "$_p" ] || [ -c "$_p" ]; then
-    echo "phase1: $_label refuses symlink or special file: $_p" >&2
-    exit 2
+    _die_usage "$_label refuses symlink or special file: $_p"
   fi
   _cur="$_p"
   while [ "$_cur" != "/" ] && [ "$_cur" != "." ] && [ -n "$_cur" ]; do
     if [ -L "$_cur" ] || [ -p "$_cur" ] || [ -S "$_cur" ] || [ -b "$_cur" ] || [ -c "$_cur" ]; then
-      echo "phase1: $_label refuses symlinked or special ancestor: $_cur" >&2
-      exit 2
+      _die_usage "$_label refuses symlinked or special ancestor: $_cur"
     fi
     _cur="$(dirname "$_cur")"
   done
 }
 
+_p1_reject_unreadable_file() {
+  _label="$1"
+  _f="$2"
+  if [ ! -f "$_f" ] || [ -L "$_f" ] || [ ! -r "$_f" ]; then
+    _die_usage "$_label is unreadable or not a regular file: $_f"
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    _mode_rc=0
+    python3 - "$_f" <<'MODE_PY' || _mode_rc=$?
+import os, stat, sys
+try:
+    st = os.lstat(sys.argv[1])
+    if not stat.S_ISREG(st.st_mode):
+        sys.exit(2)
+    if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+        sys.exit(3)
+except OSError:
+    sys.exit(4)
+MODE_PY
+    if [ "$_mode_rc" -ne 0 ]; then
+      _die_usage "$_label has no read permission bits or is inaccessible: $_f"
+    fi
+  fi
+}
+
 cd "$(dirname "$0")/../../.." || exit 1
 if [ "$1" = "nonroot" ]; then
+  results_dir="${PHASE1_RESULTS_DIR:-testing/results}"
+  _p1_reject_unsafe_path "results dir" "$results_dir"
   log=""
-  for d in $(ls -1d testing/results/2*/ 2>/dev/null | sort -r || true); do
-    if [ -f "${d}boot.qemu.wine-7zip.log" ] && [ ! -L "${d}boot.qemu.wine-7zip.log" ]; then
-      log="${d}boot.qemu.wine-7zip.log"
+  for d in $(ls -1d "$results_dir"/2*/ 2>/dev/null | sort -r || true); do
+    _cand="${d}boot.qemu.wine-7zip.log"
+    if [ -L "$_cand" ] || [ -p "$_cand" ] || [ -S "$_cand" ] || [ -b "$_cand" ] || [ -c "$_cand" ]; then
+      _die_usage "log refuses symlink or special file: $_cand"
+    fi
+    if [ -f "$_cand" ]; then
+      log="$_cand"
       break
     fi
   done
   if [ -z "$log" ]; then
-    echo "phase1 nonroot: SKIP no boot.qemu.wine-7zip log in testing/results yet"
+    echo "phase1 nonroot: SKIP no boot.qemu.wine-7zip log in $(_scrub_pii "$results_dir") yet"
     exit 77
   fi
   _p1_reject_unsafe_path "log" "$log"
-  echo "phase1 nonroot: source $log"
-  lines="$(tr -d '\r' < "$log" | grep -E '^(WCOS-WINE: )?PHASE1-NONROOT: ' | sed 's/^WCOS-WINE: //' || true)"
+  _p1_reject_unreadable_file "log" "$log"
+  echo "phase1 nonroot: source $(_scrub_pii "$log")"
+  lines="$(head -c 16777216 "$log" | tr -d '\r' | grep -E -- '^(WCOS-WINE: )?PHASE1-NONROOT: ' | sed 's/^WCOS-WINE: //' || true)"
   if [ -z "$lines" ]; then
     echo "phase1 nonroot: SKIP pending feature: no PHASE1-NONROOT line in that log yet"
     exit 77
@@ -78,10 +121,10 @@ fi
 case "$1" in
   scopes)   hook="compat/launcher/tests/two-scope-test.sh" ;;
   firewall) hook="security/firewall/tests/boot-firewall-test.sh" ;;
-  *) echo "usage: $0 nonroot|scopes|firewall" >&2; exit 2 ;;
+  *) _die_usage "unknown check '$1' (expected nonroot|scopes|firewall)" ;;
 esac
 _p1_reject_unsafe_path "hook" "$hook"
-if [ ! -f "$hook" ] || [ ! -x "$hook" ]; then
+if [ ! -f "$hook" ] || [ ! -r "$hook" ] || [ ! -x "$hook" ]; then
   echo "phase1 $1: SKIP pending feature: $hook not present yet"
   exit 77
 fi

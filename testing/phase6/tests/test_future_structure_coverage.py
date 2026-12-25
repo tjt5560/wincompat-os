@@ -541,6 +541,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
     "shell.center-color-picker-controller-and-files-polish-baremetal-strict-parity-contract",
     "testing.guest-data-partition-shell-live-window-and-ci-local-fail-closed-strict-parity-contract",
     "compat.launcher-and-peloader-shell-scripts-baremetal-strict-parity-contract",
+    "testing.phase1-pending-and-recursive-glob-hygiene-strict-parity-contract",
     "testing.shell-smoke-checkers-fail-closed-strict-parity-contract",
         "testing.explorer-shell-live-hypothesis-and-rust-check-fail-closed-strict-parity-contract",
         "testing.data-partition-guest-desktop-reference-and-trend-report-fail-closed-strict-parity-contract",
