@@ -146,6 +146,79 @@ class LiveUsbTrustError(RuntimeError):
 import errno
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+|[A-Za-z]:\\Users\\[^\\/\s'\"`:;,)\]]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _assert_writable_dir(path: str, label: str = "directory") -> None:
+    cur = os.path.abspath(path)
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return
+            cur = parent
+            continue
+        except OSError as exc:
+            raise LiveUsbTrustError("io", f"cannot inspect {label} ({_scrub_user_path(cur)}): {exc.strerror or exc}") from None
+        if not stat.S_ISDIR(st.st_mode):
+            raise LiveUsbTrustError("io", f"{label} is not a directory: {_scrub_user_path(cur)}")
+        if (st.st_mode & 0o222) == 0:
+            raise LiveUsbTrustError("io", f"read-only or unwritable {label}: {_scrub_user_path(cur)}")
+        try:
+            sv = os.statvfs(cur)
+            if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+                raise LiveUsbTrustError("io", f"read-only filesystem for {label}: {_scrub_user_path(cur)}")
+        except OSError:
+            pass
+        if not os.access(cur, os.W_OK | os.X_OK):
+            raise LiveUsbTrustError("io", f"unwritable {label}: {_scrub_user_path(cur)}")
+        return
+
+
+def _read_regular_text_nofollow(path: str, label: str, max_bytes: int = MAX_USB_LOG_BYTES) -> str:
+    _reject_forbidden_system_path(path)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise LiveUsbTrustError("io", f"cannot read {label}: {exc.strerror or exc}") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise LiveUsbTrustError("io", f"{label} must be a regular file")
+        if (st.st_mode & 0o444) == 0:
+            raise LiveUsbTrustError("io", f"{label} is not readable")
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as f:
+            fd = -1
+            return f.read(max_bytes + 1)
+    except LiveUsbTrustError:
+        raise
+    except OSError as exc:
+        raise LiveUsbTrustError("io", f"cannot read {label}: {exc.strerror or exc}") from None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def _best_effort_chmod(path: str, mode: int) -> None:
     """Apply chmod where supported; ignore FAT32/exFAT unsupported-mode errnos."""
     try:
@@ -159,11 +232,11 @@ def _reject_forbidden_system_path(path: str) -> None:
     if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
         raise LiveUsbTrustError("io", "invalid path")
     if ".." in path.replace("\\", "/").split("/"):
-        raise LiveUsbTrustError("io", f"refusing '..' traversal in path: {path}")
+        raise LiveUsbTrustError("io", f"refusing '..' traversal in path: {_scrub_user_path(path)}")
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + "/"):
-                raise LiveUsbTrustError("io", f"refusing to access system path: {path}")
+                raise LiveUsbTrustError("io", f"refusing to access system path: {_scrub_user_path(path)}")
     absp = os.path.abspath(path)
     parts = [p for p in absp.split(os.sep) if p]
     cur = os.sep if absp.startswith(os.sep) else ""
@@ -174,11 +247,11 @@ def _reject_forbidden_system_path(path: str) -> None:
         except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
-            raise LiveUsbTrustError("io", f"refusing symlink component in path: {cur}")
+            raise LiveUsbTrustError("io", f"refusing symlink component in path: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise LiveUsbTrustError("io", f"refusing special file component in path: {cur}")
+            raise LiveUsbTrustError("io", f"refusing special file component in path: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise LiveUsbTrustError("io", f"refusing non-directory ancestor in path: {cur}")
+            raise LiveUsbTrustError("io", f"refusing non-directory ancestor in path: {_scrub_user_path(cur)}")
 
 
 def _validate_rel_path(rel_path: Any) -> str:
@@ -577,6 +650,7 @@ def build_signed_live_usb_manifest(
         raise LiveUsbTrustError("bad_sig", "sign_fn must return a 64-byte Ed25519 signature")
     sig_line = f"{LIVE_USB_SIG_MAGIC} {key_id} {base64.b64encode(bytes(sig)).decode('ascii')}\n".encode("ascii")
 
+    _assert_writable_dir(usb_root, "usb_root")
     for name, data in (("live-usb-manifest.json", raw), ("live-usb-manifest.sig", sig_line)):
         try:
             fd_t, tmp = tempfile.mkstemp(prefix=".wcos-live-usb-", suffix=".tmp", dir=usb_root)
@@ -769,6 +843,7 @@ def save_redacted_log_to_usb(
     final_text = header + scrubbed + ("" if scrubbed.endswith("\n") else "\n")
     audit_redacted_log(final_text, extra_redact_literals=extra_redact_literals)
 
+    _assert_writable_dir(usb_dir, "usb_dir")
     payload = final_text.encode("utf-8")
     try:
         fd, tmp = tempfile.mkstemp(prefix=".wcos-usb-log-", suffix=".tmp", dir=usb_dir)
@@ -837,14 +912,7 @@ def main(argv: list[str] | None = None) -> int:
             }))
             return 0
         if args.cmd == "redact-log":
-            _reject_forbidden_system_path(args.in_log)
-            if os.path.islink(args.in_log):
-                raise LiveUsbTrustError("io", "input log must not be a symlink")
-            try:
-                with open(args.in_log, "r", encoding="utf-8", errors="replace") as f:
-                    raw = f.read(MAX_USB_LOG_BYTES + 1)
-            except OSError as exc:
-                raise LiveUsbTrustError("io", f"cannot read input log: {exc.strerror or exc}") from None
+            raw = _read_regular_text_nofollow(args.in_log, "input log", MAX_USB_LOG_BYTES)
             res = save_redacted_log_to_usb(
                 raw,
                 args.usb_dir,
@@ -854,19 +922,12 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(res))
             return 0
         if args.cmd == "audit-log":
-            _reject_forbidden_system_path(args.log)
-            if os.path.islink(args.log):
-                raise LiveUsbTrustError("io", "log must not be a symlink")
-            try:
-                with open(args.log, "r", encoding="utf-8", errors="replace") as f:
-                    text = f.read(MAX_USB_LOG_BYTES + 1)
-            except OSError as exc:
-                raise LiveUsbTrustError("io", f"cannot read log file: {exc.strerror or exc}") from None
+            text = _read_regular_text_nofollow(args.log, "log file", MAX_USB_LOG_BYTES)
             audit_redacted_log(text, extra_redact_literals=args.redact_literal)
             print(json.dumps({"status": "ok", "clean": True}))
             return 0
     except LiveUsbTrustError as e:
-        print(json.dumps({"status": "rejected", "code": e.code, "detail": e.detail}), file=sys.stderr)
+        print(json.dumps({"status": "rejected", "code": e.code, "detail": _scrub_user_path(e.detail)}), file=sys.stderr)
         return 2
     return 2
 

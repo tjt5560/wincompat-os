@@ -23,10 +23,12 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import errno
 import hashlib
 import io
 import json
 import os
+import re
 import posixpath
 import shutil
 import stat
@@ -145,6 +147,70 @@ def _write_all(fd: int, data: bytes) -> None:
         written += n
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+|[A-Za-z]:\\Users\\[^\\/\s'\"`:;,)\]]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+_FAT_CHMOD_ERRNOS = frozenset(
+    e for e in (
+        errno.EPERM,
+        getattr(errno, "EOPNOTSUPP", errno.EPERM),
+        getattr(errno, "ENOTSUP", errno.EPERM),
+        errno.EINVAL,
+    )
+)
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT_CHMOD_ERRNOS:
+            raise
+
+
+def _best_effort_chmod(path: str, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT_CHMOD_ERRNOS:
+            raise
+
+
+def _assert_writable_dir(path: str, label: str = "directory") -> None:
+    cur = os.path.abspath(path)
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return
+            cur = parent
+            continue
+        except OSError as exc:
+            raise BundleError("io", f"cannot inspect {label} ({_scrub_user_path(cur)}): {exc.strerror or exc}") from None
+        if not stat.S_ISDIR(st.st_mode):
+            raise BundleError("io", f"{label} is not a directory: {_scrub_user_path(cur)}")
+        if (st.st_mode & 0o222) == 0:
+            raise BundleError("io", f"read-only or unwritable {label}: {_scrub_user_path(cur)}")
+        try:
+            sv = os.statvfs(cur)
+            if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+                raise BundleError("io", f"read-only filesystem for {label}: {_scrub_user_path(cur)}")
+        except OSError:
+            pass
+        if not os.access(cur, os.W_OK | os.X_OK):
+            raise BundleError("io", f"unwritable {label}: {_scrub_user_path(cur)}")
+        return
+
+
 def _open_bundle_nofollow(path: str, max_bundle_bytes: int) -> bytes:
     _check_safe_path(path, code="io", label="bundle")
     flags = (
@@ -162,6 +228,8 @@ def _open_bundle_nofollow(path: str, max_bundle_bytes: int) -> bytes:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise BundleError("bad_bundle", "bundle path is not a regular file")
+        if (st.st_mode & 0o444) == 0:
+            raise BundleError("io", "bundle file is not readable")
         if st.st_size > max_bundle_bytes:
             raise BundleError("too_large", f"bundle exceeds {max_bundle_bytes} bytes")
         chunks: list[bytes] = []
@@ -382,6 +450,7 @@ def pack_bundle(
                 tf.addfile(finfo, io.BytesIO(data))
     bundle_bytes = buf.getvalue()
 
+    _assert_writable_dir(out_dir, "output directory")
     try:
         fd, tmp_path = tempfile.mkstemp(prefix=".wcos-bundle-", suffix=".tmp", dir=out_dir)
     except OSError as exc:
@@ -389,7 +458,7 @@ def pack_bundle(
     try:
         try:
             _write_all(fd, bundle_bytes)
-            os.fchmod(fd, 0o644)
+            _best_effort_fchmod(fd, 0o644)
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -427,7 +496,7 @@ def verify_bundle(
     keys = defs.load_keys(keys_dir)
     try:
         staging = tempfile.mkdtemp(prefix="wcos-bundle-verify-")
-        os.chmod(staging, 0o700)
+        _best_effort_chmod(staging, 0o700)
     except OSError as exc:
         raise BundleError("io", f"cannot create staging directory for bundle verification: {exc.strerror or exc}") from None
     try:
@@ -473,10 +542,11 @@ def import_bundle(
     _check_safe_path(store_dir, code="io", label="store_dir")
     if os.path.islink(store_dir):
         raise BundleError("io", "store directory must not be a symlink")
+    _assert_writable_dir(store_dir, "store_dir")
     keys = defs.load_keys(keys_dir)
     try:
         staging = tempfile.mkdtemp(prefix="wcos-bundle-import-")
-        os.chmod(staging, 0o700)
+        _best_effort_chmod(staging, 0o700)
     except OSError as exc:
         raise BundleError("io", f"cannot create staging directory for bundle import: {exc.strerror or exc}") from None
     try:
@@ -546,10 +616,10 @@ def main(argv: list[str] | None = None) -> int:
                 rust_verifier_bin=args.rust_verifier,
             )
     except defs.DefinitionsError as exc:
-        print(f"offline-bundle: {exc.code}: {exc}", file=sys.stderr)
+        print(f"offline-bundle: {exc.code}: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
     except OSError as exc:
-        print(f"offline-bundle: io: {exc.strerror or exc}", file=sys.stderr)
+        print(f"offline-bundle: io: {_scrub_user_path(exc.strerror or exc)}", file=sys.stderr)
         return 2
 
     if args.json:

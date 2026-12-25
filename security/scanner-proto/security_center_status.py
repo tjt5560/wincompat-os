@@ -73,6 +73,15 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
     return absp
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+|[A-Za-z]:\\Users\\[^\\/\s'\"`:;,)\]]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _open_regular_nofollow(path: str, max_bytes: int = MAX_CONFIG_BYTES) -> bytes:
     """Open a regular file without following symlinks and read up to max_bytes."""
     safe = _check_safe_path(path, "file", check_final_symlink=False)
@@ -88,6 +97,8 @@ def _open_regular_nofollow(path: str, max_bytes: int = MAX_CONFIG_BYTES) -> byte
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError("not a regular file")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(errno.EACCES, "file is not readable")
         if st.st_size > max_bytes:
             raise ValueError(f"file exceeds {max_bytes} bytes")
         chunks: list[bytes] = []
@@ -903,7 +914,7 @@ def main(argv: list[str] | None = None) -> int:
             if val is not None:
                 _check_safe_path(val, flag, check_final_symlink=final_sym)
     except (ValueError, OSError) as exc:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        msg = _scrub_user_path(exc)
         sys.stderr.write(f"error: {msg}\n")
         return 2
     try:
@@ -917,7 +928,7 @@ def main(argv: list[str] | None = None) -> int:
             recent_limit=args.recent_limit,
         )
     except (ValueError, OSError) as exc:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        msg = _scrub_user_path(exc)
         sys.stderr.write(f"error: {msg}\n")
         return 2
     indent = 2 if args.pretty else None

@@ -51,6 +51,15 @@ class SecuritySystemCheckError(ValueError):
     """Fail-closed validation or boundary error."""
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+|[A-Za-z]:\\Users\\[^\\/\s'\"`:;,)\]]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _validate_safe_path(path: str | Path, *, label: str = "path") -> Path:
     raw = os.fspath(path)
     if not isinstance(raw, str) or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
@@ -99,11 +108,13 @@ def _read_regular_bytes_nofollow(path: str | Path, *, label: str, max_bytes: int
     try:
         fd = os.open(str(safe), flags)
     except OSError as exc:
-        raise SecuritySystemCheckError(f"cannot safely open {label} ({safe}): {exc.strerror or exc}") from exc
+        raise SecuritySystemCheckError(f"cannot safely open {label} ({_scrub_user_path(safe)}): {exc.strerror or exc}") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise SecuritySystemCheckError(f"{label} must be a regular file: {safe}")
+            raise SecuritySystemCheckError(f"{label} must be a regular file: {_scrub_user_path(safe)}")
+        if (st.st_mode & 0o444) == 0:
+            raise SecuritySystemCheckError(f"{label} is not readable: {_scrub_user_path(safe)}")
         if st.st_size > max_bytes:
             raise SecuritySystemCheckError(f"{label} exceeds {max_bytes} byte cap: {safe}")
         chunks: list[bytes] = []
@@ -741,7 +752,7 @@ def main(argv: list[str] | None = None) -> int:
             tpm_dir=args.tpm_dir,
         )
     except (OSError, ValueError) as exc:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        msg = _scrub_user_path(exc)
         print(f"security-system-check: {msg}", file=sys.stderr)
         return 2
     if args.json:
