@@ -1108,7 +1108,30 @@ fn source_name(src: &Path, verb: &str) -> Result<OsString> {
 }
 
 /// Copy `sources` into `dest_dir`.
+/// True when `p` targets a Linux kernel/device pseudo-filesystem (`/dev`, `/proc`, `/sys`),
+/// allowing POSIX shared-memory tmpfs under `/dev/shm`.
+pub fn is_forbidden_system_path(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    if s == "/dev/shm" || s.starts_with("/dev/shm/") {
+        return false;
+    }
+    s == "/dev"
+        || s.starts_with("/dev/")
+        || s == "/proc"
+        || s.starts_with("/proc/")
+        || s == "/sys"
+        || s.starts_with("/sys/")
+}
+
+fn reject_system_path(p: &Path) -> Result<()> {
+    if is_forbidden_system_path(p) {
+        return Err(Error::io(p, &io::Error::new(io::ErrorKind::PermissionDenied, "system paths cannot be modified")));
+    }
+    Ok(())
+}
+
 pub fn copy(sources: &[PathBuf], dest_dir: &Path, ctl: &mut Control) -> Result<Outcome> {
+    reject_system_path(dest_dir)?;
     let _ = take_partial_undo();
     check_dest_dir(dest_dir)?;
     let mut policy = ctl.conflict;
@@ -1306,6 +1329,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 
 /// Move `sources` into `dest_dir`.
 pub fn move_into(sources: &[PathBuf], dest_dir: &Path, ctl: &mut Control) -> Result<Outcome> {
+    reject_system_path(dest_dir)?;
     let _ = take_partial_undo();
     check_dest_dir(dest_dir)?;
     let mut policy = ctl.conflict;
@@ -1374,6 +1398,7 @@ pub fn move_into(sources: &[PathBuf], dest_dir: &Path, ctl: &mut Control) -> Res
 /// Rename `path` to `new_name` in the same folder. Never replaces an existing item unless
 /// `replace` is true.
 pub fn rename(path: &Path, new_name: &OsStr, replace: bool, ctl: &mut Control) -> Result<Outcome> {
+    reject_system_path(path)?;
     let _ = take_partial_undo();
     check_name(new_name)?;
     ctl.check()?;
@@ -1421,6 +1446,7 @@ pub fn rename(path: &Path, new_name: &OsStr, replace: bool, ctl: &mut Control) -
 
 /// Create a new folder in `parent`. With `keep_both`, a taken name gets " (2)" and so on.
 pub fn new_folder(parent: &Path, name: &OsStr, keep_both: bool) -> Result<(PathBuf, Outcome)> {
+    reject_system_path(parent)?;
     check_name(name)?;
     let mut path = parent.join(name);
     if exists(&path) {
@@ -1450,6 +1476,9 @@ pub fn new_folder(parent: &Path, name: &OsStr, keep_both: bool) -> Result<(PathB
 
 /// Delete permanently, never following symbolic links.
 pub fn delete_permanently(paths: &[PathBuf], ctl: &mut Control) -> Result<Outcome> {
+    for p in paths {
+        reject_system_path(p)?;
+    }
     let mut done = 0;
     for p in paths {
         ctl.check()?;
@@ -3015,5 +3044,14 @@ mod tests {
             "keep me",
             "item must never be deleted silently"
         );
+    }
+
+    #[test]
+    fn rejects_system_pseudo_fs_paths() {
+        assert!(is_forbidden_system_path(Path::new("/proc/self/mem")));
+        assert!(is_forbidden_system_path(Path::new("/sys/class")));
+        assert!(is_forbidden_system_path(Path::new("/dev/null")));
+        assert!(!is_forbidden_system_path(Path::new("/dev/shm/wcos-test")));
+        assert!(new_folder(Path::new("/proc"), OsStr::new("x"), false).is_err());
     }
 }

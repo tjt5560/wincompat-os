@@ -19,7 +19,28 @@ const USER_DIRS: [&str; 3] = ["Documents", "Desktop", "Downloads"];
 
 /// Index bounded, symlink-safe regular files under `$HOME/{Documents,Desktop,Downloads}`
 /// for local Start search (P8). Returns an empty list when `hide_recent_files` is enabled (P5).
+fn is_safe_user_path(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    if s.is_empty() || s.contains('\0') {
+        return false;
+    }
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    for sys in ["/dev/", "/proc/", "/sys/"] {
+        if s.starts_with(sys) || s == &sys[..sys.len() - 1] {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn index_user_files(home: &Path, hide_recent_files: bool) -> Vec<App> {
+    if !is_safe_user_path(home) {
+        return Vec::new();
+    }
     if hide_recent_files {
         return Vec::new();
     }
@@ -110,7 +131,7 @@ pub fn file_path_from_id(id: &str) -> Option<PathBuf> {
         return None;
     }
     let p = PathBuf::from(raw);
-    if !p.is_absolute() {
+    if !p.is_absolute() || !is_safe_user_path(&p) {
         return None;
     }
     Some(p)
@@ -119,6 +140,9 @@ pub fn file_path_from_id(id: &str) -> Option<PathBuf> {
 /// Open a local user file's containing folder in `wcos-explorer`, refusing symlinks.
 #[allow(dead_code)]
 pub fn open_local_file(path: &Path) -> bool {
+    if !path.is_absolute() || !is_safe_user_path(path) {
+        return false;
+    }
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
@@ -133,6 +157,9 @@ pub fn open_local_file(path: &Path) -> bool {
             None => return false,
         }
     };
+    if fs::symlink_metadata(target).map(|m| m.file_type().is_symlink()).unwrap_or(true) {
+        return false;
+    }
     Command::new("wcos-explorer")
         .arg(target)
         .stdin(Stdio::null())
@@ -284,5 +311,14 @@ mod tests {
             elapsed.as_millis() < 100,
             "P8 search budget exceeded: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn rejects_traversal_and_system_paths() {
+        assert!(file_path_from_id("file:///tmp/../etc/passwd").is_none());
+        assert!(file_path_from_id("file:///proc/self/environ").is_none());
+        assert!(file_path_from_id("file:///dev/null").is_none());
+        assert!(index_user_files(Path::new("/proc"), false).is_empty());
+        assert!(!open_local_file(Path::new("/tmp/../etc/passwd")));
     }
 }

@@ -208,7 +208,26 @@ pub fn resolve_firstboot_flag_path(shell_conf_path: &Path) -> PathBuf {
 
 /// Read and strictly validate `firstboot_oobe.json`. Fails closed (`None`) on missing,
 /// symlinked, oversized, malformed, or already-completed flags.
+fn is_forbidden_oobe_path(path: &Path) -> bool {
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return true;
+    }
+    let s = path.to_string_lossy();
+    s == "/dev"
+        || s.starts_with("/dev/")
+        || s == "/proc"
+        || s.starts_with("/proc/")
+        || s == "/sys"
+        || s.starts_with("/sys/")
+}
+
 pub fn read_firstboot_flag(path: &Path) -> Option<FirstBootFlag> {
+    if is_forbidden_oobe_path(path) {
+        return None;
+    }
     let meta = fs::symlink_metadata(path).ok()?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return None;
@@ -283,6 +302,12 @@ pub fn should_auto_launch(shell_conf_path: &Path) -> Option<(PathBuf, FirstBootF
 /// Atomically mark `firstboot_oobe.json` as completed (`oobe_pending: false`) with mode 0600,
 /// refusing symlinks or non-regular files.
 pub fn mark_firstboot_completed(flag_path: &Path, outcome: &OobeOutcome) -> io::Result<()> {
+    if is_forbidden_oobe_path(flag_path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing traversal or system path for firstboot flag",
+        ));
+    }
     let Some(parent) = flag_path.parent() else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -414,6 +439,9 @@ pub fn privacy_path_for(settings_path: &Path) -> PathBuf {
 /// on missing, symlinked, non-regular, oversized, or malformed files.
 pub fn load_privacy(settings_path: &Path) -> PrivacyChoices {
     let p = privacy_path_for(settings_path);
+    if is_forbidden_oobe_path(&p) {
+        return PrivacyChoices::default();
+    }
     let Ok(meta) = fs::symlink_metadata(&p) else {
         return PrivacyChoices::default();
     };
@@ -1783,5 +1811,13 @@ mod tests {
         assert!(read_firstboot_flag(&corrupt).is_none());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refuses_traversal_and_system_paths() {
+        assert!(read_firstboot_flag(Path::new("/tmp/../etc/firstboot")).is_none());
+        assert!(read_firstboot_flag(Path::new("/proc/self/cmdline")).is_none());
+        assert!(save_privacy(Path::new("/dev/null"), &PrivacyChoices::default()).is_err());
+        assert!(save_privacy(Path::new("/tmp/../privacy.conf"), &PrivacyChoices::default()).is_err());
     }
 }

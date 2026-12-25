@@ -124,7 +124,27 @@ fn is_safe_local_path(p: &Path) -> Option<String> {
     if s.is_empty() || s.contains('\0') || s.starts_with('-') {
         return None;
     }
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    for sys in ["/dev/", "/proc/", "/sys/"] {
+        if s.starts_with(sys) || s == &sys[..sys.len() - 1] {
+            return None;
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(p) {
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+    }
     Some(s.to_string())
+}
+
+/// Sanitize a captured window title for plain-text display.
+pub fn clean_window_title(raw: &str) -> String {
+    crate::text::clean(raw, 96)
 }
 
 /// Build a shell-free `grim` argv for screenshot capture.
@@ -330,5 +350,15 @@ mod tests {
         assert_eq!(clean_ocr_text("  Hello\x07\r\nWorld \x1b "), "Hello\nWorld");
         let huge = "a".repeat(MAX_OCR_BYTES + 100);
         assert_eq!(clean_ocr_text(&huge).len(), MAX_OCR_BYTES);
+    }
+
+    #[test]
+    fn refuses_traversal_system_and_symlink_paths() {
+        let fs_mode = CaptureMode::FullScreen { width: 1280, height: 800 };
+        assert!(wf_recorder_argv(&fs_mode, RecordingConfig::default(), Path::new("/tmp/../clip.mp4")).is_none());
+        assert!(wf_recorder_argv(&fs_mode, RecordingConfig::default(), Path::new("/dev/null")).is_none());
+        assert!(wf_recorder_argv(&fs_mode, RecordingConfig::default(), Path::new("/proc/self/mem")).is_none());
+        assert!(tesseract_ocr_argv(Path::new("/sys/kernel/notes"), "eng").is_none());
+        assert_eq!(clean_window_title("Docs\x07\nTitle"), "Docs Title");
     }
 }
