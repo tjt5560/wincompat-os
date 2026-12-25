@@ -15,8 +15,10 @@ Schemas:
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
+import re
 import secrets
 import stat
 import sys
@@ -77,6 +79,15 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\")]+|[A-Za-z]:\\Users\\[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _raw_cli_path(raw: str) -> Path:
     if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
@@ -87,7 +98,7 @@ def _assert_safe_storage_path(path: Path) -> Path:
     raw = str(path)
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ControllerLaunchError("refusing empty, whitespace-only, or control-character path", code="forbidden-path")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ControllerLaunchError(f"refusing parent traversal in path: {path}", code="forbidden-path")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
@@ -252,6 +263,8 @@ def load_controller_config(controller_dir: Path, app_id: str) -> dict[str, Any]:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ControllerLaunchError(f"config is not a regular file: {path}", code="not-regular-file")
+        if (st.st_mode & 0o444) == 0:
+            raise ControllerLaunchError(f"config is unreadable (mode 0000): {path}", code="io-error")
         if st.st_size > MAX_CONFIG_BYTES:
             raise ControllerLaunchError(f"config exceeds {MAX_CONFIG_BYTES} bytes: {path}", code="too-large")
         raw = os.read(fd, MAX_CONFIG_BYTES + 1).decode("utf-8")
@@ -275,6 +288,20 @@ def load_controller_config(controller_dir: Path, app_id: str) -> dict[str, Any]:
 def save_controller_config(controller_dir: Path, config: dict[str, Any]) -> Path:
     validated = validate_controller_config(config)
     _assert_safe_storage_path(controller_dir)
+    existing_anc = None
+    for cand in (controller_dir, *controller_dir.parents):
+        if cand.exists():
+            existing_anc = cand
+            break
+    if existing_anc is not None:
+        try:
+            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise ControllerLaunchError(f"controller directory is on a read-only filesystem: {existing_anc}", code="io-error")
+        except OSError:
+            pass
+        st_anc = os.lstat(str(existing_anc))
+        if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
+            raise ControllerLaunchError(f"controller directory is not writable: {existing_anc}", code="io-error")
     controller_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if controller_dir.is_symlink():
         raise ControllerLaunchError(f"refusing symlink directory: {controller_dir}", code="symlink-refused")
@@ -297,7 +324,11 @@ def save_controller_config(controller_dir: Path, config: dict[str, Any]) -> Path
         0o600,
     )
     try:
-        os.fchmod(fd, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(payload)
         written = 0
         while written < len(view):
@@ -539,7 +570,7 @@ def main(argv: list[str] | None = None) -> int:
         profile_bridge.BridgeError,
         OSError,
     ) as exc:
-        print(f"controller-launch: error: {exc}", file=sys.stderr)
+        print(f"controller-launch: error: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
     return 0
 

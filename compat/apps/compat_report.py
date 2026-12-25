@@ -14,6 +14,7 @@ Aligned with docs/compat/COMPATIBILITY_CENTER.md §6.2 and ADR-0005:
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import pathlib
@@ -249,6 +250,15 @@ def format_preview_json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\")]+|[A-Za-z]:\\Users\\[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _raw_cli_path(raw: str) -> pathlib.Path:
     if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
@@ -259,7 +269,7 @@ def _check_safe_path_boundary(path: pathlib.Path, label: str = "path") -> None:
     raw = str(path)
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"refusing empty, whitespace-only, or control-character {label}")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing parent traversal in {label}: {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
@@ -323,11 +333,30 @@ def export_opt_in_report(
     if len(rendered) > MAX_REPORT_BYTES:
         raise ValueError("rendered report exceeds maximum size cap")
 
+    existing_anc = None
+    for cand in (out_path.parent, *out_path.parent.parents):
+        if cand.exists():
+            existing_anc = cand
+            break
+    if existing_anc is not None:
+        try:
+            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", str(existing_anc))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+        st_anc = os.lstat(str(existing_anc))
+        if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", str(existing_anc))
     out_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp_path = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), 0o600)
     try:
-        os.fchmod(fd, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(rendered)
         written = 0
         while written < len(view):
@@ -371,6 +400,8 @@ def load_and_verify_report_file(
         return None, ["refusing symlink report file"]
     if not stat.S_ISREG(st.st_mode):
         return None, ["refusing non-regular report file"]
+    if (st.st_mode & 0o444) == 0:
+        return None, ["refusing unreadable report file (mode 0000)"]
     if st.st_size > MAX_REPORT_BYTES:
         return None, [f"report file exceeds {MAX_REPORT_BYTES} bytes"]
 
@@ -449,7 +480,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.write is not None:
                 export_opt_in_report(payload, args.write, opt_in=args.opt_in)
         except (OSError, ValueError) as exc:
-            print(f"COMPAT-REPORT: FAIL ({exc})", file=sys.stderr)
+            print(f"COMPAT-REPORT: FAIL ({_scrub_user_path(exc)})", file=sys.stderr)
             return 2
         sys.stdout.write(format_preview_json(payload))
         return 0
@@ -458,7 +489,7 @@ def main(argv: list[str] | None = None) -> int:
     if findings:
         print(f"COMPAT-REPORT: FAIL ({len(findings)} findings)", file=sys.stderr)
         for f in findings:
-            print(f"  - {f}", file=sys.stderr)
+            print(f"  - {_scrub_user_path(f)}", file=sys.stderr)
         return 1
     print("COMPAT-REPORT: PASS (0 privacy/schema findings)")
     return 0

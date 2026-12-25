@@ -79,6 +79,15 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\")]+|[A-Za-z]:\\Users\\[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _has_control_chars(raw: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
 
@@ -93,7 +102,7 @@ def _check_safe_path_common(path: Path, kind: str) -> Path:
     raw = str(path)
     if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ProfileError(f"empty, whitespace-only, or control-character path refused in {kind}: {path!r}")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ProfileError(f"refusing parent traversal in {kind}: {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
@@ -253,6 +262,8 @@ def load_profile(profiles_dir: Path, app_id: str) -> dict[str, Any]:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ProfileError(f"profile is not a regular file: {target}")
+        if (st.st_mode & 0o444) == 0:
+            raise ProfileError(f"profile is unreadable (mode 0000): {target}")
         if st.st_size > MAX_PROFILE_BYTES:
             raise ProfileError(f"profile exceeds {MAX_PROFILE_BYTES} bytes: {target}")
         raw = os.read(fd, MAX_PROFILE_BYTES + 1).decode("utf-8")
@@ -284,16 +295,21 @@ def save_profile(profiles_dir: Path, profile: dict[str, Any]) -> Path:
             raise ProfileError(f"refusing non-regular profile target: {target}")
     except FileNotFoundError:
         pass
-    if profiles_dir.exists():
+    existing_anc = None
+    for cand in (profiles_dir, *profiles_dir.parents):
+        if cand.exists():
+            existing_anc = cand
+            break
+    if existing_anc is not None:
         try:
-            if os.statvfs(str(profiles_dir)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise ProfileError(f"profiles directory is on a read-only filesystem: {profiles_dir}")
+            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise ProfileError(f"profiles directory is on a read-only filesystem: {existing_anc}")
         except OSError:
             pass
-        st_dir = os.lstat(str(profiles_dir))
-        if (st_dir.st_mode & 0o222) == 0 or not os.access(str(profiles_dir), os.W_OK | os.X_OK):
-            raise ProfileError(f"profiles directory is not writable: {profiles_dir}")
-    else:
+        st_dir = os.lstat(str(existing_anc))
+        if (st_dir.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
+            raise ProfileError(f"profiles directory is not writable: {existing_anc}")
+    if not profiles_dir.exists():
         profiles_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
             os.chmod(profiles_dir, 0o700)
@@ -466,7 +482,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(env, indent=2, sort_keys=True, allow_nan=False))
             return 0
     except (ProfileError, OSError) as exc:
-        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+        msg = _scrub_user_path(exc)
         print(f"compat-profile: error: {msg}", file=sys.stderr)
         return 2
     return 2

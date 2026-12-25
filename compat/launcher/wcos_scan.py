@@ -20,6 +20,7 @@ launcher's explicit test switch (see bus_settings); anywhere else their presence
 D-Bus client: dbus-next (the library Security's broker and reference client use), imported lazily.
 If it is missing the launch is blocked ("scan failed"); there is no other fallback.
 """
+import re
 import asyncio, math, os, pathlib, stat, time
 
 NAME = IFACE = "org.wcos.Security1"
@@ -57,6 +58,15 @@ class NotAllowed(Exception):
     def __init__(self, var):
         super().__init__(var)
         self.var = var
+
+
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\")]+|[A-Za-z]:\\Users\\[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
 def printable(s, limit=512):
@@ -111,8 +121,8 @@ def _check_safe_exe_path(path):
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise Blocked("scan failed", "refusing empty, whitespace-only, or control-character path")
     p_obj = pathlib.Path(raw)
-    if ".." in p_obj.parts:
-        raise Blocked("scan failed", "refusing parent traversal path: %s" % printable(raw))
+    if ".." in p_obj.parts or ".." in raw.replace("\\", "/").split("/"):
+        raise Blocked("scan failed", "refusing parent traversal path: %s" % _scrub_user_path(printable(raw)))
     norm = os.path.normpath(os.path.abspath(raw))
     resolved = str(p_obj.resolve(strict=False))
     for candidate in (raw, norm, resolved):
@@ -142,7 +152,9 @@ def _check_safe_exe_path(path):
     if stat.S_ISLNK(st.st_mode):
         raise Blocked("scan failed", "refusing symlink path: %s" % printable(raw))
     if not stat.S_ISREG(st.st_mode):
-        raise Blocked("scan failed", "not a regular file: %s" % printable(raw))
+        raise Blocked("scan failed", "not a regular file: %s" % _scrub_user_path(printable(raw)))
+    if (st.st_mode & 0o444) == 0:
+        raise Blocked("scan failed", "unreadable file (mode 0000): %s" % _scrub_user_path(printable(raw)))
 
 
 def open_exe(path):
@@ -152,11 +164,13 @@ def open_exe(path):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except OSError as e:
-        raise Blocked("scan failed", "cannot open %s: %s" % (printable(path), e.strerror))
+        raise Blocked("scan failed", "cannot open %s: %s" % (_scrub_user_path(printable(path)), e.strerror))
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise Blocked("scan failed", "not a regular file")
+        if (st.st_mode & 0o444) == 0:
+            raise Blocked("scan failed", "unreadable file (mode 0000)")
     except BaseException:
         os.close(fd)
         raise

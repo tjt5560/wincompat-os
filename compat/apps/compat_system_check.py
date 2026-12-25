@@ -86,6 +86,15 @@ class UnsafePathError(ValueError):
     """Raised when a supplied path violates fail-closed boundary rules."""
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\")]+|[A-Za-z]:\\Users\\[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _is_forbidden_sys_path(raw: str, *, allow_binfmt_proc: bool = False) -> bool:
     norm = os.path.normpath(raw)
     if allow_binfmt_proc and norm.startswith(_ALLOWED_BINFMT_PROC_PREFIX):
@@ -111,7 +120,7 @@ def _assert_safe_path(
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise UnsafePathError(f"{label}: empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw)
-    if ".." in p.parts:
+    if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
         raise UnsafePathError(f"{label}: parent traversal '..' refused")
     if _is_forbidden_sys_path(raw, allow_binfmt_proc=allow_binfmt_proc):
         raise UnsafePathError(f"{label}: system path refused")
@@ -177,6 +186,8 @@ def _read_regular_text_capped(
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise UnsafePathError(f"{label}: non-regular file refused")
+        if (st.st_mode & 0o444) == 0:
+            raise UnsafePathError(f"{label}: unreadable file (mode 0000) refused")
         chunks: list[bytes] = []
         total = 0
         while True:
@@ -208,9 +219,11 @@ def _redact_path(path: str | os.PathLike[str] | None) -> str | None:
         return str(pathlib.Path("~", *parts[3:]))
     if len(parts) >= 4 and parts[0] == "/" and parts[1] == "run" and parts[2] == "media":
         return str(pathlib.Path("/run/media/<user>", *parts[4:]))
+    if len(parts) >= 3 and parts[0] == "/" and parts[1] == "Users":
+        return str(pathlib.Path("/Users/<user>", *parts[3:]))
     if len(parts) >= 3 and parts[0] == "/" and parts[1] == "media":
         return str(pathlib.Path("/media/<user>", *parts[3:]))
-    return s
+    return _scrub_user_path(s)
 
 
 def _load_wcos_d3d() -> Any:
@@ -842,6 +855,21 @@ def write_report_atomic(path: str | os.PathLike[str], report: dict[str, Any]) ->
     """Atomically write the JSON report with 0700 parent dir and 0600 file mode."""
     safe = _assert_safe_path(path, "out")
     parent = safe.parent
+    existing_anc = None
+    for cand in (parent, *parent.parents):
+        if cand.exists():
+            existing_anc = cand
+            break
+    if existing_anc is not None:
+        try:
+            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", str(existing_anc))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+        st_par = os.lstat(str(existing_anc))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", str(existing_anc))
     if not parent.exists():
         parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         try:
@@ -849,16 +877,6 @@ def write_report_atomic(path: str | os.PathLike[str], report: dict[str, Any]) ->
         except OSError as exc:
             if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
                 raise
-    else:
-        try:
-            if os.statvfs(str(parent)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(errno.EROFS, "output directory is read-only", str(parent))
-        except OSError as exc:
-            if exc.errno == errno.EROFS:
-                raise
-        st_par = os.lstat(str(parent))
-        if (st_par.st_mode & 0o222) == 0 or not os.access(str(parent), os.W_OK | os.X_OK):
-            raise PermissionError(errno.EACCES, "output directory is not writable", str(parent))
     # Re-check ancestors after mkdir and refuse directory targets
     _assert_safe_path(safe, "out")
     if safe.exists() and safe.is_dir():
@@ -946,7 +964,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             write_report_atomic(args.out, report)
         except (UnsafePathError, OSError) as exc:
-            msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+            msg = _scrub_user_path(exc)
             sys.stderr.write(f"compat_system_check: {msg}\n")
             return 2
 

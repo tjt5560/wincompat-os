@@ -18,12 +18,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import errno
 import json
 import os
 import re
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s\x27\x22)]+)"
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\")]+|[A-Za-z]:\\Users\\[^\\/\s'\")]+)"
 )
 
 
@@ -78,7 +79,7 @@ def _check_not_system_path(path: pathlib.Path, label: str) -> None:
     raw = str(path)
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: refusing parent traversal in {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
@@ -118,6 +119,8 @@ def _check_safe_report_file(path: pathlib.Path) -> None:
         raise ValueError(f"report: refusing symlink {path.name}")
     if not stat.S_ISREG(st.st_mode):
         raise ValueError(f"report: refusing non-regular file {path.name}")
+    if (st.st_mode & 0o444) == 0:
+        raise ValueError(f"report: refusing unreadable file (mode 0000) {path.name}")
     if st.st_size > MAX_REPORT_BYTES:
         raise ValueError(f"report: file {path.name} exceeds {MAX_REPORT_BYTES} bytes ({st.st_size})")
     # Verify O_NOFOLLOW open succeeds and bounded read stays <= MAX_REPORT_BYTES
@@ -135,6 +138,8 @@ def _load_compat_center_index(cc_path: pathlib.Path) -> dict[str, dict[str, Any]
     st = os.lstat(str(cc_path))
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
         raise ValueError(f"compat_center: refusing unsafe path {cc_path}")
+    if (st.st_mode & 0o444) == 0:
+        raise ValueError(f"compat_center: refusing unreadable path (mode 0000) {cc_path}")
     fd = os.open(str(cc_path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         raw = os.read(fd, 4 * 1024 * 1024)
@@ -292,12 +297,31 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
             raise ValueError(f"output: refusing non-regular target {dest}")
     except FileNotFoundError:
         pass
+    existing_anc = None
+    for cand in (dest.parent, *dest.parent.parents):
+        if cand.exists():
+            existing_anc = cand
+            break
+    if existing_anc is not None:
+        try:
+            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", str(existing_anc))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+        st_anc = os.lstat(str(existing_anc))
+        if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", str(existing_anc))
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = content.encode("utf-8")
     tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), mode)
     try:
-        os.fchmod(fd, mode)
+        try:
+            os.fchmod(fd, mode)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(payload)
         written = 0
         while written < len(view):
