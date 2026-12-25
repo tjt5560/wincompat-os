@@ -36,7 +36,7 @@ MAX_CHECK_BYTES = 4 * 1024 * 1024
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
 _PII_PATH_RE = re.compile(
-    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
 )
 
 
@@ -63,8 +63,8 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path)
     if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"{label}: empty, whitespace-only, NUL, or control-character path")
-    if ".." in path.parts:
-        raise ValueError(f"{label}: refusing parent traversal in {path}")
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"{label}: refusing parent traversal in {_scrub_pii(str(path))}")
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)

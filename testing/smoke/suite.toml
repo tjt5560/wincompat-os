@@ -7178,3 +7178,57 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+[[test]]
+name = "compat.gpu-tiers-undo-shader-bridge-and-wayland-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_gpu_tiers_undo_shader_bridge_and_wayland_baremetal_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+[[test]]
+name = "kernel.manifest-gpu-probe-watch-gids-and-firmware-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_manifest_gpu_probe_watch_gids_and_firmware_baremetal_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+[[test]]
+name = "security.disposable-guest-tools-and-rust-verifier-core-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_disposable_guest_tools_and_rust_verifier_core_baremetal_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+[[test]]
+name = "shell.apps-launch-settings-personalize-pinned-start-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_apps_launch_settings_personalize_pinned_start_baremetal_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+[[test]]
+name = "shell.files-and-explorer-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_files_and_explorer_baremetal_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+[[test]]
+name = "testing.appdb-ci-docs-and-hooks-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_appdb_ci_docs_and_hooks_baremetal_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30

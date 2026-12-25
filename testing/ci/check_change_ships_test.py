@@ -84,7 +84,9 @@ def classify(path: str) -> str:
     return "other"
 
 
-_PII_PATH_RE = re.compile(r"""(?:/(?:home|Users|run/media|media)/[^/\s'"\):]+|[A-Za-z]:\\Users\\[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""")
+_PII_PATH_RE = re.compile(
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+)
 
 
 def _scrub_pii(text: str) -> str:

@@ -78,7 +78,7 @@ def _has_control_chars(raw: str) -> bool:
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media)/[^/\s'\":\)]+|[A-Za-z]:\\Users\\[^\\\s'\":\)]+|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
 )
 
 
@@ -91,8 +91,8 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"{label}: empty, whitespace-only, NUL, or control-character path")
     path = Path(raw) if "Path" in globals() else pathlib.Path(raw)
-    if ".." in path.parts:
-        raise ValueError(f"{label}: refusing parent traversal in {path}")
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"{label}: refusing parent traversal in {_scrub_pii(str(path))}")
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
@@ -131,6 +131,29 @@ def _strict_json_loads(raw: str):
         raise ValueError(f"non-finite JSON constant: {tok!r}")
 
     return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
+
+
+def _assert_writable_dir(path: pathlib.Path, label: str = "directory") -> pathlib.Path:
+    p = _assert_safe_path(path, label=label)
+    cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    try:
+        st = os.lstat(cur)
+    except OSError as exc:
+        raise PermissionError(f"{label}: cannot stat {_scrub_pii(str(cur))}") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label}: not a directory ({_scrub_pii(str(cur))})")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+        raise PermissionError(f"{label}: read-only directory ({_scrub_pii(str(cur))})")
+    if hasattr(os, "statvfs"):
+        try:
+            vfs = os.statvfs(cur)
+            if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(cur))})")
+        except OSError:
+            pass
+    return p
 
 
 def _read_regular_bytes(path: pathlib.Path, max_bytes: int, label: str = "path") -> bytes:
@@ -186,7 +209,7 @@ COVERAGE_FLAGS = ["--cfg", "fuzzing", "-Cpasses=sancov-module",
 
 def git_ignored(root, rel_dirs):
     """Return the subset of rel_dirs that git ignores (empty set outside a git repo)."""
-    if not rel_dirs or not shutil.which("git"):
+    if not rel_dirs or not shutil.which("git") or not (root / ".git").exists():
         return set()
     try:
         p = subprocess.run(["git", "-C", str(root), "check-ignore", "-z", "--stdin"],
@@ -600,6 +623,8 @@ def libfuzzer_run(root, fuzz_dirs, triple, seconds):
                 corpus = fuzz_dir / "corpus" / t
                 work = pathlib.Path(td) / "corpus" / label.replace(os.sep, "_") / t
                 art = pathlib.Path(td) / "artifacts" / t
+                _assert_writable_dir(work, label="fuzz corpus work dir")
+                _assert_writable_dir(art, label="fuzz artifacts dir")
                 work.mkdir(parents=True, exist_ok=True)
                 art.mkdir(parents=True, exist_ok=True)
                 if corpus.is_dir():

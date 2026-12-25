@@ -620,6 +620,12 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.core-shell-modules-baremetal-strict-parity-contract",
         "kernel.ab-rollback-hw-report-sleep-and-hwcheck-baremetal-strict-parity-contract",
         "security.quarantine-scan-broker-and-open-gate-baremetal-strict-parity-contract",
+        "compat.gpu-tiers-undo-shader-bridge-and-wayland-baremetal-strict-parity-contract",
+        "kernel.manifest-gpu-probe-watch-gids-and-firmware-baremetal-strict-parity-contract",
+        "security.disposable-guest-tools-and-rust-verifier-core-baremetal-strict-parity-contract",
+        "shell.apps-launch-settings-personalize-pinned-start-baremetal-strict-parity-contract",
+        "shell.files-and-explorer-baremetal-strict-parity-contract",
+        "testing.appdb-ci-docs-and-hooks-baremetal-strict-parity-contract",
     ),
 }
 

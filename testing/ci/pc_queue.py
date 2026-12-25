@@ -40,7 +40,7 @@ MAX_CELL_LEN = 256
 MAX_PRUNE_DAYS = 3650
 
 _PII_PATH_RE = re.compile(
-    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
 )
 
 
@@ -62,8 +62,8 @@ def _assert_safe_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
     if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"invalid {label}: empty, whitespace-only, NUL, or control-character path")
     p = pathlib.Path(raw)
-    if ".." in p.parts:
-        raise ValueError(f"invalid {label}: '..' traversal refused ({raw!r})")
+    if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"invalid {label}: '..' traversal refused ({_scrub_pii(repr(raw))})")
     abs_norm = os.path.normpath(os.path.abspath(raw))
     resolved = str(p.resolve(strict=False))
     if (
@@ -407,6 +407,7 @@ def cmd_prepare(args):
     s12 = sha[:12]
 
     out_dir = _assert_safe_path(args.out_dir, "out-dir") if args.out_dir is not None else (repo / "testing" / "results" / "pc-jobs" / s12)
+    _assert_writable_dir(out_dir, label="bundle output directory")
     out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not args.out_dir:
         ig = subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", str(out_dir / "x")], timeout=60)

@@ -17,7 +17,7 @@ DEFAULT_EXAMPLES = 200
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media)/[^/\s'\":\)]+|[A-Za-z]:\\Users\\[^\\\s'\":\)]+|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
 )
 
 
@@ -94,14 +94,14 @@ def main(argv=None) -> int:
     try:
         roundtrip()
     except Exception as e:  # noqa: BLE001
-        print(f"hypothesis-check FAILED: true property rejected: {e!r}")
+        print(f"hypothesis-check FAILED: true property rejected: {_scrub_pii(repr(e))}")
         return 1
     try:
         must_fail()
     except AssertionError:
         pass
     except Exception as e:  # noqa: BLE001
-        print(f"hypothesis-check FAILED: unexpected error on false property: {e!r}")
+        print(f"hypothesis-check FAILED: unexpected error on false property: {_scrub_pii(repr(e))}")
         return 1
     else:
         print("hypothesis-check FAILED: false property was not caught")
