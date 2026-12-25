@@ -5,6 +5,62 @@
 # reads MANIFEST.json from inside each archive.
 set -euo pipefail
 
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+
 OUTPUT=""
 ALLOW_DIRTY=0
 ARCHIVES=()
@@ -35,20 +91,31 @@ if [ "${#ARCHIVES[@]}" -eq 0 ]; then
   exit 2
 fi
 
+if [ -n "$OUTPUT" ]; then
+  _reject_unsafe_path "--output" "$OUTPUT"
+  if [ -d "$OUTPUT" ] || [ -L "$OUTPUT" ] || [ -p "$OUTPUT" ]; then
+    echo "generate-release-notes: refusing non-regular --output target: $OUTPUT" >&2
+    exit 2
+  fi
+fi
+
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/wcos-relnotes.XXXXXX")"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+chmod 700 "$TMP_ROOT"
+trap 'rm -rf "$TMP_ROOT"' EXIT INT TERM
 
 META_JSON="$TMP_ROOT/records.jsonl"
 : > "$META_JSON"
 
 for archive in "${ARCHIVES[@]}"; do
-  if [ ! -f "$archive" ]; then
-    echo "generate-release-notes: archive not found: $archive" >&2
+  _reject_unsafe_path "archive" "$archive"
+  if [ -L "$archive" ] || [ -p "$archive" ] || [ ! -f "$archive" ]; then
+    echo "generate-release-notes: archive not found or non-regular: $archive" >&2
     exit 1
   fi
   sidecar="${archive}.sha256"
-  if [ ! -f "$sidecar" ]; then
-    echo "generate-release-notes: missing .sha256 sidecar: $sidecar" >&2
+  _reject_unsafe_path "sidecar" "$sidecar"
+  if [ -L "$sidecar" ] || [ -p "$sidecar" ] || [ ! -f "$sidecar" ]; then
+    echo "generate-release-notes: missing or non-regular .sha256 sidecar: $sidecar" >&2
     exit 1
   fi
   adir="$(dirname "$archive")"
@@ -66,12 +133,20 @@ for archive in "${ARCHIVES[@]}"; do
     *.tar.zst)
       member="$(zstd -dc "$archive" | tar -tf - | grep -E '/MANIFEST\.json$' | head -n1)"
       [ -n "$member" ] || { echo "generate-release-notes: MANIFEST.json missing in $abase" >&2; exit 1; }
-      zstd -dc "$archive" | tar -xOf - "$member" > "$mpath"
+      zstd -dc "$archive" | tar -xOf - "$member" | head -c 4194305 > "$mpath"
+      if [ "$(stat -c %s "$mpath")" -gt 4194304 ]; then
+        echo "generate-release-notes: MANIFEST.json exceeds 4 MiB cap in $abase" >&2
+        exit 1
+      fi
       ;;
     *.tar.gz|*.tgz)
       member="$(tar -tzf "$archive" | grep -E '/MANIFEST\.json$' | head -n1)"
       [ -n "$member" ] || { echo "generate-release-notes: MANIFEST.json missing in $abase" >&2; exit 1; }
-      tar -xOzf "$archive" "$member" > "$mpath"
+      tar -xOzf "$archive" "$member" | head -c 4194305 > "$mpath"
+      if [ "$(stat -c %s "$mpath")" -gt 4194304 ]; then
+        echo "generate-release-notes: MANIFEST.json exceeds 4 MiB cap in $abase" >&2
+        exit 1
+      fi
       ;;
     *)
       echo "generate-release-notes: unsupported archive extension: $abase" >&2
@@ -83,8 +158,22 @@ for archive in "${ARCHIVES[@]}"; do
 import json, sys
 
 mpath, abase, abytes_s, asha, allow_dirty_s = sys.argv[1:6]
+def _no_dups(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError(f"duplicate JSON key in MANIFEST.json: {k}")
+        d[k] = v
+    return d
+
+def _no_const(tok):
+    raise ValueError(f"disallowed JSON constant in MANIFEST.json: {tok}")
+
 with open(mpath, encoding="utf-8") as f:
-    m = json.load(f)
+    raw = f.read(4 * 1024 * 1024 + 1)
+if len(raw.encode("utf-8")) > 4 * 1024 * 1024:
+    raise SystemExit(f"generate-release-notes: MANIFEST.json exceeds 4 MiB cap in {abase}")
+m = json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_const)
 
 if allow_dirty_s != "1" and m.get("git_dirty") is True:
     raise SystemExit(f"generate-release-notes: {abase} has git_dirty=true (pass --allow-dirty for drafts)")
@@ -104,7 +193,7 @@ rec = {
     "packaged_image": m["packaged_image"]["name"],
     "packaged_image_bytes": int(m["packaged_image"]["bytes"]),
 }
-print(json.dumps(rec))
+print(json.dumps(rec, allow_nan=False))
 PY
 done
 
@@ -234,7 +323,12 @@ PY
 )"
 
 if [ -n "$OUTPUT" ]; then
-  printf '%s\n' "$MD" > "$OUTPUT"
+  out_dir="$(dirname -- "$OUTPUT")"
+  mkdir -p "$out_dir"
+  out_tmp="$(mktemp "$out_dir/.wcos-relnotes-out.XXXXXX")"
+  chmod 600 "$out_tmp"
+  printf '%s\n' "$MD" > "$out_tmp"
+  mv -f "$out_tmp" "$OUTPUT"
 else
   printf '%s\n' "$MD"
 fi

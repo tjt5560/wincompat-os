@@ -33,6 +33,62 @@
 #
 # Reproducibility: honors SOURCE_DATE_EPOCH (defaults to git HEAD commit timestamp or 0).
 set -euo pipefail
+
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 TEST_ONLY_CHECK="$HERE/check_test_only.py"   # set before --from-git-ref moves HERE
@@ -82,9 +138,9 @@ done
 
 verify_bundle() {
   local dir="$1" q
-  [ -d "$dir" ] || { echo "verify: not a directory: $dir" >&2; return 1; }
+  [ ! -L "$dir" ] && [ -d "$dir" ] || { echo "verify: not a regular directory: $dir" >&2; return 1; }
   for req in SHA256SUMS MANIFEST.json README.md run-wcos-vm.sh run-wcos-vm.ps1; do
-    [ -f "$dir/$req" ] || { echo "verify: missing $req in $dir" >&2; return 1; }
+    [ ! -L "$dir/$req" ] && [ -f "$dir/$req" ] || { echo "verify: missing or symlink $req in $dir" >&2; return 1; }
   done
   (cd "$dir" && sha256sum -c --quiet SHA256SUMS) || {
     echo "verify: SHA256SUMS mismatch in $dir" >&2
@@ -98,15 +154,33 @@ verify_bundle() {
   python3 - "$dir" <<'PYEOF'
 import hashlib, json, os, sys
 d = sys.argv[1]
-m = json.load(open(os.path.join(d, "MANIFEST.json"), "r", encoding="utf-8"))
+def _no_dups(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k}")
+        out[k] = v
+    return out
+
+def _no_const(tok):
+    raise ValueError(f"disallowed JSON constant: {tok}")
+
+mp = os.path.join(d, "MANIFEST.json")
+if os.path.islink(mp) or not os.path.isfile(mp) or os.path.getsize(mp) > 4 * 1024 * 1024:
+    raise SystemExit("verify: MANIFEST.json invalid or exceeds 4 MiB cap")
+with open(mp, "r", encoding="utf-8") as _mf:
+    m = json.loads(_mf.read(4 * 1024 * 1024 + 1), object_pairs_hook=_no_dups, parse_constant=_no_const)
 for k in ("format_version", "variant", "preview_version", "built_at_utc", "files"):
     if k not in m:
         raise SystemExit(f"verify: MANIFEST.json missing key {k}")
 if not m["files"]:
     raise SystemExit("verify: MANIFEST.json files list is empty")
 for entry in m["files"]:
-    path = os.path.join(d, entry["name"])
-    if not os.path.isfile(path):
+    ename = entry.get("name", "")
+    if not isinstance(ename, str) or not ename or "/" in ename or ename in (".", ".."):
+        raise SystemExit(f"verify: unsafe manifest filename: {ename!r}")
+    path = os.path.join(d, ename)
+    if os.path.islink(path) or not os.path.isfile(path):
         raise SystemExit(f"verify: listed file missing: {entry['name']}")
     sz = os.path.getsize(path)
     if sz != entry["bytes"]:
@@ -132,8 +206,32 @@ PYEOF
 }
 
 if [ -n "$VERIFY_DIR" ]; then
+  _reject_unsafe_path "--verify" "$VERIFY_DIR"
   verify_bundle "$VERIFY_DIR"
   exit 0
+fi
+
+if ! [[ "$VERSION" =~ ^[A-Za-z0-9._+-]+$ ]] || [[ "$VERSION" == *".."* ]]; then
+  echo "error: unsafe --version value (allowed: [A-Za-z0-9._+-], no '..'): $VERSION" >&2
+  exit 2
+fi
+_reject_unsafe_path "--out-dir" "$OUT_DIR"
+if [ -n "$SRC_IMG" ]; then
+  _reject_unsafe_path "--image" "$SRC_IMG"
+fi
+if [ -n "$GPU_SYSEXT" ]; then
+  _reject_unsafe_path "--gpu-sysext" "$GPU_SYSEXT"
+fi
+if [ -n "$GPU_SYSEXT_ABI_FILE" ]; then
+  _reject_unsafe_path "--gpu-sysext-abi-file" "$GPU_SYSEXT_ABI_FILE"
+fi
+if [ -n "$GPU_SYSEXT_ABI_SHA256" ] && ! [[ "$GPU_SYSEXT_ABI_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+  echo "error: --gpu-sysext-abi-sha256 must be 64 hex chars" >&2
+  exit 2
+fi
+if [ -n "${SOURCE_DATE_EPOCH:-}" ] && ! [[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]]; then
+  echo "error: SOURCE_DATE_EPOCH must be a non-negative integer" >&2
+  exit 2
 fi
 
 case "$VARIANT" in
@@ -149,7 +247,7 @@ if [ -z "$SRC_IMG" ]; then
   fi
 fi
 if [ "$DRY_RUN" = 0 ]; then
-  [ -r "$SRC_IMG" ] || { echo "error: source image not readable: $SRC_IMG" >&2; exit 1; }
+  [ ! -L "$SRC_IMG" ] && [ ! -p "$SRC_IMG" ] && [ -f "$SRC_IMG" ] && [ -r "$SRC_IMG" ] || { echo "error: source image not a readable regular file: $SRC_IMG" >&2; exit 1; }
   SRC_IMG="$(realpath "$SRC_IMG")"
   mkdir -p "$OUT_DIR"
   OUT_DIR="$(cd "$OUT_DIR" && pwd)"
@@ -179,7 +277,8 @@ if [ -n "$FROM_GIT_REF" ]; then
     echo "error: --from-git-ref could not resolve commit: $FROM_GIT_REF" >&2; exit 1
   }
   WT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/wcos-preview-wt.XXXXXX")"
-  trap cleanup_worktree EXIT
+  chmod 700 "$WT_DIR"
+  trap cleanup_worktree EXIT INT TERM
   git -C "$ORIG_ROOT" worktree add --detach --quiet "$WT_DIR" "$RESOLVED_REF"
   ROOT="$WT_DIR"
   HERE="$WT_DIR/kernel/preview"
@@ -226,7 +325,7 @@ BUNDLE_DIR="$OUT_DIR/$BUNDLE_NAME"
 
 GPU_SYSEXT_JSON=""
 if [ -n "$GPU_SYSEXT" ]; then
-  [ -f "$GPU_SYSEXT" ] || { echo "error: GPU sysext not found: $GPU_SYSEXT" >&2; exit 2; }
+  [ ! -L "$GPU_SYSEXT" ] && [ ! -p "$GPU_SYSEXT" ] && [ -f "$GPU_SYSEXT" ] || { echo "error: GPU sysext not found or non-regular: $GPU_SYSEXT" >&2; exit 2; }
   case "$GPU_SYSEXT" in
     *.raw) ;;
     *) echo "error: GPU sysext must be a .raw image: $GPU_SYSEXT" >&2; exit 2 ;;
@@ -245,9 +344,9 @@ if [ -n "$GPU_SYSEXT" ]; then
       abi_f="$ORIG_ROOT/kernel/boot/work/MODULES_ABI.sha256"
     fi
     if [ -n "$abi_f" ]; then
-      [ -f "$abi_f" ] || { echo "error: GPU sysext ABI file not found: $abi_f" >&2; exit 2; }
-      fsize=$(wc -c < "$abi_f")
-      first_tok=$(awk 'NR==1 {print $1; exit}' "$abi_f")
+      [ ! -L "$abi_f" ] && [ ! -p "$abi_f" ] && [ -f "$abi_f" ] || { echo "error: GPU sysext ABI file not found or non-regular: $abi_f" >&2; exit 2; }
+      fsize=$(stat -c %s "$abi_f")
+      first_tok=$(head -c 256 "$abi_f" | awk 'NR==1 {print $1; exit}')
       if [ "$fsize" -le 128 ] && [[ "$first_tok" =~ ^[0-9a-fA-F]{64}$ ]]; then
         vargs+=(--expected-abi-sha256 "$first_tok")
       else
@@ -484,9 +583,13 @@ if gpu_sysext_path:
         "kernel_abi_sha256": rep.get("kernel_abi_sha256"),
     }
 
-with open(os.path.join(bundle_dir, "MANIFEST.json"), "w", encoding="utf-8") as out:
-    json.dump(manifest, out, indent=2, sort_keys=False)
+m_tmp = os.path.join(bundle_dir, "MANIFEST.json.tmp")
+with open(m_tmp, "w", encoding="utf-8") as out:
+    json.dump(manifest, out, indent=2, sort_keys=False, allow_nan=False)
     out.write("\n")
+    out.flush()
+    os.fsync(out.fileno())
+os.replace(m_tmp, os.path.join(bundle_dir, "MANIFEST.json"))
 PYEOF
 
 # 5. Write deterministic SHA256SUMS covering every file in the bundle (including MANIFEST.json)

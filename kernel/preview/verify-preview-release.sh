@@ -5,6 +5,62 @@
 # bundle cleanliness, SHA256SUMS, MANIFEST.json schema, and Linux/Windows launchers.
 set -euo pipefail
 
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 SKIP_LAUNCHER_CHECK=0
@@ -59,11 +115,16 @@ fi
 
 RESOLVED_EXPECTED_ABI=""
 if [ -n "$EXPECTED_KERNEL_ABI_SHA256" ]; then
+  if ! [[ "$EXPECTED_KERNEL_ABI_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    echo "verify-preview-release: --expected-kernel-abi-sha256 must be 64 hex chars" >&2
+    exit 2
+  fi
   RESOLVED_EXPECTED_ABI="$EXPECTED_KERNEL_ABI_SHA256"
 elif [ -n "$EXPECTED_KERNEL_ABI_FILE" ]; then
-  [ -f "$EXPECTED_KERNEL_ABI_FILE" ] || { echo "verify-preview-release: ABI file not found: $EXPECTED_KERNEL_ABI_FILE" >&2; exit 2; }
-  fsize=$(wc -c < "$EXPECTED_KERNEL_ABI_FILE")
-  first_tok=$(awk 'NR==1 {print $1; exit}' "$EXPECTED_KERNEL_ABI_FILE")
+  _reject_unsafe_path "--expected-kernel-abi-file" "$EXPECTED_KERNEL_ABI_FILE"
+  [ ! -L "$EXPECTED_KERNEL_ABI_FILE" ] && [ ! -p "$EXPECTED_KERNEL_ABI_FILE" ] && [ -f "$EXPECTED_KERNEL_ABI_FILE" ] || { echo "verify-preview-release: ABI file not found or non-regular: $EXPECTED_KERNEL_ABI_FILE" >&2; exit 2; }
+  fsize=$(stat -c %s "$EXPECTED_KERNEL_ABI_FILE")
+  first_tok=$(head -c 256 "$EXPECTED_KERNEL_ABI_FILE" | awk 'NR==1 {print $1; exit}')
   if [ "$fsize" -le 128 ] && [[ "$first_tok" =~ ^[0-9a-fA-F]{64}$ ]]; then
     RESOLVED_EXPECTED_ABI="$first_tok"
   else
@@ -77,22 +138,23 @@ ok()   { PASS=$((PASS + 1)); echo "  ok   $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  FAIL $1" >&2; }
 
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/wcos-verify-release.XXXXXX")"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+chmod 700 "$TMP_ROOT"
+trap 'rm -rf "$TMP_ROOT"' EXIT INT TERM
 
 verify_bundle_dir() {
   local dir="$1"
   local label="$2"
   echo "=== Verifying $label ==="
 
-  if [ ! -d "$dir" ]; then
-    fail "$label: directory does not exist ($dir)"
+  if [ -L "$dir" ] || [ ! -d "$dir" ]; then
+    fail "$label: directory does not exist or is a symlink ($dir)"
     return
   fi
 
   # 1. Required metadata & launcher files
   local req
   for req in MANIFEST.json SHA256SUMS README.md run-wcos-vm.sh run-wcos-vm.ps1; do
-    if [ -f "$dir/$req" ] && [ -s "$dir/$req" ]; then
+    if [ ! -L "$dir/$req" ] && [ -f "$dir/$req" ] && [ -s "$dir/$req" ]; then
       ok "$label: $req present and non-empty"
     else
       fail "$label: missing or empty $req"
@@ -120,8 +182,21 @@ expected_abi = sys.argv[4].strip().lower()
 manifest_path = os.path.join(bdir, "MANIFEST.json")
 sums_path = os.path.join(bdir, "SHA256SUMS")
 
+def _no_dups(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError(f"duplicate JSON key: {k}")
+        d[k] = v
+    return d
+
+def _no_const(tok):
+    raise ValueError(f"disallowed JSON constant: {tok}")
+
+assert not os.path.islink(manifest_path) and os.path.isfile(manifest_path), "MANIFEST.json must be a regular file"
+assert os.path.getsize(manifest_path) <= 4 * 1024 * 1024, "MANIFEST.json exceeds 4 MiB cap"
 with open(manifest_path, encoding="utf-8") as f:
-    m = json.load(f)
+    m = json.loads(f.read(4 * 1024 * 1024 + 1), object_pairs_hook=_no_dups, parse_constant=_no_const)
 
 assert m.get("format_version") == 1, f"bad format_version: {m.get('format_version')}"
 variant = m.get("variant")
@@ -173,7 +248,7 @@ for entry in files_list:
     assert name and "/" not in name, f"bad file name in manifest: {name}"
     manifest_names.add(name)
     fpath = os.path.join(bdir, name)
-    assert os.path.isfile(fpath), f"manifest file missing: {name}"
+    assert not os.path.islink(fpath) and os.path.isfile(fpath), f"manifest file missing or symlink: {name}"
     assert os.path.getsize(fpath) == entry.get("bytes"), f"size mismatch for {name}"
     assert sums.get(name) == str(entry.get("sha256", "")).lower(), f"SHA256SUMS mismatch for {name}"
 
@@ -283,7 +358,11 @@ PYINFO
   # 5. Windows PowerShell launcher sanity checks (balanced braces, code-only OVMF, PS5.1 quoting)
   if python3 - "$dir/run-wcos-vm.ps1" <<'PY'
 import sys
-t = open(sys.argv[1], encoding="utf-8").read()
+import os
+assert not os.path.islink(sys.argv[1]) and os.path.isfile(sys.argv[1]), "run-wcos-vm.ps1 must be regular file"
+assert os.path.getsize(sys.argv[1]) <= 1024 * 1024, "run-wcos-vm.ps1 exceeds 1 MiB cap"
+with open(sys.argv[1], encoding="utf-8") as _fh:
+    t = _fh.read(1024 * 1024 + 1)
 assert t.count("{") == t.count("}"), "unbalanced braces in run-wcos-vm.ps1"
 for needle in ("code-only", "quotedArgs", "3072", "2048", "-Check", "-NoVerify"):
     assert needle in t, f"run-wcos-vm.ps1 missing {needle!r}"
@@ -302,14 +381,17 @@ verify_archive() {
   local dir
   dir="$(dirname "$archive")"
 
-  if [ ! -f "$archive" ]; then
-    fail "$base: archive does not exist ($archive)"
+  if [ -L "$archive" ] || [ -p "$archive" ] || [ ! -f "$archive" ]; then
+    fail "$base: archive does not exist or is non-regular ($archive)"
     return
   fi
 
   # 1. Sidecar .sha256 check
   local sidecar="${archive}.sha256"
-  if [ -f "$sidecar" ]; then
+  if [ -L "$sidecar" ] || [ -p "$sidecar" ]; then
+    fail "$base: refusing symlink or FIFO .sha256 sidecar ($sidecar)"
+    return
+  elif [ -f "$sidecar" ]; then
     if (cd "$dir" && sha256sum -c "$(basename "$sidecar")" >/dev/null 2>&1); then
       ok "$base: .sha256 sidecar verified"
     else
@@ -351,8 +433,9 @@ PY
   fi
 
   # 3. Extract and verify bundle
-  local extract_dir="$TMP_ROOT/extract-$RANDOM"
-  mkdir -p "$extract_dir"
+  local extract_dir
+  extract_dir="$(mktemp -d "$TMP_ROOT/extract.XXXXXX")"
+  chmod 700 "$extract_dir"
   case "$archive" in
     *.tar.zst) zstd -dc "$archive" | tar -xf - -C "$extract_dir" ;;
     *.tar.gz|*.tgz) tar -xzf "$archive" -C "$extract_dir" ;;
@@ -363,6 +446,7 @@ PY
 }
 
 for target in "${TARGETS[@]}"; do
+  _reject_unsafe_path "target" "$target"
   if [ -d "$target" ]; then
     verify_bundle_dir "$target" "$(basename "$target")"
   else

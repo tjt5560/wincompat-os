@@ -21,6 +21,62 @@
 #
 # Env overrides: OVMF_CODE, OVMF_VARS, QEMU_ACCEL, QEMU_MEM, QEMU_SMP, QEMU_EXTRA
 set -euo pipefail
+
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 CHECK_ONLY=0
@@ -59,6 +115,47 @@ if [ $# -gt 0 ] && [ -z "$IMG" ]; then
   IMG="$1"
 fi
 
+# Validate numeric/format options and user-supplied paths
+if ! [[ "$SMP" =~ ^[1-9][0-9]*$ ]] || [ "$SMP" -gt 128 ]; then
+  echo "error: --smp must be an integer between 1 and 128 (got '$SMP')" >&2
+  exit 2
+fi
+if ! [[ "$TIMEOUT_SECS" =~ ^[0-9]+$ ]]; then
+  echo "error: --timeout must be a non-negative integer (got '$TIMEOUT_SECS')" >&2
+  exit 2
+fi
+if [ -n "$MEM" ] && ! [[ "$MEM" =~ ^[1-9][0-9]*[MmGg]?$ ]]; then
+  echo "error: --mem must be a positive size like 2G or 2048M (got '$MEM')" >&2
+  exit 2
+fi
+if [ -n "$PERSIST_DIR" ]; then
+  _reject_unsafe_path "--persist" "$PERSIST_DIR"
+  if [ -e "$PERSIST_DIR" ] && [ ! -d "$PERSIST_DIR" ]; then
+    echo "error: --persist target exists and is not a directory: $PERSIST_DIR" >&2
+    exit 2
+  fi
+fi
+if [ -n "$SERIAL_LOG" ]; then
+  _reject_unsafe_path "--serial-log" "$SERIAL_LOG"
+  if [ -d "$SERIAL_LOG" ] || [ -p "$SERIAL_LOG" ]; then
+    echo "error: refusing non-regular --serial-log target: $SERIAL_LOG" >&2
+    exit 2
+  fi
+fi
+if [ -n "$IMG" ]; then
+  _reject_unsafe_path "image" "$IMG"
+  if [ -L "$IMG" ] || [ -p "$IMG" ] || [ -d "$IMG" ]; then
+    echo "error: refusing non-regular VM image: $IMG" >&2
+    exit 2
+  fi
+fi
+if [ -n "${OVMF_CODE:-}" ]; then
+  _reject_unsafe_path "OVMF_CODE" "$OVMF_CODE"
+fi
+if [ -n "${OVMF_VARS:-}" ]; then
+  _reject_unsafe_path "OVMF_VARS" "$OVMF_VARS"
+fi
+
 # Auto-detect packaged image next to this script when none was passed
 if [ -z "$IMG" ]; then
   for cand in "$HERE"/wcos-*.qcow2 "$HERE"/wcos-*.img; do
@@ -68,7 +165,7 @@ if [ -z "$IMG" ]; then
     fi
   done
 fi
-if [ -z "$IMG" ] || [ ! -r "$IMG" ]; then
+if [ -z "$IMG" ] || [ -L "$IMG" ] || [ ! -f "$IMG" ] || [ ! -r "$IMG" ]; then
   echo "error: no readable VM image found (pass path or place wcos-*.qcow2 next to run-wcos-vm.sh)" >&2
   exit 1
 fi
@@ -157,12 +254,13 @@ if [ -n "$PERSIST_DIR" ]; then
   mkdir -p "$RUN"
 else
   RUN="$(mktemp -d "${TMPDIR:-/tmp}/wcos-vm-run.XXXXXX")"
+  chmod 700 "$RUN"
   CLEANUP_RUN=1
 fi
 cleanup() {
   if [ "$CLEANUP_RUN" = 1 ]; then rm -rf "$RUN"; fi
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 if [ ! -f "$RUN/OVMF_VARS.fd" ]; then
   cp "$VARS" "$RUN/OVMF_VARS.fd"
