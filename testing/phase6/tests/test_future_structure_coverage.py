@@ -453,6 +453,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
     "shell.native-folder-fsops-geometry-hot-corners-hwcheck-strict-parity-contract",
     "testing.smoke-guest-and-shell-helpers-strict-parity-contract",
     "testing.appdb-and-ci-gates-strict-parity-contract",
+    "testing.generate-phase7-signoff-strict-parity-contract",
     "compat.notready-broker-peloader-compat-list-strict-parity-contract",
     "kernel.hardware-driver-matrix-firmware-drift-audit-contract",
     "security.installer-license-live-usb-nearby-strict-parity-contract",

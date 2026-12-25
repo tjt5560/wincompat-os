@@ -5953,3 +5953,12 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+[[test]]
+name = "testing.generate-phase7-signoff-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase7/tests/test_generate_phase7_signoff_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30

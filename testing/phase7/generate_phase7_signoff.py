@@ -31,7 +31,7 @@ def _has_control_chars(raw: str) -> bool:
 
 def _reject_symlink(path: Path | str, label: str) -> Path:
     raw = os.fspath(path)
-    if not isinstance(raw, str) or not raw or _has_control_chars(raw):
+    if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"Refusing invalid path for {label}: {path!r}")
     p = Path(raw)
     if ".." in p.parts:
@@ -42,15 +42,31 @@ def _reject_symlink(path: Path | str, label: str) -> Path:
         if any(cand == pref.rstrip("/") or cand.startswith(pref) for pref in FORBIDDEN_PREFIXES):
             raise ValueError(f"Refusing special system path for {label}: {path}")
     cur = Path(abs_norm)
-    for node in (cur, *cur.parents):
+    for anc in cur.parents:
         try:
-            st = os.lstat(node)
+            ast = os.lstat(anc)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"Refusing non-directory ancestor for {label}: {anc}") from exc
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"Refusing symlink or non-directory ancestor for {label}: {anc}")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"Refusing non-directory ancestor for {label}: {cur}") from exc
+    if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"Refusing symlink for {label}: {node}")
-        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-            raise ValueError(f"Refusing special file for {label}: {node}")
+            raise ValueError(f"Refusing symlink for {label}: {cur}")
+        if (
+            stat.S_ISFIFO(st.st_mode)
+            or stat.S_ISSOCK(st.st_mode)
+            or stat.S_ISBLK(st.st_mode)
+            or stat.S_ISCHR(st.st_mode)
+        ):
+            raise ValueError(f"Refusing special file for {label}: {cur}")
     return p
 
 
@@ -190,11 +206,13 @@ def write_signoff_file(dest: Path | str, content: str) -> Path:
     if st is not None and not stat.S_ISREG(st.st_mode):
         raise ValueError(f"Refusing non-regular target for sign-off output: {dest_p}")
     dest_p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _reject_symlink(dest_p.parent, "sign-off output parent")
     flags = (
         os.O_WRONLY
         | os.O_CREAT
         | os.O_EXCL
         | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
         | getattr(os, "O_NOCTTY", 0)
     )
@@ -217,6 +235,7 @@ def write_signoff_file(dest: Path | str, content: str) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Generate docs/roadmap/PHASE7_SIGNOFF.md from Phase 7 evidence JSON.")
     ap.add_argument("--evidence", type=str, required=True, help="Path to wcos-phase7-exit-evidence-v1 JSON.")
     ap.add_argument("--out", type=str, default=str(DEFAULT_OUT), help="Destination Markdown path.")
