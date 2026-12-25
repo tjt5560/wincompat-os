@@ -3,7 +3,11 @@
 
 Without them text gets a different width, so every screenshot differs and it looks like a layout bug. The name isn't
 enough: Debian's fonts-inter is also called "Inter", but it is another build and made all six screenshots differ."""
-import hashlib, shutil, subprocess
+import hashlib
+import os
+import shutil
+import stat
+import subprocess
 
 # name the mockup asks for -> (family fontconfig must pick for it, SHA-256 of that font file)
 # (Arial is what the browser uses for buttons, which do not inherit the page font; DejaVu Sans draws the symbols.)
@@ -15,15 +19,108 @@ REQUIRED = {
     "monospace": ("DejaVu Sans Mono", "54bf827eb99404e8f430c330ad30f063334f637eba0109b6a18d4f566a8e9dd8"),
 }
 
+MAX_FONT_NAME_BYTES = 128
+MAX_FONT_PATH_BYTES = 4096
+MAX_FONT_FILE_BYTES = 32 * 1024 * 1024
+_VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _is_virtual_fs_path(path: str) -> bool:
+    norm = os.path.normpath(path)
+    return any(norm == pfx or norm.startswith(pfx + "/") for pfx in _VIRTUAL_FS_PREFIXES)
+
+
+def _has_symlink_component(path: str) -> bool:
+    norm = os.path.normpath(path)
+    if norm in ("", "."):
+        return False
+    cur = "/" if norm.startswith("/") else ""
+    parts = [p for p in norm.split("/") if p]
+    for part in parts:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            return True
+    return False
+
+
+def _validate_font_path(path: str) -> str:
+    if not isinstance(path, str) or not path or not path.strip():
+        raise ValueError("font path must not be empty")
+    if len(path.encode("utf-8", errors="surrogateescape")) > MAX_FONT_PATH_BYTES:
+        raise ValueError("font path exceeds maximum length")
+    if _has_control_chars(path):
+        raise ValueError("font path contains forbidden control characters")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise ValueError("font path must not contain '..' traversal")
+    if _is_virtual_fs_path(path):
+        raise ValueError("font path must not target /dev, /proc, or /sys")
+    if _has_symlink_component(path):
+        raise ValueError("font path must not be or traverse a symlink")
+    return path
+
+
+def _sha256_regular_file(path: str, max_bytes: int = MAX_FONT_FILE_BYTES) -> str:
+    safe_path = _validate_font_path(path)
+    flags = os.O_RDONLY
+    for attr in ("O_NOFOLLOW", "O_NONBLOCK", "O_CLOEXEC", "O_NOCTTY"):
+        flags |= getattr(os, attr, 0)
+    fd = os.open(safe_path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("font path must be a regular file")
+        if st.st_size > max_bytes:
+            raise ValueError(f"font file exceeds {max_bytes} bytes")
+        h = hashlib.sha256()
+        total = 0
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"font file exceeds {max_bytes} bytes")
+                h.update(chunk)
+        return h.hexdigest()
+    finally:
+        os.close(fd)
+
 
 def fc_match(name):
     """The families and the SHA-256 of the file fontconfig picks for a name."""
-    out = subprocess.run(["fc-match", "-f", "%{family}\n%{file}", name], capture_output=True, text=True, timeout=30)
-    families, _, path = out.stdout.partition("\n")
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or len(name.encode("utf-8", errors="surrogateescape")) > MAX_FONT_NAME_BYTES
+        or _has_control_chars(name)
+        or name.startswith("-")
+    ):
+        return [""], ""
     try:
-        with open(path, "rb") as f:
-            digest = hashlib.sha256(f.read()).hexdigest()
-    except OSError:
+        out = subprocess.run(
+            ["fc-match", "-f", "%{family}\n%{file}", "--", name],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return [""], ""
+    if out.returncode != 0:
+        return [""], ""
+    families, _, path = out.stdout.partition("\n")
+    path = path.rstrip("\r\n")
+    try:
+        digest = _sha256_regular_file(path)
+    except (OSError, ValueError):
         digest = ""
     return [f.strip() for f in families.split(",")], digest
 

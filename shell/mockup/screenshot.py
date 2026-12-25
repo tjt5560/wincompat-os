@@ -18,7 +18,7 @@ rerun with --update-baselines to replace the baselines with this run's screensho
 
 Exit codes: 0 = pass, 1 = failure, 77 = SKIP (Playwright, a browser, Pillow, or a font the
 baselines were made with is missing)."""
-import argparse, datetime, functools, http.server, json, os, pathlib, random, shutil, sys, threading
+import argparse, datetime, functools, http.server, io, json, os, pathlib, random, secrets, shutil, stat, sys, threading
 
 SKIP_EXIT = 77
 HERE = pathlib.Path(__file__).resolve().parent
@@ -27,15 +27,135 @@ BASELINE_DIR = HERE / "baseline"
 PIXEL_THRESHOLD = 8            # per-channel difference ignored as rendering noise (0-255)
 MAX_CHANGED_FRACTION = 0.001   # up to 0.1% of pixels may change before an image fails
 READY_TIMEOUT_MS = 15000
+MAX_PATH_BYTES = 4096
+MAX_PNG_BYTES = 32 * 1024 * 1024
+_VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _is_virtual_fs_path(path: str) -> bool:
+    norm = os.path.normpath(path)
+    return any(norm == pfx or norm.startswith(pfx + "/") for pfx in _VIRTUAL_FS_PREFIXES)
+
+
+def _has_symlink_component(path: str) -> bool:
+    norm = os.path.normpath(path)
+    if norm in ("", "."):
+        return False
+    cur = "/" if norm.startswith("/") else ""
+    for part in [seg for seg in norm.split("/") if seg]:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            return True
+    return False
+
+
+def _validate_safe_path(raw: str, label: str, *, expect_dir: bool) -> pathlib.Path:
+    if not isinstance(raw, str) or not raw or not raw.strip():
+        raise ValueError(f"{label} must not be empty")
+    if len(raw.encode("utf-8", errors="surrogateescape")) > MAX_PATH_BYTES:
+        raise ValueError(f"{label} exceeds {MAX_PATH_BYTES} bytes")
+    if _has_control_chars(raw):
+        raise ValueError(f"{label} contains forbidden control characters")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"{label} must not contain '..' traversal")
+    if _is_virtual_fs_path(raw):
+        raise ValueError(f"{label} must not target /dev, /proc, or /sys")
+    if _has_symlink_component(raw):
+        raise ValueError(f"{label} must not be or traverse a symlink")
+    p_obj = pathlib.Path(raw)
+    try:
+        st = os.lstat(p_obj)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if expect_dir and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"{label} exists and is not a directory")
+        if not expect_dir and not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label} exists and is not a regular file")
+    return p_obj
+
+
+def _read_regular_bytes(path: pathlib.Path, max_bytes: int = MAX_PNG_BYTES) -> bytes:
+    safe_path = _validate_safe_path(str(path), "image path", expect_dir=False)
+    flags = os.O_RDONLY
+    for attr in ("O_NOFOLLOW", "O_NONBLOCK", "O_CLOEXEC", "O_NOCTTY"):
+        flags |= getattr(os, attr, 0)
+    fd = os.open(safe_path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"not a regular file: {safe_path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"file exceeds {max_bytes} bytes: {safe_path}")
+        chunks = []
+        total = 0
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"file exceeds {max_bytes} bytes: {safe_path}")
+                chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _write_bytes_atomic(dst: pathlib.Path, data: bytes) -> None:
+    safe_dst = _validate_safe_path(str(dst), "output file", expect_dir=False)
+    parent = safe_dst.parent
+    _validate_safe_path(str(parent), "output parent directory", expect_dir=True)
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = parent / f".{safe_dst.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    for attr in ("O_NOFOLLOW", "O_CLOEXEC", "O_NOCTTY"):
+        flags |= getattr(os, attr, 0)
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        view = memoryview(data)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write")
+            written += n
+        os.fsync(fd)
+    except Exception:
+        os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    os.replace(tmp, safe_dst)
+
 
 def skip(reason):
     print(f"SKIP: shell mockup render: {reason}")
     sys.exit(SKIP_EXIT)
 
 ap = argparse.ArgumentParser(description="Render and test the WCOS shell mockup, comparing screenshots with baselines.")
-ap.add_argument("--out", type=pathlib.Path, help="directory for this run's screenshots (default: testing/results/shell-mockup/<run-id>/)")
+ap.add_argument("--out", type=str, help="directory for this run's screenshots (default: testing/results/shell-mockup/<run-id>/)")
 ap.add_argument("--update-baselines", action="store_true", help="replace shell/mockup/baseline/*.png with this run's screenshots")
 args = ap.parse_args()
+validated_out = None
+if args.out is not None:
+    try:
+        validated_out = _validate_safe_path(args.out, "--out", expect_dir=True)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(2)
 
 try:
     from playwright.sync_api import sync_playwright, Error as PlaywrightError
@@ -61,7 +181,7 @@ def find_browser(p):
     return bundled if bundled and os.path.exists(bundled) else None
 
 run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
-OUT = (args.out if args.out else ROOT / "testing" / "results" / "shell-mockup" / run_id).resolve()
+OUT = (validated_out if validated_out is not None else ROOT / "testing" / "results" / "shell-mockup" / run_id).resolve()
 
 T = "time=2026-12-14T20:30:00"
 SHOTS = {  # screenshot name -> query string
@@ -320,7 +440,7 @@ except PlaywrightError as e:
         skip(f"browser {exe} could not be launched: {msg.splitlines()[0]}")
     raise
 
-OUT.mkdir(parents=True, exist_ok=True)  # only once a browser is actually available
+OUT.mkdir(parents=True, exist_ok=True, mode=0o700)  # only once a browser is actually available
 
 
 def fresh():
@@ -367,12 +487,12 @@ def compare(name):
     if args.update_baselines and (problems or errors):
         return False, f"{name}: baseline NOT updated because this run had render problems or JavaScript errors"
     if args.update_baselines:
-        BASELINE_DIR.mkdir(exist_ok=True)
-        shutil.copyfile(shot, base_png)
+        BASELINE_DIR.mkdir(exist_ok=True, mode=0o700)
+        _write_bytes_atomic(base_png, _read_regular_bytes(shot))
         return True, f"{name}: baseline updated from {shot}"
     if not base_png.exists():
         return False, f"{name}: no baseline at {base_png} (run with --update-baselines to create it)"
-    with Image.open(shot) as a, Image.open(base_png) as bimg:
+    with Image.open(io.BytesIO(_read_regular_bytes(shot))) as a, Image.open(io.BytesIO(_read_regular_bytes(base_png))) as bimg:
         new, old = a.convert("RGB"), bimg.convert("RGB")
     if new.size != old.size:
         return False, f"{name}: size {new.size[0]}x{new.size[1]} differs from baseline {old.size[0]}x{old.size[1]}"
@@ -388,7 +508,9 @@ def compare(name):
         faded = Image.blend(old, Image.new("RGB", old.size, "white"), 0.7)
         faded.paste((255, 0, 0), mask=mask)
         diff_path = OUT / (name[:-4] + ".diff.png")
-        faded.save(diff_path)
+        buf = io.BytesIO()
+        faded.save(buf, format="PNG")
+        _write_bytes_atomic(diff_path, buf.getvalue())
         return False, (f"{name}: DIFFERS from baseline: {changed} of {total} pixels changed "
                        f"({frac:.3%} > {MAX_CHANGED_FRACTION:.3%}), max channel delta {worst.getextrema()[1]}, "
                        f"changed area {bbox}; diff image {diff_path}")

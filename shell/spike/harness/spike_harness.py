@@ -17,10 +17,13 @@ import argparse
 import datetime
 import glob
 import json
+import math
 import os
 import re
+import secrets
 import shutil
 import signal
+import stat
 import statistics
 import subprocess
 import sys
@@ -38,6 +41,145 @@ BINARIES = {
     # Rust rewrite of the GTK 4 prototype (ADR-0003 follow-up, step 1). Not a rubric candidate.
 }
 CLOCK_MONO = time.CLOCK_MONOTONIC
+MAX_PATH_BYTES = 4096
+MAX_JSON_BYTES = 16 * 1024 * 1024
+MAX_LOG_BYTES = 16 * 1024 * 1024
+MAX_STARTUP_RUNS = 200
+MAX_REPEATS = 50
+MAX_IDLE_SECONDS = 3600.0
+MAX_SCROLL_SECONDS = 300.0
+MAX_SEARCH_SCRIPT_BYTES = 256
+_VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _is_virtual_fs_path(path: str) -> bool:
+    norm = os.path.normpath(path)
+    return any(norm == pfx or norm.startswith(pfx + "/") for pfx in _VIRTUAL_FS_PREFIXES)
+
+
+def _has_symlink_component(path: str) -> bool:
+    norm = os.path.normpath(path)
+    if norm in ("", "."):
+        return False
+    cur = "/" if norm.startswith("/") else ""
+    for part in [seg for seg in norm.split("/") if seg]:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            return True
+    return False
+
+
+def _validate_safe_path(raw: str, label: str, *, expect_dir: bool | None = None) -> str:
+    if not isinstance(raw, str) or not raw or not raw.strip():
+        raise ValueError(f"{label} must not be empty")
+    if len(raw.encode("utf-8", errors="surrogateescape")) > MAX_PATH_BYTES:
+        raise ValueError(f"{label} exceeds {MAX_PATH_BYTES} bytes")
+    if _has_control_chars(raw):
+        raise ValueError(f"{label} contains forbidden control characters")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"{label} must not contain '..' traversal")
+    if _is_virtual_fs_path(raw):
+        raise ValueError(f"{label} must not target /dev, /proc, or /sys")
+    if _has_symlink_component(raw):
+        raise ValueError(f"{label} must not be or traverse a symlink")
+    try:
+        st = os.lstat(raw)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if expect_dir is True and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"{label} exists and is not a directory")
+        if expect_dir is False and not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label} exists and is not a regular file")
+    return raw
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_non_finite(token: str) -> None:
+    raise ValueError(f"non-finite JSON constant not allowed: {token!r}")
+
+
+def _strict_json_loads(raw_text: str):
+    return json.loads(
+        raw_text,
+        object_pairs_hook=_no_duplicate_keys,
+        parse_constant=_reject_non_finite,
+    )
+
+
+def _read_regular_text(path: str, max_bytes: int = MAX_JSON_BYTES) -> str:
+    safe_path = _validate_safe_path(path, "file path", expect_dir=False)
+    flags = os.O_RDONLY
+    for attr in ("O_NOFOLLOW", "O_NONBLOCK", "O_CLOEXEC", "O_NOCTTY"):
+        flags |= getattr(os, attr, 0)
+    fd = os.open(safe_path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"not a regular file: {safe_path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"file exceeds {max_bytes} bytes: {safe_path}")
+        chunks = []
+        total = 0
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"file exceeds {max_bytes} bytes: {safe_path}")
+                chunks.append(chunk)
+        return b"".join(chunks).decode("utf-8")
+    finally:
+        os.close(fd)
+
+
+def _write_json_atomic(path: str, obj) -> None:
+    safe_path = _validate_safe_path(path, "output JSON path", expect_dir=False)
+    parent = os.path.dirname(safe_path) or "."
+    _validate_safe_path(parent, "output parent directory", expect_dir=True)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    payload = (json.dumps(obj, indent=1, allow_nan=False) + "\n").encode("utf-8")
+    tmp = os.path.join(parent, f".{os.path.basename(safe_path)}.tmp.{os.getpid()}.{secrets.token_hex(6)}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    for attr in ("O_NOFOLLOW", "O_CLOEXEC", "O_NOCTTY"):
+        flags |= getattr(os, attr, 0)
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write")
+            written += n
+        os.fsync(fd)
+    except Exception:
+        os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    os.replace(tmp, safe_path)
 
 
 def now_ns() -> int:
@@ -52,8 +194,8 @@ def heavy_jobs() -> list:
     """Other heavy jobs on the box (QEMU guests, kernel/image builds, test suites)."""
     out = []
     try:
-        ps = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True).stdout
-    except OSError:
+        ps = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.SubprocessError):
         return out
     for line in ps.splitlines()[1:]:
         if re.search(r"qemu-system|make (smoke-all|test-ci|kernel|check)|cargo (build|test|check|clippy)|"
@@ -90,7 +232,7 @@ class Session:
         env.pop("WAYLAND_DISPLAY", None)
         env.pop("DISPLAY", None)
         cfg = os.path.join(self.tmp, "labwc")
-        os.makedirs(cfg, exist_ok=True)
+        os.makedirs(cfg, mode=0o700, exist_ok=True)
         self.labwc_log = open(os.path.join(self.tmp, "labwc.log"), "w")
         self.labwc = subprocess.Popen(["labwc", "-C", cfg], env=env, stdout=self.labwc_log,
                                       stderr=subprocess.STDOUT)
@@ -109,10 +251,10 @@ class Session:
         time.sleep(0.3)
         w, h = self.size
         subprocess.run(["wlr-randr", "--output", "HEADLESS-1", "--custom-mode", f"{w}x{h}@60Hz"],
-                       env=env, capture_output=True)
+                       env=env, capture_output=True, timeout=15)
         if self.scale != 1.0:
             subprocess.run(["wlr-randr", "--output", "HEADLESS-1", "--scale", str(self.scale)],
-                           env=env, capture_output=True)
+                           env=env, capture_output=True, timeout=15)
         time.sleep(0.3)
         # AT-SPI bus
         launcher = "/usr/libexec/at-spi-bus-launcher"
@@ -146,7 +288,7 @@ class Session:
         return env
 
     def screenshot(self, path: str) -> bool:
-        r = subprocess.run(["grim", path], env=self.env, capture_output=True)
+        r = subprocess.run(["grim", path], env=self.env, capture_output=True, timeout=30)
         return r.returncode == 0
 
 
@@ -232,9 +374,8 @@ def ip_sockets(pid: int) -> list:
 
 def read_lines(path: str) -> list:
     try:
-        with open(path) as f:
-            return f.read().splitlines()
-    except OSError:
+        return _read_regular_text(path, max_bytes=MAX_LOG_BYTES).splitlines()
+    except (OSError, ValueError):
         return []
 
 
@@ -379,7 +520,7 @@ def run_search(sess: Session, cand: str, binary: str, outdir: str, script: str) 
         time.sleep(1.5)
         typed = []
         for ch in script:
-            subprocess.run(["wtype", "-s", "50", ch], env=sess.client_env(), capture_output=True)
+            subprocess.run(["wtype", "-s", "50", ch], env=sess.client_env(), capture_output=True, timeout=15)
             typed.append(ch)
             time.sleep(0.4)
         time.sleep(0.5)
@@ -441,13 +582,12 @@ def run_atspi(sess: Session, cand: str, binary: str, outdir: str) -> dict:
         try:
             r = subprocess.run([sys.executable, "-c", ATSPI_DUMP, str(p.pid)], env=sess.client_env(),
                                capture_output=True, text=True, timeout=30)
-            data = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else \
+            data = _strict_json_loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else \
                 {"error": (r.stderr or "no output")[-400:]}
         except Exception as e:  # noqa: BLE001
             data = {"error": str(e)}
         stop(p)
-    with open(os.path.join(outdir, f"{cand}-atspi.json"), "w") as f:
-        json.dump(data, f, indent=1)
+    _write_json_atomic(os.path.join(outdir, f"{cand}-atspi.json"), data)
     return data
 
 
@@ -471,7 +611,7 @@ def measure_candidate(cand: str, binary: str, outdir: str, args) -> dict:
     for label, sc in (("100", 1.0), ("150", 1.5), ("200", 2.0)):
         with Session(scale=sc) as sess:
             scales[label] = run_open(sess, cand, binary, outdir, {}, f"scale{label}")
-            r = subprocess.run(["wlr-randr"], env=sess.env, capture_output=True, text=True).stdout
+            r = subprocess.run(["wlr-randr"], env=sess.env, capture_output=True, text=True, timeout=15).stdout
             scales[label]["output"] = r.strip()
     res["scales"] = scales
     res["edges"] = run_edges(cand, binary, outdir)
@@ -479,6 +619,41 @@ def measure_candidate(cand: str, binary: str, outdir: str, args) -> dict:
     res["heavy_jobs_at_end"] = heavy_jobs()
     res["non_final"] = bool(res["heavy_jobs_at_start"] or res["heavy_jobs_at_end"])
     return res
+
+
+def _validate_cli_args(args) -> list[str]:
+    if args.score is not None:
+        _validate_safe_path(args.score, "--score", expect_dir=True)
+        if not os.path.isdir(args.score):
+            raise ValueError("--score directory does not exist")
+    if args.manual is not None:
+        _validate_safe_path(args.manual, "--manual", expect_dir=False)
+    if args.out is not None:
+        _validate_safe_path(args.out, "--out", expect_dir=True)
+    if not isinstance(args.candidates, str) or not args.candidates.strip() or _has_control_chars(args.candidates):
+        raise ValueError("--candidates must be a non-empty comma-separated list")
+    cands = [c.strip() for c in args.candidates.split(",") if c.strip()]
+    if not cands:
+        raise ValueError("--candidates must select at least one candidate")
+    for cand in cands:
+        if cand not in BINARIES:
+            raise ValueError(f"unknown candidate: {cand!r}")
+    if args.startup_runs < 1 or args.startup_runs > MAX_STARTUP_RUNS:
+        raise ValueError(f"--startup-runs must be between 1 and {MAX_STARTUP_RUNS}")
+    if args.repeats < 1 or args.repeats > MAX_REPEATS:
+        raise ValueError(f"--repeats must be between 1 and {MAX_REPEATS}")
+    if not math.isfinite(args.idle_seconds) or args.idle_seconds <= 0.0 or args.idle_seconds > MAX_IDLE_SECONDS:
+        raise ValueError(f"--idle-seconds must be finite and in (0, {MAX_IDLE_SECONDS}]")
+    if not math.isfinite(args.scroll_seconds) or args.scroll_seconds <= 0.0 or args.scroll_seconds > MAX_SCROLL_SECONDS:
+        raise ValueError(f"--scroll-seconds must be finite and in (0, {MAX_SCROLL_SECONDS}]")
+    if (
+        not isinstance(args.search_script, str)
+        or not args.search_script
+        or len(args.search_script.encode("utf-8", errors="surrogateescape")) > MAX_SEARCH_SCRIPT_BYTES
+        or _has_control_chars(args.search_script)
+    ):
+        raise ValueError(f"--search-script must be non-empty, <= {MAX_SEARCH_SCRIPT_BYTES} bytes, with no control characters")
+    return cands
 
 
 def main():
@@ -494,12 +669,21 @@ def main():
     ap.add_argument("--score", default=None, help="score an existing results directory")
     ap.add_argument("--manual", default=os.path.join(HERE, "manual_scores.json"))
     args = ap.parse_args()
-    if args.score:
-        return score_dir(args.score, args.manual)
+    try:
+        cands = _validate_cli_args(args)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.score is not None:
+        try:
+            return score_dir(args.score, args.manual)
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     outdir = args.out or os.path.join(SPIKE, "results", run_id)
-    os.makedirs(outdir, exist_ok=True)
-    for cand in args.candidates.split(","):
+    os.makedirs(outdir, mode=0o700, exist_ok=True)
+    for cand in cands:
         binary = BINARIES[cand]
         if not os.path.exists(binary):
             print(f"{cand}: binary missing at {binary}; skipped", file=sys.stderr)
@@ -507,38 +691,42 @@ def main():
         print(f"== {cand} (load {loadavg():.2f})", flush=True)
         if args.edges:
             edges = run_edges(cand, binary, outdir)
-            with open(os.path.join(outdir, f"{cand}-edges.json"), "w") as f:
-                json.dump(edges, f, indent=1)
+            _write_json_atomic(os.path.join(outdir, f"{cand}-edges.json"), edges)
             for edge, r in edges.items():
                 print(f"   {edge}: protocol {'ok' if r['ok'] else 'FAIL'} anchors={r['anchors']} zones={r['zones']}")
             continue
         res = measure_candidate(cand, binary, outdir, args)
-        with open(os.path.join(outdir, f"{cand}.json"), "w") as f:
-            json.dump(res, f, indent=1)
+        _write_json_atomic(os.path.join(outdir, f"{cand}.json"), res)
         print(f"   done, non_final={res['non_final']}", flush=True)
     print("results:", outdir)
     return 0
 
 
 def score_dir(d: str, manual_path: str) -> int:
+    safe_dir = _validate_safe_path(d, "results directory", expect_dir=True)
+    if not os.path.isdir(safe_dir):
+        raise ValueError(f"results directory does not exist: {safe_dir}")
+    safe_manual = _validate_safe_path(manual_path, "manual scores path", expect_dir=False)
     manual = {}
-    if os.path.exists(manual_path):
-        with open(manual_path) as f:
-            manual = json.load(f)
+    if os.path.exists(safe_manual):
+        loaded_manual = _strict_json_loads(_read_regular_text(safe_manual, max_bytes=MAX_JSON_BYTES))
+        if not isinstance(loaded_manual, dict):
+            raise ValueError("manual scores JSON must be an object")
+        manual = loaded_manual
     results = []
-    for path in sorted(glob.glob(os.path.join(d, "*.json"))):
+    for path in sorted(glob.glob(os.path.join(safe_dir, "*.json"))):
         cand = os.path.basename(path)[:-5]
         # iced: its code was removed after the spike, but its recorded results can still be scored.
         if cand in ("gtk", "qt", "iced"):
-            with open(path) as f:
-                raw = json.load(f)
+            raw = _strict_json_loads(_read_regular_text(path, max_bytes=MAX_JSON_BYTES))
+            if not isinstance(raw, dict):
+                raise ValueError(f"candidate result JSON must be an object: {path}")
             m = metrics_from_raw(raw, manual.get(cand, {}))
             results.append(score_candidate_wrap(cand, m, manual.get(cand, {}).get("gates", {})))
     ranking = scoring.rank(results)
     out = {"results": results, "ranking": ranking}
-    with open(os.path.join(d, "scores.json"), "w") as f:
-        json.dump(out, f, indent=1)
-    print(json.dumps(ranking, indent=1))
+    _write_json_atomic(os.path.join(safe_dir, "scores.json"), out)
+    print(json.dumps(ranking, indent=1, allow_nan=False))
     for r in results:
         print(r["candidate"], r["weighted_total"], "eligible" if r["eligible"] else "NOT eligible",
               "untested:", r["untested_criteria"])
