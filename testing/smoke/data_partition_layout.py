@@ -8,8 +8,11 @@ Checks GPT partition positions, sizes, fixed IDs, ext4 superblocks on root and a
 and at least 200 MiB free on the system partition (/). Exit 0 pass, 1 fail, 77 skipped (no image).
 """
 import argparse
+import errno
+import math
 import os
 import pathlib
+import stat
 import struct
 import sys
 import uuid
@@ -35,24 +38,83 @@ DATA_UUID = "0fc63daf-0000-4000-8000-00000000da7a"
 ZERO_UUID = "00000000-0000-0000-0000-000000000000"
 
 
+MAX_GPT_PARTS = 4096
+MAX_GPT_ENTRY_SIZE = 4096
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _is_forbidden_sys_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
+
+
+def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL path refused")
+    p = pathlib.Path(raw)
+    if ".." in p.parts:
+        raise ValueError(f"{label}: '..' traversal refused ({raw!r})")
+    abs_norm = os.path.normpath(os.path.abspath(raw))
+    real_norm = os.path.normpath(os.path.realpath(abs_norm))
+    for cand in (raw, abs_norm, real_norm):
+        if _is_forbidden_sys_path(cand):
+            raise ValueError(f"{label}: /dev, /proc, and /sys paths are refused ({raw!r})")
+    cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    if cur.is_symlink():
+        raise ValueError(f"{label}: symlink refused ({raw!r})")
+    for anc in cur.parents:
+        if anc.is_symlink():
+            raise ValueError(f"{label}: symlinked ancestor directory refused ({anc})")
+    return p
+
+
+def _open_regular_ro(path, label: str = "image"):
+    p = _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        fd = os.open(str(p), flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"{label}: symlink refused ({p})") from exc
+        if exc.errno in (errno.ENXIO, errno.EAGAIN, errno.EWOULDBLOCK):
+            raise ValueError(f"{label}: non-regular file or FIFO refused ({p})") from exc
+        raise
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise ValueError(f"{label}: non-regular file refused ({p})")
+    return os.fdopen(fd, "rb"), st.st_size
+
+
 def _gpt_guid(raw):
     return str(uuid.UUID(bytes_le=raw)).lower()
 
 
 def read_gpt(path):
     """Return (image_bytes, [partition dicts]) from a raw GPT image."""
-    path = pathlib.Path(path)
-    size = path.stat().st_size
-    if size < 34 * SECTOR:
-        raise ValueError(f"image too small for GPT ({size} bytes)")
-    with open(path, "rb") as f:
+    fh, size = _open_regular_ro(path, label="image")
+    with fh as f:
+        if size < 34 * SECTOR:
+            raise ValueError(f"image too small for GPT ({size} bytes)")
         f.seek(SECTOR)
         hdr = f.read(92)
         if hdr[:8] != b"EFI PART":
             raise ValueError("missing GPT header signature at LBA 1")
         _rev, hdr_size, _crc, _res, _cur_lba, _bak_lba, first_usable, last_usable, _disk_guid, \
             part_lba, num_parts, entry_size, _part_crc = struct.unpack("<4sIIIQQQQ16sQIII", hdr[8:92])
-        if hdr_size < 92 or entry_size < 128 or num_parts == 0:
+        if (
+            hdr_size < 92
+            or entry_size < 128
+            or entry_size > MAX_GPT_ENTRY_SIZE
+            or num_parts == 0
+            or num_parts > MAX_GPT_PARTS
+        ):
             raise ValueError(f"invalid GPT header (hdr_size={hdr_size}, num_parts={num_parts}, entry_size={entry_size})")
         f.seek(part_lba * SECTOR)
         raw_entries = f.read(num_parts * entry_size)
@@ -85,7 +147,10 @@ def read_gpt(path):
 
 def read_ext4_superblock(path, byte_offset):
     """Parse an ext4 superblock at byte_offset + 1024."""
-    with open(path, "rb") as f:
+    if isinstance(byte_offset, bool) or not isinstance(byte_offset, int) or byte_offset < 0:
+        raise ValueError(f"invalid partition offset: {byte_offset!r}")
+    fh, _ = _open_regular_ro(path, label="image")
+    with fh as f:
         f.seek(byte_offset + 1024)
         sb = f.read(1024)
     if len(sb) < 512:
@@ -95,6 +160,8 @@ def read_ext4_superblock(path, byte_offset):
         raise ValueError(f"not ext4 at offset {byte_offset} (magic=0x{magic:04x}, expected 0xef53)")
     blocks_lo, r_blocks_lo, free_blocks_lo = struct.unpack_from("<III", sb, 0x04)
     log_block_size = struct.unpack_from("<I", sb, 0x18)[0]
+    if log_block_size > 16:
+        raise ValueError(f"invalid ext4 log_block_size={log_block_size}")
     block_size = 1024 << log_block_size
     incompat = struct.unpack_from("<I", sb, 0x60)[0]
     is_64bit = bool(incompat & 0x80)
@@ -201,13 +268,20 @@ def main(argv=None):
                     help="expected fixed PARTUUID for the app-data partition")
     ap.add_argument("--min-free-mib", type=float, default=DEFAULT_MIN_FREE_MIB)
     args = ap.parse_args(argv)
-    if not args.image:
-        print("SKIP: no WCOS_DATA=1 image given (set --image or WCOS_DATA_IMAGE)")
-        return 77
-    if not args.image.is_file():
-        print(f"  problem: image not found: {args.image}\nDATA-LAYOUT: FAIL")
+    try:
+        if not math.isfinite(args.min_free_mib) or args.min_free_mib < 0:
+            raise ValueError(f"--min-free-mib must be a finite number >= 0 (got {args.min_free_mib!r})")
+        if not args.image:
+            print("SKIP: no WCOS_DATA=1 image given (set --image or WCOS_DATA_IMAGE)")
+            return 77
+        img = _assert_safe_path(args.image, label="image")
+    except ValueError as exc:
+        print(f"data_partition_layout: {exc}", file=sys.stderr)
+        return 2
+    if not img.is_file():
+        print(f"  problem: image not found: {img}\nDATA-LAYOUT: FAIL")
         return 1
-    problems, info = check_layout(args.image, data_uuid=args.data_uuid, min_free_mib=args.min_free_mib)
+    problems, info = check_layout(img, data_uuid=args.data_uuid, min_free_mib=args.min_free_mib)
     if "root_ext4" in info:
         print(f"  image: {info['image_mib']} MiB, root usable free: {info['root_ext4']['usable_free_mib']:.1f} MiB")
     for p in problems:

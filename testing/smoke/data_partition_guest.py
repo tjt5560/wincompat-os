@@ -292,11 +292,47 @@ def judge(log, pictures=None, host_facts=None, require_gate=False):
     return problems
 
 
+MAX_JSON_BYTES = 4 * 1024 * 1024
+
+
+def _strict_json_loads(raw: str, label: str = "facts.json"):
+    def _no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"{label}: duplicate JSON key {k!r}")
+            out[k] = v
+        return out
+
+    def _no_nonfinite(tok):
+        raise ValueError(f"{label}: non-finite JSON constant {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
+
+
+def _write_json_atomic_0600(path, payload: dict, label: str = "facts.json") -> None:
+    data = (json.dumps(payload, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    shot._write_bytes_atomic_0600(path, data, label=label)
+
+
 def verdict(out, require_gate=False):
-    out = pathlib.Path(out)
-    log = (out / "serial.log").read_text(errors="replace") if (out / "serial.log").is_file() else ""
-    facts = json.loads((out / "facts.json").read_text()) if (out / "facts.json").is_file() else {}
-    pics = {c: (out / f"{c}.ppm").read_bytes() for c in SCREENSHOT_CASES if (out / f"{c}.ppm").is_file()}
+    out = shot._assert_safe_path(out, label="verdict dir")
+    if not out.is_dir():
+        raise ValueError(f"verdict dir: not a directory ({out})")
+    log_bytes = shot._read_regular_bytes(out / "serial.log", shot.MAX_LOG_BYTES, label="serial.log")
+    log = log_bytes.decode("utf-8", errors="replace") if log_bytes is not None else ""
+    facts_bytes = shot._read_regular_bytes(out / "facts.json", MAX_JSON_BYTES, label="facts.json")
+    if facts_bytes is not None:
+        facts = _strict_json_loads(facts_bytes.decode("utf-8"), label="facts.json")
+        if not isinstance(facts, dict):
+            raise ValueError("facts.json: expected a JSON object")
+    else:
+        facts = {}
+    pics = {}
+    for c in SCREENSHOT_CASES:
+        raw = shot._read_regular_bytes(out / f"{c}.ppm", shot.MAX_PPM_BYTES, label=f"{c}.ppm")
+        if raw is not None:
+            pics[c] = raw
     problems = judge(log, pics, facts, require_gate=require_gate)
     for p in problems:
         print(f"  problem: {p}")
@@ -312,8 +348,8 @@ def run_case(image, case_name, results_dir, timeout=300):
             print(f"  preflight: {p}", file=sys.stderr)
         print("DATA-PARTITION-GUEST: FAIL (image failed DN-0006 layout preflight)")
         return 1
-    out = pathlib.Path(results_dir)
-    out.mkdir(parents=True, exist_ok=True)
+    out = shot._assert_safe_path(results_dir, label="results-dir")
+    out.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(prefix=f"wcos-data-{case_name}-") as td:
         td_p = pathlib.Path(td)
         stage = stage_guest_unit(td_p / "extra-units", case_name)
@@ -334,7 +370,7 @@ def run_case(image, case_name, results_dir, timeout=300):
         rc = subprocess.run(argv, env=env, check=False).returncode
         if case_name == "damaged-partition":
             facts["damaged_sha256_after"] = hash_partition_bytes(boot_img, part_index=2)
-            (out / "facts.json").write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
+            _write_json_atomic_0600(out / "facts.json", facts, label="facts.json")
         log = log_path.read_text(errors="replace") if log_path.is_file() else ""
         checks = dict((n, (s, d)) for n, s, d in CHECK_RE.findall(log))
         ok = (
@@ -359,22 +395,31 @@ def main(argv=None):
     ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
     ap.add_argument("--require-gate", action="store_true")
     args = ap.parse_args(argv)
-    if args.list:
-        for name in REQUIRED_CASES:
-            print(f"required: {name}")
-        for name in OPTIONAL_GATE_CASES:
-            print(f"optional-gate: {name}")
-        return 0
-    if args.stage_only:
-        stage_guest_unit(args.stage_only, args.case)
-        print(f"STAGED: {args.case} -> {args.stage_only}")
-        return 0
-    if args.verdict_only:
-        return verdict(args.verdict_only, require_gate=args.require_gate)
-    if not args.image:
-        print("SKIP: no WCOS_DATA=1 image given (set --image or WCOS_DATA_IMAGE)")
-        return 77
-    return run_case(args.image, args.case, args.results_dir, timeout=args.timeout)
+    try:
+        if args.timeout < 1 or args.timeout > shot.MAX_TIMEOUT_SEC:
+            raise ValueError(f"--timeout must be between 1 and {shot.MAX_TIMEOUT_SEC}")
+        if args.list:
+            for name in REQUIRED_CASES:
+                print(f"required: {name}")
+            for name in OPTIONAL_GATE_CASES:
+                print(f"optional-gate: {name}")
+            return 0
+        if args.stage_only is not None:
+            stage_dir = shot._assert_safe_path(args.stage_only, label="stage-only")
+            stage_guest_unit(stage_dir, args.case)
+            print(f"STAGED: {args.case} -> {stage_dir}")
+            return 0
+        if args.verdict_only is not None:
+            return verdict(args.verdict_only, require_gate=args.require_gate)
+        if not args.image:
+            print("SKIP: no WCOS_DATA=1 image given (set --image or WCOS_DATA_IMAGE)")
+            return 77
+        img = shot._assert_safe_path(args.image, label="image")
+        rdir = shot._assert_safe_path(args.results_dir, label="results-dir")
+        return run_case(img, args.case, rdir, timeout=args.timeout)
+    except ValueError as exc:
+        print(f"data_partition_guest: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

@@ -22,8 +22,10 @@ import json
 import os
 import pathlib
 import re
+import errno
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -48,6 +50,97 @@ QUARTERS = ((0x1F, 0x6F, 0xEB), (0xE8, 0xA3, 0x3D), (0x2D, 0xA4, 0x4E), (0xBF, 0
 MIN_COLOURS = 8     # a flat or two-colour strip isn't a taskbar with a Start button, icons and a clock
 START_CHANGED = 0.5   # share of the Start menu's area that must differ from the desktop picture
 OUTSIDE_CHANGED = 0.05  # share of everything else that may differ (clock, highlighted Start button)
+MAX_LOG_BYTES = 32 * 1024 * 1024
+MAX_PPM_BYTES = 64 * 1024 * 1024
+MAX_PPM_DIM = 16384
+MAX_TIMEOUT_SEC = 86400
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _is_forbidden_sys_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
+
+
+def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL path refused")
+    p = pathlib.Path(raw)
+    if ".." in p.parts:
+        raise ValueError(f"{label}: '..' traversal refused ({raw!r})")
+    abs_norm = os.path.normpath(os.path.abspath(raw))
+    real_norm = os.path.normpath(os.path.realpath(abs_norm))
+    for cand in (raw, abs_norm, real_norm):
+        if _is_forbidden_sys_path(cand):
+            raise ValueError(f"{label}: /dev, /proc, and /sys paths are refused ({raw!r})")
+    cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    if cur.is_symlink():
+        raise ValueError(f"{label}: symlink refused ({raw!r})")
+    for anc in cur.parents:
+        if anc.is_symlink():
+            raise ValueError(f"{label}: symlinked ancestor directory refused ({anc})")
+    return p
+
+
+def _read_regular_bytes(path, max_bytes: int, label: str = "file") -> bytes | None:
+    p = _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        fd = os.open(str(p), flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"{label}: symlink refused ({p})") from exc
+        if exc.errno in (errno.ENXIO, errno.EAGAIN, errno.EWOULDBLOCK):
+            raise ValueError(f"{label}: non-regular file or FIFO refused ({p})") from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: non-regular file refused ({p})")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p})")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p})")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _write_bytes_atomic_0600(path, data: bytes, label: str = "output") -> None:
+    p = _assert_safe_path(path, label=label)
+    if p.exists() and p.is_dir():
+        raise ValueError(f"{label}: refusing directory target ({p})")
+    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, p)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def read_ppm(data):
@@ -56,6 +149,8 @@ def read_ppm(data):
     if not m:
         raise ValueError("not a binary PPM picture")
     w, h = int(m[1]), int(m[2])
+    if w < 1 or h < 1 or w > MAX_PPM_DIM or h > MAX_PPM_DIM:
+        raise ValueError(f"invalid PPM dimensions: {w}x{h}")
     rgb = data[m.end():]
     if len(rgb) != w * h * 3:
         raise ValueError(f"picture is cut short: {len(rgb)} bytes for {w}x{h}")
@@ -328,9 +423,15 @@ def boot(image, out, limit, placeholder=False):
 
 
 def verdict(out, placeholder=False):
+    out = _assert_safe_path(out, label="verdict dir")
+    if not out.is_dir():
+        raise ValueError(f"verdict dir: not a directory ({out})")
+
     def load(name):
-        return (out / name).read_bytes() if (out / name).is_file() else None
-    log = (out / "serial.log").read_text(errors="replace") if (out / "serial.log").is_file() else ""
+        return _read_regular_bytes(out / name, MAX_PPM_BYTES, label=name)
+
+    log_bytes = _read_regular_bytes(out / "serial.log", MAX_LOG_BYTES, label="serial.log")
+    log = log_bytes.decode("utf-8", errors="replace") if log_bytes is not None else ""
     problems = judge_placeholder(log, load("desktop.ppm")) if placeholder else \
         judge(log, load("desktop.ppm"), load("start.ppm"))
     problems += judge_guest(log)
@@ -348,24 +449,33 @@ def main(argv=None):
     ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
     ap.add_argument("--placeholder", action="store_true", help="the image has the four-colour stand-in")
     args = ap.parse_args(argv)
-    if args.verdict_only:
-        return verdict(args.verdict_only, args.placeholder)
-    if not args.image:
-        print("SKIP: no image with a desktop session was given, so Phase 3 exit 1 is not shown")
-        return 77
-    if not args.image.is_file() or not shutil.which("qemu-system-x86_64"):
-        print(f"  problem: {args.image} or qemu-system-x86_64 not found\nDESKTOP-SCREENSHOT: FAIL")
-        return 1
-    out = ROOT / "testing/results/desktop-screenshot" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    out.mkdir(parents=True)
-    boot(args.image.resolve(), out, args.timeout, args.placeholder)
-    for ppm in out.glob("*.ppm"):
-        try:
-            ppm.with_suffix(".png").write_bytes(png(*read_ppm(ppm.read_bytes())))
-        except ValueError:
-            pass  # judge() reports it
-    print(f"DESKTOP-SCREENSHOT: pictures and logs in {out.relative_to(ROOT)}")
-    return verdict(out, args.placeholder)
+    try:
+        if args.timeout < 1 or args.timeout > MAX_TIMEOUT_SEC:
+            raise ValueError(f"--timeout must be between 1 and {MAX_TIMEOUT_SEC}")
+        if args.verdict_only is not None:
+            return verdict(args.verdict_only, args.placeholder)
+        if not args.image:
+            print("SKIP: no image with a desktop session was given, so Phase 3 exit 1 is not shown")
+            return 77
+        img = _assert_safe_path(args.image, label="image")
+        if not img.is_file() or not shutil.which("qemu-system-x86_64"):
+            print(f"  problem: {img} or qemu-system-x86_64 not found\nDESKTOP-SCREENSHOT: FAIL")
+            return 1
+        out = ROOT / "testing/results/desktop-screenshot" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+        out.mkdir(parents=True, mode=0o700)
+        boot(img.resolve(), out, args.timeout, args.placeholder)
+        for ppm in out.glob("*.ppm"):
+            try:
+                raw_ppm = _read_regular_bytes(ppm, MAX_PPM_BYTES, label=ppm.name)
+                if raw_ppm is not None:
+                    _write_bytes_atomic_0600(ppm.with_suffix(".png"), png(*read_ppm(raw_ppm)), label=ppm.with_suffix(".png").name)
+            except ValueError:
+                pass  # judge() reports it
+        print(f"DESKTOP-SCREENSHOT: pictures and logs in {out.relative_to(ROOT)}")
+        return verdict(out, args.placeholder)
+    except ValueError as exc:
+        print(f"desktop_screenshot: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
