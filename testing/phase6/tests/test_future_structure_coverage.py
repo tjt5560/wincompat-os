@@ -176,6 +176,9 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.phase7-security-signoff-contract-unit",
         "security.phase7-lan-services-default-off-contract-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
+        "compat.apps.system-check-unit",
+        "security.system-check-unit",
+        "kernel.systemd-image.system-check-contract-unit",
     ),
     "3. Consistency and muscle memory": (
         "compat.launcher.runtime-blocker-preflight-unit",
@@ -247,6 +250,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.contextual-help-settings-fuzz-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
         "testing.phase6.installer-progressive-disclosure-errors-unit",
+        "shell.native.system-check-ui-and-launcher-contract-unit",
     ),
     "6. Long-term maintainability": (
         "testing.phase6.exits-unit",
@@ -333,6 +337,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.outside-tester-feedback-roundtrip-unit",
         "shell.native.settings-schema-dialog-components-unit",
         "shell.native.theme-isolation-accessibility-shortcuts-unit",
+        "testing.contracts.wcos-system-check-e2e-contract-unit",
     ),
 }
 

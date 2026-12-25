@@ -4495,3 +4495,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3", "git"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only WCOS System Check UI & desktop launcher contract tests (shell/native/tests/test_system_check_ui_and_launcher_contract.py).
+[[test]]
+name = "shell.native.system-check-ui-and-launcher-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_system_check_ui_and_launcher_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only WCOS Compatibility System Check unit & contract tests (compat/apps/tests/test_compat_system_check.py).
+[[test]]
+name = "compat.apps.system-check-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_system_check.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only WCOS Security System Check & PII-scrub verifier unit tests (security/scanner-proto/tests/test_security_system_check.py).
+[[test]]
+name = "security.system-check-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_system_check.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only WCOS System Check runner & Live ISO staging contract tests (kernel/systemd-image/tests/test_wcos_system_check_contract.py).
+[[test]]
+name = "kernel.systemd-image.system-check-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_wcos_system_check_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3", "bash"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only end-to-end WCOS System Check cross-team integration contract tests (testing/contracts/test_wcos_system_check_e2e_contract.py).
+[[test]]
+name = "testing.contracts.wcos-system-check-e2e-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/contracts/test_wcos_system_check_e2e_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3", "bash"]
+tags = ["fast", "testing"]
+timeout = 30
