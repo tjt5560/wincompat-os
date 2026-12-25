@@ -402,11 +402,17 @@ def run_gate(
     }
 
 
+def _raw_cli_path(raw: str) -> pathlib.Path:
+    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    return pathlib.Path(raw)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Compatibility Center integrity & release-readiness gate.")
-    ap.add_argument("--corpus", type=pathlib.Path, default=DEFAULT_CORPUS)
-    ap.add_argument("--compat-center", type=pathlib.Path, default=DEFAULT_COMPAT_CENTER)
-    ap.add_argument("--status-doc", type=pathlib.Path, default=DEFAULT_STATUS_DOC)
+    ap.add_argument("--corpus", type=_raw_cli_path, default=DEFAULT_CORPUS)
+    ap.add_argument("--compat-center", type=_raw_cli_path, default=DEFAULT_COMPAT_CENTER)
+    ap.add_argument("--status-doc", type=_raw_cli_path, default=DEFAULT_STATUS_DOC)
     ap.add_argument("--json", action="store_true", help="Emit JSON report")
     args = ap.parse_args(argv)
 

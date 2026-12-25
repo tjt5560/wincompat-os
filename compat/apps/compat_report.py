@@ -247,6 +247,12 @@ def format_preview_json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
 
 
+def _raw_cli_path(raw: str) -> pathlib.Path:
+    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    return pathlib.Path(raw)
+
+
 def _check_safe_path_boundary(path: pathlib.Path, label: str = "path") -> None:
     raw = str(path)
     if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
@@ -302,7 +308,7 @@ def export_opt_in_report(
 
     out_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp_path = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}"
-    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), 0o600)
     try:
         os.fchmod(fd, 0o600)
         os.write(fd, rendered)
@@ -391,11 +397,11 @@ def main(argv: list[str] | None = None) -> int:
     p_prev.add_argument("--alternative-installed", action="store_true")
     p_prev.add_argument("--gpu-tier", default="unknown", choices=sorted(ALLOWED_GPU_TIERS))
     p_prev.add_argument("--comment", default="")
-    p_prev.add_argument("--write", type=pathlib.Path, default=None, help="Write report file (requires --opt-in)")
+    p_prev.add_argument("--write", type=_raw_cli_path, default=None, help="Write report file (requires --opt-in)")
     p_prev.add_argument("--opt-in", action="store_true", help="Explicit user opt-in required to write report")
 
     p_ver = sub.add_parser("verify", help="Verify an existing report JSON file fail-closed")
-    p_ver.add_argument("path", type=pathlib.Path)
+    p_ver.add_argument("path", type=_raw_cli_path)
 
     args = ap.parse_args(argv)
     if args.cmd == "preview":

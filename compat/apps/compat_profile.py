@@ -78,7 +78,20 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+
+
+def _raw_cli_path(raw: str) -> Path:
+    if not raw or "\x00" in raw or _has_control_chars(raw):
+        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    return Path(raw)
+
+
 def _check_safe_path_common(path: Path, kind: str) -> Path:
+    raw = str(path)
+    if not raw or "\x00" in raw or _has_control_chars(raw):
+        raise ProfileError(f"empty or control-character path refused in {kind}: {path!r}")
     if ".." in path.parts:
         raise ProfileError(f"refusing parent traversal in {kind}: {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -169,7 +182,7 @@ def validate_profile(data: dict[str, Any]) -> dict[str, Any]:
         raise ProfileError(f"invalid windows_version {winver!r}; expected one of {VALID_WINVERS}")
 
     dll_ov = data.get("offline_dll_overrides", OFFLINE_DEFAULT_DLL_OVERRIDES)
-    if not isinstance(dll_ov, str) or len(dll_ov) > 512 or any(ord(c) < 0x20 for c in dll_ov):
+    if not isinstance(dll_ov, str) or len(dll_ov) > 512 or any(ord(c) < 0x20 or ord(c) == 0x7F for c in dll_ov):
         raise ProfileError("invalid offline_dll_overrides")
     # Offline-first guard: mscoree and mshtml stay disabled unless explicitly overridden safely.
     if not dll_ov.strip():
@@ -186,7 +199,7 @@ def validate_profile(data: dict[str, Any]) -> dict[str, Any]:
             raise ProfileError(f"invalid extra_env key {k!r}")
         if k in FORBIDDEN_ENV_KEYS:
             raise ProfileError(f"forbidden extra_env key {k!r}")
-        if not isinstance(v, str) or len(v) > 256 or any(ord(c) < 0x20 for c in v):
+        if not isinstance(v, str) or len(v) > 256 or any(ord(c) < 0x20 or ord(c) == 0x7F for c in v):
             raise ProfileError(f"invalid extra_env value for {k!r}")
         clean_env[k] = v
 
@@ -247,6 +260,13 @@ def load_profile(profiles_dir: Path, app_id: str) -> dict[str, Any]:
 def save_profile(profiles_dir: Path, profile: dict[str, Any]) -> Path:
     validated = validate_profile(profile)
     _assert_safe_dir(profiles_dir)
+    target = profile_path(profiles_dir, validated["app_id"])
+    try:
+        st_dst = os.lstat(str(target))
+        if not stat.S_ISREG(st_dst.st_mode):
+            raise ProfileError(f"refusing non-regular profile target: {target}")
+    except FileNotFoundError:
+        pass
     profiles_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(profiles_dir, 0o700)
     target = profile_path(profiles_dir, validated["app_id"])
@@ -336,7 +356,7 @@ def resolve_runtime_env(profile: dict[str, Any], hwcheck_tier: str = "Full") -> 
 
 def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="WCOS per-app compatibility & graphics profile manager")
-    ap.add_argument("--profiles-dir", type=Path, default=DEFAULT_PROFILES_DIR)
+    ap.add_argument("--profiles-dir", type=_raw_cli_path, default=DEFAULT_PROFILES_DIR)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_show = sub.add_parser("show", help="Show a profile (defaults if unset)")

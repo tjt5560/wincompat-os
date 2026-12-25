@@ -92,6 +92,12 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _raw_cli_path(raw: str) -> pathlib.Path:
+    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    return pathlib.Path(raw)
+
+
 def _assert_safe_path_no_symlinks(path: pathlib.Path, label: str) -> None:
     raw = str(path)
     if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
@@ -698,7 +704,7 @@ def build_compat_dashboard(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Offline WCOS Compatibility CLI (search, check, report).")
-    ap.add_argument("--compat-center", type=pathlib.Path, default=DEFAULT_COMPAT_CENTER)
+    ap.add_argument("--compat-center", type=_raw_cli_path, default=DEFAULT_COMPAT_CENTER)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_search = sub.add_parser("search", help="Search compat_center.json")
@@ -706,7 +712,7 @@ def main(argv: list[str] | None = None) -> int:
     p_search.add_argument("--json", action="store_true")
 
     p_check = sub.add_parser("check", help="Safely preflight a .exe or .msi file")
-    p_check.add_argument("file", type=pathlib.Path)
+    p_check.add_argument("file", type=_raw_cli_path)
     p_check.add_argument("--json", action="store_true")
 
     p_alt = sub.add_parser("alternatives", help="Suggest verified Works alternatives for an unstable app or category")
@@ -717,7 +723,7 @@ def main(argv: list[str] | None = None) -> int:
         "triage",
         help="Check known Wine gaps (PE imports, exit code, missing DLL) and alternatives before filing a report",
     )
-    p_tri.add_argument("--file", type=pathlib.Path, default=None, help="Optional Windows .exe to inspect offline")
+    p_tri.add_argument("--file", type=_raw_cli_path, default=None, help="Optional Windows .exe to inspect offline")
     p_tri.add_argument("--exit-code", type=int, default=None, help="Observed Wine exit code (e.g. 53)")
     p_tri.add_argument("--dll", action="append", default=[], help="Missing DLL name (repeatable, e.g. icuuc.dll)")
     p_tri.add_argument("--comment", default="", help="Short failure note or symptom text")
@@ -728,11 +734,11 @@ def main(argv: list[str] | None = None) -> int:
     p_rep.add_argument("--app", required=True, help="App ID or display name")
     p_rep.add_argument("--status", required=True, choices=("works", "unstable", "broken"))
     p_rep.add_argument("--comment", default="")
-    p_rep.add_argument("--save", type=pathlib.Path, default=None, help="Output JSON path (requires --opt-in)")
+    p_rep.add_argument("--save", type=_raw_cli_path, default=None, help="Output JSON path (requires --opt-in)")
     p_rep.add_argument("--opt-in", action="store_true", help="Explicit consent to write the redacted report JSON")
 
     p_prof = sub.add_parser("profile", help="Manage per-app compatibility, graphics, and Mixed-DPI profiles (P7-21/23/30)")
-    p_prof.add_argument("--profiles-dir", type=pathlib.Path, default=pathlib.Path("/var/lib/wcos-app/profiles"))
+    p_prof.add_argument("--profiles-dir", type=_raw_cli_path, default=pathlib.Path("/var/lib/wcos-app/profiles"))
     p_prof.add_argument("action", choices=("show", "set", "plan", "reset", "list"))
     p_prof.add_argument("app_id", nargs="?", default=None)
     p_prof.add_argument("--d3d-backend", choices=("auto", "dxvk", "vkd3d", "wined3d"))
@@ -744,7 +750,7 @@ def main(argv: list[str] | None = None) -> int:
     p_prof.add_argument("--gpu-tier", default=None)
 
     p_sc = sub.add_parser("shader-cache", help="Inspect, prune, clear, or export offline shader caches (P7-35)")
-    p_sc.add_argument("--cache-root", type=pathlib.Path, default=pathlib.Path("/var/lib/wcos-app/shader-cache"))
+    p_sc.add_argument("--cache-root", type=_raw_cli_path, default=pathlib.Path("/var/lib/wcos-app/shader-cache"))
     p_sc.add_argument("action", choices=("inspect", "list", "env", "prune", "clear", "check-driver"))
     p_sc.add_argument("app_id", nargs="?", default=None)
     p_sc.add_argument("--cap-bytes", type=int, default=512 * 1024 * 1024)
@@ -752,25 +758,25 @@ def main(argv: list[str] | None = None) -> int:
     p_sc.add_argument("--driver-stamp", default=None)
 
     p_sum = sub.add_parser("summary", help="Emit unified offline Compatibility Center dashboard JSON")
-    p_sum.add_argument("--state-root", type=pathlib.Path, default=pathlib.Path("/var/lib/wcos-app/installed"))
-    p_sum.add_argument("--profiles-dir", type=pathlib.Path, default=None)
-    p_sum.add_argument("--cache-root", type=pathlib.Path, default=pathlib.Path("/var/lib/wcos-app/shader-cache"))
-    p_sum.add_argument("--crashes-dir", type=pathlib.Path, default=None)
+    p_sum.add_argument("--state-root", type=_raw_cli_path, default=pathlib.Path("/var/lib/wcos-app/installed"))
+    p_sum.add_argument("--profiles-dir", type=_raw_cli_path, default=None)
+    p_sum.add_argument("--cache-root", type=_raw_cli_path, default=pathlib.Path("/var/lib/wcos-app/shader-cache"))
+    p_sum.add_argument("--crashes-dir", type=_raw_cli_path, default=None)
     p_sum.add_argument("--json", action="store_true")
 
     p_man = sub.add_parser("manifest", help="Export, validate, or restore metadata-only Windows app setup manifest (P7-38)")
-    p_man.add_argument("--state-root", type=pathlib.Path, default=pathlib.Path("/var/lib/wcos-app/installed"))
-    p_man.add_argument("--profiles-dir", type=pathlib.Path, default=None)
+    p_man.add_argument("--state-root", type=_raw_cli_path, default=pathlib.Path("/var/lib/wcos-app/installed"))
+    p_man.add_argument("--profiles-dir", type=_raw_cli_path, default=None)
     p_man.add_argument("action", choices=("export", "validate", "restore"))
-    p_man.add_argument("manifest_path", nargs="?", type=pathlib.Path, default=None)
-    p_man.add_argument("--output", type=pathlib.Path, default=None)
+    p_man.add_argument("manifest_path", nargs="?", type=_raw_cli_path, default=None)
+    p_man.add_argument("--output", type=_raw_cli_path, default=None)
     p_man.add_argument("--overwrite", action="store_true")
     p_man.add_argument("--dry-run", action="store_true")
 
     p_ctrl = sub.add_parser("controller", help="Manage controller-friendly full-screen game/app launch metadata (P7-36)")
-    p_ctrl.add_argument("--state-root", type=pathlib.Path, default=pathlib.Path("/var/lib/wcos-app/installed"))
-    p_ctrl.add_argument("--profiles-dir", type=pathlib.Path, default=None)
-    p_ctrl.add_argument("--controller-dir", type=pathlib.Path, default=None)
+    p_ctrl.add_argument("--state-root", type=_raw_cli_path, default=pathlib.Path("/var/lib/wcos-app/installed"))
+    p_ctrl.add_argument("--profiles-dir", type=_raw_cli_path, default=None)
+    p_ctrl.add_argument("--controller-dir", type=_raw_cli_path, default=None)
     p_ctrl.add_argument("action", choices=("show", "set", "reset", "catalog"))
     p_ctrl.add_argument("app_id", nargs="?", default=None)
     p_ctrl.add_argument("--fullscreen-mode", choices=("borderless", "exclusive", "windowed"))
@@ -780,20 +786,20 @@ def main(argv: list[str] | None = None) -> int:
     p_ctrl.add_argument("--visible", choices=("true", "false"))
     p_ctrl.add_argument("--launch-arg", action="append", default=None)
     p_ctrl.add_argument("--gpu-tier", default=None)
-    p_ctrl.add_argument("--cache-root", type=pathlib.Path, default=None)
-    p_ctrl.add_argument("--input-dir", type=pathlib.Path, default=pathlib.Path("/dev/input/by-id"))
+    p_ctrl.add_argument("--cache-root", type=_raw_cli_path, default=None)
+    p_ctrl.add_argument("--input-dir", type=_raw_cli_path, default=pathlib.Path("/dev/input/by-id"))
     p_ctrl.add_argument("--only-visible", action="store_true")
 
     p_tb = sub.add_parser(
         "triage-bundle",
         help="Merge a wcos-compat-report-v1 with an optional wcos-hw-report-v1 bundle offline (Phase 6 Exit 4)",
     )
-    p_tb.add_argument("--compat-report", type=pathlib.Path, required=True, help="Path to wcos-compat-report-v1 JSON")
-    p_tb.add_argument("--hw-report", type=pathlib.Path, default=None, help="Optional path to wcos-hw-report-v1 JSON")
+    p_tb.add_argument("--compat-report", type=_raw_cli_path, required=True, help="Path to wcos-compat-report-v1 JSON")
+    p_tb.add_argument("--hw-report", type=_raw_cli_path, default=None, help="Optional path to wcos-hw-report-v1 JSON")
     p_tb.add_argument("--format", choices=("json", "markdown", "both"), default="both")
     p_tb.add_argument("--json", action="store_true", help="Shorthand for --format json")
-    p_tb.add_argument("--out-json", type=pathlib.Path, default=None, help="Optional atomic 0600 JSON output path")
-    p_tb.add_argument("--out-md", type=pathlib.Path, default=None, help="Optional atomic 0600 Markdown output path")
+    p_tb.add_argument("--out-json", type=_raw_cli_path, default=None, help="Optional atomic 0600 JSON output path")
+    p_tb.add_argument("--out-md", type=_raw_cli_path, default=None, help="Optional atomic 0600 Markdown output path")
 
     args = ap.parse_args(argv)
     try:

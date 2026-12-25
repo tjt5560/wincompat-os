@@ -66,7 +66,20 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+
+
+def _raw_cli_path(raw: str) -> Path:
+    if not raw or "\x00" in raw or _has_control_chars(raw):
+        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    return Path(raw)
+
+
 def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
+    raw = str(path)
+    if not raw or "\x00" in raw or _has_control_chars(raw):
+        raise InstallError(f"empty or control-character path refused: {path!r}", code="forbidden-path")
     if ".." in path.parts:
         raise InstallError(f"refusing parent traversal in path: {path}", code="forbidden-path")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -150,6 +163,12 @@ def _validate_pe_binary(src: Path) -> tuple[str, int, str]:
 
 def _atomic_write_text(target: Path, content: str, mode: int) -> None:
     _assert_safe_path(target, allow_missing=True)
+    try:
+        st_dst = os.lstat(str(target))
+        if not stat.S_ISREG(st_dst.st_mode):
+            raise InstallError(f"refusing non-regular target: {target}", code="forbidden-path")
+    except FileNotFoundError:
+        pass
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
     try:
@@ -168,7 +187,7 @@ def _atomic_write_text(target: Path, content: str, mode: int) -> None:
 
 
 def _sanitize_desktop_value(val: str) -> str:
-    cleaned = "".join(ch for ch in val if ord(ch) >= 0x20).strip()
+    cleaned = "".join(ch for ch in val if ord(ch) >= 0x20 and ord(ch) != 0x7F).strip()
     if not cleaned:
         raise InstallError("display_name cannot be empty", code="invalid-display-name")
     return cleaned
@@ -460,14 +479,14 @@ def list_apps(state_root: Path = DEFAULT_STATE_ROOT) -> list[dict[str, Any]]:
 
 def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="WCOS Windows app install wizard & clean uninstall engine")
-    ap.add_argument("--state-root", type=Path, default=DEFAULT_STATE_ROOT)
-    ap.add_argument("--desktop-dir", type=Path, default=DEFAULT_DESKTOP_DIR)
+    ap.add_argument("--state-root", type=_raw_cli_path, default=DEFAULT_STATE_ROOT)
+    ap.add_argument("--desktop-dir", type=_raw_cli_path, default=DEFAULT_DESKTOP_DIR)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_inst = sub.add_parser("install", help="Install a Windows PE executable into an isolated prefix")
     p_inst.add_argument("--app-id", required=True)
     p_inst.add_argument("--display-name", required=True)
-    p_inst.add_argument("--source", type=Path, required=True)
+    p_inst.add_argument("--source", type=_raw_cli_path, required=True)
     p_inst.add_argument("--terminal", action="store_true")
     p_inst.add_argument("--categories", default="Utility;")
 
