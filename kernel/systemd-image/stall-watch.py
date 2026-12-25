@@ -14,7 +14,7 @@ from pathlib import Path
 
 FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_HMP_BYTES = 1024 * 1024
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|Users|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
 _FAT_FCHMOD_ERRNOS = frozenset(
     e
     for e in (
@@ -70,7 +70,7 @@ def _assert_safe_path(raw_path, label="path"):
     if not s.strip() or "\x00" in s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in s):
         raise ValueError(f"{label}: empty, NUL, or control-character path refused")
     p = Path(s)
-    if ".." in p.parts:
+    if ".." in p.parts or ".." in s.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: path traversal refused: {_scrub_path(s)}")
     if p.is_symlink():
         raise ValueError(f"{label}: symlink refused: {_scrub_path(s)}")

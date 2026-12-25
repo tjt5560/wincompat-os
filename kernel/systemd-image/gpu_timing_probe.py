@@ -73,7 +73,7 @@ MAX_CLOCKSOURCE_BYTES = 4096
 MAX_CONFIG_GZ_LINES = 50_000
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
 
 
 def _redact_user_path(text: str) -> str:
@@ -89,7 +89,7 @@ def _validate_no_traversal_or_symlink(path_str: str, label: str) -> Path:
     ):
         raise ValueError(f"{label} is empty or contains NUL/control characters")
     p = Path(path_str)
-    if ".." in p.parts:
+    if ".." in p.parts or ".." in str(p).replace("\\", "/").split("/"):
         raise ValueError(f"path traversal refused for {label}: {path_str}")
     if p.is_symlink():
         raise ValueError(f"symlink refused for {label}: {path_str}")
@@ -302,8 +302,8 @@ def probe_timer_readiness(
         cs_fd = os.open(str(cs_file), ro_flags)
         try:
             st = os.fstat(cs_fd)
-            if not stat.S_ISREG(st.st_mode):
-                raise OSError(errno.EINVAL, "clocksource is not a regular file")
+            if not stat.S_ISREG(st.st_mode) or (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+                raise OSError(errno.EINVAL, "clocksource is not a readable regular file")
             with os.fdopen(cs_fd, "rb") as fh:
                 cs_fd = -1
                 cs = fh.read(MAX_CLOCKSOURCE_BYTES).decode("utf-8", errors="replace").strip()
@@ -322,8 +322,8 @@ def probe_timer_readiness(
             cfg_fd = os.open(str(cfg_file), ro_flags)
             try:
                 st = os.fstat(cfg_fd)
-                if not stat.S_ISREG(st.st_mode):
-                    raise OSError(errno.EINVAL, "config.gz is not a regular file")
+                if not stat.S_ISREG(st.st_mode) or (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+                    raise OSError(errno.EINVAL, "config.gz is not a readable regular file")
                 with os.fdopen(cfg_fd, "rb") as raw_fh:
                     cfg_fd = -1
                     with gzip.open(raw_fh, "rt", encoding="utf-8", errors="replace") as fh:
@@ -522,7 +522,7 @@ def format_graphics_lines(report: dict[str, Any]) -> list[str]:
 
 def detect_drm_driver(card_name: str = "card0") -> str:
     """Read DRM driver name from /sys/class/drm/<card>/device/driver or uevent."""
-    if not card_name or "/" in card_name or "\x00" in card_name or card_name in (".", "..") or ".." in card_name:
+    if not card_name or "/" in card_name or "\\" in card_name or "\x00" in card_name or card_name in (".", "..") or ".." in card_name:
         return "unknown"
     base = Path("/sys/class/drm") / card_name / "device"
     drv_link = base / "driver"

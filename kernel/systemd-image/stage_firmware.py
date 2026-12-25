@@ -36,7 +36,7 @@ MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 MAX_BLOB_BYTES = 256 * 1024 * 1024
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
 
 
 def _redact_user_path(text: str) -> str:
@@ -76,7 +76,7 @@ def _check_safe_root(path: Path, label: str) -> Path:
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise FirmwareContractError(f"empty, NUL, or control-character path in {label}: {raw!r}")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in str(path).replace("\\", "/").split("/"):
         raise FirmwareContractError(f"path traversal in {label} refused: {raw}")
     for cand in (raw, os.path.normpath(raw), str(path.resolve(strict=False))):
         for prefix in UNSAFE_ROOT_PREFIXES:
@@ -138,6 +138,8 @@ def _open_regular_ro(path: Path, label: str) -> int:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise FirmwareContractError(f"{label} must be a regular file: {path}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise FirmwareContractError(f"{label} is unreadable: {path}")
         if st.st_size > MAX_BLOB_BYTES:
             raise FirmwareContractError(f"{label} exceeds size limit ({MAX_BLOB_BYTES} bytes): {path}")
         return fd
@@ -149,6 +151,8 @@ def _open_regular_ro(path: Path, label: str) -> int:
 def _copy_file_atomic(src: Path, dst: Path, mode: int = 0o644) -> None:
     if dst.is_symlink():
         raise FirmwareContractError(f"refusing to overwrite symlink: {dst}")
+    if _is_readonly_fs(dst.parent):
+        raise FirmwareContractError(f"read-only destination directory refused: {dst.parent}")
     in_fd = _open_regular_ro(src, str(src.name))
     tmp_path = dst.parent / f".wcos-fw-{secrets.token_hex(8)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)

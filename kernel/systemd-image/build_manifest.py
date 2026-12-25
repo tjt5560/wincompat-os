@@ -41,11 +41,30 @@ COMPONENT_SPECS: tuple[tuple[str, str, bool], ...] = (
 )
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
 
 
 def _redact_user_path(text: str) -> str:
     return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
+
+
+def _is_readonly_dir(directory: pathlib.Path) -> bool:
+    cur = directory
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    try:
+        st_vfs = os.statvfs(str(cur))
+        if bool(st_vfs.f_flag & getattr(os, "ST_RDONLY", 1)):
+            return True
+    except OSError:
+        pass
+    try:
+        st = os.stat(str(cur))
+        if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+            return True
+    except OSError:
+        pass
+    return False
 
 
 def _best_effort_fchmod(fd: int, mode: int) -> None:
@@ -64,7 +83,7 @@ def _assert_safe_host_path(path: pathlib.Path, label: str) -> None:
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise ManifestError(f"empty, NUL, or control-character path refused for {label}: {raw!r}")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ManifestError(f"path traversal refused for {label}: {path}")
     for cand in (raw, os.path.normpath(raw), str(path.resolve(strict=False))):
         for pref in FORBIDDEN_VIRTUAL_PREFIXES:
@@ -138,6 +157,8 @@ def _open_regular_nofollow(path: pathlib.Path) -> tuple[int, os.stat_result]:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ManifestError(f"not a regular file: {path}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise ManifestError(f"unreadable file refused: {path}")
     except Exception:
         os.close(fd)
         raise
@@ -460,6 +481,8 @@ def write_manifest_atomic(output: pathlib.Path, manifest: dict[str, Any]) -> Non
     parent = output.parent
     if not parent.is_dir():
         raise ManifestError(f"output parent must be a real directory: {parent}")
+    if _is_readonly_dir(parent):
+        raise ManifestError(f"read-only output directory refused: {parent}")
 
     payload = serialize_manifest(manifest).encode("utf-8")
     tmp_path = parent / f".manifest.{secrets.token_hex(8)}.tmp"

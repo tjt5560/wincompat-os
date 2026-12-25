@@ -25,7 +25,7 @@ FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_FILE_BYTES = 1 * 1024 * 1024
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
 
 
 def _redact_user_path(text: object) -> str:
@@ -63,7 +63,7 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise ValueError(f"{label} is empty or contains NUL/control characters")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in str(path).replace("\\", "/").split("/"):
         raise ValueError(f"path traversal refused for {label}: {raw}")
     if path.is_symlink():
         raise ValueError(f"symlink refused for {label}: {raw}")
@@ -98,6 +98,8 @@ def _read_regular_text(path: Path, label: str, max_bytes: int = MAX_FILE_BYTES) 
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"non-regular file refused for {label}: {path}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"unreadable file refused for {label}: {path}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label} exceeds size cap ({max_bytes} bytes)")
         with os.fdopen(fd, "rb") as fh:
