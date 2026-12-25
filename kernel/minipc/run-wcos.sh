@@ -38,12 +38,18 @@
 # Exit codes (same as exit=): 0 pass; 1 marker check failed; 2 setup error (bad arguments, bundle
 # or QEMU missing, SHA-256 mismatch, rootfs missing, another QEMU running); 3 QEMU timed out;
 # 4 QEMU itself failed (could not start or accelerator failed) and produced no guest output.
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
-    echo "error: ${label} path must not be empty" >&2
+  if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]]; then
+    echo "error: ${label} path must not be empty or whitespace" >&2
+    exit 2
+  fi
+  if [[ "$p" == *[[:cntrl:]]* ]]; then
+    echo "error: refusing control character in ${label}" >&2
     exit 2
   fi
   case "$p" in
@@ -68,6 +74,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -101,21 +111,21 @@ ORIG_ARGS=("$@")
 TEST=""; ACCEL="auto"; BUNDLE=""; RESULTS=""; SMP=4; MEM=""; CPU="max"; TIMEOUT=""; SKIP_HASH=0; WAIT_IDLE=0
 LIVE_LOG="/mnt/c/WCOS-VM/logs/live.log"
 
-usage() { sed -n '2,/^set -uo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 need_val() { [ "$1" -ge 2 ] || { echo "run-wcos: $2 needs a value" >&2; exit 2; }; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --test) need_val $# "$1"; TEST="$2"; shift 2 ;;
     --accel) need_val $# "$1"; ACCEL="$2"; shift 2 ;;
-    --bundle) need_val $# "$1"; BUNDLE="$2"; shift 2 ;;
-    --results) need_val $# "$1"; RESULTS="$2"; shift 2 ;;
+    --bundle) need_val $# "$1"; _reject_unsafe_path "--bundle" "$2"; BUNDLE="$2"; shift 2 ;;
+    --results) need_val $# "$1"; _reject_unsafe_path "--results" "$2"; RESULTS="$2"; shift 2 ;;
     --smp) need_val $# "$1"; SMP="$2"; shift 2 ;;
-    --mem) need_val $# "$1"; MEM="$2"; shift 2 ;;
+    --mem) need_val $# "$1"; [ -n "$2" ] || { echo "run-wcos: --mem must not be empty" >&2; exit 2; }; MEM="$2"; shift 2 ;;
     --cpu) need_val $# "$1"; CPU="$2"; shift 2 ;;
-    --timeout) need_val $# "$1"; TIMEOUT="$2"; shift 2 ;;
+    --timeout) need_val $# "$1"; [ -n "$2" ] || { echo "run-wcos: --timeout must not be empty" >&2; exit 2; }; TIMEOUT="$2"; shift 2 ;;
     --wait-idle) need_val $# "$1"; WAIT_IDLE="$2"; shift 2 ;;
-    --live-log) need_val $# "$1"; LIVE_LOG="$2"; shift 2 ;;
+    --live-log) need_val $# "$1"; [ "$2" = "none" ] || _reject_unsafe_path "--live-log" "$2"; LIVE_LOG="$2"; shift 2 ;;
     --skip-hash) SKIP_HASH=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "run-wcos: unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -178,13 +188,14 @@ if [ -z "${WCOS_RUN_TEE:-}" ]; then
       *) la="$ACCEL" ;;
     esac
     printf '=== %s start %s runner=minipc-%s ===\n' "$TEST" "$(date -Iseconds)" "$la" >> "$LIVE_TARGET"
-    "$0" "${ORIG_ARGS[@]}" > >(tee "$LOG" | tee -a "$LIVE_TARGET") 2>&1
+    rc=0
+    "$0" "${ORIG_ARGS[@]}" > >(tee "$LOG" | tee -a "$LIVE_TARGET") 2>&1 || rc=$?
   else
-    "$0" "${ORIG_ARGS[@]}" > >(tee "$LOG") 2>&1
+    rc=0
+    "$0" "${ORIG_ARGS[@]}" > >(tee "$LOG") 2>&1 || rc=$?
   fi
-  rc=$?
-  wait
-  cp -f "$LOG" "$RESULTS/$TEST-latest.log" 2>/dev/null
+  wait || true
+  cp -f "$LOG" "$RESULTS/$TEST-latest.log" 2>/dev/null || true
   exit "$rc"
 fi
 LOG="$WCOS_RUN_LOG"
@@ -212,7 +223,7 @@ command -v qemu-system-x86_64 >/dev/null || fail "qemu-system-x86_64 not install
 command -v timeout >/dev/null || fail "timeout (coreutils) not installed"
 
 # ---- accelerator
-kvm_ok=0; { [ -r /dev/kvm ] && [ -w /dev/kvm ]; } && kvm_ok=1
+kvm_ok=0; { [ -r /dev/kvm ] && [ -w /dev/kvm ]; } && kvm_ok=1 || true
 if [ "$ACCEL" = auto ]; then
   if [ "$kvm_ok" = 1 ]; then USED_ACCEL=kvm; else USED_ACCEL=tcg; fi
   if [ "$kvm_ok" = 1 ]; then kv="usable"; else kv="not usable"; fi
@@ -242,7 +253,7 @@ if [ "$SKIP_HASH" = 0 ]; then
     fi
     grep -q ' rootfs-wine.ext4$' SHA256SUMS || fail "SHA256SUMS has no entry for rootfs-wine.ext4"
   fi
-  out="$(sha256sum -c --ignore-missing SHA256SUMS 2>&1)"; hrc=$?
+  hrc=0; out="$(sha256sum -c --ignore-missing SHA256SUMS 2>&1)" || hrc=$?
   echo "$out" | sed 's/^/  /'
   [ "$hrc" -eq 0 ] || fail "SHA-256 verification failed; not booting"
 else
@@ -288,15 +299,15 @@ printf 'run-wcos: qemu: qemu-system-x86_64'; printf ' %q' "${QARGS[@]}"; printf 
 echo "run-wcos: booting test=$TEST accel=$USED_ACCEL cpu=$CPU smp=$SMP mem=$MEM timeout=${TIMEOUT}s"
 
 start=$(date +%s)
-timeout "$TIMEOUT" qemu-system-x86_64 "${QARGS[@]}" < /dev/null > "$SERIAL" 2> "$SERIAL.stderr"
-qrc=$?
+qrc=0
+timeout "$TIMEOUT" qemu-system-x86_64 "${QARGS[@]}" < /dev/null > "$SERIAL" 2> "$SERIAL.stderr" || qrc=$?
 QEMU_SECS=$(( $(date +%s) - start ))
 
 # guest serial console, passed through unchanged (QEMU's own stderr after it, if any)
 [ -f "$SERIAL" ] && cat "$SERIAL"
 if [ -s "$SERIAL.stderr" ]; then echo "run-wcos: ----- qemu stderr -----"; cat "$SERIAL.stderr"; fi
 
-timed_out=0; [ "$qrc" -eq 124 ] && timed_out=1
+timed_out=0; [ "$qrc" -eq 124 ] && timed_out=1 || true
 
 pass=0; failed=0
 expect() { if grep -aq -- "$1" "$SERIAL" 2>/dev/null; then pass=$((pass+1)); echo "  ok   $2"; else failed=$((failed+1)); echo "  FAIL $2"; fi; }
@@ -307,10 +318,10 @@ if [ "$TEST" = boot ]; then
   expect "Hello from a Windows PE executable" "Hello from a Windows PE executable"
   expect "hello_min.exe exit=42" "hello_min.exe exit=42"
   expect "WCOS-BOOT-OK" "WCOS-BOOT-OK"
-  grep -a "WCOS-INIT" "$SERIAL" 2>/dev/null | sed 's/^/  | /'
+  grep -a "WCOS-INIT" "$SERIAL" 2>/dev/null | sed 's/^/  | /' || true
   echo "boot-test: $pass passed, $failed failed"
 else
-  tar -xf "$RESULTS_TAR" -C "$WINE_OUT" 2>/dev/null
+  tar -xf "$RESULTS_TAR" -C "$WINE_OUT" 2>/dev/null || true
   echo "qemu exit=$qrc after ${QEMU_SECS}s; serial log: $SERIAL; results: $WINE_OUT"
   expect "WCOS-GUEST: kernel 7.3.9-wcos" "WCOS-GUEST: kernel 7.3.9-wcos"
   expect "WCOS-WINE: wine-10" "WCOS-WINE: wine-10"
@@ -321,7 +332,7 @@ else
   echo "wine-boot-test: $pass passed, $failed failed (${QEMU_SECS}s)"
   grep -aq 'WCOS-WINE: summary' "$SERIAL" 2>/dev/null || echo "run-wcos: WCOS-WINE: summary line NOT FOUND"
 fi
-[ "$timed_out" = 1 ] && echo "run-wcos: note: QEMU was killed by the ${TIMEOUT}s timeout"
+[ "$timed_out" = 1 ] && echo "run-wcos: note: QEMU was killed by the ${TIMEOUT}s timeout" || true
 echo "run-wcos: accelerator in effect: $USED_ACCEL (cpu $CPU, smp $SMP, mem $MEM); QEMU run ${QEMU_SECS}s"
 
 code=0

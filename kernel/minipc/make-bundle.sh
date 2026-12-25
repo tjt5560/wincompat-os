@@ -8,11 +8,17 @@
 # Reads kernel/boot/work/ only; never runs QEMU; never modifies the boot artifacts.
 # Env: BUNDLE_COMPRESS_LEVEL (default 10)
 set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
-    echo "error: ${label} path must not be empty" >&2
+  if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]]; then
+    echo "error: ${label} path must not be empty or whitespace" >&2
+    exit 2
+  fi
+  if [[ "$p" == *[[:cntrl:]]* ]]; then
+    echo "error: refusing control character in ${label}" >&2
     exit 2
   fi
   case "$p" in
@@ -37,6 +43,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -66,6 +76,16 @@ _reject_unsafe_path() {
 }
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 BOOT="$ROOT/kernel/boot/work"; OUT="$HERE/work/bundle"
+if [ "$#" -gt 0 ]; then
+  case "$1" in
+    -h|--help) echo "Usage: make-bundle.sh (env: BUNDLE_COMPRESS_LEVEL=1..19)"; exit 0 ;;
+    *) echo "make-bundle: unexpected argument: $1" >&2; exit 2 ;;
+  esac
+fi
+if [ -n "${BUNDLE_COMPRESS_LEVEL+x}" ] && [ -z "$BUNDLE_COMPRESS_LEVEL" ]; then
+  echo "make-bundle: BUNDLE_COMPRESS_LEVEL must not be empty" >&2
+  exit 2
+fi
 LEVEL="${BUNDLE_COMPRESS_LEVEL:-10}"
 
 die() { echo "make-bundle: $*" >&2; exit 1; }

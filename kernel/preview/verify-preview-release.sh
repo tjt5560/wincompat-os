@@ -4,11 +4,17 @@
 # Zero sudo, read-only on inputs. Verifies archive .sha256 sidecars, safe tar paths,
 # bundle cleanliness, SHA256SUMS, MANIFEST.json schema, and Linux/Windows launchers.
 set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
-    echo "error: ${label} path must not be empty" >&2
+  if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]]; then
+    echo "error: ${label} path must not be empty or whitespace" >&2
+    exit 2
+  fi
+  if [[ "$p" == *[[:cntrl:]]* ]]; then
+    echo "error: refusing control character in ${label}" >&2
     exit 2
   fi
   case "$p" in
@@ -33,6 +39,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -94,13 +104,17 @@ while [ "$#" -gt 0 ]; do
     --require-gpu-sysext) REQUIRE_GPU_SYSEXT=1; shift ;;
     --expected-kernel-abi-file)
       [ $# -ge 2 ] || { echo "verify-preview-release: --expected-kernel-abi-file requires a path" >&2; exit 2; }
+      _reject_unsafe_path "--expected-kernel-abi-file" "$2"
       EXPECTED_KERNEL_ABI_FILE="$2"; shift 2 ;;
     --expected-kernel-abi-file=*)
+      _reject_unsafe_path "--expected-kernel-abi-file" "${1#*=}"
       EXPECTED_KERNEL_ABI_FILE="${1#*=}"; shift ;;
     --expected-kernel-abi-sha256)
       [ $# -ge 2 ] || { echo "verify-preview-release: --expected-kernel-abi-sha256 requires a 64-hex sha256" >&2; exit 2; }
+      [ -n "$2" ] || { echo "verify-preview-release: --expected-kernel-abi-sha256 must not be empty" >&2; exit 2; }
       EXPECTED_KERNEL_ABI_SHA256="$2"; shift 2 ;;
     --expected-kernel-abi-sha256=*)
+      [ -n "${1#*=}" ] || { echo "verify-preview-release: --expected-kernel-abi-sha256 must not be empty" >&2; exit 2; }
       EXPECTED_KERNEL_ABI_SHA256="${1#*=}"; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "verify-preview-release: unknown option: $1" >&2; exit 2 ;;
@@ -137,6 +151,7 @@ FAIL=0
 ok()   { PASS=$((PASS + 1)); echo "  ok   $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  FAIL $1" >&2; }
 
+if [ -n "${TMPDIR+x}" ]; then _reject_unsafe_path "TMPDIR" "$TMPDIR"; fi
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/wcos-verify-release.XXXXXX")"
 chmod 700 "$TMP_ROOT"
 trap 'rm -rf "$TMP_ROOT"' EXIT INT TERM

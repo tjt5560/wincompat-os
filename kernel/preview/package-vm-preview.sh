@@ -33,11 +33,17 @@
 #
 # Reproducibility: honors SOURCE_DATE_EPOCH (defaults to git HEAD commit timestamp or 0).
 set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
-    echo "error: ${label} path must not be empty" >&2
+  if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]]; then
+    echo "error: ${label} path must not be empty or whitespace" >&2
+    exit 2
+  fi
+  if [[ "$p" == *[[:cntrl:]]* ]]; then
+    echo "error: refusing control character in ${label}" >&2
     exit 2
   fi
   case "$p" in
@@ -62,6 +68,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -114,23 +124,23 @@ usage() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --variant) [ $# -ge 2 ] || { echo "error: --variant needs systemd or wine" >&2; exit 2; }; VARIANT="$2"; shift 2 ;;
-    --image) [ $# -ge 2 ] || { echo "error: --image needs a path" >&2; exit 2; }; SRC_IMG="$2"; shift 2 ;;
-    --out-dir) [ $# -ge 2 ] || { echo "error: --out-dir needs a directory" >&2; exit 2; }; OUT_DIR="$2"; shift 2 ;;
+    --image) [ $# -ge 2 ] || { echo "error: --image needs a path" >&2; exit 2; }; _reject_unsafe_path "--image" "$2"; SRC_IMG="$2"; shift 2 ;;
+    --out-dir) [ $# -ge 2 ] || { echo "error: --out-dir needs a directory" >&2; exit 2; }; _reject_unsafe_path "--out-dir" "$2"; OUT_DIR="$2"; shift 2 ;;
     --version) [ $# -ge 2 ] || { echo "error: --version needs a value" >&2; exit 2; }; VERSION="$2"; shift 2 ;;
-    --compress) [ $# -ge 2 ] || { echo "error: --compress needs zstd, gz, or none" >&2; exit 2; }; COMPRESS="$2"; shift 2 ;;
+    --compress) [ $# -ge 2 ] || { echo "error: --compress needs zstd, gz, or none" >&2; exit 2; }; [ -n "$2" ] || { echo "error: --compress must not be empty" >&2; exit 2; }; COMPRESS="$2"; shift 2 ;;
     --no-tar) COMPRESS="none"; shift ;;
     --raw) RAW_COPY=1; shift ;;
-    --from-git-ref) [ $# -ge 2 ] || { echo "error: --from-git-ref needs a git ref" >&2; exit 2; }; FROM_GIT_REF="$2"; shift 2 ;;
-    --gpu-sysext) [ $# -ge 2 ] || { echo "error: --gpu-sysext needs a .raw path" >&2; exit 2; }; GPU_SYSEXT="$2"; shift 2 ;;
-    --gpu-sysext=*) GPU_SYSEXT="${1#*=}"; shift ;;
-    --gpu-sysext-krelease) [ $# -ge 2 ] || { echo "error: --gpu-sysext-krelease needs a value" >&2; exit 2; }; GPU_SYSEXT_KRELEASE="$2"; shift 2 ;;
-    --gpu-sysext-krelease=*) GPU_SYSEXT_KRELEASE="${1#*=}"; shift ;;
-    --gpu-sysext-abi-file) [ $# -ge 2 ] || { echo "error: --gpu-sysext-abi-file needs a path" >&2; exit 2; }; GPU_SYSEXT_ABI_FILE="$2"; shift 2 ;;
-    --gpu-sysext-abi-file=*) GPU_SYSEXT_ABI_FILE="${1#*=}"; shift ;;
-    --gpu-sysext-abi-sha256) [ $# -ge 2 ] || { echo "error: --gpu-sysext-abi-sha256 needs a 64-hex sha256" >&2; exit 2; }; GPU_SYSEXT_ABI_SHA256="$2"; shift 2 ;;
-    --gpu-sysext-abi-sha256=*) GPU_SYSEXT_ABI_SHA256="${1#*=}"; shift ;;
+    --from-git-ref) [ $# -ge 2 ] || { echo "error: --from-git-ref needs a git ref" >&2; exit 2; }; [ -n "$2" ] && [[ "$2" != *[[:cntrl:]]* ]] || { echo "error: unsafe --from-git-ref" >&2; exit 2; }; FROM_GIT_REF="$2"; shift 2 ;;
+    --gpu-sysext) [ $# -ge 2 ] || { echo "error: --gpu-sysext needs a .raw path" >&2; exit 2; }; _reject_unsafe_path "--gpu-sysext" "$2"; GPU_SYSEXT="$2"; shift 2 ;;
+    --gpu-sysext=*) _reject_unsafe_path "--gpu-sysext" "${1#*=}"; GPU_SYSEXT="${1#*=}"; shift ;;
+    --gpu-sysext-krelease) [ $# -ge 2 ] || { echo "error: --gpu-sysext-krelease needs a value" >&2; exit 2; }; [ -n "$2" ] && [[ "$2" != *[[:cntrl:]]* ]] || { echo "error: unsafe --gpu-sysext-krelease" >&2; exit 2; }; GPU_SYSEXT_KRELEASE="$2"; shift 2 ;;
+    --gpu-sysext-krelease=*) [ -n "${1#*=}" ] && [[ "${1#*=}" != *[[:cntrl:]]* ]] || { echo "error: unsafe --gpu-sysext-krelease" >&2; exit 2; }; GPU_SYSEXT_KRELEASE="${1#*=}"; shift ;;
+    --gpu-sysext-abi-file) [ $# -ge 2 ] || { echo "error: --gpu-sysext-abi-file needs a path" >&2; exit 2; }; _reject_unsafe_path "--gpu-sysext-abi-file" "$2"; GPU_SYSEXT_ABI_FILE="$2"; shift 2 ;;
+    --gpu-sysext-abi-file=*) _reject_unsafe_path "--gpu-sysext-abi-file" "${1#*=}"; GPU_SYSEXT_ABI_FILE="${1#*=}"; shift ;;
+    --gpu-sysext-abi-sha256) [ $# -ge 2 ] || { echo "error: --gpu-sysext-abi-sha256 needs a 64-hex sha256" >&2; exit 2; }; [ -n "$2" ] || { echo "error: --gpu-sysext-abi-sha256 must not be empty" >&2; exit 2; }; GPU_SYSEXT_ABI_SHA256="$2"; shift 2 ;;
+    --gpu-sysext-abi-sha256=*) [ -n "${1#*=}" ] || { echo "error: --gpu-sysext-abi-sha256 must not be empty" >&2; exit 2; }; GPU_SYSEXT_ABI_SHA256="${1#*=}"; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
-    --verify) [ $# -ge 2 ] || { echo "error: --verify needs a bundle directory" >&2; exit 2; }; VERIFY_DIR="$2"; shift 2 ;;
+    --verify) [ $# -ge 2 ] || { echo "error: --verify needs a bundle directory" >&2; exit 2; }; _reject_unsafe_path "--verify" "$2"; VERIFY_DIR="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "error: unknown option: $1" >&2; exit 2 ;;
   esac
@@ -229,9 +239,12 @@ if [ -n "$GPU_SYSEXT_ABI_SHA256" ] && ! [[ "$GPU_SYSEXT_ABI_SHA256" =~ ^[0-9a-fA
   echo "error: --gpu-sysext-abi-sha256 must be 64 hex chars" >&2
   exit 2
 fi
-if [ -n "${SOURCE_DATE_EPOCH:-}" ] && ! [[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]]; then
+if [ -n "${SOURCE_DATE_EPOCH+x}" ] && ! [[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]]; then
   echo "error: SOURCE_DATE_EPOCH must be a non-negative integer" >&2
   exit 2
+fi
+if [ -n "${TMPDIR+x}" ]; then
+  _reject_unsafe_path "TMPDIR" "$TMPDIR"
 fi
 
 case "$VARIANT" in

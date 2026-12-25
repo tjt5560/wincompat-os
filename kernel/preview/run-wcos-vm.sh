@@ -21,11 +21,17 @@
 #
 # Env overrides: OVMF_CODE, OVMF_VARS, QEMU_ACCEL, QEMU_MEM, QEMU_SMP, QEMU_EXTRA
 set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
-    echo "error: ${label} path must not be empty" >&2
+  if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]]; then
+    echo "error: ${label} path must not be empty or whitespace" >&2
+    exit 2
+  fi
+  if [[ "$p" == *[[:cntrl:]]* ]]; then
+    echo "error: refusing control character in ${label}" >&2
     exit 2
   fi
   case "$p" in
@@ -50,6 +56,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -98,20 +108,21 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --check) CHECK_ONLY=1; shift ;;
     --skip-verify) SKIP_VERIFY=1; shift ;;
-    --persist) [ $# -ge 2 ] || { echo "error: --persist needs a directory" >&2; exit 2; }; PERSIST_DIR="$2"; shift 2 ;;
-    --serial-log) [ $# -ge 2 ] || { echo "error: --serial-log needs a file path" >&2; exit 2; }; SERIAL_LOG="$2"; shift 2 ;;
-    --mem) [ $# -ge 2 ] || { echo "error: --mem needs a value" >&2; exit 2; }; MEM="$2"; shift 2 ;;
+    --persist) [ $# -ge 2 ] || { echo "error: --persist needs a directory" >&2; exit 2; }; _reject_unsafe_path "--persist" "$2"; PERSIST_DIR="$2"; shift 2 ;;
+    --serial-log) [ $# -ge 2 ] || { echo "error: --serial-log needs a file path" >&2; exit 2; }; _reject_unsafe_path "--serial-log" "$2"; SERIAL_LOG="$2"; shift 2 ;;
+    --mem) [ $# -ge 2 ] || { echo "error: --mem needs a value" >&2; exit 2; }; [ -n "$2" ] || { echo "error: --mem must not be empty" >&2; exit 2; }; MEM="$2"; shift 2 ;;
     --smp) [ $# -ge 2 ] || { echo "error: --smp needs a value" >&2; exit 2; }; SMP="$2"; shift 2 ;;
     --timeout) [ $# -ge 2 ] || { echo "error: --timeout needs seconds" >&2; exit 2; }; TIMEOUT_SECS="$2"; shift 2 ;;
-    --accel) [ $# -ge 2 ] || { echo "error: --accel needs kvm or tcg" >&2; exit 2; }; ACCEL="$2"; shift 2 ;;
+    --accel) [ $# -ge 2 ] || { echo "error: --accel needs kvm or tcg" >&2; exit 2; }; [ -n "$2" ] || { echo "error: --accel must not be empty" >&2; exit 2; }; ACCEL="$2"; shift 2 ;;
     --keep-reboot) KEEP_REBOOT=1; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; break ;;
     -*) echo "error: unknown option: $1" >&2; exit 2 ;;
-    *) IMG="$1"; shift ;;
+    *) _reject_unsafe_path "image" "$1"; IMG="$1"; shift ;;
   esac
 done
 if [ $# -gt 0 ] && [ -z "$IMG" ]; then
+  _reject_unsafe_path "image" "$1"
   IMG="$1"
 fi
 
@@ -149,11 +160,14 @@ if [ -n "$IMG" ]; then
     exit 2
   fi
 fi
-if [ -n "${OVMF_CODE:-}" ]; then
+if [ -n "${OVMF_CODE+x}" ]; then
   _reject_unsafe_path "OVMF_CODE" "$OVMF_CODE"
 fi
-if [ -n "${OVMF_VARS:-}" ]; then
+if [ -n "${OVMF_VARS+x}" ]; then
   _reject_unsafe_path "OVMF_VARS" "$OVMF_VARS"
+fi
+if [ -n "${TMPDIR+x}" ]; then
+  _reject_unsafe_path "TMPDIR" "$TMPDIR"
 fi
 
 # Auto-detect packaged image next to this script when none was passed
@@ -293,8 +307,7 @@ if [ -n "$SERIAL_LOG" ]; then
 fi
 
 if [ -n "${QEMU_EXTRA:-}" ]; then
-  # shellcheck disable=SC2206
-  EXTRA_ARR=($QEMU_EXTRA)
+  IFS=' ' read -r -a EXTRA_ARR <<< "$QEMU_EXTRA"
   QEMU_ARGS+=("${EXTRA_ARR[@]}")
 fi
 

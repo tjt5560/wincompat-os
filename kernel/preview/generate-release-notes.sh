@@ -4,11 +4,17 @@
 # Zero sudo, read-only on inputs. Verifies each archive's .sha256 sidecar and
 # reads MANIFEST.json from inside each archive.
 set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
-    echo "error: ${label} path must not be empty" >&2
+  if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]]; then
+    echo "error: ${label} path must not be empty or whitespace" >&2
+    exit 2
+  fi
+  if [[ "$p" == *[[:cntrl:]]* ]]; then
+    echo "error: refusing control character in ${label}" >&2
     exit 2
   fi
   case "$p" in
@@ -33,6 +39,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -78,7 +88,7 @@ USAGE
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --output) OUTPUT="${2:?--output requires a path}"; shift 2 ;;
+    --output) [ $# -ge 2 ] || { echo "generate-release-notes: --output requires a path" >&2; exit 2; }; _reject_unsafe_path "--output" "$2"; OUTPUT="$2"; shift 2 ;;
     --allow-dirty) ALLOW_DIRTY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "generate-release-notes: unknown option: $1" >&2; exit 2 ;;
@@ -99,6 +109,7 @@ if [ -n "$OUTPUT" ]; then
   fi
 fi
 
+if [ -n "${TMPDIR+x}" ]; then _reject_unsafe_path "TMPDIR" "$TMPDIR"; fi
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/wcos-relnotes.XXXXXX")"
 chmod 700 "$TMP_ROOT"
 trap 'rm -rf "$TMP_ROOT"' EXIT INT TERM
