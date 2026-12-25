@@ -308,6 +308,23 @@ class BareMetalLiveUsbTrustAndSystemCheckContractTest(unittest.TestCase):
             self.assertEqual(chk["status"], "fail")
             self.assertTrue(any("serial_kv" in f.get("category", "") for f in chk["details"]["findings"]))
 
+        # Scrubbed serial=[REDACTED:ID] at the end of a JSON string value must NOT false-positive
+        with tempfile.TemporaryDirectory() as td:
+            bdir = Path(td) / "json-bundle"
+            bdir.mkdir()
+            json_doc = json.dumps({"summary": "serial=[REDACTED:ID]", "hw": "nvme_serial=[REDACTED:ID]"})
+            (bdir / "report.json").write_text(json_doc + "\n", encoding="utf-8")
+            lut.audit_redacted_log(json_doc)
+            chk_ok = ssc.verify_bundle_pii_scrubbed(bdir)
+            self.assertEqual(chk_ok["status"], "pass", chk_ok)
+
+            # While an unredacted serial inside JSON must still fail closed
+            bad_json = json.dumps({"summary": f"serial={s_sys}"})
+            (bdir / "report.json").write_text(bad_json + "\n", encoding="utf-8")
+            chk_bad = ssc.verify_bundle_pii_scrubbed(bdir)
+            self.assertEqual(chk_bad["status"], "fail")
+            self.assertTrue(any("serial_kv" in f.get("category", "") for f in chk_bad["details"]["findings"]))
+
     def test_live_usb_and_live_iso_docs_parity(self) -> None:
         trust_doc = (REPO / "docs" / "security" / "LIVE_USB_TRUST.md").read_text(encoding="utf-8")
         iso_doc = (REPO / "docs" / "security" / "LIVE_ISO_VERIFICATION.md").read_text(encoding="utf-8")

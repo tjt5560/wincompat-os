@@ -128,7 +128,7 @@ _IPV6_RE = re.compile(r"(?<![A-Za-z0-9:])(?:(?:[0-9A-Fa-f]{1,4}:){1,7}:(?:[0-9A-
 _UNIX_HOME_RE = re.compile(r"(/(?:home|Users)/)([A-Za-z0-9._-]+)")
 _WIN_HOME_RE = re.compile(r"([A-Za-z]:\\Users\\)([^\\\s\"']+)")
 _SERIAL_KV_RE = re.compile(
-    r"(?i)\b((?:(?:board|chassis|product|disk|nvme|system|bios|dmi|motherboard|baseboard)[_-]?)?serial(?:[_-]?number)?|machine[_-]?id|(?:product|system)[_-]?uuid|ssid)(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+    r"(?i)\b((?:(?:board|chassis|product|disk|nvme|system|bios|dmi|motherboard|baseboard)[_-]?)?serial(?:[_-]?number)?|machine[_-]?id|(?:product|system)[_-]?uuid|ssid)(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;\"'}]+)"
 )
 
 _SAFE_IPV4 = frozenset({"127.0.0.1", "0.0.0.0"})
