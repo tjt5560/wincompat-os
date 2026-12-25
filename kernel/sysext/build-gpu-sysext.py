@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -54,12 +55,66 @@ NVIDIA_KERNEL_CMDLINE = (
 SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._+-]+$")
 
 
+FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _assert_safe_path(path: Path, label: str = "path") -> None:
+    raw = str(path)
+    if not raw.strip() or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL path refused")
+    if ".." in path.parts:
+        raise ValueError(f"{label}: path traversal refused: {raw}")
+    if path.is_symlink():
+        raise ValueError(f"{label}: symlink refused: {raw}")
+    for ancestor in path.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+    for candidate in (raw, str(path.resolve(strict=False))):
+        for forbidden in FORBIDDEN_PREFIXES:
+            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+                raise ValueError(f"{label}: system path refused: {raw}")
+
+
+def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
+    _assert_safe_path(dest, "output")
+    if dest.exists() and dest.is_dir():
+        raise ValueError(f"refusing to overwrite directory: {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-sysext-", suffix=".tmp", dir=str(dest.parent))
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, str(dest))
+    except Exception:
+        if fd >= 0:
+            os.close(fd)
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
 def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
+    _assert_safe_path(path, "sha256_file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(str(path), flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"not a regular file: {path}")
+        h = hashlib.sha256()
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
             h.update(chunk)
-    return h.hexdigest()
+        return h.hexdigest()
+    finally:
+        os.close(fd)
 
 
 def find_tool(name: str) -> str | None:
@@ -371,8 +426,14 @@ def main(argv: list[str] | None = None) -> int:
         os_id = validate_token("os-id", args.os_id)
         os_ver = validate_token("os-version", args.os_version)
         arch = validate_token("arch", args.arch)
-        if args.abi_file is not None and not args.abi_file.is_file():
-            raise ValueError(f"abi-file does not exist: {args.abi_file}")
+        _assert_safe_path(args.modules_dir, "modules-dir")
+        _assert_safe_path(args.output_dir, "output-dir")
+        if args.userspace_dir is not None:
+            _assert_safe_path(args.userspace_dir, "userspace-dir")
+        if args.abi_file is not None:
+            _assert_safe_path(args.abi_file, "abi-file")
+            if not args.abi_file.is_file() or not stat.S_ISREG(args.abi_file.lstat().st_mode):
+                raise ValueError(f"abi-file must be a regular file: {args.abi_file}")
         modules = discover_modules(args.modules_dir)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -399,8 +460,10 @@ def main(argv: list[str] | None = None) -> int:
             arch=arch,
         )
         manifest_sidecar = args.output_dir / f"{ext_name}.manifest.json"
-        manifest_sidecar.write_text(
-            json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        _atomic_write_text(
+            manifest_sidecar,
+            json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n",
+            mode=0o600,
         )
         result = {
             "status": "ok",
@@ -439,11 +502,13 @@ def main(argv: list[str] | None = None) -> int:
 
         raw_sha = sha256_file(raw_path)
         sha_path = args.output_dir / f"{ext_name}.raw.sha256"
-        sha_path.write_text(f"{raw_sha}  {raw_path.name}\n", encoding="utf-8")
+        _atomic_write_text(sha_path, f"{raw_sha}  {raw_path.name}\n", mode=0o600)
 
         manifest_sidecar = args.output_dir / f"{ext_name}.manifest.json"
-        manifest_sidecar.write_text(
-            json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        _atomic_write_text(
+            manifest_sidecar,
+            json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n",
+            mode=0o600,
         )
         result = {
             "status": "ok",

@@ -236,8 +236,36 @@ def parse_repart_file(path: Path) -> Tuple[Optional[PartitionDefinition], List[s
     section: Optional[str] = None
     kv: Dict[str, str] = {}
 
-    with path.open("r", encoding="utf-8") as fh:
-        for lineno, raw_line in enumerate(fh, start=1):
+    raw_path = str(path)
+    if not raw_path.strip() or "\x00" in raw_path or ".." in path.parts or path.is_symlink():
+        raise ValueError(f"refusing unsafe repart file path: {path}")
+    for ancestor in path.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise ValueError(f"refusing symlinked ancestor for repart file: {ancestor}")
+    for candidate in (raw_path, str(path.resolve(strict=False))):
+        for forbidden in ("/dev", "/proc", "/sys"):
+            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+                raise ValueError(f"refusing system path for repart file: {path}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(raw_path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"repart file is not a regular file: {path}")
+        if st.st_size > 1024 * 1024:
+            raise ValueError(f"repart file exceeds 1 MiB cap: {path}")
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            fd = -1
+            text_lines = fh.read(1024 * 1024 + 1)
+            if len(text_lines.encode("utf-8")) > 1024 * 1024:
+                raise ValueError(f"repart file exceeded 1 MiB cap: {path}")
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if True:
+        for lineno, raw_line in enumerate(text_lines.splitlines(), start=1):
             line = raw_line.strip()
             if not line or line.startswith("#") or line.startswith(";"):
                 continue
@@ -619,8 +647,17 @@ def plan_layout(
 
 
 def assert_safe_temp_image_path(path: Path) -> Path:
-    """Refuse block devices, char devices, symlinks to devices, or /dev, /proc, /sys paths."""
+    """Refuse block/char devices, symlinks, symlinked ancestors, '..', or /dev, /proc, /sys paths."""
     raw_str = str(path)
+    if not raw_str.strip() or "\x00" in raw_str:
+        raise UnsafeTargetError("refusing empty or NUL target path")
+    if ".." in path.parts:
+        raise UnsafeTargetError(f"refusing path traversal target: {raw_str!r}")
+    for ancestor in path.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise UnsafeTargetError(f"refusing symlinked ancestor directory: {str(ancestor)!r}")
     resolved = Path(os.path.realpath(path))
     for candidate in (path, resolved):
         s = str(candidate)
@@ -629,9 +666,6 @@ def assert_safe_temp_image_path(path: Path) -> Path:
                 raise UnsafeTargetError(
                     f"refusing forbidden target path {raw_str!r} (resolved: {str(resolved)!r})"
                 )
-
-    if path.parent.is_symlink():
-        raise UnsafeTargetError(f"refusing symlinked parent directory: {str(path.parent)!r}")
     if path.exists() or path.is_symlink():
         st_l = os.lstat(path)
         if stat.S_ISLNK(st_l.st_mode):

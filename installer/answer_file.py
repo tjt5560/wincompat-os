@@ -163,13 +163,29 @@ def _one_line(msg: str) -> str:
     return " ".join(msg.split())
 
 
-def read_safe_regular_text(path: Path, max_bytes: int = MAX_INPUT_BYTES) -> str:
-    """Open a regular file with O_NOFOLLOW | O_NONBLOCK, verify S_ISREG, and enforce size cap."""
-    for candidate in (str(path), str(path.resolve(strict=False))):
+def _assert_safe_input_path(path: Path, label: str = "input") -> None:
+    raw = str(path)
+    if not raw.strip() or "\x00" in raw:
+        raise AnswerFileError(f"{label}: empty or NUL path refused")
+    if ".." in path.parts:
+        raise AnswerFileError(f"{label}: path traversal refused: {path}")
+    if path.is_symlink():
+        raise AnswerFileError(f"{label}: symlink refused: {path}")
+    for ancestor in path.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise AnswerFileError(f"{label}: symlinked ancestor refused: {ancestor}")
+    for candidate in (raw, str(path.resolve(strict=False))):
         for forbidden in ("/dev", "/proc", "/sys"):
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
                 raise AnswerFileError(f"refusing system path: {path}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+
+
+def read_safe_regular_text(path: Path, max_bytes: int = MAX_INPUT_BYTES) -> str:
+    """Open a regular file with O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, verify S_ISREG, and enforce size cap."""
+    _assert_safe_input_path(path, "input")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
         fd = os.open(str(path), flags)
     except OSError as exc:

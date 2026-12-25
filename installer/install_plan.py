@@ -96,13 +96,47 @@ class PreflightResult:
         return dataclasses.asdict(self)
 
 
+def _strict_json_loads(raw_text: str, label: str = "json") -> Any:
+    def _no_dup(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key {k!r} in {label}")
+            out[k] = v
+        return out
+
+    def _reject_const(tok: str) -> Any:
+        raise ValueError(f"non-standard JSON constant {tok!r} in {label}")
+
+    return json.loads(raw_text, object_pairs_hook=_no_dup, parse_constant=_reject_const)
+
+
+def _assert_safe_dir_or_file_path(path: Path, label: str) -> None:
+    raw = str(path)
+    if not raw.strip() or "\x00" in raw:
+        raise InstallPlanError("io", f"{label}: empty or NUL path refused")
+    if ".." in path.parts:
+        raise InstallPlanError("io", f"{label}: path traversal refused: {path}")
+    if path.is_symlink():
+        raise InstallPlanError("io", f"{label}: symlink refused: {path}")
+    for ancestor in path.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise InstallPlanError("io", f"{label}: symlinked ancestor refused: {ancestor}")
+    for candidate in (raw, str(path.resolve(strict=False))):
+        for forbidden in ("/dev", "/proc", "/sys"):
+            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+                raise InstallPlanError("io", f"refusing system {label}: {path}")
+
+
 def load_disk_fixture_json(path: Path) -> DiskFixture:
-    """Load a dual-boot disk fixture JSON safely (O_NOFOLLOW, S_ISREG, size cap)."""
+    """Load a dual-boot disk fixture JSON safely (O_NOFOLLOW, S_ISREG, size cap, strict JSON)."""
     rv.assert_safe_temp_image_path(path)
     try:
         text = af.read_safe_regular_text(path)
-        raw = json.loads(text)
-    except (af.AnswerFileError, json.JSONDecodeError) as exc:
+        raw = _strict_json_loads(text, str(path))
+    except (af.AnswerFileError, ValueError) as exc:
         raise InstallPlanError("bad_fixture", f"cannot load disk fixture {path}: {exc}") from None
 
     if not isinstance(raw, dict):
@@ -239,20 +273,20 @@ def evaluate_dual_boot_preflight(
 
 
 def _atomic_write_json(parent_dir: Path, filename: str, payload: Dict[str, Any]) -> Path:
-    if parent_dir.is_symlink():
-        raise InstallPlanError("io", f"metadata directory must not be a symlink: {parent_dir}")
-    for candidate in (str(parent_dir), str(parent_dir.resolve(strict=False))):
-        for forbidden in ("/dev", "/proc", "/sys"):
-            if candidate == forbidden or candidate.startswith(forbidden + "/"):
-                raise InstallPlanError("io", f"refusing system metadata directory: {parent_dir}")
+    if not filename or "/" in filename or "\\" in filename or filename in (".", "..") or "\x00" in filename:
+        raise InstallPlanError("io", f"invalid metadata filename: {filename!r}")
+    _assert_safe_dir_or_file_path(parent_dir, "metadata directory")
     parent_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(parent_dir, 0o700)
     target = parent_dir / filename
     if target.is_symlink():
         raise InstallPlanError("io", f"refusing to overwrite symlink: {target}")
-    data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    if target.exists() and target.is_dir():
+        raise InstallPlanError("io", f"refusing to overwrite directory: {target}")
+    data = (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{filename}.", dir=str(parent_dir))
     try:
-        os.fchmod(fd, 0o644)
+        os.fchmod(fd, 0o600)
         view = memoryview(data)
         written = 0
         while written < len(data):
@@ -351,8 +385,7 @@ def run_dry_run_install(
     """Execute the full fail-closed Phase 5 dry-run installer pipeline on a sparse regular file."""
     # Gate 0: Hard-refuse unsafe target paths before touching anything.
     safe_target = rv.assert_safe_temp_image_path(target_image)
-    if metadata_dir.is_symlink():
-        raise InstallPlanError("io", f"metadata_dir must not be a symlink: {metadata_dir}")
+    _assert_safe_dir_or_file_path(metadata_dir, "metadata_dir")
 
     # Gate 1: Validate unattended answer file with strict ADR-0005 privacy defaults.
     try:
