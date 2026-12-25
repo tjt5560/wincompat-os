@@ -215,8 +215,9 @@ class ProfileSchemaAndMigrationParityTests(unittest.TestCase):
             bad_center.write_text("{not-json", encoding="utf-8")
             work_dir = tmp_dir / "work"
             work_dir.mkdir()
-            with self.assertRaises(json.JSONDecodeError):
-                fb.verify_core_corpus_prefix(work_dir, compat_center_path=bad_center)
+            res_bad = fb.verify_core_corpus_prefix(work_dir, compat_center_path=bad_center)
+            self.assertFalse(res_bad["ok"])
+            self.assertTrue(res_bad["errors"])
 
             empty_center = tmp_dir / "empty_center.json"
             empty_center.write_text("{}", encoding="utf-8")

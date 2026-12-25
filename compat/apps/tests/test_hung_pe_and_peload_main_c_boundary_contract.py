@@ -31,7 +31,7 @@ class HungPeAndMainCBoundaryContractTests(unittest.TestCase):
         self.assertIn("SPDX-License-Identifier: MPL-2.0", src)
         self.assertIn("#define WCOS_HUNG_MAX_NAME 260", src)
         self.assertIn("valid_exe_name(", src)
-        self.assertIn("if (argc != 2 || !valid_exe_name(argv[1])) return 2;", src)
+        self.assertIn("if (argc != 2 || !argv[1] || !valid_exe_name(argv[1])) return 2;", src)
         self.assertIn("ch < 0x20 || ch == 0x7f", src)
         self.assertIn('wcscmp(s, L"..") == 0', src)
         self.assertIn("static unsigned int hung, fine;", src)

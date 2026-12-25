@@ -157,6 +157,7 @@ typedef struct {
     int lenient;          /* bind unknown imports to a trap stub instead of failing */
     pe_resolver resolve;
     void *unimplemented_stub; /* used when lenient */
+    int quiet;            /* suppress per-import unresolved stderr chatter (e.g. fuzzing) */
 } pe_load_opts;
 
 typedef struct {

@@ -83,7 +83,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (img.size_of_image <= (64u << 20)) {
         for (int force = 0; force < 2; force++) {
             pe_load_opts o = {.force_relocate = force, .lenient = 1, .resolve = win32_resolve,
-                              .unimplemented_stub = win32_unimplemented_stub()};
+                              .unimplemented_stub = win32_unimplemented_stub(), .quiet = 1};
             pe_loaded l;
             if (pe_load(&img, &o, &l, err, sizeof err) == 0) pe_unload(&l);
         }

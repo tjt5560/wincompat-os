@@ -103,13 +103,15 @@ static int bind_import(const pe_import *imp, void *vctx)
         for (const unsigned char *q = (const unsigned char *)imp->dll; *q && di + 1 < sizeof sdll; q++)
             sdll[di++] = (*q < 0x20 || *q >= 0x7f) ? '?' : (char)*q;
         sdll[di] = '\0';
-        if (imp->by_ordinal)
-            fprintf(stderr, "wcos-peload: unresolved import %s!#%u\n", sdll, imp->hint_or_ordinal);
-        else {
-            for (const unsigned char *q = (const unsigned char *)imp->name; *q && ni + 1 < sizeof sname; q++)
-                sname[ni++] = (*q < 0x20 || *q >= 0x7f) ? '?' : (char)*q;
-            sname[ni] = '\0';
-            fprintf(stderr, "wcos-peload: unresolved import %s!%s\n", sdll, sname);
+        if (!c->o->quiet) {
+            if (imp->by_ordinal)
+                fprintf(stderr, "wcos-peload: unresolved import %s!#%u\n", sdll, imp->hint_or_ordinal);
+            else {
+                for (const unsigned char *q = (const unsigned char *)imp->name; *q && ni + 1 < sizeof sname; q++)
+                    sname[ni++] = (*q < 0x20 || *q >= 0x7f) ? '?' : (char)*q;
+                sname[ni] = '\0';
+                fprintf(stderr, "wcos-peload: unresolved import %s!%s\n", sdll, sname);
+            }
         }
         if (!c->o->lenient) { c->bad = 1; return 0; } /* keep going to list them all */
         fn = c->o->unimplemented_stub;

@@ -165,8 +165,9 @@ class TestShaderWaylandFirstbootAndPreflightStrictBoundaryContract(unittest.Test
             self.assertEqual(stat.S_IMODE(os.lstat(out_ok.parent).st_mode), 0o700)
 
             for bad_cc in (fifo, dup, nan_f):
-                with self.assertRaises(ValueError, msg=f"expected refusal for {bad_cc}"):
-                    self.fb.verify_core_corpus_prefix(root / "work", compat_center_path=bad_cc)
+                res_bad = self.fb.verify_core_corpus_prefix(root / "work", compat_center_path=bad_cc)
+                self.assertFalse(res_bad["ok"], f"expected refusal for {bad_cc}")
+                self.assertTrue(res_bad["errors"], f"expected error details for {bad_cc}")
 
     def test_installer_preflight_strict_boundaries(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wcos-ip-sbc-") as td:

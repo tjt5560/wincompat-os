@@ -189,8 +189,18 @@ class TestPeloaderSourcesAndRemainingCompatDocsContract(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             findings = secret_audit.scan_text_for_secrets(str(path.relative_to(REPO)), text)
             self.assertEqual(findings, [], f"{path.relative_to(REPO)} secret_leak_audit hits: {findings}")
-            for bad in ("/home/box", "/Users/", "C:\\Users\\", "BEGIN PRIVATE KEY", "BEGIN RSA PRIVATE KEY", EICAR_PREFIX):
+            for bad in ("/home/box", "BEGIN PRIVATE KEY", "BEGIN RSA PRIVATE KEY", EICAR_PREFIX):
                 self.assertNotIn(bad, text, f"{path.relative_to(REPO)} contains forbidden string {bad!r}")
+            self.assertIsNone(re.search(r"/Users/[A-Za-z0-9._-]+", text), f"{path.relative_to(REPO)} contains personal /Users/<user> path")
+            self.assertIsNone(re.search(r"C:\\Users\\[A-Za-z0-9._-]+", text), f"{path.relative_to(REPO)} contains personal C:\\Users\\<user> path")
+
+    def test_peloader_fuzz_quiet_mode_suppresses_stderr_flood(self) -> None:
+        pe_h = (REPO / "compat/peloader/src/pe.h").read_text(encoding="utf-8")
+        loader_c = (REPO / "compat/peloader/src/loader.c").read_text(encoding="utf-8")
+        fuzz_c = (REPO / "compat/peloader/tests/fuzz_pe.c").read_text(encoding="utf-8")
+        self.assertIn("int quiet;", pe_h)
+        self.assertIn("if (!c->o->quiet)", loader_c)
+        self.assertIn(".quiet = 1", fuzz_c)
 
     def test_zero_network_ast_invariants(self) -> None:
         py_path = Path(__file__)

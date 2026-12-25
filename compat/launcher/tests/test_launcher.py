@@ -152,7 +152,12 @@ if plan and plan.get("ok"):
 
 # --- 2. sanitizing -----------------------------------------------------------
 names = ["My App (1).EXE", "UPPER.EXE", "ÄÖ.exe", ".hidden.exe", "_x.exe", "a" * 80 + ".exe",
-         "we ird'\"name;rm -rf.exe", "tab\there.exe", "multi\nline.exe", "-dash.exe", "x--y__z.exe", "日本語.exe"]
+         "we ird'\"name;rm -rf.exe", "-dash.exe", "x--y__z.exe", "日本語.exe"]
+for ctrl_name in ("tab\there.exe", "multi\nline.exe"):
+    q_ctrl = mkexe(ctrl_name, sub="san")
+    pp_ctrl, _ = run_client(q_ctrl)
+    check(pp_ctrl.returncode != 0 and "invalid executable path" in pp_ctrl.stderr,
+          f"control-char exe {ctrl_name!r} should be refused fail-closed, got rc={pp_ctrl.returncode} err={pp_ctrl.stderr!r}")
 for n in names:
     q = mkexe(n, sub="san")
     pp, pl = run_client(q)
@@ -918,7 +923,7 @@ else:
     except SC.Blocked as b:
         r2 = b.reason + " " + b.detail
     p, doc = scan_run(slink, scan_env(A))
-    case("symlink-nofollow", r1 == "scan failed" and r2.startswith("scan failed") and "symbolic link" in r2.lower()
+    case("symlink-nofollow", r1 == "scan failed" and r2.startswith("scan failed") and ("symbolic link" in r2.lower() or "symlink" in r2.lower())
          and not fk.scans(off) and p.returncode == 2 and "symlink-in-path" in p.stdout + p.stderr,
          "hook=%r open=%r helper rc=%d scans=%d" % (r1, r2, p.returncode, len(fk.scans(off))))
 

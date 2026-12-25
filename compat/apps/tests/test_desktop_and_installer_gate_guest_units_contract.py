@@ -155,7 +155,7 @@ class TestDesktopAndInstallerGateGuestUnitsContract(unittest.TestCase):
         src = OVERLAY_BOOT.read_text(encoding="utf-8")
         self.assertTrue(src.startswith("#!/usr/bin/env bash\n"))
         for token in (
-            "set -uo pipefail",
+            "set -euo pipefail",
             "-accel tcg",
             "-nographic",
             "-no-reboot",

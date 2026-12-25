@@ -658,10 +658,14 @@ class Blocked(Case):
                 ro_state.chmod(0o700)
 
     def test_file_name_is_cleaned(self):
-        odd = self.tmp / "a\u202egpj\n.exe"
+        odd = self.tmp / "a\u202egpj.exe"
         odd.write_bytes(b"MZ")
         self.runner("exit 126")
-        self.assertEqual(self.cli("start", odd)["file"], "a gpj .exe")
+        self.assertEqual(self.cli("start", odd)["file"], "a gpj.exe")
+        ctrl = self.tmp / "a\u202egpj\n.exe"
+        ctrl.write_bytes(b"MZ")
+        self.assertIsNone(self.cli("start", ctrl))
+        self.assertEqual(self.rc, 2)
 
 
 class RealScan(Case):

@@ -94,7 +94,12 @@ def _assert_safe_path(path: Path | str) -> Path:
 
 def read_hwcheck_tier(hwcheck_path: Path = DEFAULT_HWCHECK_PATH, fallback: str = "Full") -> str:
     """Safely read the detected GPU tier from /run/wcos-hwcheck.json if present."""
-    _assert_safe_path(hwcheck_path)
+    try:
+        _assert_safe_path(hwcheck_path)
+    except BridgeError as exc:
+        if "special file" in str(exc):
+            return fallback
+        raise
     if not hwcheck_path.exists():
         return fallback
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)

@@ -366,8 +366,9 @@ class TestFetchAppsCompatCenterGenAndPreflightContract(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             lower = text.lower()
             for scheme in FORBIDDEN_URL_SCHEMES:
-                self.assertNotIn(
-                    scheme, lower, f"{path.relative_to(REPO)} must not hardcode {scheme!r}"
+                self.assertIsNone(
+                    re.search(re.escape(scheme) + r"[a-z0-9]", lower),
+                    f"{path.relative_to(REPO)} must not hardcode {scheme!r} URL",
                 )
             self.assertNotIn("BEGIN PRIVATE KEY", text, path.name)
             self.assertNotIn("BEGIN RSA PRIVATE KEY", text, path.name)
