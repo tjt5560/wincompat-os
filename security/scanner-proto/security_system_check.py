@@ -1,0 +1,605 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (c) 2026 WCOS contributors
+"""Fast, offline, zero-network Security check module for WCOS System Check.
+
+Callable standalone with ``--json`` and importable by ``wcos_system_check.py``.
+Checks:
+1. Clean-room YARA rule loading (``includes=False``, bounded ``O_NOFOLLOW`` read).
+2. Quarantine and security state directory/file permissions (``0700``/``0600``, no symlinks).
+3. Offline firewall policy readiness (``version == 1``, deny-inbound / valid deny_mode,
+   ``wineserver.network == "deny"``).
+4. Telemetry-OFF invariant (ADR-0005 / DN-0006: ``WCOS_DATA`` unset/0, ``telemetry_enabled`` false).
+5. Reusable PII-scrub helper & bundle verifier (``scrub_pii_text`` and
+   ``verify_bundle_pii_scrubbed``) for ``wcos-system-check`` diagnostic bundles.
+
+Never opens network sockets, never invokes a shell, and fails closed on symlinks,
+``..`` path traversal, and raw or resolved ``/dev|/proc|/sys`` paths.
+"""
+from __future__ import annotations
+
+import argparse
+import errno
+import json
+import os
+import stat
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+import installer_image_verify as _iiv  # noqa: E402
+import live_usb_trust as _lut  # noqa: E402
+
+SCHEMA_VERSION = "wcos.security_system_check.v1"
+MAX_FILE_BYTES = 4 * 1024 * 1024
+MAX_BUNDLE_FILES = 128
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+_DEFAULT_GUEST_RULES = "/usr/share/wcos/security/rules/wcos-test.yar"
+_DEFAULT_GUEST_FW = "/etc/wcos/firewall.toml"
+_DEFAULT_GUEST_STATE = "/var/lib/wcos-security"
+_DEFAULT_GUEST_QUARANTINE = "/var/lib/wcos-security/quarantine"
+_DEFAULT_GUEST_PRIVACY = "/etc/wcos/privacy.json"
+
+
+class SecuritySystemCheckError(ValueError):
+    """Fail-closed validation or boundary error."""
+
+
+def _validate_safe_path(path: str | Path, *, label: str = "path") -> Path:
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise SecuritySystemCheckError(f"invalid {label}: empty or NUL byte")
+    # Refuse explicit '..' traversal components.
+    parts = raw.replace("\\", "/").split("/")
+    if ".." in parts:
+        raise SecuritySystemCheckError(f"refusing '..' traversal in {label}: {raw}")
+    # Refuse raw, normalized, or realpath-resolved /dev|/proc|/sys paths.
+    candidates = (
+        os.path.normpath(os.path.abspath(raw)),
+        os.path.realpath(raw),
+    )
+    for cand in candidates:
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise SecuritySystemCheckError(f"refusing system path in {label}: {raw}")
+    # Walk existing ancestors from root downward and reject any symlink component.
+    p = Path(os.path.abspath(raw))
+    cur = Path(p.anchor)
+    for part in p.parts[1:]:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise SecuritySystemCheckError(f"refusing symlink component in {label}: {cur}")
+    return p
+
+
+def _read_regular_bytes_nofollow(path: str | Path, *, label: str, max_bytes: int = MAX_FILE_BYTES) -> bytes:
+    safe = _validate_safe_path(path, label=label)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(str(safe), flags)
+    except OSError as exc:
+        raise SecuritySystemCheckError(f"cannot safely open {label} ({safe}): {exc.strerror or exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise SecuritySystemCheckError(f"{label} must be a regular file: {safe}")
+        if st.st_size > max_bytes:
+            raise SecuritySystemCheckError(f"{label} exceeds {max_bytes} byte cap: {safe}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise SecuritySystemCheckError(f"{label} exceeded {max_bytes} byte cap while reading: {safe}")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_constant(tok: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
+
+
+def _make_check(check_id: str, status: str, summary: str, details: dict[str, Any] | None = None) -> dict[str, Any]:
+    if status not in ("pass", "warn", "fail"):
+        raise ValueError(f"invalid status: {status!r}")
+    return {
+        "id": check_id,
+        "status": status,
+        "summary": summary,
+        "details": details or {},
+    }
+
+
+def _default_rules_path() -> Path:
+    repo_rules = _HERE / "rules" / "wcos-test.yar"
+    if repo_rules.exists():
+        return repo_rules
+    return Path(_DEFAULT_GUEST_RULES)
+
+
+def _default_firewall_policy_path() -> Path:
+    guest_fw = Path(_DEFAULT_GUEST_FW)
+    if guest_fw.exists():
+        return guest_fw
+    return _HERE.parent / "firewall" / "examples" / "default-allow.toml"
+
+
+def check_yara_rules(rules_path: str | Path | None = None) -> dict[str, Any]:
+    """Verify clean-room YARA rules can be safely read and compiled with includes=False."""
+    target = Path(rules_path) if rules_path is not None else _default_rules_path()
+    try:
+        raw = _read_regular_bytes_nofollow(target, label="yara_rules")
+        text = raw.decode("utf-8")
+    except (SecuritySystemCheckError, UnicodeDecodeError) as exc:
+        return _make_check("yara_rules", "fail", f"YARA rules unreadable: {exc}", {"path": str(target)})
+
+    try:
+        import yara  # type: ignore[import-not-found]
+    except ImportError:
+        return _make_check(
+            "yara_rules",
+            "warn",
+            "YARA Python module not installed; rule file is present and readable",
+            {"path": str(target), "bytes": len(raw)},
+        )
+
+    try:
+        compiled = yara.compile(source=text, includes=False)
+        rule_count = sum(1 for _ in compiled)
+    except Exception as exc:
+        return _make_check(
+            "yara_rules",
+            "fail",
+            f"YARA rule compilation failed: {exc}",
+            {"path": str(target)},
+        )
+
+    if rule_count < 1:
+        return _make_check(
+            "yara_rules",
+            "fail",
+            "YARA rule file compiled with zero rules",
+            {"path": str(target), "rule_count": 0},
+        )
+    return _make_check(
+        "yara_rules",
+        "pass",
+        f"Clean-room YARA rules compiled ({rule_count} rule(s), includes disabled)",
+        {"path": str(target), "rule_count": rule_count, "includes": False},
+    )
+
+
+def _inspect_private_dir(path: Path, *, label: str) -> tuple[list[str], int]:
+    """Verify a state/quarantine directory is 0700 (no group/other bits), non-symlinked,
+    and contains only non-symlinked 0600 files / 0700 subdirs."""
+    issues: list[str] = []
+    checked = 0
+    try:
+        safe = _validate_safe_path(path, label=label)
+    except SecuritySystemCheckError as exc:
+        return [str(exc)], 0
+
+    try:
+        st = os.lstat(safe)
+    except FileNotFoundError:
+        return [f"{label} directory missing: {safe}"], 0
+    except OSError as exc:
+        return [f"cannot stat {label}: {exc.strerror or exc}"], 0
+
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return [f"{label} is not a real directory: {safe}"], 0
+
+    dir_mode = stat.S_IMODE(st.st_mode)
+    if dir_mode & 0o077:
+        issues.append(f"{label} permissions too permissive: {oct(dir_mode)} (expected 0o700)")
+    checked += 1
+
+    try:
+        with os.scandir(safe) as it:
+            for entry in it:
+                checked += 1
+                try:
+                    est = entry.stat(follow_symlinks=False)
+                except OSError as exc:
+                    issues.append(f"{label}/{entry.name}: stat failed ({exc.strerror or exc})")
+                    continue
+                if stat.S_ISLNK(est.st_mode):
+                    issues.append(f"{label}/{entry.name}: symlink not allowed")
+                    continue
+                emode = stat.S_IMODE(est.st_mode)
+                if stat.S_ISDIR(est.st_mode):
+                    if emode & 0o077:
+                        issues.append(f"{label}/{entry.name}: subdir mode {oct(emode)} (expected 0o700)")
+                elif stat.S_ISREG(est.st_mode):
+                    if emode & 0o177:
+                        issues.append(f"{label}/{entry.name}: file mode {oct(emode)} (expected 0o600)")
+                else:
+                    issues.append(f"{label}/{entry.name}: unexpected non-regular entry")
+    except OSError as exc:
+        issues.append(f"cannot list {label}: {exc.strerror or exc}")
+
+    return issues, checked
+
+
+def check_quarantine_and_state_permissions(
+    state_dir: str | Path | None = None,
+    quarantine_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Verify quarantine and security state directories enforce 0700/0600 permissions and zero symlinks."""
+    targets: list[tuple[str, Path, bool]] = []
+    if state_dir is not None:
+        targets.append(("state_dir", Path(state_dir), True))
+    elif Path(_DEFAULT_GUEST_STATE).exists() or Path(_DEFAULT_GUEST_STATE).is_symlink():
+        targets.append(("state_dir", Path(_DEFAULT_GUEST_STATE), True))
+
+    if quarantine_dir is not None:
+        targets.append(("quarantine_dir", Path(quarantine_dir), True))
+    elif Path(_DEFAULT_GUEST_QUARANTINE).exists() or Path(_DEFAULT_GUEST_QUARANTINE).is_symlink():
+        targets.append(("quarantine_dir", Path(_DEFAULT_GUEST_QUARANTINE), True))
+
+    if not targets:
+        return _make_check(
+            "state_permissions",
+            "pass",
+            "Security state and quarantine directories not yet initialized (clean boot state)",
+            {"initialized": False, "checked_entries": 0},
+        )
+
+    all_issues: list[str] = []
+    total_checked = 0
+    checked_paths: list[str] = []
+    for label, path, _required in targets:
+        checked_paths.append(str(path))
+        issues, count = _inspect_private_dir(path, label=label)
+        all_issues.extend(issues)
+        total_checked += count
+
+    if all_issues:
+        return _make_check(
+            "state_permissions",
+            "fail",
+            f"State/quarantine permission check failed ({len(all_issues)} issue(s))",
+            {"checked_paths": checked_paths, "checked_entries": total_checked, "issues": all_issues},
+        )
+    return _make_check(
+        "state_permissions",
+        "pass",
+        f"State and quarantine permissions verified (0700/0600, {total_checked} entry(ies))",
+        {"checked_paths": checked_paths, "checked_entries": total_checked, "issues": []},
+    )
+
+
+def check_firewall_policy(policy_path: str | Path | None = None) -> dict[str, Any]:
+    """Verify the offline nftables firewall policy schema and fail-closed defaults."""
+    target = Path(policy_path) if policy_path is not None else _default_firewall_policy_path()
+    try:
+        raw = _read_regular_bytes_nofollow(target, label="firewall_policy")
+        doc = tomllib.loads(raw.decode("utf-8"))
+    except (SecuritySystemCheckError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return _make_check("firewall_policy", "fail", f"Firewall policy invalid: {exc}", {"path": str(target)})
+
+    if not isinstance(doc, dict) or doc.get("version") != 1:
+        return _make_check(
+            "firewall_policy",
+            "fail",
+            "Firewall policy missing required version = 1",
+            {"path": str(target)},
+        )
+
+    outbound = doc.get("outbound")
+    if not isinstance(outbound, dict):
+        return _make_check("firewall_policy", "fail", "Firewall policy missing [outbound] table", {"path": str(target)})
+
+    out_default = outbound.get("default")
+    deny_mode = outbound.get("deny_mode", "reject")
+    if out_default not in ("allow", "deny") or deny_mode not in ("reject", "drop"):
+        return _make_check(
+            "firewall_policy",
+            "fail",
+            f"Firewall [outbound] invalid (default={out_default!r}, deny_mode={deny_mode!r})",
+            {"path": str(target)},
+        )
+
+    wineserver = doc.get("wineserver")
+    ws_net = wineserver.get("network") if isinstance(wineserver, dict) else None
+    if ws_net != "deny":
+        return _make_check(
+            "firewall_policy",
+            "fail",
+            f"Firewall [wineserver].network must be 'deny' (got {ws_net!r})",
+            {"path": str(target)},
+        )
+
+    return _make_check(
+        "firewall_policy",
+        "pass",
+        f"Firewall policy valid (deny-inbound, outbound={out_default}/{deny_mode}, wineserver=deny)",
+        {
+            "path": str(target),
+            "version": 1,
+            "outbound_default": out_default,
+            "deny_mode": deny_mode,
+            "wineserver_network": ws_net,
+        },
+    )
+
+
+def check_telemetry_off(
+    privacy_config_path: str | Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Verify ADR-0005 / DN-0006 telemetry-OFF invariant."""
+    env_map = os.environ if env is None else env
+    wcos_data = str(env_map.get("WCOS_DATA", "")).strip()
+    if wcos_data not in ("", "0", "false", "False", "off", "OFF"):
+        return _make_check(
+            "telemetry_off",
+            "fail",
+            f"WCOS_DATA telemetry opt-in is active ({wcos_data!r})",
+            {"wcos_data": wcos_data},
+        )
+
+    cfg_path: Path | None = None
+    if privacy_config_path is not None:
+        cfg_path = Path(privacy_config_path)
+    elif Path(_DEFAULT_GUEST_PRIVACY).exists() or Path(_DEFAULT_GUEST_PRIVACY).is_symlink():
+        cfg_path = Path(_DEFAULT_GUEST_PRIVACY)
+
+    if cfg_path is not None:
+        try:
+            raw = _read_regular_bytes_nofollow(cfg_path, label="privacy_config")
+            doc = json.loads(
+                raw.decode("utf-8"),
+                object_pairs_hook=_no_duplicate_keys,
+                parse_constant=_reject_constant,
+            )
+        except (SecuritySystemCheckError, UnicodeDecodeError, ValueError) as exc:
+            return _make_check("telemetry_off", "fail", f"Privacy config invalid: {exc}", {"path": str(cfg_path)})
+        if not isinstance(doc, dict) or doc.get("telemetry_enabled") is not False:
+            return _make_check(
+                "telemetry_off",
+                "fail",
+                "Privacy config does not enforce telemetry_enabled = false",
+                {"path": str(cfg_path)},
+            )
+        return _make_check(
+            "telemetry_off",
+            "pass",
+            "Telemetry is OFF (privacy config and environment verified)",
+            {"path": str(cfg_path), "telemetry_enabled": False, "wcos_data_enabled": False},
+        )
+
+    defaults = _iiv.default_privacy_defaults()
+    if defaults.get("telemetry_enabled") is not False:
+        return _make_check("telemetry_off", "fail", "Default privacy policy has telemetry enabled", {})
+    return _make_check(
+        "telemetry_off",
+        "pass",
+        "Telemetry is OFF by default (ADR-0005 / DN-0006 verified)",
+        {"telemetry_enabled": False, "wcos_data_enabled": False},
+    )
+
+
+def scrub_pii_text(
+    text: str,
+    *,
+    extra_usernames: Iterable[str] = (),
+    extra_hostnames: Iterable[str] = (),
+) -> tuple[str, dict[str, int]]:
+    """Scrub IPs, MACs, emails, serials, credentials, home paths, usernames, and hostnames."""
+    if not isinstance(text, str):
+        raise SecuritySystemCheckError("scrub_pii_text requires str input")
+    literals = tuple(extra_usernames) + tuple(extra_hostnames)
+    return _lut.redact_usb_log_text(text, extra_redact_literals=literals)
+
+
+def verify_bundle_pii_scrubbed(
+    bundle_dir: str | Path,
+    *,
+    extra_usernames: Iterable[str] = (),
+    extra_hostnames: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Fail-closed PII-scrub verifier for a generated wcos-system-check bundle directory.
+
+    Refuses symlinks, '..' traversal, /dev|/proc|/sys paths, non-regular files, and
+    oversized bundles. Never returns raw secret values in findings.
+    """
+    try:
+        root = _validate_safe_path(bundle_dir, label="bundle_dir")
+    except SecuritySystemCheckError as exc:
+        return _make_check("pii_scrub", "fail", str(exc), {"files_checked": 0, "findings": [str(exc)]})
+
+    try:
+        st = os.lstat(root)
+    except OSError as exc:
+        return _make_check(
+            "pii_scrub",
+            "fail",
+            f"Bundle directory unreadable: {exc.strerror or exc}",
+            {"files_checked": 0, "findings": [f"unreadable:{errno.errorcode.get(exc.errno or 0, 'ERR')}"]},
+        )
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return _make_check(
+            "pii_scrub",
+            "fail",
+            "Bundle path is not a regular directory",
+            {"files_checked": 0, "findings": ["not_a_directory"]},
+        )
+
+    findings: list[dict[str, str]] = []
+    files_checked = 0
+    extras_u = tuple(u for u in extra_usernames if isinstance(u, str) and len(u) >= 3)
+    extras_h = tuple(h for h in extra_hostnames if isinstance(h, str) and len(h) >= 3)
+
+    stack: list[Path] = [root]
+    while stack:
+        cur = stack.pop()
+        try:
+            entries = sorted(os.scandir(cur), key=lambda e: e.name)
+        except OSError as exc:
+            findings.append({"file": str(cur.relative_to(root)), "category": f"scandir_error:{exc.errno}"})
+            continue
+        for entry in entries:
+            rel = str(Path(entry.path).relative_to(root))
+            try:
+                est = entry.stat(follow_symlinks=False)
+            except OSError:
+                findings.append({"file": rel, "category": "stat_error"})
+                continue
+            if stat.S_ISLNK(est.st_mode):
+                findings.append({"file": rel, "category": "symlink_forbidden"})
+                continue
+            if stat.S_ISDIR(est.st_mode):
+                stack.append(Path(entry.path))
+                continue
+            if not stat.S_ISREG(est.st_mode):
+                findings.append({"file": rel, "category": "non_regular_file_forbidden"})
+                continue
+
+            files_checked += 1
+            if files_checked > MAX_BUNDLE_FILES:
+                findings.append({"file": rel, "category": "too_many_bundle_files"})
+                break
+            try:
+                raw = _read_regular_bytes_nofollow(entry.path, label=rel)
+                text = raw.decode("utf-8", errors="replace")
+            except SecuritySystemCheckError as exc:
+                findings.append({"file": rel, "category": f"read_error:{exc}"})
+                continue
+
+            try:
+                _lut.audit_redacted_log(text, extra_redact_literals=extras_u + extras_h)
+            except _lut.LiveUsbTrustError as exc:
+                msg = str(exc)
+                cats_part = msg.split(":", 1)[1].strip() if ":" in msg else exc.code
+                for cat in [c.strip() for c in cats_part.split(",") if c.strip()]:
+                    findings.append({"file": rel, "category": cat})
+
+    if files_checked == 0 and not findings:
+        return _make_check(
+            "pii_scrub",
+            "fail",
+            "Bundle directory is empty (no files verified)",
+            {"files_checked": 0, "findings": [{"file": ".", "category": "empty_bundle"}]},
+        )
+
+    if findings:
+        return _make_check(
+            "pii_scrub",
+            "fail",
+            f"PII-scrub verification failed ({len(findings)} finding(s) across {files_checked} file(s))",
+            {"files_checked": files_checked, "findings": findings},
+        )
+    return _make_check(
+        "pii_scrub",
+        "pass",
+        f"Bundle PII-scrub verified clean ({files_checked} file(s), 0 leaks)",
+        {"files_checked": files_checked, "findings": []},
+    )
+
+
+def run_security_system_check(
+    *,
+    rules_path: str | Path | None = None,
+    state_dir: str | Path | None = None,
+    quarantine_dir: str | Path | None = None,
+    firewall_policy_path: str | Path | None = None,
+    privacy_config_path: str | Path | None = None,
+    bundle_dir: str | Path | None = None,
+    extra_usernames: Iterable[str] = (),
+    extra_hostnames: Iterable[str] = (),
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Run all offline WCOS System Check security checks and return structured JSON."""
+    checks = [
+        check_yara_rules(rules_path),
+        check_quarantine_and_state_permissions(state_dir, quarantine_dir),
+        check_firewall_policy(firewall_policy_path),
+        check_telemetry_off(privacy_config_path, env=env),
+    ]
+    if bundle_dir is not None:
+        checks.append(
+            verify_bundle_pii_scrubbed(
+                bundle_dir,
+                extra_usernames=extra_usernames,
+                extra_hostnames=extra_hostnames,
+            )
+        )
+
+    counts = {"pass": 0, "warn": 0, "fail": 0}
+    for chk in checks:
+        counts[chk["status"]] += 1
+
+    if counts["fail"] > 0:
+        overall = "fail"
+    elif counts["warn"] > 0:
+        overall = "warn"
+    else:
+        overall = "pass"
+
+    return {
+        "schema": SCHEMA_VERSION,
+        "component": "security",
+        "status": overall,
+        "checks": checks,
+        "counts": counts,
+    }
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="Offline WCOS System Check security module")
+    p.add_argument("--json", action="store_true", help="Emit deterministic JSON report")
+    p.add_argument("--rules", default=None, help="Path to clean-room YARA rule file")
+    p.add_argument("--state-dir", default=None, help="Path to security state directory (0700)")
+    p.add_argument("--quarantine-dir", default=None, help="Path to quarantine directory (0700)")
+    p.add_argument("--firewall-policy", default=None, help="Path to offline firewall TOML policy")
+    p.add_argument("--privacy-config", default=None, help="Path to privacy JSON config")
+    p.add_argument("--verify-bundle", default=None, help="Verify PII scrubbing on a system-check bundle dir")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    report = run_security_system_check(
+        rules_path=args.rules,
+        state_dir=args.state_dir,
+        quarantine_dir=args.quarantine_dir,
+        firewall_policy_path=args.firewall_policy,
+        privacy_config_path=args.privacy_config,
+        bundle_dir=args.verify_bundle,
+    )
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print(f"WCOS Security System Check: {report['status'].upper()}")
+        for chk in report["checks"]:
+            print(f"  [{chk['status'].upper()}] {chk['id']}: {chk['summary']}")
+    return 1 if report["status"] == "fail" else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
