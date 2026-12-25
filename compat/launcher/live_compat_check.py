@@ -36,11 +36,14 @@ DEFAULT_COMPAT_CENTER = REPO_ROOT / "compat" / "apps" / "compat_center.json"
 
 REQUIRED_OFFLINE_DLLS = ("mscoree", "mshtml", "winemenubuilder.exe")
 MAX_CONF_BYTES = 64 * 1024
-_USER_PATH_PII_RE = re.compile(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)")
+_USER_PATH_PII_RE = re.compile(r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)")
 
 
-def _scrub_user_paths(text: str) -> str:
-    return _USER_PATH_PII_RE.sub("<user-dir>", text)
+def _scrub_user_paths(text: object) -> str:
+    return _USER_PATH_PII_RE.sub("<user-dir>", str(text))
+
+
+_scrub_user_path = _scrub_user_paths
 
 
 def _load_module(name: str, path: pathlib.Path) -> Any:

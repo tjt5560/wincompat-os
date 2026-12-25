@@ -21,7 +21,7 @@ import errno
 import re
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s\x27\x22)]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s\x27\x22)]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s\x27\x22)]+)"
 )
 
 
@@ -76,7 +76,7 @@ def _assert_safe_path(path, label="path"):
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw)
-    if ".." in p.parts:
+    if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: refusing parent traversal {raw}")
     for cand in (raw, os.path.abspath(raw), str(p.resolve(strict=False))):
         for pref in _FORBIDDEN_SYS_PREFIXES:
@@ -115,6 +115,8 @@ def _read_regular_bytes(path, label, max_bytes=_MAX_TEXT_BYTES):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}: refusing non-regular file {path}")
+        if (st.st_mode & 0o444) == 0:
+            raise ValueError(f"{label}: refusing unreadable file (mode 0000) {_scrub_user_path(path)}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
         raw = os.read(fd, max_bytes + 1)
@@ -129,17 +131,22 @@ def _atomic_write_text(path, text, mode=0o644):
     p = _assert_safe_path(path, "output")
     if p.exists() and p.is_dir():
         raise ValueError(f"output: path is a directory {path}")
-    if p.parent.exists():
+    existing_anc = None
+    for cand in (p.parent, *p.parent.parents):
+        if cand.exists():
+            existing_anc = cand
+            break
+    if existing_anc is not None:
         try:
-            if os.statvfs(str(p.parent)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(errno.EROFS, "output directory is read-only", str(p.parent))
+            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(existing_anc))
         except OSError as exc:
             if exc.errno == errno.EROFS:
                 raise
-        st_par = os.lstat(str(p.parent))
-        if (st_par.st_mode & 0o222) == 0 or not os.access(str(p.parent), os.W_OK | os.X_OK):
-            raise PermissionError(errno.EACCES, "output directory is not writable", str(p.parent))
-    else:
+        st_par = os.lstat(str(existing_anc))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", _scrub_user_path(existing_anc))
+    if not p.parent.exists():
         p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp_name = str(p.parent / f".{p.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
     fd = os.open(

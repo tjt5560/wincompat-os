@@ -36,6 +36,15 @@ DEFAULT_STATUS_DOC = REPO_ROOT / "docs" / "compat" / "COMPATIBILITY_STATUS.md"
 FORBIDDEN_SYSTEM_PREFIXES = ("/dev", "/proc", "/sys")
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _load_module(name: str, path: pathlib.Path) -> Any:
     spec = importlib.util.spec_from_file_location(name, str(path))
     if spec is None or spec.loader is None:
@@ -278,7 +287,11 @@ def write_preflight_evidence(evidence: dict[str, Any], out_path: pathlib.Path) -
     try:
         try:
             try:
-                os.fchmod(fd, 0o600)
+                try:
+                    os.fchmod(fd, 0o600)
+                except OSError as exc:
+                    if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                        raise
             except OSError as exc:
                 if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
                     raise
@@ -321,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
             write_preflight_evidence(ev, out_path)
     except (OSError, ValueError) as exc:
         msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)", "<user-dir>", str(exc))
-        print(f"phase5-compat-preflight: error: {msg}", file=sys.stderr)
+        print(f"phase5-compat-preflight: error: {_scrub_user_path(msg)}", file=sys.stderr)
         return 2
 
     if args.json:
@@ -338,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
             f"errors={len(ev['errors'])})"
         )
         for err in ev["errors"]:
-            print(f"  - {err}", file=sys.stderr)
+            print(f"  - {_scrub_user_path(err)}", file=sys.stderr)
     return 0 if ev["ok"] else 1
 
 

@@ -13,9 +13,11 @@ Connects per-app compatibility profiles (`compat/apps/compat_profile.py`) to
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import math
 import os
+import re
 import secrets
 import stat
 import sys
@@ -56,6 +58,15 @@ def _strict_json_loads(raw_text: str) -> Any:
         raise ValueError(f"non-finite JSON constant: {tok}")
 
     return json.loads(raw_text, object_pairs_hook=_reject_dup, parse_constant=_reject_const)
+
+
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
 def _assert_safe_path(path: Path | str) -> Path:
@@ -191,6 +202,21 @@ def apply_logpixels_reg(prefix_dir: Path, log_pixels: int) -> Path:
     if target.exists() and target.is_dir():
         raise BridgeError(f"refusing directory target: {target}")
 
+    existing_anc = None
+    for cand in (prefix_dir, *prefix_dir.parents):
+        if cand.exists():
+            existing_anc = cand
+            break
+    if existing_anc is not None:
+        try:
+            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise BridgeError(f"prefix directory is on a read-only filesystem: {_scrub_user_path(existing_anc)}")
+        except OSError:
+            pass
+        st_anc = os.lstat(str(existing_anc))
+        if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
+            raise BridgeError(f"prefix directory is not writable: {_scrub_user_path(existing_anc)}")
+
     payload = scaling["wine_reg_patch"].encode("utf-8")
     tmp_name = str(prefix_dir / f".wcos-dpi.{os.getpid()}.{secrets.token_hex(6)}.tmp")
     fd = os.open(
@@ -199,7 +225,11 @@ def apply_logpixels_reg(prefix_dir: Path, log_pixels: int) -> Path:
         0o600,
     )
     try:
-        os.fchmod(fd, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(payload)
         while view:
             written = os.write(fd, view)
@@ -320,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"written": str(out), "log_pixels": args.dpi}, allow_nan=False))
             return 0
     except (BridgeError, OSError) as exc:
-        print(f"profile-bridge: error: {exc}", file=sys.stderr)
+        print(f"profile-bridge: error: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
     return 2
 

@@ -104,6 +104,15 @@ def _bounded_read_windows(fd: int, file_size: int) -> bytes:
     return head + tail
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _invalid(code: str, message: str, path: str) -> dict[str, Any]:
     return {
         "schema": SCHEMA,
@@ -178,6 +187,8 @@ def classify_installer(path: str) -> dict[str, Any]:
         return _invalid("not-regular", f"Refusing special file target: {os.path.basename(path)}", path)
     if not stat.S_ISREG(st.st_mode):
         return _invalid("not-regular", f"Target is not a regular file: {os.path.basename(path)}", path)
+    if (st.st_mode & 0o444) == 0:
+        return _invalid("unreadable", f"Target file is unreadable (mode 0000): {os.path.basename(path)}", path)
     if st.st_size < 2:
         return _invalid("empty", f"Target file is empty or truncated: {os.path.basename(path)}", path)
 
@@ -633,6 +644,8 @@ def inspect_pe_known_gaps(path: str) -> dict[str, Any]:
         return _fail("unsafe-path", "Refusing symbolic link for PE import inspection.")
     if not stat.S_ISREG(st.st_mode):
         return _fail("unsafe-path", "Target is not a regular file.")
+    if (st.st_mode & 0o444) == 0:
+        return _fail("unreadable", "Target file is unreadable (mode 0000).")
     file_size = st.st_size
     if file_size < 0x40:
         return _fail("truncated", "File is too small to contain a valid Windows PE header.")
@@ -1059,7 +1072,7 @@ def main(argv: list[str] | None = None) -> int:
         res = classify_installer(args.target)
     except (OSError, ValueError) as exc:
         msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
-        print(f"installer-preflight: error: {msg}", file=sys.stderr)
+        print(f"installer-preflight: error: {_scrub_user_path(msg)}", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(res, indent=2, allow_nan=False))

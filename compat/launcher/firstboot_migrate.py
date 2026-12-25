@@ -76,6 +76,15 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _check_not_system_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
     raw = str(path)
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
@@ -430,7 +439,11 @@ def write_handoff_json(handoff: dict[str, Any], out_path: pathlib.Path) -> pathl
     )
     try:
         try:
-            os.fchmod(fd, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError as exc:
+                if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                    raise
         except OSError as exc:
             if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
                 raise
@@ -473,7 +486,7 @@ def main(argv: list[str] | None = None) -> int:
         out_path = _check_not_system_path(args.out, "handoff_output") if args.out is not None else None
     except ValueError as exc:
         msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)", "<user-dir>", str(exc))
-        print(f"FIRSTBOOT-MIGRATE: FAIL ({msg})", file=sys.stderr)
+        print(f"FIRSTBOOT-MIGRATE: FAIL ({_scrub_user_path(msg)})", file=sys.stderr)
         return 2
 
     handoff = build_firstboot_handoff(
@@ -485,7 +498,7 @@ def main(argv: list[str] | None = None) -> int:
             write_handoff_json(handoff, out_path)
         except (OSError, ValueError) as exc:
             msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)", "<user-dir>", str(exc))
-            print(f"FIRSTBOOT-MIGRATE: FAIL ({msg})", file=sys.stderr)
+            print(f"FIRSTBOOT-MIGRATE: FAIL ({_scrub_user_path(msg)})", file=sys.stderr)
             return 2
 
     if args.json:
@@ -499,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
             f"errors={len(handoff['errors'])})"
         )
         for err in handoff["errors"]:
-            print(f"  - {err}", file=sys.stderr)
+            print(f"  - {_scrub_user_path(err)}", file=sys.stderr)
     return 0 if handoff["ok"] else 1
 
 

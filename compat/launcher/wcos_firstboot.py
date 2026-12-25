@@ -18,6 +18,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import pathlib
 import secrets
 import shutil
@@ -132,6 +133,15 @@ def _validate_reg_file(reg_path: str, label: str) -> None:
         os.close(fd)
     if not head.startswith(WINE_REG_MAGIC):
         raise PrefixError("prefix-corrupt", f"{label} has corrupt header (expected Wine registry): {reg_path}", errno.EINVAL)
+
+
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
 def _check_not_system_path(path: str | pathlib.Path, label: str) -> None:
@@ -250,6 +260,20 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
         raise PrefixError("prefix-corrupt", f"refusing directory target: {dest}", errno.EISDIR)
     if dest.parent.is_symlink():
         raise PrefixError("prefix-corrupt", f"refusing symlinked parent directory: {dest.parent}", errno.ELOOP)
+    existing_anc = None
+    for cand in (dest.parent, *dest.parent.parents):
+        if cand.exists():
+            existing_anc = cand
+            break
+    if existing_anc is not None:
+        try:
+            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PrefixError("read-only", f"output directory is read-only: {_scrub_user_path(existing_anc)}", errno.EROFS)
+        except OSError:
+            pass
+        st_anc = os.lstat(str(existing_anc))
+        if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
+            raise PrefixError("read-only", f"output directory is not writable: {_scrub_user_path(existing_anc)}", errno.EACCES)
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp_name = str(dest.parent / f".wcos-tmp-{os.getpid()}-{secrets.token_hex(6)}")
     fd = os.open(
@@ -258,7 +282,11 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
         mode,
     )
     try:
-        os.fchmod(fd, mode)
+        try:
+            os.fchmod(fd, mode)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(content.encode("utf-8"))
         while view:
             written = os.write(fd, view)

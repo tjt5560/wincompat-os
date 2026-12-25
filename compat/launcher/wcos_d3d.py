@@ -130,6 +130,15 @@ def _strict_json_loads(raw_text: str) -> Any:
     return json.loads(raw_text, object_pairs_hook=_reject_dup, parse_constant=_reject_const)
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _check_safe_path(path: str | os.PathLike[str]) -> Path:
     raw = os.fspath(path)
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
@@ -346,7 +355,7 @@ def _sha256_regular_file(path: str | os.PathLike[str]) -> str | None:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0:
             return None
         h = hashlib.sha256()
         while True:
@@ -553,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
         if not raw_arg or not raw_arg.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_arg):
             print(f"wcos-d3d: error: {label}: refusing empty, whitespace-only, or control-character path", file=sys.stderr)
             return 2
-        if ".." in Path(raw_arg).parts:
+        if ".." in Path(raw_arg).parts or ".." in raw_arg.replace("\\", "/").split("/"):
             print(f"wcos-d3d: error: {label}: refusing parent traversal path", file=sys.stderr)
             return 2
 
@@ -561,7 +570,7 @@ def main(argv: list[str] | None = None) -> int:
         compat_center_path = _check_safe_path(ns.compat_center)
         exe_path = str(_check_safe_path(ns.exe)) if ns.exe is not None else None
     except _HwcheckReadError as exc:
-        print(f"wcos-d3d: error: {exc}", file=sys.stderr)
+        print(f"wcos-d3d: error: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
 
     app_meta = lookup_app_metadata(exe_path, str(compat_center_path)) if exe_path is not None else None
