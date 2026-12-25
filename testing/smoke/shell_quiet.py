@@ -347,16 +347,20 @@ def main(argv=None):
     if not SOURCE.is_dir():
         print("SKIP: shell/native/src isn't in this checkout, so P11 and P12 are not shown")
         return 77
-    problems = scan_source()
-    if not args.scan_only and not problems:
-        lacks = missing() + ([] if os.access(args.bin, os.X_OK) else [f"a built shell at {args.bin}"])
-        if lacks:
-            print(f"SKIP: missing {', '.join(lacks)}, so P12 and the live half of P11 are not shown")
-            return 77
-        out = args.out or ROOT / "testing/results/shell-quiet" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-        out.mkdir(parents=True, exist_ok=True, mode=0o700)
-        problems = live(args.bin.resolve(), out, args.idle)
-        print(f"  pictures for a person to check: {os.path.relpath(out, ROOT)}")
+    try:
+        problems = scan_source()
+        if not args.scan_only and not problems:
+            lacks = missing() + ([] if os.access(args.bin, os.X_OK) else [f"a built shell at {args.bin}"])
+            if lacks:
+                print(f"SKIP: missing {', '.join(lacks)}, so P12 and the live half of P11 are not shown")
+                return 77
+            out = args.out or ROOT / "testing/results/shell-quiet" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+            out.mkdir(parents=True, exist_ok=True, mode=0o700)
+            problems = live(args.bin.resolve(), out, args.idle)
+            print(f"  pictures for a person to check: {os.path.relpath(out, ROOT)}")
+    except (ValueError, OSError) as exc:
+        print(f"shell_quiet: ERROR {exc}", file=sys.stderr)
+        return 2
     for p in problems:
         print(f"  problem: {p}")
     print(f"SHELL-QUIET{'-TEXT' if args.scan_only else ''}: {'FAIL' if problems else 'PASS'}")

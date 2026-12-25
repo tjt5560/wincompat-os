@@ -382,7 +382,7 @@ def main(argv=None):
         run(bin_path.resolve(), out, args.seconds, args.real_display)
         print(f"  results: {os.path.relpath(out, session.ROOT)}")
         return verdict(out)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"shell_scroll: {exc}", file=sys.stderr)
         return 2
 

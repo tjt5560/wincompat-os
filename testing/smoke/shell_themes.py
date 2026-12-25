@@ -260,7 +260,7 @@ def main(argv=None):
                 )
         print(f"  pictures for a person to check: {os.path.relpath(out, session.ROOT)}")
         return verdict(out)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"shell_themes: {exc}", file=sys.stderr)
         return 2
 
