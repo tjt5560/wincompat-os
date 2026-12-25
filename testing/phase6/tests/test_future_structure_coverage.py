@@ -470,6 +470,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
     "kernel.final-kernel-cli-umask-and-inventory-strict-parity-contract",
     "shell.native-tray-flyout-vdesktops-wallpaper-overview-windows-strict-parity-contract",
     "testing.shell-scripts-strict-parity-inventory-contract",
+    "compat.apps-feedback-gen-gpu-undo-setup-strict-parity-contract",
+    "security.center-env-sys-broker-dbus-strict-parity-contract",
     "compat.notready-broker-peloader-compat-list-strict-parity-contract",
     "kernel.hardware-driver-matrix-firmware-drift-audit-contract",
     "security.installer-license-live-usb-nearby-strict-parity-contract",
