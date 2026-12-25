@@ -119,7 +119,7 @@ def _validate_reg_file(reg_path: str, label: str) -> None:
         raise PrefixError("prefix-corrupt", f"{label} is not a regular file: {reg_path}", errno.EINVAL)
     if st.st_size < len(WINE_REG_MAGIC):
         raise PrefixError("prefix-corrupt", f"{label} is empty or truncated ({st.st_size} bytes): {reg_path}", errno.EINVAL)
-    fd = os.open(reg_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    fd = os.open(reg_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         head = os.read(fd, 64)
     finally:
@@ -130,8 +130,8 @@ def _validate_reg_file(reg_path: str, label: str) -> None:
 
 def _check_not_system_path(path: str | pathlib.Path, label: str) -> None:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
-        raise PrefixError("prefix-corrupt", f"refusing empty or NUL path for {label}", errno.EINVAL)
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise PrefixError("prefix-corrupt", f"refusing empty or control-character path for {label}", errno.EINVAL)
     p_obj = pathlib.Path(raw)
     if ".." in p_obj.parts:
         raise PrefixError("prefix-corrupt", f"refusing parent traversal path for {label}: {path}", errno.EINVAL)
@@ -151,7 +151,7 @@ def _read_regular_text_bounded(path: str | pathlib.Path, max_bytes: int, label: 
     p_obj = pathlib.Path(path)
     if p_obj.is_symlink():
         raise PrefixError("prefix-corrupt", f"refusing symlinked {label}: {path}", errno.ELOOP)
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     try:
         fd = os.open(os.fspath(path), flags)
     except OSError as exc:
@@ -486,7 +486,7 @@ def classify_windows_target(path: str) -> dict[str, Any]:
         return {"kind": "invalid", "supported": False, "code": "empty", "message": f"Target file is empty or truncated: {path}"}
 
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
         try:
             head = os.read(fd, 8)
         finally:

@@ -108,8 +108,8 @@ def identity(st):
 
 def _check_safe_exe_path(path):
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
-        raise Blocked("scan failed", "refusing empty or NUL path")
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise Blocked("scan failed", "refusing empty or control-character path")
     p_obj = pathlib.Path(raw)
     if ".." in p_obj.parts:
         raise Blocked("scan failed", "refusing parent traversal path: %s" % printable(raw))
@@ -131,7 +131,7 @@ def open_exe(path):
     -> (fd, identity). A symlink at the last component fails with ELOOP and blocks."""
     _check_safe_exe_path(path)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except OSError as e:
         raise Blocked("scan failed", "cannot open %s: %s" % (printable(path), e.strerror))
     try:

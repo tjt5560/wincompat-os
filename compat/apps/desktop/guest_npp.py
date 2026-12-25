@@ -63,8 +63,8 @@ def _strict_json_pairs(pairs):
 
 def _assert_safe_path(path, label="path"):
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL path")
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: empty or control-character path")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise ValueError(f"{label}: refusing parent traversal {path}")
@@ -88,7 +88,7 @@ def _assert_safe_path(path, label="path"):
 
 def _read_regular_bytes(path, label, max_bytes=_MAX_LOG_BYTES):
     p = _assert_safe_path(path, label)
-    fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
+    fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -106,7 +106,7 @@ def _read_regular_bytes(path, label, max_bytes=_MAX_LOG_BYTES):
 def _sha256_regular_file(path, label="pinned"):
     p = _assert_safe_path(path, label)
     h = hashlib.sha256()
-    fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
+    fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -306,7 +306,7 @@ def judge_text(text):
 
 def judge_compositor(windows):
     n = sum(TITLE in w["title"] for w in windows)
-    return [] if n == 1 else [f"{n} Notepad++ windows on the desktop, expected 1: {json.dumps(windows)}"]
+    return [] if n == 1 else [f"{n} Notepad++ windows on the desktop, expected 1: {json.dumps(windows, allow_nan=False)}"]
 
 
 def judge_gone(procs, windows):
@@ -321,7 +321,7 @@ def launch(out, *argv):
     who = pwd.getpwnam(USER)
     # Output goes to a file: Wine's background processes can keep a pipe open after the program has ended.
     safe_out = _assert_safe_path(out, "log_out")
-    fd = os.open(str(safe_out), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    fd = os.open(str(safe_out), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), 0o600)
     with os.fdopen(fd, "wb") as f:
         return subprocess.Popen(["/usr/bin/wcos-run", *argv], cwd="/", stdin=subprocess.DEVNULL, stdout=f, stderr=f,
                                 user=who.pw_uid, group=who.pw_gid, extra_groups=os.getgrouplist(USER, who.pw_gid),
@@ -370,7 +370,7 @@ def open_notepad():
     text, rc = wintext("window", TITLE, "600")
     ok = tried("window", lambda: judge_window(text, rc))
     if not ok:
-        print(f"NPP-GUEST: launcher said: {pathlib.Path('/run/wcos-npp-app.log').read_text(errors='replace')[-600:]!r}")
+        print(f"NPP-GUEST: launcher said: {_read_regular_bytes('/run/wcos-npp-app.log', 'launcher_log', max_bytes=_MAX_LOG_BYTES).decode('utf-8', errors='replace')[-600:]!r}")
     return tried("text", lambda: judge_text(text)) and ok
 
 
@@ -381,7 +381,7 @@ def prove():
         procs = []
         print(f"NPP-GUEST: couldn't read the app processes: {e!r}", flush=True)
     for p in procs:
-        print("NPP-GUEST: process " + json.dumps(p), flush=True)
+        print("NPP-GUEST: process " + json.dumps(p, allow_nan=False), flush=True)
     ok = [tried("account", lambda: judge_account(procs, pwd.getpwnam(APP).pw_uid)),
           tried("environment", lambda: judge_environment(procs)),
           tried("wayland", lambda: judge_wayland(procs)),
@@ -390,7 +390,7 @@ def prove():
 
     def compositor():
         windows = desktop_windows()
-        return judge_compositor(windows), "windows on the desktop: " + json.dumps(windows)
+        return judge_compositor(windows), "windows on the desktop: " + json.dumps(windows, allow_nan=False)
     return all([*ok, tried("compositor", compositor)])
 
 
@@ -409,7 +409,7 @@ class Host:
     """Waits for a word from the host on the second serial port."""
 
     def __init__(self, path="/dev/ttyS1"):
-        self.fd = os.open(path, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        self.fd = os.open(path, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK | os.O_CLOEXEC)
         tty.setraw(self.fd)
 
     def wait(self, word, limit=3600):

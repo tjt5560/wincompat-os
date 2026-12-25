@@ -24,8 +24,8 @@ _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
 def _assert_safe_watch_path(raw: str) -> str:
-    if not raw or "\x00" in raw:
-        raise ValueError("watch path: empty or NUL path")
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError("watch path: empty or control-character path")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise ValueError(f"watch path: refusing parent traversal {raw}")
@@ -42,11 +42,16 @@ def _assert_safe_watch_path(raw: str) -> str:
                 raise ValueError(f"watch path: refusing symlinked ancestor {anc}")
         except FileNotFoundError:
             continue
-    st = os.lstat(raw)
-    if stat.S_ISLNK(st.st_mode):
-        raise ValueError(f"watch path: refusing symlink {raw}")
-    if not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"watch path: refusing non-regular file {raw}")
+    fd = os.open(
+        raw,
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
+    )
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"watch path: refusing non-regular file {raw}")
+    finally:
+        os.close(fd)
     return os.path.realpath(raw)
 
 
@@ -56,8 +61,8 @@ def main(argv=None):
         sys.exit(__doc__)
     cut = args.index("--")
     raw_files, cmd = args[:cut], args[cut + 1:]
-    if not raw_files or not cmd:
-        print("watch_opens: error: require at least one FILE and COMMAND", file=sys.stderr)
+    if not raw_files or not cmd or any((not a or any(ord(c) < 0x20 or ord(c) == 0x7F for c in a)) for a in cmd):
+        print("watch_opens: error: require safe FILE and COMMAND arguments", file=sys.stderr)
         return 2
     try:
         files = [_assert_safe_watch_path(f) for f in raw_files]
