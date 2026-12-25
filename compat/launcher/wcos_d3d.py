@@ -132,22 +132,35 @@ def _strict_json_loads(raw_text: str) -> Any:
 
 def _check_safe_path(path: str | os.PathLike[str]) -> Path:
     raw = os.fspath(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing empty or control-character path")
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing empty, whitespace-only, or control-character path")
     p_obj = Path(raw)
     if ".." in p_obj.parts:
         raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing parent traversal path")
-    if p_obj.is_symlink():
-        raise _HwcheckReadError(HWERR_SYMLINK, "report is a symlink")
-    for anc in p_obj.parents:
-        if str(anc) in ("", ".", "/"):
-            continue
-        if anc.is_symlink():
-            raise _HwcheckReadError(HWERR_SYMLINK, "report ancestor is a symlink")
     for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
             if candidate == pref or candidate.startswith(pref + "/"):
                 raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing system path")
+    cur = Path(os.path.abspath(raw))
+    for anc in cur.parents:
+        if anc == Path(anc.anchor):
+            break
+        try:
+            ast_st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast_st.st_mode):
+            raise _HwcheckReadError(HWERR_SYMLINK, "report ancestor is a symlink")
+        if not stat.S_ISDIR(ast_st.st_mode):
+            raise _HwcheckReadError(HWERR_NOT_REGULAR, "report ancestor is not a directory")
+    try:
+        st = os.lstat(raw)
+    except FileNotFoundError:
+        return p_obj
+    if stat.S_ISLNK(st.st_mode):
+        raise _HwcheckReadError(HWERR_SYMLINK, "report is a symlink")
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+        raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing special file path")
     return p_obj
 
 
@@ -498,14 +511,34 @@ def format_d3d_diagnostic_line(d3d_info: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Fail-closed WCOS Direct3D backend diagnostic.")
-    ap.add_argument("--hwcheck", default=DEFAULT_HWCHECK_PATH, help="Path to wcos-hwcheck.json")
-    ap.add_argument("--compat-center", default=DEFAULT_COMPAT_CENTER_PATH, help="Path to compat_center.json")
-    ap.add_argument("--exe", default=None, help="Optional Windows executable path to match in compat_center.json")
+    ap.add_argument("--hwcheck", type=str, default=DEFAULT_HWCHECK_PATH, help="Path to wcos-hwcheck.json")
+    ap.add_argument("--compat-center", type=str, default=DEFAULT_COMPAT_CENTER_PATH, help="Path to compat_center.json")
+    ap.add_argument("--exe", type=str, default=None, help="Optional Windows executable path to match in compat_center.json")
     ap.add_argument("--json", action="store_true", help="Emit structured JSON diagnostics")
     ns = ap.parse_args(argv)
 
-    app_meta = lookup_app_metadata(ns.exe, ns.compat_center) if ns.exe else None
+    for label, raw_arg in (
+        ("hwcheck", ns.hwcheck),
+        ("compat_center", ns.compat_center),
+        *([] if ns.exe is None else [("exe", ns.exe)]),
+    ):
+        if not raw_arg or not raw_arg.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_arg):
+            print(f"wcos-d3d: error: {label}: refusing empty, whitespace-only, or control-character path", file=sys.stderr)
+            return 2
+        if ".." in Path(raw_arg).parts:
+            print(f"wcos-d3d: error: {label}: refusing parent traversal path", file=sys.stderr)
+            return 2
+
+    try:
+        compat_center_path = _check_safe_path(ns.compat_center)
+        exe_path = str(_check_safe_path(ns.exe)) if ns.exe is not None else None
+    except _HwcheckReadError as exc:
+        print(f"wcos-d3d: error: {exc}", file=sys.stderr)
+        return 2
+
+    app_meta = lookup_app_metadata(exe_path, str(compat_center_path)) if exe_path is not None else None
     sel = select_d3d_backend(app_meta, hwcheck_path=ns.hwcheck)
     pub = {k: v for k, v in sel.items() if k != "env"}
     if ns.json:

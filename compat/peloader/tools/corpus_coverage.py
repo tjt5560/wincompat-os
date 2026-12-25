@@ -19,6 +19,7 @@ exits 1 with a unified diff if stale (returns 77 SKIP if no corpus binaries are 
 """
 import argparse, difflib, hashlib, json, os, subprocess, sys
 import pathlib
+import secrets
 import stat
 import tempfile
 import tomllib
@@ -62,16 +63,16 @@ _MAX_TEXT_BYTES = 4 * 1024 * 1024
 
 def _assert_safe_path(path, label="path"):
     raw = os.fspath(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise ValueError(f"{label}: refusing empty or control-character path")
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw)
     if ".." in p.parts:
-        raise ValueError(f"{label}: refusing parent traversal {path}")
-    for cand in (str(p), os.path.abspath(str(p)), str(p.resolve(strict=False))):
+        raise ValueError(f"{label}: refusing parent traversal {raw}")
+    for cand in (raw, os.path.abspath(raw), str(p.resolve(strict=False))):
         for pref in _FORBIDDEN_SYS_PREFIXES:
             if cand == pref or cand.startswith(pref + "/"):
-                raise ValueError(f"{label}: refusing system path {path}")
-    cur = pathlib.Path(os.path.abspath(str(p)))
+                raise ValueError(f"{label}: refusing system path {raw}")
+    cur = pathlib.Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
             break
@@ -81,8 +82,16 @@ def _assert_safe_path(path, label="path"):
             continue
         if stat.S_ISLNK(ast_st.st_mode):
             raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
-    if p.is_symlink():
-        raise ValueError(f"{label}: refusing symlink {path}")
+        if not stat.S_ISDIR(ast_st.st_mode):
+            raise ValueError(f"{label}: refusing non-directory ancestor {anc}")
+    try:
+        st = os.lstat(raw)
+    except FileNotFoundError:
+        return p
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"{label}: refusing symlink {raw}")
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+        raise ValueError(f"{label}: refusing special file {raw}")
     return p
 
 
@@ -111,15 +120,30 @@ def _atomic_write_text(path, text, mode=0o644):
     if p.exists() and p.is_dir():
         raise ValueError(f"output: path is a directory {path}")
     p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=str(p.parent))
+    tmp_name = str(p.parent / f".{p.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+    fd = os.open(
+        tmp_name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
+        mode,
+    )
     try:
         os.fchmod(fd, mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
+        view = memoryview(text.encode("utf-8"))
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write")
+            view = view[written:]
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
         os.replace(tmp_name, str(p))
-    except Exception:
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp_name)
         except OSError:
@@ -337,17 +361,24 @@ def render_report(rows, summary):
 
 
 def main():
+    os.umask(0o077)
     ap = argparse.ArgumentParser()
-    ap.add_argument("--peload", default=os.path.join(ROOT, "compat/peloader/build/wcos-peload"))
-    ap.add_argument("--work", default=os.path.join(ROOT, "kernel/boot/work"))
-    ap.add_argument("--corpus", default=DEFAULT_CORPUS)
+    ap.add_argument("--peload", type=str, default=os.path.join(ROOT, "compat/peloader/build/wcos-peload"))
+    ap.add_argument("--work", type=str, default=os.path.join(ROOT, "kernel/boot/work"))
+    ap.add_argument("--corpus", type=str, default=DEFAULT_CORPUS)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--check", action="store_true")
-    ap.add_argument("--out")
+    ap.add_argument("--out", type=str, default=None)
     ap.add_argument("--all-images", action="store_true")
     a = ap.parse_args()
+
+    _assert_safe_path(a.peload, "peload")
+    _assert_safe_path(a.work, "work")
+    _assert_safe_path(a.corpus, "corpus")
+    if a.out is not None:
+        _assert_safe_path(a.out, "output")
 
     if not os.access(a.peload, os.X_OK):
         print("SKIP: %s not built (run make -C compat/peloader)" % a.peload, file=sys.stderr)

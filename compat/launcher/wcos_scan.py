@@ -108,22 +108,37 @@ def identity(st):
 
 def _check_safe_exe_path(path):
     raw = os.fspath(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise Blocked("scan failed", "refusing empty or control-character path")
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise Blocked("scan failed", "refusing empty, whitespace-only, or control-character path")
     p_obj = pathlib.Path(raw)
     if ".." in p_obj.parts:
         raise Blocked("scan failed", "refusing parent traversal path: %s" % printable(raw))
-    for anc in p_obj.parents:
-        if str(anc) in ("", ".", "/"):
-            continue
-        if anc.is_symlink():
-            raise Blocked("scan failed", "refusing symlinked ancestor path: %s" % printable(raw))
     norm = os.path.normpath(os.path.abspath(raw))
     resolved = str(p_obj.resolve(strict=False))
     for candidate in (raw, norm, resolved):
         for pref in ("/dev", "/proc", "/sys"):
             if candidate == pref or candidate.startswith(pref + "/"):
                 raise Blocked("scan failed", "refusing system path: %s" % printable(raw))
+    cur = pathlib.Path(norm)
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            ast_st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast_st.st_mode):
+            raise Blocked("scan failed", "refusing symlinked ancestor path: %s" % printable(str(anc)))
+        if not stat.S_ISDIR(ast_st.st_mode):
+            raise Blocked("scan failed", "refusing non-directory ancestor path: %s" % printable(str(anc)))
+    try:
+        st = os.lstat(raw)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        raise Blocked("scan failed", "refusing symlink path: %s" % printable(raw))
+    if not stat.S_ISREG(st.st_mode):
+        raise Blocked("scan failed", "not a regular file: %s" % printable(raw))
 
 
 def open_exe(path):

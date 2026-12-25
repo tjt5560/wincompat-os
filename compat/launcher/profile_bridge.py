@@ -16,6 +16,7 @@ import argparse
 import json
 import math
 import os
+import secrets
 import stat
 import sys
 import tempfile
@@ -57,24 +58,37 @@ def _strict_json_loads(raw_text: str) -> Any:
     return json.loads(raw_text, object_pairs_hook=_reject_dup, parse_constant=_reject_const)
 
 
-def _assert_safe_path(path: Path) -> Path:
+def _assert_safe_path(path: Path | str) -> Path:
     raw = os.fspath(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise BridgeError("refusing empty or control-character path")
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise BridgeError("refusing empty, whitespace-only, or control-character path")
     p_obj = Path(raw)
     if ".." in p_obj.parts:
-        raise BridgeError(f"refusing parent traversal path: {path}")
-    if p_obj.is_symlink():
-        raise BridgeError(f"refusing symlink path: {path}")
-    for anc in p_obj.parents:
-        if str(anc) in ("", ".", "/"):
-            continue
-        if anc.is_symlink():
-            raise BridgeError(f"refusing symlinked ancestor path: {path}")
+        raise BridgeError(f"refusing parent traversal path: {raw}")
     for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
-                raise BridgeError(f"forbidden system path: {path}")
+                raise BridgeError(f"forbidden system path: {raw}")
+    cur = Path(os.path.abspath(raw))
+    for anc in cur.parents:
+        if anc == Path(anc.anchor):
+            break
+        try:
+            ast_st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast_st.st_mode):
+            raise BridgeError(f"refusing symlinked ancestor path: {anc}")
+        if not stat.S_ISDIR(ast_st.st_mode):
+            raise BridgeError(f"refusing non-directory ancestor path: {anc}")
+    try:
+        st = os.lstat(raw)
+    except FileNotFoundError:
+        return p_obj
+    if stat.S_ISLNK(st.st_mode):
+        raise BridgeError(f"refusing symlink path: {raw}")
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+        raise BridgeError(f"refusing special file path: {raw}")
     return p_obj
 
 
@@ -173,20 +187,35 @@ def apply_logpixels_reg(prefix_dir: Path, log_pixels: int) -> Path:
         raise BridgeError(f"refusing directory target: {target}")
 
     payload = scaling["wine_reg_patch"].encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-dpi.", suffix=".tmp", dir=str(prefix_dir))
+    tmp_name = str(prefix_dir / f".wcos-dpi.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+    fd = os.open(
+        tmp_name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
+        0o600,
+    )
     try:
         os.fchmod(fd, 0o600)
-        os.write(fd, payload)
+        view = memoryview(payload)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write")
+            view = view[written:]
         os.fsync(fd)
-    except Exception:
         os.close(fd)
+        fd = -1
+        os.replace(tmp_name, str(target))
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp_name)
         except OSError:
             pass
         raise
-    os.close(fd)
-    os.replace(tmp_name, str(target))
     return target
 
 
@@ -246,39 +275,43 @@ def build_launch_plan(
 
 def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="WCOS launcher profile & Mixed-DPI scaling bridge")
-    ap.add_argument("--profiles-dir", type=Path, default=compat_profile.DEFAULT_PROFILES_DIR)
+    ap.add_argument("--profiles-dir", type=str, default=str(compat_profile.DEFAULT_PROFILES_DIR))
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_plan = sub.add_parser("plan", help="Emit launcher env + Mixed-DPI scaling plan as JSON")
     p_plan.add_argument("app_id")
     p_plan.add_argument("--gpu-tier")
     p_plan.add_argument("--scale-factor", type=float)
-    p_plan.add_argument("--cache-root", type=Path, default=shader_cache.DEFAULT_CACHE_ROOT)
+    p_plan.add_argument("--cache-root", type=str, default=str(shader_cache.DEFAULT_CACHE_ROOT))
     p_plan.add_argument("--ensure-cache-dirs", action="store_true")
 
     p_dpi = sub.add_parser("apply-dpi", help="Write offline .wcos-dpi.reg into an isolated app prefix")
-    p_dpi.add_argument("prefix_dir", type=Path)
+    p_dpi.add_argument("prefix_dir", type=str)
     p_dpi.add_argument("--dpi", type=int, required=True)
     return ap
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = _build_parser()
     args = ap.parse_args(argv)
     try:
+        profiles_dir = _assert_safe_path(args.profiles_dir)
         if args.cmd == "plan":
+            cache_root = _assert_safe_path(args.cache_root)
             plan = build_launch_plan(
                 args.app_id,
-                profiles_dir=args.profiles_dir,
+                profiles_dir=profiles_dir,
                 gpu_tier=args.gpu_tier,
                 scale_factor=args.scale_factor,
-                cache_root=args.cache_root,
+                cache_root=cache_root,
                 ensure_cache_dirs=args.ensure_cache_dirs,
             )
             print(json.dumps(plan, indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "apply-dpi":
-            out = apply_logpixels_reg(args.prefix_dir, args.dpi)
+            prefix_dir = _assert_safe_path(args.prefix_dir)
+            out = apply_logpixels_reg(prefix_dir, args.dpi)
             print(json.dumps({"written": str(out), "log_pixels": args.dpi}, allow_nan=False))
             return 0
     except BridgeError as exc:

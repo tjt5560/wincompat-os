@@ -19,6 +19,7 @@ import errno
 import json
 import os
 import pathlib
+import secrets
 import shutil
 import stat
 import subprocess
@@ -130,20 +131,35 @@ def _validate_reg_file(reg_path: str, label: str) -> None:
 
 def _check_not_system_path(path: str | pathlib.Path, label: str) -> None:
     raw = os.fspath(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise PrefixError("prefix-corrupt", f"refusing empty or control-character path for {label}", errno.EINVAL)
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise PrefixError("prefix-corrupt", f"refusing empty, whitespace-only, or control-character path for {label}", errno.EINVAL)
     p_obj = pathlib.Path(raw)
     if ".." in p_obj.parts:
-        raise PrefixError("prefix-corrupt", f"refusing parent traversal path for {label}: {path}", errno.EINVAL)
-    for anc in p_obj.parents:
-        if str(anc) in ("", ".", "/"):
-            continue
-        if anc.is_symlink():
-            raise PrefixError("prefix-corrupt", f"refusing symlinked ancestor for {label}: {path}", errno.ELOOP)
+        raise PrefixError("prefix-corrupt", f"refusing parent traversal path for {label}: {raw}", errno.EINVAL)
     for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
             if candidate == pref or candidate.startswith(pref + "/"):
-                raise PrefixError("prefix-corrupt", f"refusing system path for {label}: {path}", errno.EACCES)
+                raise PrefixError("prefix-corrupt", f"refusing system path for {label}: {raw}", errno.EACCES)
+    cur = pathlib.Path(os.path.abspath(raw))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            ast_st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast_st.st_mode):
+            raise PrefixError("prefix-corrupt", f"refusing symlinked ancestor for {label}: {anc}", errno.ELOOP)
+        if not stat.S_ISDIR(ast_st.st_mode):
+            raise PrefixError("prefix-corrupt", f"refusing non-directory ancestor for {label}: {anc}", errno.ENOTDIR)
+    try:
+        st = os.lstat(raw)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        raise PrefixError("prefix-corrupt", f"refusing symlink for {label}: {raw}", errno.ELOOP)
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+        raise PrefixError("prefix-corrupt", f"refusing special file for {label}: {raw}", errno.EINVAL)
 
 
 def _read_regular_text_bounded(path: str | pathlib.Path, max_bytes: int, label: str) -> str:
@@ -222,15 +238,30 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
     if dest.parent.is_symlink():
         raise PrefixError("prefix-corrupt", f"refusing symlinked parent directory: {dest.parent}", errno.ELOOP)
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-tmp-", dir=str(dest.parent))
+    tmp_name = str(dest.parent / f".wcos-tmp-{os.getpid()}-{secrets.token_hex(6)}")
+    fd = os.open(
+        tmp_name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
+        mode,
+    )
     try:
         os.fchmod(fd, mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
+        view = memoryview(content.encode("utf-8"))
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write")
+            view = view[written:]
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
         os.replace(tmp_name, dest)
     except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp_name)
         except OSError:
