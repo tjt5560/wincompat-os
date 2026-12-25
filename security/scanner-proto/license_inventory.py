@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import stat
 import sys
 import tempfile
@@ -105,8 +106,8 @@ BUNDLED_COMPONENT_SPECS = (
 
 def _check_safe_path(path: Path, label: str) -> None:
     s = os.fspath(path)
-    if not isinstance(s, str) or not s or "\x00" in s:
-        raise ValueError(f"{label}: empty or NUL byte refused")
+    if not isinstance(s, str) or not s.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in s):
+        raise ValueError(f"{label}: empty, whitespace-only, or control character refused")
     if ".." in s.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: '..' traversal refused: {s}")
     for cand in (os.path.normpath(os.path.abspath(s)), os.path.realpath(s)):
@@ -114,7 +115,8 @@ def _check_safe_path(path: Path, label: str) -> None:
             raise ValueError(f"{label}: unsafe device/pseudo-fs path refused: {s}")
     abs_p = Path(os.path.abspath(s))
     cur = Path(abs_p.anchor)
-    for part in abs_p.parts[1:]:
+    parts = abs_p.parts[1:]
+    for idx, part in enumerate(parts):
         cur = cur / part
         try:
             st = os.lstat(cur)
@@ -122,11 +124,15 @@ def _check_safe_path(path: Path, label: str) -> None:
             break
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"{label}: symlink refused: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"{label}: special file refused: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"{label}: non-directory ancestor refused: {cur}")
 
 
 def _read_regular_bytes(path: Path, label: str, max_bytes: int = MAX_FILE_BYTES) -> bytes:
     _check_safe_path(path, label)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
@@ -158,11 +164,19 @@ def _atomic_write_json_0600(out_path: Path, payload: dict[str, Any]) -> None:
     if out_path.exists() and out_path.is_dir():
         raise ValueError(f"out_path is a directory: {out_path}")
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    raw = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-licinv-", dir=str(parent))
+    raw = (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    tmp_name = str(parent / f".wcos-licinv-{secrets.token_hex(6)}.tmp")
+    wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
+    fd = os.open(tmp_name, wflags, 0o600)
     try:
         os.fchmod(fd, 0o600)
-        os.write(fd, raw)
+        view = memoryview(raw)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write while persisting license inventory")
+            written += n
         os.fsync(fd)
         os.close(fd)
         fd = -1
@@ -422,6 +436,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo-root", default=str(Path(__file__).resolve().parents[2]))
     ap.add_argument("--out", default=None, help="Optional atomic 0600 JSON output path")
     ap.add_argument("--json", action="store_true", help="Print full JSON to stdout")
+    os.umask(0o077)
     args = ap.parse_args(argv)
 
     try:

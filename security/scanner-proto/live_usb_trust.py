@@ -144,12 +144,29 @@ class LiveUsbTrustError(RuntimeError):
 
 
 def _reject_forbidden_system_path(path: str) -> None:
-    if not path or "\x00" in path:
+    if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
         raise LiveUsbTrustError("io", "invalid path")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise LiveUsbTrustError("io", f"refusing '..' traversal in path: {path}")
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + "/"):
                 raise LiveUsbTrustError("io", f"refusing to access system path: {path}")
+    absp = os.path.abspath(path)
+    parts = [p for p in absp.split(os.sep) if p]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for idx, part in enumerate(parts):
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise LiveUsbTrustError("io", f"refusing symlink component in path: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise LiveUsbTrustError("io", f"refusing special file component in path: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise LiveUsbTrustError("io", f"refusing non-directory ancestor in path: {cur}")
 
 
 def _validate_rel_path(rel_path: Any) -> str:
@@ -776,6 +793,7 @@ def main(argv: list[str] | None = None) -> int:
     p_a.add_argument("--log", required=True)
     p_a.add_argument("--redact-literal", action="append", default=[])
 
+    os.umask(0o077)
     args = ap.parse_args(argv)
     try:
         if args.cmd == "verify-usb":

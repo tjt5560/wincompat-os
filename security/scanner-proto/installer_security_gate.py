@@ -187,7 +187,7 @@ def _reject_constant(tok: str) -> Any:
 def _assert_safe_path(path: str, *, label: str = "path") -> str:
     if (
         not isinstance(path, str)
-        or not path
+        or not path.strip()
         or "\x00" in path
         or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path)
     ):
@@ -208,10 +208,9 @@ def _assert_safe_path(path: str, *, label: str = "path") -> str:
                     f"refusing to access system path in {label}: {path}",
                 )
     abs_path = os.path.abspath(path)
+    parts = [part for part in abs_path.split(os.path.sep) if part]
     cur = os.path.sep
-    for part in abs_path.split(os.path.sep):
-        if not part:
-            continue
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part)
         try:
             st = os.lstat(cur)
@@ -221,6 +220,16 @@ def _assert_safe_path(path: str, *, label: str = "path") -> str:
             raise InstallerSecurityGateError(
                 "io_error",
                 f"refusing symlink component in {label}: {cur}",
+            )
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise InstallerSecurityGateError(
+                "io_error",
+                f"refusing special file component in {label}: {cur}",
+            )
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise InstallerSecurityGateError(
+                "io_error",
+                f"refusing non-directory ancestor in {label}: {cur}",
             )
     return abs_path
 
@@ -1242,6 +1251,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ho.add_argument("--json", action="store_true")
     p_ho.set_defaults(func=_cmd_verify_handoff)
 
+    os.umask(0o077)
     args = parser.parse_args(argv)
     try:
         return args.func(args)
