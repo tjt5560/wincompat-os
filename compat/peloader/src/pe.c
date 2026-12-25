@@ -49,7 +49,7 @@ int pe_parse(pe_image *img, const uint8_t *d, size_t n, char *err, size_t errlen
     img->characteristics = rd16(fh + 18);
 
     uint64_t opt_off = (uint64_t)lfanew + 24;
-    if (optsz < 2 || opt_off + optsz > n) return fail(err, errlen, "optional header truncated (size %u)", optsz);
+    if (optsz < 2 || opt_off > n || optsz > n - opt_off) return fail(err, errlen, "optional header truncated (size %u)", optsz);
     const uint8_t *oh = d + opt_off;
     uint16_t magic = rd16(oh);
     uint32_t dir_off;
@@ -93,9 +93,9 @@ int pe_parse(pe_image *img, const uint8_t *d, size_t n, char *err, size_t errlen
 
     if (img->nsections > PE_MAX_SECTIONS) return fail(err, errlen, "too many sections (%u)", img->nsections);
     uint64_t sec_off = opt_off + optsz;
-    if (sec_off + (uint64_t)img->nsections * 40 > n) return fail(err, errlen, "section table truncated");
+    if (sec_off > n || (uint64_t)img->nsections * 40 > n - sec_off) return fail(err, errlen, "section table truncated");
     for (unsigned i = 0; i < img->nsections; i++) {
-        const uint8_t *s = d + sec_off + i * 40;
+        const uint8_t *s = d + sec_off + (size_t)i * 40;
         pe_section *ps = &img->sections[i];
         memcpy(ps->name, s, 8);
         ps->name[8] = 0;
@@ -127,7 +127,7 @@ const pe_section *pe_section_for_rva(const pe_image *img, uint32_t rva)
 
 const uint8_t *pe_rva_ptr(const pe_image *img, uint32_t rva, uint32_t len)
 {
-    if (!img || !img->data) return NULL;
+    if (!img || !img->data || img->size > PE_MAX_IMAGE_SIZE || img->size_of_image > PE_MAX_IMAGE_SIZE) return NULL;
     if ((uint64_t)rva + len > img->size_of_image) return NULL;
     if ((uint64_t)rva + len <= img->size_of_headers && (uint64_t)rva + len <= img->size)
         return img->data + rva;
@@ -135,7 +135,7 @@ const uint8_t *pe_rva_ptr(const pe_image *img, uint32_t rva, uint32_t len)
     if (!s) return NULL;
     uint64_t off_in = (uint64_t)rva - s->virtual_address;
     if (off_in + len > s->raw_size) return NULL; /* not file-backed (bss) */
-    if ((uint64_t)s->raw_offset + off_in + len > img->size) return NULL;
+    if ((uint64_t)s->raw_offset > img->size || off_in + len > img->size - s->raw_offset) return NULL;
     return img->data + s->raw_offset + off_in;
 }
 
@@ -183,6 +183,7 @@ long pe_foreach_import(const pe_image *img, pe_import_cb cb, void *ctx, char *er
         if (memcmp(desc, zero, 20) == 0) return count;
         uint32_t ilt = rd32(desc), name_rva = rd32(desc + 12), iat = rd32(desc + 16);
         if (!ilt) ilt = iat;
+        if (!ilt || !iat) return fail(err, errlen, "import descriptor %u: missing ILT or IAT", i);
         const char *dll = pe_rva_str(img, name_rva);
         if (!dll) return fail(err, errlen, "import descriptor %u: bad DLL name rva 0x%x", i, name_rva);
         int terminated = 0;
@@ -288,6 +289,8 @@ int pe_export_header(const pe_image *img, pe_export_info *o, char *err, size_t e
     }
     if (o->nfunctions > PE_MAX_EXPORTS) return fail(err, errlen, "export directory: %u functions (limit %u)", o->nfunctions, PE_MAX_EXPORTS);
     if (o->nnames > PE_MAX_EXPORTS) return fail(err, errlen, "export directory: %u names (limit %u)", o->nnames, PE_MAX_EXPORTS);
+    if ((uint64_t)o->nfunctions * 4 > UINT32_MAX || (uint64_t)o->nnames * 4 > UINT32_MAX)
+        return fail(err, errlen, "export table byte length overflow");
     if (o->nfunctions && !pe_rva_ptr(img, fn_rva, o->nfunctions * 4)) return fail(err, errlen, "export address table at 0x%x unreadable", fn_rva);
     if (o->nnames && !pe_rva_ptr(img, nm_rva, o->nnames * 4)) return fail(err, errlen, "export name table at 0x%x unreadable", nm_rva);
     if (o->nnames && !pe_rva_ptr(img, ord_rva, o->nnames * 2)) return fail(err, errlen, "export ordinal table at 0x%x unreadable", ord_rva);

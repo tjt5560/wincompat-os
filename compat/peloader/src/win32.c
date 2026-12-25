@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <setjmp.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +22,7 @@ typedef int BOOL;
 typedef void *HANDLE;
 
 static jmp_buf g_exit_jmp;
+static volatile sig_atomic_t g_in_run;
 static int g_exit_code;
 static DWORD g_last_error;
 static const char *g_cmdline = "";
@@ -33,6 +35,8 @@ static const char *g_cmdline = "";
 #define ERROR_NOT_ENOUGH_MEMORY 8
 #define WIN32_MAX_HEAP_ALLOC (64U * 1024U * 1024U)
 #define WIN32_MAX_WRITE_BYTES (64U * 1024U * 1024U)
+#define WIN32_MAX_SLEEP_MS 60000U
+#define ERROR_WRITE_FAULT 29
 /* Pseudo handles for the standard streams: fd + 0x10 (never NULL / INVALID_HANDLE_VALUE). */
 static int handle_to_fd(HANDLE h)
 {
@@ -59,6 +63,7 @@ static WINAPI BOOL k32_WriteFile(HANDLE h, const void *buf, DWORD n, DWORD *writ
     if (!buf || n > WIN32_MAX_WRITE_BYTES) { g_last_error = ERROR_INVALID_PARAMETER; if (written) *written = 0; return 0; }
     ssize_t r;
     do { r = write(fd, buf, n); } while (r < 0 && errno == EINTR);
+    if (r < 0) g_last_error = ERROR_WRITE_FAULT;
     if (written) *written = r > 0 ? (DWORD)r : 0;
     return r >= 0;
 }
@@ -71,7 +76,8 @@ static WINAPI BOOL k32_WriteConsoleA(HANDLE h, const void *buf, DWORD n, DWORD *
 static WINAPI __attribute__((noreturn)) void k32_ExitProcess(DWORD code)
 {
     g_exit_code = (int)code;
-    longjmp(g_exit_jmp, 1);
+    if (g_in_run) longjmp(g_exit_jmp, 1);
+    _exit(g_exit_code);
 }
 
 static WINAPI DWORD k32_GetLastError(void) { return g_last_error; }
@@ -99,6 +105,7 @@ static WINAPI DWORD k32_GetTickCount(void)
 }
 static WINAPI void k32_Sleep(DWORD ms)
 {
+    if (ms > WIN32_MAX_SLEEP_MS) ms = WIN32_MAX_SLEEP_MS;
     struct timespec req;
     req.tv_sec = (time_t)(ms / 1000u);
     req.tv_nsec = (long)((ms % 1000u) * 1000000u);
@@ -118,7 +125,8 @@ static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
     g_exit_code = 3;
-    longjmp(g_exit_jmp, 1);
+    if (g_in_run) longjmp(g_exit_jmp, 1);
+    _exit(3);
 }
 
 typedef struct { const char *dll, *name; void *fn; } export_entry;
@@ -168,10 +176,12 @@ int win32_run_exe(void *entry, const char *cmdline)
     g_last_error = 0;
     g_cmdline = cmdline ? cmdline : "";
     fflush(NULL);
+    g_in_run = 1;
     if (setjmp(g_exit_jmp) == 0) {
         DWORD r = ((exe_entry)entry)();
         g_exit_code = (int)r;
     }
+    g_in_run = 0;
     fflush(NULL);
     return g_exit_code;
 }

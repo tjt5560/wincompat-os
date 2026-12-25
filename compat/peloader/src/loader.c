@@ -51,13 +51,13 @@ static int apply_reloc(uint32_t rva, int type, void *vctx)
         return 1;
     }
     if (type == PE_REL_DIR64) {
-        if ((uint64_t)rva + 8 > c->l->size) goto oob;
+        if ((uint64_t)rva > c->l->size || c->l->size - rva < 8) goto oob;
         uint64_t v;
         memcpy(&v, c->l->base + rva, 8);
         v += (uint64_t)c->delta;
         memcpy(c->l->base + rva, &v, 8);
     } else if (type == PE_REL_HIGHLOW) {
-        if ((uint64_t)rva + 4 > c->l->size) goto oob;
+        if ((uint64_t)rva > c->l->size || c->l->size - rva < 4) goto oob;
         uint32_t v;
         memcpy(&v, c->l->base + rva, 4);
         v += (uint32_t)c->delta;
@@ -98,10 +98,19 @@ static int bind_import(const pe_import *imp, void *vctx)
     void *fn = c->o->resolve ? c->o->resolve(imp->dll, imp->name, imp->hint_or_ordinal, imp->by_ordinal) : NULL;
     if (!fn) {
         c->l->imports_unresolved++;
+        char sdll[128], sname[128];
+        size_t di = 0, ni = 0;
+        for (const unsigned char *q = (const unsigned char *)imp->dll; *q && di + 1 < sizeof sdll; q++)
+            sdll[di++] = (*q < 0x20 || *q >= 0x7f) ? '?' : (char)*q;
+        sdll[di] = '\0';
         if (imp->by_ordinal)
-            fprintf(stderr, "wcos-peload: unresolved import %s!#%u\n", imp->dll, imp->hint_or_ordinal);
-        else
-            fprintf(stderr, "wcos-peload: unresolved import %s!%s\n", imp->dll, imp->name);
+            fprintf(stderr, "wcos-peload: unresolved import %s!#%u\n", sdll, imp->hint_or_ordinal);
+        else {
+            for (const unsigned char *q = (const unsigned char *)imp->name; *q && ni + 1 < sizeof sname; q++)
+                sname[ni++] = (*q < 0x20 || *q >= 0x7f) ? '?' : (char)*q;
+            sname[ni] = '\0';
+            fprintf(stderr, "wcos-peload: unresolved import %s!%s\n", sdll, sname);
+        }
         if (!c->o->lenient) { c->bad = 1; return 0; } /* keep going to list them all */
         fn = c->o->unimplemented_stub;
         if (!fn) {
@@ -110,7 +119,7 @@ static int bind_import(const pe_import *imp, void *vctx)
             return 1;
         }
     }
-    if ((uint64_t)imp->iat_rva + 8 > c->l->size) {
+    if (imp->iat_rva == 0 || (uint64_t)imp->iat_rva > c->l->size || c->l->size - imp->iat_rva < 8) {
         lfail(c->err, c->errlen, "IAT slot 0x%x outside image", imp->iat_rva);
         c->bad = 2;
         return 1;
@@ -182,11 +191,11 @@ int pe_load(const pe_image *img, const pe_load_opts *o, pe_loaded *l, char *err,
         uint32_t n = s->raw_size;
         if (s->virtual_size && s->virtual_size < n) n = s->virtual_size;
         if (n) {
-            if ((uint64_t)s->raw_offset + n > img->size) {
+            if ((uint64_t)s->raw_offset > img->size || n > img->size - s->raw_offset) {
                 lfail(err, errlen, "section %s raw data exceeds file size", s->name);
                 goto fail;
             }
-            if ((uint64_t)s->virtual_address + n > size) {
+            if ((uint64_t)s->virtual_address > size || n > size - s->virtual_address) {
                 lfail(err, errlen, "section %s virtual range exceeds image size", s->name);
                 goto fail;
             }
@@ -233,7 +242,7 @@ int pe_load(const pe_image *img, const pe_load_opts *o, pe_loaded *l, char *err,
                 goto fail;
             }
             size_t len = ((size_t)vsz + pg_sz - 1) & ~(pg_sz - 1);
-            if ((uint64_t)s->virtual_address + len > size) {
+            if (len > size || (uint64_t)s->virtual_address > size - len) {
                 lfail(err, errlen, "section %s mprotect range exceeds image size", s->name);
                 goto fail;
             }

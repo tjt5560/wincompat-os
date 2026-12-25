@@ -76,7 +76,11 @@ static int has_symlink_ancestor(const char *path)
         *slash = '\0';
         if (buf[0] == '\0' || strcmp(buf, ".") == 0) break;
         struct stat st;
-        if (lstat(buf, &st) == 0 && (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode))) return 1;
+        if (lstat(buf, &st) != 0) {
+            if (errno != ENOENT) return 1;
+            continue;
+        }
+        if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) return 1;
     }
     return 0;
 }
@@ -100,7 +104,9 @@ static uint8_t *slurp(const char *path, size_t *n)
     if (fd < 0) return NULL;
     struct stat st;
     if (fstat(fd, &st) != 0) { int e = errno; close(fd); errno = e; return NULL; }
+    if (st.st_dev != lst.st_dev || st.st_ino != lst.st_ino) { close(fd); errno = ELOOP; return NULL; }
     if (!S_ISREG(st.st_mode)) { close(fd); errno = S_ISDIR(st.st_mode) ? EISDIR : EINVAL; return NULL; }
+    if ((st.st_mode & 0444) == 0) { close(fd); errno = EACCES; return NULL; }
     if (st.st_size <= 0) { close(fd); errno = EINVAL; return NULL; }
     if ((uint64_t)st.st_size > PE_MAX_IMAGE_SIZE) { close(fd); errno = EFBIG; return NULL; }
     size_t want = (size_t)st.st_size, got = 0;
@@ -412,6 +418,38 @@ static void report_json(const pe_image *img, const char *path, int coverage)
     printf("}\n}\n");
 }
 
+static void scrub_user_path(const char *path, char *out, size_t outsz)
+{
+    if (!out || outsz == 0) return;
+    out[0] = '\0';
+    if (!path) return;
+    static const char *const prefixes[] = {"/home/", "/Users/", "/run/media/", "/media/"};
+    const char *s = path;
+    size_t pos = 0;
+    while (*s && pos + 1 < outsz) {
+        int matched = 0;
+        for (size_t k = 0; k < sizeof(prefixes) / sizeof(prefixes[0]); k++) {
+            size_t plen = strlen(prefixes[k]);
+            if (strncmp(s, prefixes[k], plen) == 0 && (s == path || s[-1] == '/' || s[-1] == ' ')) {
+                const char *u = s + plen;
+                while (*u && *u != '/') u++;
+                const char *rep = "/<user-dir>";
+                size_t rlen = strlen(rep);
+                if (pos + rlen >= outsz) rlen = outsz - 1 - pos;
+                memcpy(out + pos, rep, rlen);
+                pos += rlen;
+                s = u;
+                matched = 1;
+                break;
+            }
+        }
+        if (matched) continue;
+        unsigned char c = (unsigned char)*s++;
+        out[pos++] = (c < 0x20 || c >= 0x7f) ? '?' : (char)c;
+    }
+    out[pos] = '\0';
+}
+
 static void usage(void)
 {
     fprintf(stderr, "usage: wcos-peload [--report] [--coverage] [--json] [--run] [--force-relocate] [--lenient] FILE [args...]\n");
@@ -447,14 +485,18 @@ int main(int argc, char **argv)
     uint8_t *buf = slurp(path, &n);
     if (!buf) {
         const char *m = strerror(errno);
-        fprintf(stderr, "wcos-peload: %s: %s\n", path, m);
+        char safe_path[PATH_MAX];
+        scrub_user_path(path, safe_path, sizeof safe_path);
+        fprintf(stderr, "wcos-peload: %s: %s\n", safe_path, m);
         if (json) { printf("{\"schema\": \"wcos-peload/report-v1\", \"file\": "); json_str(path); printf(", \"error\": "); json_str(m); printf("}\n"); }
         return 2;
     }
     pe_image img;
     char err[256];
     if (pe_parse(&img, buf, n, err, sizeof err) != 0) {
-        fprintf(stderr, "wcos-peload: %s: %s\n", path, err);
+        char safe_path[PATH_MAX];
+        scrub_user_path(path, safe_path, sizeof safe_path);
+        fprintf(stderr, "wcos-peload: %s: %s\n", safe_path, err);
         if (json) { printf("{\"schema\": \"wcos-peload/report-v1\", \"file\": "); json_str(path); printf(", \"error\": "); json_str(err); printf("}\n"); }
         free(buf);
         return 2;
