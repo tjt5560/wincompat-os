@@ -157,7 +157,7 @@ class Session:
         wrapper.chmod(0o700)
         self.env.update(HOME=str(self.tmp), XDG_RUNTIME_DIR=str(self.tmp), XDG_CONFIG_HOME=str(self.tmp / "config"),
                         XDG_DATA_HOME=str(self.data), WCOS_SHELL_CMD=str(wrapper), WCOS_TEST_SHELL=str(self.binary),
-                        WCOS_TEST_ERR=str(self.err), WCOS_APP_DISPLAY_CMD="/bin/true",
+                        WCOS_TEST_ERR=str(self.err), WCOS_APP_DISPLAY_CMD=os.path.realpath("/bin/true"),
                         DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={self.tmp}/no-system-bus",
                         **(HEADLESS if display is None else display), **(env or {}))
         self.configure(settings)

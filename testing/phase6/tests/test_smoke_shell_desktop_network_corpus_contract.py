@@ -16,6 +16,7 @@ import importlib.util
 import re
 import sys
 import tempfile
+import os
 import unittest
 from pathlib import Path
 
@@ -56,11 +57,11 @@ class TestSmokeShellDesktopNetworkCorpusContract(unittest.TestCase):
         self.assertIsNotNone(re.match(mod.STARTED, "WCOS-TEST-SHELL-STARTED"))
 
         with tempfile.TemporaryDirectory() as td:
-            sess = mod.Session("/bin/true", td, name="unit", settings="theme = aurora\n")
+            sess = mod.Session(os.path.realpath("/bin/true"), td, name="unit", settings="theme = aurora\n")
             try:
                 for dropped in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DEBUG"):
                     self.assertNotIn(dropped, sess.env)
-                self.assertEqual(sess.env["WCOS_APP_DISPLAY_CMD"], "/bin/true")
+                self.assertEqual(sess.env["WCOS_APP_DISPLAY_CMD"], os.path.realpath("/bin/true"))
                 self.assertIn("no-system-bus", sess.env["DBUS_SYSTEM_BUS_ADDRESS"])
                 self.assertEqual(sess.settings.read_text(encoding="utf-8"), "theme = aurora\n")
                 sess.configure("theme = dusk\n")

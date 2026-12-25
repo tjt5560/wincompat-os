@@ -605,6 +605,14 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.smoke-suite-lint-ship-test-and-phase7-exits-baremetal-strict-parity-contract",
         "testing.hooks-rust-hypothesis-phase5-preview-and-docs-baremetal-strict-parity-contract",
         "testing.ci-run-job-and-smoke-fresh-checkout-parity-contract",
+        "compat.apps-and-launcher-baremetal-strict-parity-contract",
+        "kernel.baseline-and-boot-guest-baremetal-strict-parity-contract",
+        "kernel.config-and-preview-baremetal-strict-parity-contract",
+        "kernel.minipc-and-sysext-baremetal-strict-parity-contract",
+        "security.firewall-baremetal-strict-parity-contract",
+        "security.event-consumer-guest-session-ipc-and-license-baremetal-strict-parity-contract",
+        "shell.system-check-setup-migration-install-handoff-and-oobe-baremetal-strict-parity-contract",
+        "testing.ci-and-smoke-fresh-checkout-parity-contract",
     ),
 }
 

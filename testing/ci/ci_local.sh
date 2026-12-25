@@ -356,10 +356,13 @@ cmd_fetch() {
   _reject_unsafe_path "fetch archive" "$A"
   [ -f "$A" ] && [ -r "$A" ] || die "fetch: need readable RESULTS.tar.gz"
   REPO="$(git rev-parse --show-toplevel)" || die "not in a git repo"
-  local listing
+  local listing members first_member
   listing="$(tar -tvzf "$A" 2>/dev/null)" || die "fetch: unreadable tar.gz archive"
   [ -n "$listing" ] || die "fetch: empty archive"
-  S12="$(tar -tzf "$A" | head -1 | sed -E 's#^ci-local-([0-9a-f]{12})(/.*)?$#\1#')"
+  members="$(tar -tzf "$A" 2>/dev/null)" || die "fetch: unreadable tar.gz archive"
+  [ -n "$members" ] || die "fetch: empty archive"
+  first_member="${members%%$'\n'*}"
+  S12="$(printf '%s\n' "$first_member" | sed -E 's#^ci-local-([0-9a-f]{12})(/.*)?$#\1#')"
   [[ "$S12" =~ ^[0-9a-f]{12}$ ]] || die "fetch: unexpected archive layout"
   local mode member
   while IFS= read -r line; do
@@ -376,7 +379,7 @@ cmd_fetch() {
       "ci-local-$S12"|"ci-local-$S12/"*) ;;
       *) die "fetch: archive member outside ci-local-$S12/ ($member)" ;;
     esac
-  done < <(tar -tzf "$A")
+  done <<< "$members"
   D="$REPO/testing/results/ci-local/$S12"
   _reject_readonly_dir "fetch results dir" "$D"
   mkdir -p "$D"
