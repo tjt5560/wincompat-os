@@ -91,6 +91,30 @@ pub enum SetupMigrationStep {
     Completed,
 }
 
+fn scrub_user_path(raw: &str) -> String {
+    let mut out = raw.to_string();
+    for prefix in ["/home/", "/Users/", "/run/media/", "/media/"] {
+        while let Some(idx) = out.find(prefix) {
+            let after = idx + prefix.len();
+            let rest = &out[after..];
+            let end = rest.find('/').map(|n| after + n).unwrap_or(out.len());
+            out.replace_range(idx..end, "/<user-dir>");
+        }
+    }
+    for prefix in ["C:\\Users\\", "c:\\Users\\"] {
+        while let Some(idx) = out.find(prefix) {
+            let after = idx + prefix.len();
+            let rest = &out[after..];
+            let end = rest
+                .find(['\\', '/'])
+                .map(|n| after + n)
+                .unwrap_or(out.len());
+            out.replace_range(idx..end, "/<user-dir>");
+        }
+    }
+    out
+}
+
 fn has_symlink_ancestor(path: &Path) -> bool {
     for anc in path.ancestors().skip(1) {
         if anc.as_os_str().is_empty() || anc == Path::new("/") {
@@ -118,23 +142,40 @@ fn validate_safe_user_path(path: &Path) -> Result<String, String> {
     if path
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
-        return Err(format!("refusing parent-dir traversal path: {s}"));
+        return Err(format!(
+            "refusing parent-dir traversal path: {}",
+            scrub_user_path(&s)
+        ));
     }
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
         if s.starts_with(sys_prefix) || s == sys_prefix[..sys_prefix.len() - 1] {
-            return Err(format!("refusing system path: {s}"));
+            return Err(format!("refusing system path: {}", scrub_user_path(&s)));
         }
     }
     if has_symlink_ancestor(path) {
-        return Err(format!("refusing symlinked ancestor path: {s}"));
+        return Err(format!(
+            "refusing symlinked ancestor path: {}",
+            scrub_user_path(&s)
+        ));
     }
     if let Ok(meta) = std::fs::symlink_metadata(path) {
+        use std::os::unix::fs::PermissionsExt;
         if meta.file_type().is_symlink() {
-            return Err(format!("refusing symlink path: {s}"));
+            return Err(format!("refusing symlink path: {}", scrub_user_path(&s)));
         }
         if !meta.is_file() {
-            return Err(format!("refusing non-regular path: {s}"));
+            return Err(format!(
+                "refusing non-regular path: {}",
+                scrub_user_path(&s)
+            ));
+        }
+        if (meta.permissions().mode() & 0o444) == 0 {
+            return Err(format!(
+                "refusing unreadable file path: {}",
+                scrub_user_path(&s)
+            ));
         }
     }
     Ok(s.into_owned())
@@ -187,6 +228,14 @@ pub fn check_export_output_writable(output_path: &Path) -> Result<(), &'static s
     };
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err("Choose a real local folder to export your setup manifest.");
+    }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (meta.permissions().mode() & 0o222) == 0 {
+            return Err(
+                "That folder is not writable. Choose a writable folder to export your setup manifest.",
+            );
+        }
     }
     use std::os::unix::fs::OpenOptionsExt;
     #[cfg(target_arch = "aarch64")]
@@ -633,5 +682,36 @@ mod tests {
         assert!(!err.contains("wcos-mig-ro"));
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn baremetal_refuses_0o555_export_0o000_file_backslash_traversal_and_scrubs_pii() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wcos-setup-bm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("manifest.json");
+        std::fs::write(&f, "{}").unwrap();
+
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err = validate_safe_user_path(&f).unwrap_err();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(err.contains("unreadable"));
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let exp_err = check_export_output_writable(&dir.join("nested/out.json")).unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(exp_err.contains("not writable"));
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(entries.len(), 1, "no probe residue on 0o555 export dir");
+
+        let trav_err = validate_safe_user_path(Path::new("/home/alice/a\\..\\b.json")).unwrap_err();
+        assert!(!trav_err.contains("alice"));
+        assert!(trav_err.contains("/<user-dir>"));
+        assert_eq!(
+            scrub_user_path("C:\\Users\\bob\\Desktop\\m.json"),
+            "/<user-dir>\\Desktop\\m.json"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

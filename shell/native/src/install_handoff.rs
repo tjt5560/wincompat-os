@@ -303,6 +303,7 @@ pub fn save_answer_atomic(path: &Path, answer: &InstallAnswer) -> Result<(), Str
     if path
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
+        || raw_s.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return Err("refusing '..' traversal in answer file path".to_string());
     }
@@ -328,6 +329,26 @@ pub fn save_answer_atomic(path: &Path, answer: &InstallAnswer) -> Result<(), Str
     }
     let body = answer.to_json().map_err(|e| e.to_string())?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut anc = parent;
+    while fs::symlink_metadata(anc).is_err() {
+        let Some(p) = anc.parent() else {
+            break;
+        };
+        if p.as_os_str().is_empty() {
+            break;
+        }
+        anc = p;
+    }
+    if let Ok(meta) = fs::symlink_metadata(anc) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err("refusing symlinked or non-directory ancestor for answer file".to_string());
+        }
+        if (meta.permissions().mode() & 0o222) == 0 {
+            return Err(
+                "Cannot save installer choices: the target folder is read-only.".to_string(),
+            );
+        }
+    }
     fs::create_dir_all(parent).map_err(|e| friendly_io_error(&e))?;
     let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
     let tmp = parent.join(format!(".install_answer.json.tmp.{}", std::process::id()));
@@ -941,5 +962,28 @@ mod tests {
         let pd = friendly_io_error(&io::Error::from(io::ErrorKind::PermissionDenied));
         assert!(pd.contains("Permission denied"));
         assert!(!pd.contains("/"));
+    }
+
+    #[test]
+    fn baremetal_refuses_0o555_ancestor_with_zero_residue_and_backslash_traversal() {
+        let dir = std::env::temp_dir().join(format!("wcos-ih-bm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let ans = InstallAnswer::default();
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let nested = dir.join("sub").join("install_answer.json");
+        let err = save_answer_atomic(&nested, &ans).unwrap_err();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.contains("read-only"));
+        let entries: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
+        assert!(
+            entries.is_empty(),
+            "no subdirs or .tmp files on 0o555 ancestor"
+        );
+
+        let trav = Path::new("/tmp/foo\\..\\bar/install_answer.json");
+        assert!(save_answer_atomic(trav, &ans).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

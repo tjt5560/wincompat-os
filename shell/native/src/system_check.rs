@@ -11,7 +11,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path};
 
 use crate::json::{self, Value};
@@ -94,7 +94,9 @@ fn validate_safe_local_path(path: &Path, label: &str) -> Result<String, String> 
     {
         return Err(format!("{label} contains invalid characters"));
     }
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+    if path.components().any(|c| matches!(c, Component::ParentDir))
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
+    {
         return Err(format!("{label} must not contain '..' traversal"));
     }
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
@@ -339,6 +341,11 @@ pub fn check_report_dir_writable(dir: &Path) -> Result<(), &'static str> {
             "Report directory is not a safe local folder. Falling back to Desktop or /tmp.",
         );
     }
+    if (meta.permissions().mode() & 0o222) == 0 {
+        return Err(
+            "That folder is not writable. Saving your System Check report to Desktop or /tmp instead.",
+        );
+    }
     const O_NOFOLLOW_LOCAL: i32 = 0x20000;
     const O_CLOEXEC_LOCAL: i32 = 0x80000;
     const O_NOCTTY_LOCAL: i32 = 0x100;
@@ -370,6 +377,9 @@ pub fn load_report_from_path(path: &Path) -> Result<SystemCheckSummary, String> 
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err("report file must be a regular non-symlink file".to_string());
     }
+    if (meta.permissions().mode() & 0o444) == 0 {
+        return Err("report file is unreadable".to_string());
+    }
     if meta.len() as usize > MAX_REPORT_JSON_BYTES {
         return Err("report file exceeds size limit".to_string());
     }
@@ -385,7 +395,10 @@ pub fn load_report_from_path(path: &Path) -> Result<SystemCheckSummary, String> 
     let fmeta = file
         .metadata()
         .map_err(|_| "report file unreadable".to_string())?;
-    if !fmeta.is_file() || fmeta.len() > MAX_REPORT_JSON_BYTES as u64 {
+    if !fmeta.is_file()
+        || (fmeta.permissions().mode() & 0o444) == 0
+        || fmeta.len() > MAX_REPORT_JSON_BYTES as u64
+    {
         return Err("report file must be a bounded regular non-symlink file".to_string());
     }
     let mut raw = String::new();
@@ -799,6 +812,31 @@ mod tests {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(msg.contains("Desktop or /tmp"));
         assert!(!msg.contains("wcos-syscheck-ro"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn baremetal_refuses_0o555_dir_0o000_report_and_backslash_traversal() {
+        let dir = std::env::temp_dir().join(format!("wcos-syscheck-bm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let report = dir.join("report.json");
+        fs::write(&report, r#"{"schema":"wcos-system-check-v1","items":[]}"#).unwrap();
+
+        fs::set_permissions(&report, fs::Permissions::from_mode(0o000)).unwrap();
+        let err = load_report_from_path(&report).unwrap_err();
+        fs::set_permissions(&report, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(err.contains("unreadable"));
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let dir_err = check_report_dir_writable(&dir).unwrap_err();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(dir_err.contains("not writable"));
+        let entries: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(entries.len(), 1, "no probe file residue on 0o555 dir");
+
+        let trav = Path::new("/tmp/foo\\..\\bar/report.json");
+        assert!(load_report_from_path(trav).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

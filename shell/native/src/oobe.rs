@@ -239,7 +239,10 @@ fn read_regular_bounded(path: &Path, max_bytes: usize) -> Option<String> {
         .open(path)
         .ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || (meta.len() as usize) > max_bytes {
+    if !meta.is_file()
+        || (meta.permissions().mode() & 0o444) == 0
+        || (meta.len() as usize) > max_bytes
+    {
         return None;
     }
     let mut buf = Vec::new();
@@ -263,7 +266,11 @@ fn is_forbidden_oobe_path(path: &Path) -> bool {
         return true;
     }
     let s = path.to_string_lossy();
-    if s.trim().is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
+    if s.trim().is_empty()
+        || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
+    {
         return true;
     }
     if s == "/dev"
@@ -375,6 +382,12 @@ pub fn mark_firstboot_completed(flag_path: &Path, outcome: &OobeOutcome) -> io::
                 "refusing symlinked or non-directory firstboot flag parent",
             ));
         }
+        if (meta.permissions().mode() & 0o222) == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "firstboot flag parent directory is read-only",
+            ));
+        }
     } else {
         return Ok(());
     }
@@ -464,7 +477,37 @@ pub fn save_privacy_atomic(path: &Path, choices: &PrivacyChoices) -> io::Result<
                 "refusing symlinked or non-directory config parent",
             ));
         }
+        if (meta.permissions().mode() & 0o222) == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "config parent directory is read-only",
+            ));
+        }
     } else {
+        let mut anc = parent;
+        while fs::symlink_metadata(anc).is_err() {
+            let Some(p) = anc.parent() else {
+                break;
+            };
+            if p.as_os_str().is_empty() {
+                break;
+            }
+            anc = p;
+        }
+        if let Ok(meta) = fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "refusing symlinked or non-directory config ancestor",
+                ));
+            }
+            if (meta.permissions().mode() & 0o222) == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "config ancestor directory is read-only",
+                ));
+            }
+        }
         fs::create_dir_all(parent)?;
         let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
     }
@@ -1951,6 +1994,39 @@ mod tests {
             1,
             "no leftover .tmp files on read-only failure"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn baremetal_refuses_0o000_oobe_files_0o555_nested_ancestor_and_backslash_traversal() {
+        let dir = std::env::temp_dir().join(format!("wcos-oobe-bm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let flag = dir.join("firstboot_oobe.json");
+        fs::write(
+            &flag,
+            r#"{"schema_version":1,"oobe_pending":true,"username":"alice","theme":"aurora"}"#,
+        )
+        .unwrap();
+        fs::set_permissions(&flag, fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(read_firstboot_flag(&flag).is_none());
+        fs::set_permissions(&flag, fs::Permissions::from_mode(0o600)).unwrap();
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let nested_priv = dir.join("nested").join("privacy.conf");
+        assert!(save_privacy_atomic(&nested_priv, &PrivacyChoices::default()).is_err());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let entries: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(
+            entries.len(),
+            1,
+            "no nested dir or .tmp residue on 0o555 ancestor"
+        );
+
+        assert!(is_forbidden_oobe_path(Path::new(
+            "/tmp/a\\..\\b/privacy.conf"
+        )));
         let _ = fs::remove_dir_all(&dir);
     }
 }
