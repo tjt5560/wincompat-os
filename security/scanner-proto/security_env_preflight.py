@@ -62,22 +62,39 @@ class EnvPreflightError(RuntimeError):
         self.message = message
 
 
-def _check_safe_path(path: Path, label: str) -> None:
-    resolved_str = os.path.abspath(str(path))
-    for bad in ("/dev", "/proc", "/sys"):
-        if resolved_str == bad or resolved_str.startswith(bad + "/"):
-            raise EnvPreflightError(label, f"refusing system path: {resolved_str}")
-    if path.is_symlink():
-        raise EnvPreflightError(label, f"refusing symlink: {path}")
+def _check_safe_path(path: Path | str, label: str) -> Path:
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise EnvPreflightError(label, "refusing empty or NUL path")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise EnvPreflightError(label, f"refusing '..' traversal: {raw}")
+    for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
+        for bad in ("/dev", "/proc", "/sys"):
+            if cand == bad or cand.startswith(bad + "/"):
+                raise EnvPreflightError(label, f"refusing system path: {cand}")
+    p = Path(os.path.abspath(raw))
+    cur = Path(p.anchor)
+    for part in p.parts[1:]:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise EnvPreflightError(label, f"refusing symlink component: {cur}")
+    return p
 
 
 def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
-    _check_safe_path(out_path, "output_path")
-    parent = out_path.parent
+    safe = _check_safe_path(out_path, "output_path")
+    if safe.exists() and safe.is_dir():
+        raise EnvPreflightError("output_path", f"refusing to overwrite directory: {safe}")
+    parent = safe.parent
     _check_safe_path(parent, "output_dir")
     if not parent.is_dir():
         raise EnvPreflightError("output_dir", f"output directory does not exist: {parent}")
-    payload = (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    out_path = safe
+    payload = (json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-sec-env-", suffix=".tmp", dir=str(parent))
     try:
         os.fchmod(fd, 0o600)
@@ -112,8 +129,23 @@ def _run_cmd(argv: list[str], timeout_s: float = 5.0) -> tuple[int, str]:
 
 def _elf_is_static(binary_path: str) -> bool:
     """Return True if ELF binary has no PT_INTERP program header (statically linked)."""
+    if not isinstance(binary_path, str) or not binary_path or "\x00" in binary_path:
+        return False
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
-        with open(binary_path, "rb") as fh:
+        fd = os.open(binary_path, flags)
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            return False
+    except OSError:
+        os.close(fd)
+        return False
+    try:
+        with os.fdopen(fd, "rb") as fh:
             hdr = fh.read(64)
             if len(hdr) < 64 or hdr[:4] != b"\x7fELF":
                 return False
@@ -366,7 +398,9 @@ def run_security_env_preflight(
     static_fn: Callable[[str], bool] = _elf_is_static,
 ) -> dict[str, Any]:
     """Run all required host-only security-environment preflight checks."""
-    root = repo_root.resolve()
+    root = _check_safe_path(repo_root, "repo_root")
+    if not root.is_dir():
+        raise EnvPreflightError("repo_root", f"repo root is not a directory: {root}")
     checks = {
         "yara_runtime": check_yara_runtime(yara_mod=yara_mod),
         "cpio_tool": check_binary_tool("cpio_tool", "cpio", ["--version"], which_fn=which_fn, run_fn=run_fn),

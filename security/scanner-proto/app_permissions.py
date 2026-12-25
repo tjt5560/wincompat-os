@@ -119,7 +119,7 @@ def validate_store(doc: Any) -> list[str]:
         errs.append("telemetry_enabled must be false")
     if doc.get("default_policy") != "deny":
         errs.append("default_policy must be 'deny'")
-    if not isinstance(doc.get("updated_unix"), int):
+    if isinstance(doc.get("updated_unix"), bool) or not isinstance(doc.get("updated_unix"), int):
         errs.append("updated_unix must be an int")
     apps = doc.get("apps")
     if not isinstance(apps, dict):
@@ -149,9 +149,54 @@ def validate_store(doc: Any) -> list[str]:
     return errs
 
 
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_constant(tok: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
+
+
+def _check_safe_path(path: Path | str, label: str = "path") -> Path:
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in {label}: {raw}")
+    for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in {label}: {raw}")
+    p = Path(os.path.abspath(raw))
+    cur = Path(p.anchor)
+    for part in p.parts[1:]:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component in {label}: {cur}")
+    return p
+
+
 def _read_regular_no_follow(path: Path, max_bytes: int) -> bytes:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(str(path), flags)
+    safe = _check_safe_path(path, "store_path")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(safe), flags)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -178,14 +223,17 @@ def load_store(path: Path) -> dict[str, Any]:
 
     Fail-closed: raises ValueError / OSError on symlink, malformed JSON, or invalid schema.
     """
-    if path.is_symlink():
-        raise ValueError(f"refusing symlinked permissions store: {path}")
-    if not path.exists():
+    safe = _check_safe_path(path, "store_path")
+    if not safe.exists():
         return empty_store()
-    raw = _read_regular_no_follow(path, MAX_STORE_BYTES)
+    raw = _read_regular_no_follow(safe, MAX_STORE_BYTES)
     try:
-        doc = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        doc = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_no_duplicate_keys,
+            parse_constant=_reject_constant,
+        )
+    except (UnicodeDecodeError, ValueError) as exc:
         raise ValueError(f"malformed permissions store JSON: {exc}") from exc
     errs = validate_store(doc)
     if errs:
@@ -197,12 +245,13 @@ def save_store_atomic(path: Path, doc: dict[str, Any], mode: int = 0o640) -> Non
     errs = validate_store(doc)
     if errs:
         raise ValueError(f"invalid permissions store: {'; '.join(errs)}")
-    if path.is_symlink():
-        raise ValueError(f"refusing to overwrite symlink: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.parent.is_symlink():
-        raise ValueError(f"refusing symlinked parent directory: {path.parent}")
-    payload = (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    safe = _check_safe_path(path, "store_path")
+    if safe.exists() and safe.is_dir():
+        raise ValueError(f"refusing to overwrite directory: {safe}")
+    safe.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _check_safe_path(safe.parent, "store_dir")
+    path = safe
+    payload = (json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     if len(payload) > MAX_STORE_BYTES:
         raise ValueError("serialized permissions store exceeds size cap")
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-perms-", suffix=".tmp", dir=str(path.parent))
@@ -377,6 +426,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("validate", help="Validate the permissions store file.")
 
     args = parser.parse_args(argv)
+    try:
+        _check_safe_path(args.store, "store_path")
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     if args.cmd == "register":
         doc = load_store(args.store)
         rec = register_app(doc, args.app_id, display_name=args.name, origin=args.origin)

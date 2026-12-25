@@ -83,7 +83,12 @@ def _validate_safe_path(path: str | Path, *, label: str = "path") -> Path:
 
 def _read_regular_bytes_nofollow(path: str | Path, *, label: str, max_bytes: int = MAX_FILE_BYTES) -> bytes:
     safe = _validate_safe_path(path, label=label)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     try:
         fd = os.open(str(safe), flags)
     except OSError as exc:
@@ -459,7 +464,8 @@ def verify_bundle_pii_scrubbed(
     while stack:
         cur = stack.pop()
         try:
-            entries = sorted(os.scandir(cur), key=lambda e: e.name)
+            with os.scandir(cur) as it:
+                entries = sorted(it, key=lambda e: e.name)
         except OSError as exc:
             findings.append({"file": str(cur.relative_to(root)), "category": f"scandir_error:{exc.errno}"})
             continue
@@ -483,6 +489,7 @@ def verify_bundle_pii_scrubbed(
             files_checked += 1
             if files_checked > MAX_BUNDLE_FILES:
                 findings.append({"file": rel, "category": "too_many_bundle_files"})
+                stack.clear()
                 break
             try:
                 raw = _read_regular_bytes_nofollow(entry.path, label=rel)
@@ -593,7 +600,7 @@ def main(argv: list[str] | None = None) -> int:
         bundle_dir=args.verify_bundle,
     )
     if args.json:
-        print(json.dumps(report, indent=2, sort_keys=True))
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     else:
         print(f"WCOS Security System Check: {report['status'].upper()}")
         for chk in report["checks"]:

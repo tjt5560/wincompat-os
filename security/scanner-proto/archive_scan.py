@@ -289,8 +289,11 @@ def check_unread(data: bytes, start: int, end: int, fmt: str):
 
 def clean_name(raw: str, limit: int) -> str:
     """Printable, bounded form of an attacker-controlled name (report only, never a path)."""
-    s = "".join(ch if ch.isprintable() else "?" for ch in raw)
-    return s if len(s) <= limit else s[:limit] + "..."
+    if not isinstance(raw, str):
+        raise TypeError("archive member name must be str")
+    cap = max(1, int(limit))
+    s = "".join(ch if ch.isprintable() and ch != "\x00" else "?" for ch in raw)
+    return s if len(s) <= cap else s[:cap] + "..."
 
 
 def ratio_check(ctx: Ctx, expanded: int, compressed: int, what: str):
@@ -303,6 +306,29 @@ def ratio_check(ctx: Ctx, expanded: int, compressed: int, what: str):
 
 # --------------------------------------------------------------------------- driver
 
+def _validate_limits(limits: Limits) -> None:
+    if not isinstance(limits, Limits):
+        raise TypeError("limits must be a Limits instance")
+    if isinstance(limits.max_seconds, bool) or not isinstance(limits.max_seconds, (int, float)):
+        raise ValueError("limits.max_seconds must be a finite number")
+    if limits.max_seconds != limits.max_seconds or abs(limits.max_seconds) == float("inf"):
+        raise ValueError("limits.max_seconds must be a finite number")
+    for field_name, minimum in (
+        ("max_depth", 0),
+        ("max_members", 1),
+        ("max_total_expanded", 0),
+        ("max_member_size", 0),
+        ("max_ratio", 1),
+        ("ratio_floor", 0),
+        ("max_name_len", 1),
+        ("max_header_bytes", 1),
+        ("max_dict_size", 1),
+    ):
+        val = getattr(limits, field_name)
+        if isinstance(val, bool) or not isinstance(val, int) or val < minimum:
+            raise ValueError(f"limits.{field_name} must be an int >= {minimum}")
+
+
 def scan_archive(data: bytes, scan_blob, limits: Limits | None = None) -> dict | None:
     """Scan an archive (format detected from magic bytes). scan_blob(bytes) -> [{"engine","name"}].
 
@@ -310,7 +336,14 @@ def scan_archive(data: bytes, scan_blob, limits: Limits | None = None) -> dict |
     else {"format", "embedded" (how many were found inside; 0 if data is an archive), "members", "expanded_bytes", "max_depth", "detections", "problems",
     "not_inspected" (NOT_INSPECTED formats among the members)}.
     """
+    if isinstance(data, (bytearray, memoryview)):
+        data = bytes(data)
+    elif not isinstance(data, bytes):
+        raise TypeError("archive data must be bytes")
+    if not callable(scan_blob):
+        raise TypeError("scan_blob must be callable")
     limits = limits or Limits()
+    _validate_limits(limits)
     ctx = Ctx(limits, scan_blob, time.monotonic() + limits.max_seconds)
     fmt = detect_format(data)
     embedded = 0
