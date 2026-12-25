@@ -43,8 +43,36 @@ MAX_RECENT_LIMIT = 100
 VALID_PROTECTION_STATES = ("ready", "degraded", "unavailable")
 
 
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: bool = False) -> str:
+    if not isinstance(path, str) or not path or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+        raise ValueError(f"invalid {label}: empty or control character")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in {label}: {path}")
+    absp = os.path.abspath(path)
+    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in {label}: {cand}")
+    parts = [p for p in absp.split(os.sep) if p]
+    check_parts = parts if check_final_symlink else parts[:-1]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for part in check_parts:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component in {label}: {cur}")
+    return absp
+
+
 def _open_regular_nofollow(path: str, max_bytes: int = MAX_CONFIG_BYTES) -> bytes:
     """Open a regular file without following symlinks and read up to max_bytes."""
+    safe = _check_safe_path(path, "file", check_final_symlink=False)
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -52,7 +80,7 @@ def _open_regular_nofollow(path: str, max_bytes: int = MAX_CONFIG_BYTES) -> byte
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_NOCTTY", 0)
     )
-    fd = os.open(path, flags)
+    fd = os.open(safe, flags)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -847,6 +875,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.recent_limit < 1 or args.recent_limit > MAX_RECENT_LIMIT:
         sys.stderr.write(f"error: --recent-limit must be between 1 and {MAX_RECENT_LIMIT}\n")
         return 2
+    try:
+        for flag, val, final_sym in (
+            ("--broker-status", args.broker_status, True),
+            ("--defs-dir", args.defs_dir, True),
+            ("--keys-dir", args.keys_dir, True),
+            ("--quarantine-dir", args.quarantine_dir, True),
+            ("--alerts-log", args.alerts_log, True),
+            ("--exclusions-file", args.exclusions_file, True),
+        ):
+            if val is not None:
+                _check_safe_path(val, flag, check_final_symlink=final_sym)
+    except ValueError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        return 2
     doc = build_status(
         broker_status_path=args.broker_status,
         defs_dir=args.defs_dir,
@@ -857,7 +899,7 @@ def main(argv: list[str] | None = None) -> int:
         recent_limit=args.recent_limit,
     )
     indent = 2 if args.pretty else None
-    sys.stdout.write(json.dumps(doc, indent=indent, sort_keys=True) + "\n")
+    sys.stdout.write(json.dumps(doc, indent=indent, sort_keys=True, allow_nan=False) + "\n")
     return 0
 
 

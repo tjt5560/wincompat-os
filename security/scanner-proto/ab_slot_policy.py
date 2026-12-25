@@ -582,7 +582,7 @@ def _reject_constant(token: str) -> Any:
 
 
 def _check_safe_path(path: str, label: str = "state path") -> None:
-    if not isinstance(path, str) or not path or "\x00" in path:
+    if not isinstance(path, str) or not path or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
         raise ABSlotPolicyError("io", f"invalid {label}")
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if ".." in parts:
@@ -707,7 +707,7 @@ def main(argv: list[str] | None = None) -> int:
                 "boot_slot": st["boot_slot"],
                 "boot_state": st["slots"][st["boot_slot"]]["state"],
                 "min_security_epoch": st["min_security_epoch"],
-            }))
+            }, allow_nan=False))
             return 0
         if args.cmd == "check-transition":
             b = load_state_file(args.before)
@@ -718,7 +718,7 @@ def main(argv: list[str] | None = None) -> int:
                 "before_boot_slot": b["boot_slot"],
                 "after_boot_slot": a["boot_slot"],
                 "min_security_epoch": a["min_security_epoch"],
-            }))
+            }, allow_nan=False))
             return 0
         if args.cmd == "stage":
             cur = load_state_file(args.state)
@@ -736,7 +736,7 @@ def main(argv: list[str] | None = None) -> int:
                 "staged_slot": nxt["boot_slot"],
                 "security_epoch": manifest["security_epoch"],
                 "image_version": manifest["image_version"],
-            }))
+            }, allow_nan=False))
             return 0
         if args.cmd == "boot-attempt":
             cur = load_state_file(args.state)
@@ -747,7 +747,7 @@ def main(argv: list[str] | None = None) -> int:
                 "action": action,
                 "boot_slot": nxt["boot_slot"],
                 "boot_state": nxt["slots"][nxt["boot_slot"]]["state"],
-            }))
+            }, allow_nan=False))
             return 0
         if args.cmd == "commit-healthy":
             cur = load_state_file(args.state)
@@ -757,7 +757,7 @@ def main(argv: list[str] | None = None) -> int:
                 "status": "ok",
                 "boot_slot": nxt["boot_slot"],
                 "min_security_epoch": nxt["min_security_epoch"],
-            }))
+            }, allow_nan=False))
             return 0
         if args.cmd == "fail-trial":
             cur = load_state_file(args.state)
@@ -767,10 +767,13 @@ def main(argv: list[str] | None = None) -> int:
                 "status": "ok",
                 "action": action,
                 "boot_slot": nxt["boot_slot"],
-            }))
+            }, allow_nan=False))
             return 0
     except ABSlotPolicyError as e:
-        print(json.dumps({"status": "rejected", "code": e.code, "detail": e.detail}), file=sys.stderr)
+        print(json.dumps({"status": "rejected", "code": e.code, "detail": e.detail}, allow_nan=False), file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as e:
+        print(json.dumps({"status": "rejected", "code": "io", "detail": str(e)}, allow_nan=False), file=sys.stderr)
         return 2
     return 2
 

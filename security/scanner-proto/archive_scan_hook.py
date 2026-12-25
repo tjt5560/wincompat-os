@@ -43,7 +43,7 @@ MAX_COMPRESSION_RATIO = 100.0
 
 
 def validate_member_name(name: str) -> str:
-    if not isinstance(name, str) or not name or "\x00" in name:
+    if not isinstance(name, str) or not name or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name):
         raise ValueError(f"invalid archive member name: {name!r}")
     norm = name.replace("\\", "/")
     if len(norm) >= 2 and norm[0].isalpha() and norm[1] == ":":
@@ -57,18 +57,43 @@ def validate_member_name(name: str) -> str:
 
 
 def _reject_system_path(path: Path) -> None:
-    for candidate in (str(path), str(path.resolve(strict=False))):
+    raw = str(path)
+    if not raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError(f"invalid path: {path!r}")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal path: {path}")
+    for candidate in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
             raise ValueError(f"refusing system path: {path}")
+    if path.is_symlink():
+        raise ValueError(f"refusing symlinked path: {path}")
+    cur = Path(os.path.abspath(raw)).parent
+    seen: set[str] = set()
+    while str(cur) not in seen:
+        seen.add(str(cur))
+        if cur.is_symlink():
+            raise ValueError(f"refusing symlinked ancestor: {cur}")
+        if cur.parent == cur:
+            break
+        cur = cur.parent
 
 
 def _check_archive_path(archive_path: Path) -> None:
     _reject_system_path(archive_path)
-    if archive_path.is_symlink() or archive_path.parent.is_symlink():
-        raise ValueError(f"refusing symlinked archive or parent dir: {archive_path}")
-    st = archive_path.stat()
-    if not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"archive must be a regular file: {archive_path}")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(str(archive_path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"archive must be a regular file: {archive_path}")
+    finally:
+        os.close(fd)
 
 
 def inspect_archive_readonly(archive_path: Path) -> dict[str, Any]:
@@ -179,7 +204,7 @@ def extract_and_scan_member(
         if len(data) > MAX_MEMBER_BYTES:
             raise ValueError("extracted member exceeds MAX_MEMBER_BYTES")
 
-        fd = os.open(str(out_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+        fd = os.open(str(out_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o400)
         try:
             os.write(fd, data)
             os.fsync(fd)
@@ -215,7 +240,12 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.cmd == "inspect":
-        print(json.dumps(inspect_archive_readonly(args.archive), indent=2, sort_keys=True))
+        try:
+            doc = inspect_archive_readonly(args.archive)
+        except (OSError, ValueError, zipfile.BadZipFile, tarfile.TarError) as exc:
+            print(f"archive-scan-hook: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(doc, indent=2, sort_keys=True, allow_nan=False))
         return 0
     return 2
 

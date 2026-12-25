@@ -170,7 +170,7 @@ def _strict_json_loads(raw: str) -> Any:
 
 def _reject_system_path(path: Path) -> None:
     raw = str(path)
-    if not raw or "\x00" in raw:
+    if not raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise ValueError("invalid receipts path")
     if ".." in path.parts:
         raise ValueError(f"refusing parent-traversal path: {path}")
@@ -199,6 +199,7 @@ def _read_lines_no_follow(path: Path, max_bytes: int) -> list[bytes]:
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_CLOEXEC", 0)
         | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(path), flags)
     try:
@@ -381,6 +382,20 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("clear", help="One-click clear all receipts.")
 
     args = parser.parse_args(argv)
+    try:
+        if args.max_bytes < 1 or args.max_bytes > 128 * 1024 * 1024:
+            raise ValueError("--max-bytes must be between 1 and 134217728")
+        if args.cmd == "query" and (args.limit < 1 or args.limit > 10000):
+            raise ValueError("--limit must be between 1 and 10000")
+        if args.cmd == "prune" and (args.retention_days < 0 or args.retention_days > 3650):
+            raise ValueError("--retention-days must be between 0 and 3650")
+        return _dispatch_cli(args)
+    except (OSError, ValueError) as exc:
+        print(f"app-receipts: {exc}", file=sys.stderr)
+        return 2
+
+
+def _dispatch_cli(args: argparse.Namespace) -> int:
     if args.cmd == "record":
         rec = build_receipt(
             app_id=args.app_id,
@@ -391,7 +406,7 @@ def main(argv: list[str] | None = None) -> int:
             summary=args.summary,
         )
         append_receipt(args.path, rec, max_bytes=args.max_bytes)
-        print(json.dumps(rec, indent=2, sort_keys=True))
+        print(json.dumps(rec, indent=2, sort_keys=True, allow_nan=False))
         return 0
     if args.cmd == "query":
         rows = query_receipts(
@@ -401,15 +416,15 @@ def main(argv: list[str] | None = None) -> int:
             limit=args.limit,
             max_bytes=args.max_bytes,
         )
-        print(json.dumps({"schema": SCHEMA_ID, "count": len(rows), "receipts": rows}, indent=2, sort_keys=True))
+        print(json.dumps({"schema": SCHEMA_ID, "count": len(rows), "receipts": rows}, indent=2, sort_keys=True, allow_nan=False))
         return 0
     if args.cmd == "prune":
         removed = prune_receipts(args.path, retention_days=args.retention_days, max_bytes=args.max_bytes)
-        print(json.dumps({"removed": removed}, indent=2, sort_keys=True))
+        print(json.dumps({"removed": removed}, indent=2, sort_keys=True, allow_nan=False))
         return 0
     if args.cmd == "clear":
         cleared = clear_receipts(args.path)
-        print(json.dumps({"cleared": cleared}, indent=2, sort_keys=True))
+        print(json.dumps({"cleared": cleared}, indent=2, sort_keys=True, allow_nan=False))
         return 0
     return 2
 
