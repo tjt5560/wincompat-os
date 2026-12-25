@@ -22,6 +22,7 @@ pub const SYSTEM_CHECK_BIN: &str = "/usr/bin/wcos-system-check";
 pub const SYSTEM_CHECK_DESKTOP_ID: &str = "org.wcos.SystemCheck.desktop";
 pub const MAX_REPORT_JSON_BYTES: usize = 512 * 1024;
 pub const MAX_CHECK_ITEMS: usize = 128;
+pub const MAX_SYSTEM_CHECK_PATH_BYTES: usize = 4096;
 
 pub const PRIVACY_POPUP_TITLE: &str = "WCOS System Check — Privacy & Trust";
 pub const PRIVACY_CONFIRM_LABEL: &str = "Run System Check";
@@ -58,7 +59,7 @@ fn has_symlink_ancestor(path: &Path) -> bool {
             break;
         }
         if let Ok(meta) = fs::symlink_metadata(anc) {
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
                 return true;
             }
         }
@@ -73,7 +74,12 @@ fn validate_safe_local_path(path: &Path, label: &str) -> Result<String, String> 
     let s = path
         .to_str()
         .ok_or_else(|| format!("{label} must be valid UTF-8"))?;
-    if s.contains('\0') || s.starts_with('-') || s.chars().any(|c| c.is_control()) {
+    if s.trim().is_empty()
+        || s.len() > MAX_SYSTEM_CHECK_PATH_BYTES
+        || s.contains('\0')
+        || s.starts_with('-')
+        || s.chars().any(|c| c.is_control())
+    {
         return Err(format!("{label} contains invalid characters"));
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -211,7 +217,7 @@ pub fn authorized_system_check_argv(
 
 /// Strictly parse a `wcos-system-check` JSON report (fail-closed).
 pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, String> {
-    if raw.len() > MAX_REPORT_JSON_BYTES || raw.contains('\0') {
+    if raw.trim().is_empty() || raw.len() > MAX_REPORT_JSON_BYTES || raw.contains('\0') {
         return Err("system check report exceeds size limit".to_string());
     }
     let val = json::parse(raw).map_err(|_| "invalid system check report JSON".to_string())?;
@@ -317,9 +323,10 @@ pub fn load_report_from_path(path: &Path) -> Result<SystemCheckSummary, String> 
     const O_NOFOLLOW: i32 = 0x20000;
     const O_NONBLOCK: i32 = 0x800;
     const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
         .open(path)
         .map_err(|_| "unable to open report file".to_string())?;
     let fmeta = file
@@ -685,6 +692,9 @@ mod tests {
         let sym_dir = dir.join("link");
         std::os::unix::fs::symlink(dir.join("real"), &sym_dir).unwrap();
         assert!(load_report_from_path(&sym_dir.join("report.json")).is_err());
+        assert!(parse_system_check_report_json("   ").is_err());
+        let huge = format!("/tmp/{}", "a".repeat(MAX_SYSTEM_CHECK_PATH_BYTES + 1));
+        assert!(load_report_from_path(Path::new(&huge)).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

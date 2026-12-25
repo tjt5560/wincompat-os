@@ -40,6 +40,7 @@ fn val_i64(val: &Value) -> Option<i64> {
 pub const SETUP_MANIFEST_SCHEMA: &str = "wcos-compat-setup-manifest-v1";
 pub const MAX_SETUP_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_SETUP_MANIFEST_APPS: usize = 512;
+pub const MAX_SETUP_PATH_BYTES: usize = 4096;
 const FORBIDDEN_BINARY_KEYS: &[&str] = &[
     "binary",
     "exe_bytes",
@@ -80,7 +81,7 @@ fn has_symlink_ancestor(path: &Path) -> bool {
             break;
         }
         if let Ok(meta) = std::fs::symlink_metadata(anc) {
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
                 return true;
             }
         }
@@ -90,7 +91,12 @@ fn has_symlink_ancestor(path: &Path) -> bool {
 
 fn validate_safe_user_path(path: &Path) -> Result<String, String> {
     let s = path.to_string_lossy();
-    if !path.is_absolute() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
+    if !path.is_absolute()
+        || s.trim().is_empty()
+        || path.as_os_str().len() > MAX_SETUP_PATH_BYTES
+        || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
+    {
         return Err("path must be absolute without NUL bytes".to_string());
     }
     if path
@@ -196,7 +202,7 @@ pub fn manifest_restore_argv(
 
 /// Strictly parse Compat's `wcos-compat-setup-manifest-v1` JSON (fail-closed).
 pub fn parse_setup_manifest_json(raw: &str) -> Result<SetupManifestSummary, String> {
-    if raw.len() > MAX_SETUP_MANIFEST_BYTES || raw.contains('\0') {
+    if raw.trim().is_empty() || raw.len() > MAX_SETUP_MANIFEST_BYTES || raw.contains('\0') {
         return Err("setup manifest exceeds maximum size".to_string());
     }
     let val = json::parse(raw).map_err(|_| "invalid setup manifest JSON".to_string())?;
@@ -516,5 +522,8 @@ mod tests {
         assert!(manifest_export_argv("/usr/bin/../bin/compat.py", Path::new("/tmp/m.json")).is_err());
         assert!(manifest_validate_argv("/usr/bin/compat.py", Path::new("/tmp/m\n.json")).is_err());
         assert!(parse_setup_manifest_json("{\"schema\":\"wcos-compat-setup-manifest-v1\"}\0").is_err());
+        assert!(parse_setup_manifest_json("   ").is_err());
+        let huge = format!("/tmp/{}", "a".repeat(MAX_SETUP_PATH_BYTES + 1));
+        assert!(manifest_export_argv("/usr/bin/compat.py", Path::new(&huge)).is_err());
     }
 }

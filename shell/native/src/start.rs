@@ -532,9 +532,14 @@ pub enum CatalogLoadState {
     Fallback { reason: &'static str },
 }
 
+pub const MAX_CATALOG_PATH_BYTES: usize = 4096;
+
 fn is_safe_catalog_path(path: &Path) -> bool {
+    if path.as_os_str().is_empty() || path.as_os_str().len() > MAX_CATALOG_PATH_BYTES {
+        return false;
+    }
     let s = path.to_string_lossy();
-    if s.is_empty() || s.contains('\0') {
+    if s.trim().is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
         return false;
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -550,7 +555,7 @@ fn is_safe_catalog_path(path: &Path) -> bool {
             break;
         }
         if let Ok(meta) = std::fs::symlink_metadata(anc) {
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
                 return false;
             }
         }
@@ -593,11 +598,30 @@ pub fn read_catalog_checked() -> CatalogLoadState {
             reason: "The local compatibility catalog exceeds the safe size limit and was skipped. Installed apps still launch normally.",
         };
     }
-    let Ok(file) = std::fs::File::open(&path) else {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(&path)
+    else {
         return CatalogLoadState::Fallback {
             reason: "The local compatibility catalog could not be read as text. Installed apps still launch normally.",
         };
     };
+    let Ok(fmeta) = file.metadata() else {
+        return CatalogLoadState::Fallback {
+            reason: "The local compatibility catalog could not be read as text. Installed apps still launch normally.",
+        };
+    };
+    if !fmeta.is_file() || fmeta.len() > compat::MAX_DATA_BYTES {
+        return CatalogLoadState::Fallback {
+            reason: "The local compatibility catalog is not a regular file and was skipped for safety. Installed apps still launch normally.",
+        };
+    }
     let mut buf = Vec::new();
     if file
         .take(compat::MAX_DATA_BYTES + 1)
@@ -618,6 +642,11 @@ pub fn read_catalog_checked() -> CatalogLoadState {
             reason: "The local compatibility catalog could not be read as text. Installed apps still launch normally.",
         };
     };
+    if text.contains('\0') {
+        return CatalogLoadState::Fallback {
+            reason: "The local compatibility catalog is malformed and was ignored so no wrong labels are shown. Installed apps still launch normally.",
+        };
+    }
     if text.trim().is_empty() {
         return CatalogLoadState::Fallback {
             reason: "The local compatibility catalog file is empty. Installed apps still launch normally.",
@@ -1556,5 +1585,9 @@ MimeType=text/plain;application/json;
         assert!(!is_safe_desktop_entry_id("../evil.desktop"));
         assert!(!is_safe_desktop_entry_id("foo/bar.desktop"));
         assert!(!is_safe_desktop_entry_id("a\0b.desktop"));
+        assert!(!is_safe_catalog_path(Path::new("   ")));
+        assert!(!is_safe_catalog_path(Path::new("/tmp/bad\x07.json")));
+        let huge = format!("/tmp/{}", "a".repeat(MAX_CATALOG_PATH_BYTES + 1));
+        assert!(!is_safe_catalog_path(Path::new(&huge)));
     }
 }

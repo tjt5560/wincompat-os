@@ -62,12 +62,20 @@ impl SnippetStore {
         if clean_trigger.len() < 2 || clean_trigger.chars().any(char::is_whitespace) {
             return Err("snippet trigger must be at least 2 non-whitespace characters".to_string());
         }
-        if body.is_empty()
+        if body.trim().is_empty()
             || body.contains('\0')
             || body.len() > MAX_SNIPPET_BODY_BYTES
-            || body
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+            || body.chars().any(|c| {
+                (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+                    || matches!(
+                        c,
+                        '\u{061C}'
+                            | '\u{200E}'
+                            | '\u{200F}'
+                            | '\u{202A}'..='\u{202E}'
+                            | '\u{2066}'..='\u{2069}'
+                    )
+            })
         {
             return Err("snippet body must be non-empty, NUL-free, and within size limit".to_string());
         }
@@ -105,6 +113,9 @@ impl SnippetStore {
 
     /// Expand an exact trigger token (case-sensitive) into its snippet body.
     pub fn expand_trigger(&self, token: &str) -> Option<&str> {
+        if token.len() > 64 || token.contains('\0') || token.chars().any(|c| c.is_control()) {
+            return None;
+        }
         let trimmed = token.trim();
         self.items
             .iter()
@@ -451,5 +462,9 @@ mod tests {
         assert!(store.upsert("bad", ";bad", "Bad", "hi\x07there", "General").is_err());
         assert!(store.upsert("ok", ";ok", "Ok", "line1\nline2\tindent", "General").is_ok());
         assert_eq!(store.search("\x07ok").len(), 1);
+        assert!(store.upsert("ws", ";ws", "Ws", "   ", "General").is_err());
+        assert!(store.upsert("bidi", ";bidi", "Bidi", "hi\u{202E}there", "General").is_err());
+        assert!(store.expand_trigger(";ok\n").is_none());
+        assert!(store.expand_trigger(&";".repeat(65)).is_none());
     }
 }
