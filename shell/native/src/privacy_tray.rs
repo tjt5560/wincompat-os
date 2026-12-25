@@ -6,7 +6,8 @@
 //! names the active app(s) using microphone, camera, or screen capture (including
 //! Windows apps via Wine); fails closed (`Degraded`) on malformed or symlinked input.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::os::unix::fs::OpenOptionsExt;
 use std::io::Read;
 use std::path::{Component, Path};
 
@@ -67,7 +68,7 @@ fn val_bool(v: &Value) -> Option<bool> {
 
 /// Parse a `wcos-privacy-indicators-v1` JSON snapshot into a `PrivacyBadge`.
 pub fn parse_snapshot(raw: &str) -> PrivacyBadge {
-    if raw.len() > MAX_PRIVACY_JSON_BYTES as usize {
+    if raw.len() > MAX_PRIVACY_JSON_BYTES as usize || raw.contains('\0') {
         return PrivacyBadge::Degraded {
             reason: "Privacy indicator feed refused".to_string(),
         };
@@ -169,7 +170,7 @@ pub fn parse_snapshot(raw: &str) -> PrivacyBadge {
 /// Missing file returns `PrivacyBadge::Quiet` so desktops without the daemon stay calm.
 fn is_safe_snapshot_path(path: &Path) -> bool {
     let s = path.to_string_lossy();
-    if s.is_empty() || s.contains('\0') {
+    if s.is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
         return false;
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -213,11 +214,28 @@ pub fn load_from_path(path: &Path) -> PrivacyBadge {
             reason: "Privacy indicator feed refused".to_string(),
         };
     }
-    let Ok(file) = fs::File::open(path) else {
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .open(path)
+    else {
         return PrivacyBadge::Degraded {
             reason: "Privacy indicator feed unreadable".to_string(),
         };
     };
+    let Ok(fmeta) = file.metadata() else {
+        return PrivacyBadge::Degraded {
+            reason: "Privacy indicator feed unreadable".to_string(),
+        };
+    };
+    if !fmeta.is_file() || fmeta.len() > MAX_PRIVACY_JSON_BYTES {
+        return PrivacyBadge::Degraded {
+            reason: "Privacy indicator feed refused".to_string(),
+        };
+    }
     let mut buf = Vec::new();
     if file
         .take(MAX_PRIVACY_JSON_BYTES + 1)
@@ -515,6 +533,18 @@ mod tests {
         ));
         assert!(matches!(
             load_from_path(Path::new("/dev/null")),
+            PrivacyBadge::Degraded { .. }
+        ));
+    }
+
+    #[test]
+    fn rejects_control_char_path_and_nul_snapshot() {
+        assert!(matches!(
+            load_from_path(Path::new("/tmp/bad\x07.json")),
+            PrivacyBadge::Degraded { .. }
+        ));
+        assert!(matches!(
+            parse_snapshot("{\"schema\":\"wcos-privacy-indicators-v1\"}\0"),
             PrivacyBadge::Degraded { .. }
         ));
     }

@@ -8,6 +8,8 @@
 pub const MAX_TITLE_CHARS: usize = 120;
 /// Longest app ID kept, in characters.
 pub const MAX_APP_ID_CHARS: usize = 64;
+/// Maximum input bytes scanned by `clean()` to prevent pathological CPU burn.
+pub const MAX_INPUT_SCAN_BYTES: usize = 64 * 1024;
 
 fn is_removed(c: char) -> bool {
     if c.is_control() {
@@ -26,10 +28,22 @@ fn is_removed(c: char) -> bool {
 
 /// Clean untrusted text for display. Returns an empty string if nothing visible remains.
 pub fn clean(input: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let slice = if input.len() <= MAX_INPUT_SCAN_BYTES {
+        input
+    } else {
+        let mut end = MAX_INPUT_SCAN_BYTES;
+        while end > 0 && !input.is_char_boundary(end) {
+            end -= 1;
+        }
+        &input[..end]
+    };
     let mut out = String::new();
     let mut pending_space = false;
     let mut count = 0usize;
-    for c in input.chars() {
+    for c in slice.chars() {
         if is_removed(c) {
             if !c.is_whitespace() && c != '\t' && c != '\n' && c != '\r' {
                 continue;
@@ -43,18 +57,18 @@ pub fn clean(input: &str, max_chars: usize) -> String {
             continue;
         }
         if pending_space {
-            if count + 1 >= max_chars {
+            if count.saturating_add(1) >= max_chars {
                 break;
             }
             out.push(' ');
-            count += 1;
+            count = count.saturating_add(1);
             pending_space = false;
         }
         if count >= max_chars {
             break;
         }
         out.push(c);
-        count += 1;
+        count = count.saturating_add(1);
     }
     out
 }
@@ -129,5 +143,12 @@ mod tests {
         assert!(window_label(&cjk, "app").chars().count() <= 128);
         let clock = clean("23:59", 32);
         assert_eq!(clock, "23:59");
+    }
+
+    #[test]
+    fn zero_cap_and_oversized_control_input_stay_bounded() {
+        assert_eq!(clean("hello", 0), "");
+        let huge = format!("{}{}", "\x00".repeat(MAX_INPUT_SCAN_BYTES + 1024), "tail");
+        assert_eq!(clean(&huge, 32), "");
     }
 }

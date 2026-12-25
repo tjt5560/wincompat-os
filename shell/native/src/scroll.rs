@@ -3,7 +3,25 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// Number of idle ticks after movement stops before flushing a scroll timing summary.
+pub const IDLE_FLUSH_TICKS: u32 = 12;
+
+/// Convert an elapsed duration to microseconds, saturating at `u64::MAX`.
+pub fn elapsed_us_clamped(d: Duration) -> u64 {
+    u64::try_from(d.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// Advance the idle tick counter with saturation; returns `(next_ticks, should_flush)`.
+pub fn next_idle_ticks(cur: u32) -> (u32, bool) {
+    let next = cur.saturating_add(1);
+    if next >= IDLE_FLUSH_TICKS {
+        (0, true)
+    } else {
+        (next, false)
+    }
+}
 
 use gtk4 as gtk;
 use gtk4::prelude::*;
@@ -52,12 +70,12 @@ pub fn enable_smooth_scroll(scroll: &gtk::ScrolledWindow, surface: &'static str)
         scroll.add_tick_callback(move |_, _| {
             if active.get() {
                 if moved.replace(false) {
-                    let ts = origin.elapsed().as_micros() as u64;
+                    let ts = elapsed_us_clamped(origin.elapsed());
                     recorder.borrow_mut().record_us(ts);
                     idle_ticks.set(0);
                 } else {
-                    let n = idle_ticks.get() + 1;
-                    if n >= 12 {
+                    let (next, flush) = next_idle_ticks(idle_ticks.get());
+                    if flush {
                         active.set(false);
                         idle_ticks.set(0);
                         let mut rec = recorder.borrow_mut();
@@ -66,7 +84,7 @@ pub fn enable_smooth_scroll(scroll: &gtk::ScrolledWindow, surface: &'static str)
                         }
                         rec.reset();
                     } else {
-                        idle_ticks.set(n);
+                        idle_ticks.set(next);
                     }
                 }
             }
@@ -81,4 +99,18 @@ pub fn enable_smooth_scroll(scroll: &gtk::ScrolledWindow, surface: &'static str)
         }
         rec.reset();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elapsed_us_and_idle_ticks_saturate_cleanly() {
+        assert_eq!(elapsed_us_clamped(Duration::from_micros(16_667)), 16_667);
+        assert_eq!(elapsed_us_clamped(Duration::MAX), u64::MAX);
+        assert_eq!(next_idle_ticks(0), (1, false));
+        assert_eq!(next_idle_ticks(IDLE_FLUSH_TICKS - 1), (0, true));
+        assert_eq!(next_idle_ticks(u32::MAX), (0, true));
+    }
 }

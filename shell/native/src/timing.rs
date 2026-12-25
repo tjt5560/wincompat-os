@@ -8,6 +8,22 @@ pub const FRAME_BUDGET_US: u64 = 16_667;
 pub const IDLE_GAP_US: u64 = 250_000;
 /// Hard cap on stored frame deltas so a long session cannot grow memory unboundedly.
 pub const MAX_SAMPLES: usize = 4096;
+/// Maximum length of a sanitized timing surface token.
+pub const MAX_SURFACE_LABEL_BYTES: usize = 64;
+
+/// Sanitize a surface label to a safe single-line ASCII token.
+pub fn sanitize_surface_label(raw: &str) -> String {
+    let out: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(MAX_SURFACE_LABEL_BYTES)
+        .collect();
+    if out.is_empty() {
+        "unknown".to_string()
+    } else {
+        out
+    }
+}
 
 /// Opt-in environment flag: silent unless `WCOS_FRAME_TIMING=1`.
 pub fn is_enabled() -> bool {
@@ -29,16 +45,22 @@ pub struct FrameSummary {
 impl FrameSummary {
     /// Reference 60 fps threshold: average >= 55 fps and p95 <= 20 ms.
     pub fn meets_60fps_target(&self) -> bool {
-        self.frames > 0 && self.avg_fps >= 55.0 && self.p95_us <= 20_000
+        self.avg_fps.is_finite() && self.frames > 0 && self.avg_fps >= 55.0 && self.p95_us <= 20_000
     }
 
     /// Stable machine-readable summary line for Phase 3 Exit 4 smoke checks.
     pub fn format_line(&self, surface: &str) -> String {
+        let safe_surface = sanitize_surface_label(surface);
+        let safe_fps = if self.avg_fps.is_finite() && self.avg_fps >= 0.0 {
+            self.avg_fps
+        } else {
+            0.0
+        };
         format!(
             "WCOS-FRAME-TIMING surface={} frames={} fps={:.1} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2} max_ms={:.2} dropped={} target={}",
-            surface,
+            safe_surface,
             self.frames,
-            self.avg_fps,
+            safe_fps,
             self.p50_us as f64 / 1000.0,
             self.p95_us as f64 / 1000.0,
             self.p99_us as f64 / 1000.0,
@@ -89,14 +111,14 @@ impl FrameRecorder {
         let mut sorted = self.deltas_us.clone();
         sorted.sort_unstable();
         let n = sorted.len();
-        let total_us: u64 = sorted.iter().copied().sum();
+        let total_us: u64 = sorted.iter().copied().fold(0u64, u64::saturating_add);
         let avg_fps = if total_us > 0 {
             (n as f64) * 1_000_000.0 / (total_us as f64)
         } else {
             0.0
         };
         let pct = |num: usize, den: usize| -> u64 {
-            let idx = ((n * num).saturating_sub(1)) / den;
+            let idx = (n.saturating_mul(num).saturating_sub(1)) / den;
             sorted[idx.min(n - 1)]
         };
         let dropped = sorted
@@ -182,5 +204,25 @@ mod tests {
             t += 16_000;
         }
         assert_eq!(r.summary().unwrap().frames, MAX_SAMPLES);
+    }
+
+    #[test]
+    fn non_finite_fps_and_injected_surface_labels_fail_closed() {
+        let bad = FrameSummary {
+            frames: 10,
+            dropped: 0,
+            avg_fps: f64::INFINITY,
+            p50_us: 16_000,
+            p95_us: 16_000,
+            p99_us: 16_000,
+            max_us: 16_000,
+            total_us: 160_000,
+        };
+        assert!(!bad.meets_60fps_target());
+        let line = bad.format_line("files\nWCOS-FAKE=1");
+        assert!(!line.contains('\n'));
+        assert!(line.contains("fps=0.0"));
+        assert!(line.ends_with("target=slow"));
+        assert_eq!(sanitize_surface_label("\x00\x07\n"), "unknown");
     }
 }
