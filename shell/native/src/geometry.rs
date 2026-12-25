@@ -352,7 +352,7 @@ pub fn window_size_for_screen(
     } else {
         screen_w.max(1)
     };
-    let max_h = if screen_h >= 308 {
+    let max_h = if screen_h >= 240 {
         screen_h - 68
     } else {
         screen_h.max(1)
@@ -991,5 +991,82 @@ mod tests {
         assert_eq!(Edge::parse("bottom\n"), None);
         let clamped_bar = taskbar_rect(Edge::Bottom, 0, 0, 1920, 1080, 1920, 52, 1e300);
         assert!(clamped_bar.w > 0 && clamped_bar.h > 0);
+    }
+
+    #[test]
+    fn baremetal_screens_fractional_hidpi_and_multimonitor_stay_in_bounds() {
+        // Bare-metal physical screens (1024x600, 1280x720, 1366x768, 1920x1080)
+        // at 100%, 125%, 150%, 175%, and 200% scaling across primary & offset monitors.
+        let screens = [
+            (1024, 600),
+            (1280, 720),
+            (1366, 768),
+            (1920, 1080),
+        ];
+        let scales = [1.0_f64, 1.25, 1.5, 1.75, 2.0];
+        let origins = [(0, 0), (1920, 0), (-1280, 120)];
+
+        for &(phys_w, phys_h) in &screens {
+            for &scale in &scales {
+                let lw = ((phys_w as f64) / scale).floor() as i32;
+                let lh = ((phys_h as f64) / scale).floor() as i32;
+                let wa = work_area(lw, lh, Edge::Bottom);
+
+                // OOBE (580x620) and System Check (560x520) dialogs stay strictly inside work area.
+                for &(pw, ph) in &[(580, 620), (560, 520), (540, 560)] {
+                    let (w, h) = window_size_for_screen(pw, ph, lw, lh);
+                    assert!(
+                        w >= 1 && w <= lw && h >= 1 && h <= wa.height,
+                        "dialog ({pw}x{ph}) -> ({w}x{h}) exceeded work area ({lw}x{}) for {phys_w}x{phys_h}@{scale}",
+                        wa.height
+                    );
+                }
+
+                // Taskbar, Start menu, and Tray/Quick Settings flyout across all 4 edges & multi-monitor origins.
+                for &(mx, my) in &origins {
+                    let px_x0 = (mx as f64 * scale).round() as i32;
+                    let px_y0 = (my as f64 * scale).round() as i32;
+                    let px_x1 = ((mx + lw) as f64 * scale).round() as i32;
+                    let px_y1 = ((my + lh) as f64 * scale).round() as i32;
+
+                    for edge in [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right] {
+                        let (bw, bh) = if edge.vertical() {
+                            (edge.thickness(), lh)
+                        } else {
+                            (lw, edge.thickness())
+                        };
+                        let bar = taskbar_rect(edge, mx, my, lw, lh, bw, bh, scale);
+                        assert!(
+                            bar.x >= px_x0 && bar.y >= px_y0 && bar.x + bar.w <= px_x1 && bar.y + bar.h <= px_y1,
+                            "bar out of bounds for {phys_w}x{phys_h}@{scale} origin=({mx},{my}) edge={edge:?}: {bar:?}"
+                        );
+
+                        let sp = start_placement(edge, lw, lh);
+                        let sr = start_rect(edge, false, bar, mx, my, lw, sp, scale);
+                        assert!(
+                            sr.w > 0 && sr.h > 0 && sr.x >= px_x0 && sr.y >= px_y0 && sr.x + sr.w <= px_x1 && sr.y + sr.h <= px_y1,
+                            "Start out of bounds for {phys_w}x{phys_h}@{scale} origin=({mx},{my}) edge={edge:?}: {sr:?}"
+                        );
+                        let start_overlaps = sr.x < bar.x + bar.w
+                            && sr.x + sr.w > bar.x
+                            && sr.y < bar.y + bar.h
+                            && sr.y + sr.h > bar.y;
+                        assert!(!start_overlaps, "Start overlapped bar for {phys_w}x{phys_h}@{scale} edge={edge:?}");
+
+                        let tp = tray_placement(edge, lw, lh);
+                        let tr = tray_rect(edge, false, bar, mx, my, lw, lh, tp, scale);
+                        assert!(
+                            tr.w > 0 && tr.h > 0 && tr.x >= px_x0 && tr.y >= px_y0 && tr.x + tr.w <= px_x1 && tr.y + tr.h <= px_y1,
+                            "Tray out of bounds for {phys_w}x{phys_h}@{scale} origin=({mx},{my}) edge={edge:?}: {tr:?}"
+                        );
+                        let tray_overlaps = tr.x < bar.x + bar.w
+                            && tr.x + tr.w > bar.x
+                            && tr.y < bar.y + bar.h
+                            && tr.y + tr.h > bar.y;
+                        assert!(!tray_overlaps, "Tray overlapped bar for {phys_w}x{phys_h}@{scale} edge={edge:?}");
+                    }
+                }
+            }
+        }
     }
 }

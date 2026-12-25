@@ -535,6 +535,13 @@ impl SystemCheckLayoutMetrics {
             focus_outline_px: ((2 * u32::from(clamped)) / 100).max(2),
         }
     }
+
+    /// Clamp the WCOS System Check Privacy & Results dialog (preferred 560x520)
+    /// to the active monitor's logical work area across bare-metal screens and HiDPI scales.
+    #[allow(dead_code)]
+    pub fn dialog_size_for_screen(screen_w: i32, screen_h: i32) -> (i32, i32) {
+        crate::geometry::window_size_for_screen(560, 520, screen_w, screen_h)
+    }
 }
 
 #[cfg(test)]
@@ -696,5 +703,15 @@ mod tests {
         let huge = format!("/tmp/{}", "a".repeat(MAX_SYSTEM_CHECK_PATH_BYTES + 1));
         assert!(load_report_from_path(Path::new(&huge)).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn system_check_dialog_clamps_to_baremetal_screens_and_hidpi() {
+        for &(lw, lh) in &[(1024, 600), (512, 300), (1280, 720), (640, 360), (1366, 768), (910, 512)] {
+            let (w, h) = SystemCheckLayoutMetrics::dialog_size_for_screen(lw, lh);
+            let wa = crate::geometry::work_area(lw, lh, crate::geometry::Edge::Bottom);
+            assert!(w >= 1 && w <= lw, "width {w} exceeded {lw}");
+            assert!(h >= 1 && h <= wa.height, "height {h} exceeded work area {}", wa.height);
+        }
     }
 }

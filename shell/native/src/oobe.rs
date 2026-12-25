@@ -1452,11 +1452,16 @@ impl OobePanel {
         *self.current.borrow_mut() = current.clone();
         self.reset_to_defaults(prefill);
         if let Some(d) = gdk::Display::default() {
-            if let Some(m) = d
-                .monitors()
-                .item(0)
-                .and_then(|o| o.downcast::<gdk::Monitor>().ok())
-            {
+            let mon = self
+                .win
+                .surface()
+                .and_then(|s| d.monitor_at_surface(&s))
+                .or_else(|| {
+                    d.monitors()
+                        .item(0)
+                        .and_then(|o| o.downcast::<gdk::Monitor>().ok())
+                });
+            if let Some(m) = mon {
                 let g = m.geometry();
                 let (w, h) =
                     crate::geometry::window_size_for_screen(580, 620, g.width(), g.height());
