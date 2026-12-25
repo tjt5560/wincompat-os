@@ -16,14 +16,22 @@ import datetime as dt
 import json
 import os
 import pathlib
+import re
+import secrets
 import shutil
+import stat
 import sys
-import tempfile
 
 SCHEMA_VERSION = "wcos-live-persistence-v1"
 PERSIST_PARTUUID = "0fc63daf-0000-4000-8000-000000009e51"
 MIN_SIZE_MIB = 512
 MAX_SIZE_MIB = 65536
+MAX_META_BYTES = 1024 * 1024  # 1 MiB safety cap
+
+PARTUUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+FORBIDDEN_VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
 
 FORBIDDEN_SYSTEM_ROOTS: frozenset[str] = frozenset({
     "/",
@@ -44,27 +52,77 @@ FORBIDDEN_SYSTEM_ROOTS: frozenset[str] = frozenset({
 })
 
 
+def _is_forbidden_virtual_path(path: pathlib.Path) -> bool:
+    candidates = (
+        str(path),
+        os.path.normpath(str(path)),
+        str(path.resolve(strict=False)),
+    )
+    for cand in candidates:
+        for pref in FORBIDDEN_VIRTUAL_PREFIXES:
+            if cand == pref or cand.startswith(pref + "/"):
+                return True
+    return False
+
+
+def _strict_json_loads(raw: str) -> dict:
+    def _reject_const(val: str) -> None:
+        raise ValueError(f"non-finite JSON constant not allowed: {val}")
+
+    def _no_dups(pairs: list[tuple[str, object]]) -> dict:
+        out: dict = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    data = json.loads(raw, parse_constant=_reject_const, object_pairs_hook=_no_dups)
+    if not isinstance(data, dict):
+        raise ValueError("PERSISTENCE.json must be a JSON object")
+    return data
+
+
 def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
     if path.is_symlink():
         raise ValueError(f"refusing to overwrite symlink: {path}")
+    if path.parent.is_symlink():
+        raise ValueError(f"refusing symlinked parent directory: {path.parent}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-lp-", dir=str(path.parent))
+    tmp_path = path.parent / f".wcos-lp-{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(tmp_path, flags, mode)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
-        os.chmod(tmp_name, mode)
-        os.replace(tmp_name, path)
+            fh.flush()
+            os.fchmod(fh.fileno(), mode)
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
     except Exception:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
         raise
 
 
 def _validate_persist_root(persist_root: pathlib.Path) -> pathlib.Path:
+    if ".." in persist_root.parts:
+        raise ValueError(f"persist_root must not contain '..' traversal: {persist_root}")
+    if _is_forbidden_virtual_path(persist_root):
+        raise ValueError(f"refusing to operate on protected system root: {persist_root}")
     if persist_root.is_symlink():
         raise ValueError("persist_root must not be a symlink")
-    res = persist_root.resolve()
-    if str(res) in FORBIDDEN_SYSTEM_ROOTS:
+    cur = persist_root.parent
+    while True:
+        if cur.is_symlink():
+            raise ValueError(f"persist_root must not traverse a symlinked parent: {cur}")
+        if cur == cur.parent:
+            break
+        cur = cur.parent
+    res = persist_root.resolve(strict=False)
+    if str(res) in FORBIDDEN_SYSTEM_ROOTS or _is_forbidden_virtual_path(res):
         raise ValueError(f"refusing to operate on protected system root: {res}")
     return res
 
@@ -75,12 +133,12 @@ def init_persistence(
     size_mib: int = 4096,
 ) -> dict:
     root = _validate_persist_root(persist_root)
-    if size_mib < MIN_SIZE_MIB or size_mib > MAX_SIZE_MIB:
+    if isinstance(size_mib, bool) or size_mib < MIN_SIZE_MIB or size_mib > MAX_SIZE_MIB:
         raise ValueError(f"size_mib must be between {MIN_SIZE_MIB} and {MAX_SIZE_MIB}")
 
     root.mkdir(parents=True, exist_ok=True)
     os.chmod(root, 0o700)
-    for sub in ("upper/home", "upper/apps", "work"):
+    for sub in ("upper", "upper/home", "upper/apps", "work"):
         d = root / sub
         if d.is_symlink():
             raise ValueError(f"refusing symlink inside persistence root: {sub}")
@@ -107,7 +165,7 @@ def init_persistence(
 def get_status(persist_root: pathlib.Path) -> dict:
     root = _validate_persist_root(persist_root)
     meta_path = root / "PERSISTENCE.json"
-    if not root.exists() or not meta_path.exists():
+    if not root.exists() or (not meta_path.exists() and not meta_path.is_symlink()):
         return {
             "schema": SCHEMA_VERSION,
             "ok": True,
@@ -126,8 +184,32 @@ def get_status(persist_root: pathlib.Path) -> dict:
             "error": "PERSISTENCE.json is a symlink",
         }
     try:
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        fd = os.open(meta_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as exc:
+        return {
+            "schema": SCHEMA_VERSION,
+            "ok": False,
+            "telemetry_enabled": False,
+            "status": "corrupted",
+            "error": f"cannot open PERSISTENCE.json: {exc}",
+        }
+    fd_owned = True
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("PERSISTENCE.json is not a regular file")
+        if st.st_size > MAX_META_BYTES:
+            raise ValueError(f"PERSISTENCE.json exceeds size limit ({MAX_META_BYTES} bytes)")
+        fd_owned = False
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            raw = fh.read()
+        meta = _strict_json_loads(raw)
     except (OSError, ValueError) as exc:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         return {
             "schema": SCHEMA_VERSION,
             "ok": False,
@@ -137,17 +219,25 @@ def get_status(persist_root: pathlib.Path) -> dict:
         }
 
     missing = []
-    for sub in ("upper/home", "upper/apps", "work"):
+    for sub in ("upper", "upper/home", "upper/apps", "work"):
         d = root / sub
         if d.is_symlink() or not d.is_dir():
             missing.append(sub)
-    if missing or meta.get("schema") != SCHEMA_VERSION:
+    partuuid = meta.get("partuuid")
+    valid_partuuid = isinstance(partuuid, str) and bool(PARTUUID_RE.match(partuuid))
+    valid_encrypted = isinstance(meta.get("encrypted"), bool)
+    if missing or meta.get("schema") != SCHEMA_VERSION or not valid_partuuid or not valid_encrypted:
+        reason = ", ".join(missing) if missing else (
+            "schema" if meta.get("schema") != SCHEMA_VERSION else (
+                "partuuid" if not valid_partuuid else "encrypted"
+            )
+        )
         return {
             "schema": SCHEMA_VERSION,
             "ok": False,
             "telemetry_enabled": False,
             "status": "corrupted",
-            "error": f"persistence layout invalid (missing/bad: {', '.join(missing) or 'schema'})",
+            "error": f"persistence layout invalid (missing/bad: {reason})",
         }
 
     overlay_opts = f"lowerdir=/run/wcos-live-ro,upperdir={root / 'upper'},workdir={root / 'work'}"
@@ -177,7 +267,7 @@ def reset_persistence(persist_root: pathlib.Path, confirm: bool) -> dict:
             raise ValueError(f"refusing to remove symlink: {sub}")
         if d.exists():
             shutil.rmtree(d)
-    for sub in ("upper/home", "upper/apps", "work"):
+    for sub in ("upper", "upper/home", "upper/apps", "work"):
         d = root / sub
         d.mkdir(parents=True, exist_ok=True)
         os.chmod(d, 0o700)

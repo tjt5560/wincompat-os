@@ -16,20 +16,70 @@ import json
 import os
 import pathlib
 import re
+import secrets
+import stat
 import sys
-import tempfile
 
 CAPS_SCHEMA = "wcos-display-caps-v1"
 PROFILE_SCHEMA = "wcos-display-profile-v1"
+MAX_PROFILE_BYTES = 1024 * 1024  # 1 MiB safety cap
 
 CONNECTOR_RE = re.compile(r"^card\d+-([A-Za-z0-9_-]+)$")
 VIRTUAL_PREFIXES = ("Virtual", "Unknown", "Writeback")
+FORBIDDEN_VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _is_forbidden_virtual_path(path: pathlib.Path) -> bool:
+    candidates = (
+        str(path),
+        os.path.normpath(str(path)),
+        str(path.resolve(strict=False)),
+    )
+    for cand in candidates:
+        for pref in FORBIDDEN_VIRTUAL_PREFIXES:
+            if cand == pref or cand.startswith(pref + "/"):
+                return True
+    return False
+
+
+def _assert_safe_profile_path(path: pathlib.Path) -> None:
+    if ".." in path.parts:
+        raise ValueError(f"refusing '..' traversal in profile path: {path}")
+    if _is_forbidden_virtual_path(path):
+        raise ValueError(f"refusing virtual/system path for display profile: {path}")
+    if path.is_symlink():
+        raise ValueError(f"refusing symlinked profile file: {path}")
+    cur = path.parent
+    while True:
+        if cur.is_symlink():
+            raise ValueError(f"refusing symlinked parent directory for profile: {cur}")
+        if cur == cur.parent:
+            break
+        cur = cur.parent
+
+
+def _strict_json_loads(raw: str) -> dict:
+    def _reject_const(val: str) -> None:
+        raise ValueError(f"non-finite JSON constant not allowed: {val}")
+
+    def _no_dups(pairs: list[tuple[str, object]]) -> dict:
+        out: dict = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    data = json.loads(raw, parse_constant=_reject_const, object_pairs_hook=_no_dups)
+    if not isinstance(data, dict):
+        raise ValueError("display profile JSON must be an object")
+    return data
 
 
 def _read_text(path: pathlib.Path) -> str | None:
-    if not path.is_file() or path.is_symlink():
-        return None
     try:
+        if not path.is_file() or path.is_symlink():
+            return None
         return path.read_text(encoding="utf-8").strip()
     except OSError:
         return None
@@ -46,18 +96,23 @@ def _read_int(path: pathlib.Path) -> int | None:
 
 
 def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o640) -> None:
-    if path.is_symlink():
-        raise ValueError(f"refusing to overwrite symlink: {path}")
+    _assert_safe_profile_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-disp-", dir=str(path.parent))
+    tmp_path = path.parent / f".wcos-disp-{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(tmp_path, flags, mode)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
-        os.chmod(tmp_name, mode)
-        os.replace(tmp_name, path)
+            fh.flush()
+            os.fchmod(fh.fileno(), mode)
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
     except Exception:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
         raise
 
 
@@ -112,13 +167,35 @@ def probe_displays(drm_root: pathlib.Path = pathlib.Path("/sys/class/drm")) -> d
 
 
 def load_profile(profile_file: pathlib.Path) -> dict:
-    if profile_file.is_symlink():
-        raise ValueError(f"refusing symlinked profile file: {profile_file}")
-    if not profile_file.is_file():
+    _assert_safe_profile_path(profile_file)
+    if not profile_file.exists():
         return {"schema": PROFILE_SCHEMA, "telemetry_enabled": False, "outputs": {}}
-    data = json.loads(profile_file.read_text(encoding="utf-8"))
+    try:
+        fd = os.open(profile_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as exc:
+        raise ValueError(f"cannot open display profile: {exc}") from exc
+    fd_owned = True
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"display profile is not a regular file: {profile_file}")
+        if st.st_size > MAX_PROFILE_BYTES:
+            raise ValueError(f"display profile exceeds size limit ({MAX_PROFILE_BYTES} bytes)")
+        fd_owned = False
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            raw = fh.read()
+    except Exception:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+    data = _strict_json_loads(raw)
     if data.get("schema") != PROFILE_SCHEMA:
         raise ValueError("unexpected display profile schema")
+    if not isinstance(data.get("outputs"), dict):
+        raise ValueError("display profile outputs must be an object")
     return data
 
 

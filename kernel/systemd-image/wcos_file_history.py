@@ -17,13 +17,18 @@ import hashlib
 import json
 import os
 import pathlib
+import secrets
 import shutil
+import stat
 import sys
-import tempfile
 
 SCHEMA_VERSION = "wcos-file-history-v1"
 MANIFEST_SCHEMA = "wcos-file-history-manifest-v1"
 MAX_FILE_BYTES = 512 * 1024 * 1024  # 512 MiB per file safety cap
+MAX_SNAPSHOTS = 1024
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024  # 16 MiB manifest safety cap
+
+FORBIDDEN_VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
 
 FORBIDDEN_SYSTEM_ROOTS: frozenset[str] = frozenset({
     "/",
@@ -44,6 +49,57 @@ FORBIDDEN_SYSTEM_ROOTS: frozenset[str] = frozenset({
 })
 
 
+def _is_forbidden_virtual_path(path: pathlib.Path) -> bool:
+    candidates = (
+        str(path),
+        os.path.normpath(str(path)),
+        str(path.resolve(strict=False)),
+    )
+    for cand in candidates:
+        for pref in FORBIDDEN_VIRTUAL_PREFIXES:
+            if cand == pref or cand.startswith(pref + "/"):
+                return True
+    return False
+
+
+def _assert_safe_root(path: pathlib.Path, label: str) -> pathlib.Path:
+    if ".." in path.parts:
+        raise ValueError(f"{label} must not contain '..' traversal: {path}")
+    if _is_forbidden_virtual_path(path):
+        raise ValueError(f"refusing to operate on a protected system root: {path}")
+    if path.is_symlink():
+        raise ValueError(f"{label} must not be a symlink: {path}")
+    cur = path.parent
+    while True:
+        if cur.is_symlink():
+            raise ValueError(f"{label} must not traverse a symlinked parent: {cur}")
+        if cur == cur.parent:
+            break
+        cur = cur.parent
+    res = path.resolve(strict=False)
+    if str(res) in FORBIDDEN_SYSTEM_ROOTS or _is_forbidden_virtual_path(res):
+        raise ValueError("refusing to operate on a protected system root")
+    return res
+
+
+def _strict_json_loads(raw: str) -> dict:
+    def _reject_const(val: str) -> None:
+        raise ValueError(f"non-finite JSON constant not allowed: {val}")
+
+    def _no_dups(pairs: list[tuple[str, object]]) -> dict:
+        out: dict = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    data = json.loads(raw, parse_constant=_reject_const, object_pairs_hook=_no_dups)
+    if not isinstance(data, dict):
+        raise ValueError("manifest JSON must be an object")
+    return data
+
+
 def _sha256_file(path: pathlib.Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
@@ -58,32 +114,38 @@ def _sha256_file(path: pathlib.Path) -> str:
 def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
     if path.is_symlink():
         raise ValueError(f"refusing to overwrite symlink: {path}")
+    if path.parent.is_symlink():
+        raise ValueError(f"refusing symlinked parent directory: {path.parent}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-fh-", dir=str(path.parent))
+    tmp_path = path.parent / f".wcos-fh-{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(tmp_path, flags, mode)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
-        os.chmod(tmp_name, mode)
-        os.replace(tmp_name, path)
+            fh.flush()
+            os.fchmod(fh.fileno(), mode)
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
     except Exception:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
         raise
 
 
 def _validate_roots(data_root: pathlib.Path, backup_root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
-    if data_root.is_symlink() or backup_root.is_symlink():
-        raise ValueError("data_root and backup_root must not be symlinks")
-    d_res = data_root.resolve()
-    b_res = backup_root.resolve()
-    if str(d_res) in FORBIDDEN_SYSTEM_ROOTS or str(b_res) in FORBIDDEN_SYSTEM_ROOTS:
-        raise ValueError("refusing to operate on a protected system root")
+    d_res = _assert_safe_root(data_root, "data_root")
+    b_res = _assert_safe_root(backup_root, "backup_root")
     if d_res == b_res or str(b_res).startswith(str(d_res) + os.sep) or str(d_res).startswith(str(b_res) + os.sep):
         raise ValueError("data_root and backup_root must not overlap")
     return d_res, b_res
 
 
 def _safe_relpath(rel: str) -> pathlib.PurePosixPath:
+    if not isinstance(rel, str):
+        raise ValueError(f"unsafe relative path: {rel!r}")
     raw = rel.strip().replace("\\", "/")
     if not raw or raw.startswith("/"):
         raise ValueError(f"path must be relative: {rel!r}")
@@ -95,6 +157,8 @@ def _safe_relpath(rel: str) -> pathlib.PurePosixPath:
 
 def _list_snapshot_dirs(backup_root: pathlib.Path) -> list[pathlib.Path]:
     snaps_dir = backup_root / "snapshots"
+    if snaps_dir.is_symlink():
+        raise ValueError(f"refusing symlinked snapshots directory: {snaps_dir}")
     if not snaps_dir.is_dir():
         return []
     return sorted(
@@ -107,7 +171,42 @@ def _load_manifest(snap_dir: pathlib.Path) -> dict:
     mf = snap_dir / "MANIFEST.json"
     if mf.is_symlink() or not mf.is_file():
         raise ValueError(f"missing or symlinked manifest in {snap_dir.name}")
-    return json.loads(mf.read_text(encoding="utf-8"))
+    try:
+        fd = os.open(mf, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as exc:
+        raise ValueError(f"cannot open manifest in {snap_dir.name}: {exc}") from exc
+    fd_owned = True
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"manifest is not a regular file in {snap_dir.name}")
+        if st.st_size > MAX_MANIFEST_BYTES:
+            raise ValueError(f"manifest exceeds safety limit ({MAX_MANIFEST_BYTES} bytes)")
+        fd_owned = False
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            raw = fh.read()
+    except Exception:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+    data = _strict_json_loads(raw)
+    if data.get("schema") != MANIFEST_SCHEMA:
+        raise ValueError(f"unexpected manifest schema in {snap_dir.name}")
+    if not isinstance(data.get("snapshot_id"), str) or not isinstance(data.get("created_at_utc"), str):
+        raise ValueError(f"malformed manifest metadata in {snap_dir.name}")
+    files = data.get("files")
+    if not isinstance(files, dict):
+        raise ValueError(f"manifest files field must be an object in {snap_dir.name}")
+    for rel_key, meta in files.items():
+        _safe_relpath(rel_key)
+        if not isinstance(meta, dict):
+            raise ValueError(f"malformed file entry for {rel_key!r} in {snap_dir.name}")
+        if not isinstance(meta.get("sha256"), str) or not isinstance(meta.get("size"), int) or isinstance(meta.get("size"), bool):
+            raise ValueError(f"malformed file hash/size for {rel_key!r} in {snap_dir.name}")
+    return data
 
 
 def create_snapshot(
@@ -119,11 +218,17 @@ def create_snapshot(
     d_res, b_res = _validate_roots(data_root, backup_root)
     if not d_res.is_dir():
         raise ValueError(f"data_root does not exist: {d_res}")
-    if max_snapshots < 1:
-        raise ValueError("max_snapshots must be >= 1")
+    if isinstance(max_snapshots, bool) or max_snapshots < 1 or max_snapshots > MAX_SNAPSHOTS:
+        raise ValueError(f"max_snapshots must be between 1 and {MAX_SNAPSHOTS}")
 
+    b_res.mkdir(parents=True, exist_ok=True)
+    os.chmod(b_res, 0o700)
     snaps_dir = b_res / "snapshots"
+    if snaps_dir.is_symlink():
+        raise ValueError(f"refusing symlinked snapshots directory: {snaps_dir}")
     snaps_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(snaps_dir, 0o700)
+
     existing = _list_snapshot_dirs(b_res)
     prev_dir = existing[-1] if existing else None
     prev_files: dict[str, dict] = {}
@@ -139,7 +244,10 @@ def create_snapshot(
     snap_id = f"{base_id}-{seq:02d}"
     snap_dir = snaps_dir / snap_id
     files_dir = snap_dir / "files"
-    files_dir.mkdir(parents=True, exist_ok=False)
+    snap_dir.mkdir(parents=False, exist_ok=False)
+    os.chmod(snap_dir, 0o700)
+    files_dir.mkdir(parents=False, exist_ok=False)
+    os.chmod(files_dir, 0o700)
 
     manifest_files: dict[str, dict] = {}
     dedup_count = 0
@@ -220,9 +328,10 @@ def create_snapshot(
 
 
 def prune_snapshots(backup_root: pathlib.Path, keep: int) -> dict:
-    if keep < 1:
-        raise ValueError("keep must be >= 1")
-    snaps = _list_snapshot_dirs(backup_root)
+    b_res = _assert_safe_root(backup_root, "backup_root")
+    if isinstance(keep, bool) or keep < 1 or keep > MAX_SNAPSHOTS:
+        raise ValueError(f"keep must be between 1 and {MAX_SNAPSHOTS}")
+    snaps = _list_snapshot_dirs(b_res)
     removed: list[str] = []
     while len(snaps) > keep:
         oldest = snaps.pop(0)
@@ -232,7 +341,8 @@ def prune_snapshots(backup_root: pathlib.Path, keep: int) -> dict:
 
 
 def get_timeline(backup_root: pathlib.Path, rel_path: str | None = None) -> dict:
-    snaps = list(reversed(_list_snapshot_dirs(backup_root)))
+    b_res = _assert_safe_root(backup_root, "backup_root")
+    snaps = list(reversed(_list_snapshot_dirs(b_res)))
     filter_rel = _safe_relpath(rel_path).as_posix() if rel_path else None
     entries: list[dict] = []
     for snap_dir in snaps:
@@ -288,15 +398,16 @@ def restore_path(
     rel = _safe_relpath(rel_path).as_posix()
     if "/" in snapshot_id or "\\" in snapshot_id or snapshot_id in ("", ".", ".."):
         raise ValueError(f"invalid snapshot_id: {snapshot_id!r}")
-    snap_dir = b_res / "snapshots" / snapshot_id
+    snaps_dir = b_res / "snapshots"
+    if snaps_dir.is_symlink():
+        raise ValueError(f"refusing symlinked snapshots directory: {snaps_dir}")
+    snap_dir = snaps_dir / snapshot_id
     if not snap_dir.is_dir() or snap_dir.is_symlink():
         raise ValueError(f"snapshot not found: {snapshot_id}")
 
     mf = _load_manifest(snap_dir)
     files = mf.get("files", {})
-    target_root = dest_root.resolve() if dest_root else d_res
-    if str(target_root) in FORBIDDEN_SYSTEM_ROOTS:
-        raise ValueError("refusing to restore into a protected system root")
+    target_root = _assert_safe_root(dest_root, "dest_root") if dest_root is not None else d_res
 
     targets: list[str] = []
     if rel in files:
@@ -310,32 +421,46 @@ def restore_path(
     # Verify SHA-256 of every file BEFORE writing anything (fail-closed)
     verified: list[tuple[str, pathlib.Path, str]] = []
     for item_rel in targets:
-        src = snap_dir / "files" / item_rel
+        safe_item = _safe_relpath(item_rel).as_posix()
+        src = snap_dir / "files" / safe_item
         if src.is_symlink() or not src.is_file():
-            raise ValueError(f"snapshot file missing or symlinked: {item_rel}")
+            raise ValueError(f"snapshot file missing or symlinked: {safe_item}")
         expected_sha = files[item_rel]["sha256"]
         actual_sha = _sha256_file(src)
         if actual_sha != expected_sha:
             raise ValueError(
-                f"integrity check failed for {item_rel}: expected {expected_sha}, got {actual_sha}"
+                f"integrity check failed for {safe_item}: expected {expected_sha}, got {actual_sha}"
             )
-        verified.append((item_rel, src, actual_sha))
+        verified.append((safe_item, src, actual_sha))
 
     restored: list[str] = []
     if not dry_run:
         for item_rel, src, _sha in verified:
+            # Refuse any symlinked intermediate directory inside target_root
+            cur = target_root
+            for part in pathlib.PurePosixPath(item_rel).parts[:-1]:
+                cur = cur / part
+                if cur.is_symlink():
+                    raise ValueError(f"refusing symlinked restore parent directory: {cur}")
             dst = target_root / item_rel
             if dst.is_symlink():
                 raise ValueError(f"refusing to overwrite symlink destination: {dst}")
             dst.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(prefix=".wcos-restore-", dir=str(dst.parent))
-            os.close(fd)
+            tmp_path = dst.parent / f".wcos-restore-{secrets.token_hex(8)}.tmp"
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+            fd = os.open(tmp_path, flags, 0o600)
             try:
-                shutil.copy2(src, tmp_name)
-                os.replace(tmp_name, dst)
+                with os.fdopen(fd, "wb") as out_fh, src.open("rb") as in_fh:
+                    shutil.copyfileobj(in_fh, out_fh, length=65536)
+                    out_fh.flush()
+                    os.fsync(out_fh.fileno())
+                shutil.copystat(src, tmp_path, follow_symlinks=False)
+                os.replace(tmp_path, dst)
             except Exception:
-                if os.path.exists(tmp_name):
-                    os.unlink(tmp_name)
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
                 raise
             restored.append(item_rel)
     else:
