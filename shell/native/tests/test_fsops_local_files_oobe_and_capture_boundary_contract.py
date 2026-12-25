@@ -58,6 +58,8 @@ class FsopsLocalFilesOobeAndCaptureBoundaryContractTest(unittest.TestCase):
         oobe_src = OOBE_RS.read_text(encoding="utf-8")
         self.assertIn("fn is_forbidden_oobe_path(", oobe_src)
         self.assertIn("0o600", oobe_src)
+        self.assertIn("save_privacy_atomic(", oobe_src)
+        self.assertNotIn("save_privacy(", oobe_src)
 
     def test_02_bounded_reads_and_caps(self) -> None:
         lf_src = LOCAL_FILES_RS.read_text(encoding="utf-8")
