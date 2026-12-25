@@ -24,6 +24,62 @@
 #   service-supervision-test.sh --check-logs SERIAL.log [--limit-ms 2000]
 set -euo pipefail
 
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IMG="${IMG:-$HERE/work/wcos-systemd.img}"
 ACCEL="${QEMU_ACCEL:-${WCOS_QEMU_ACCEL:-auto}}"
@@ -56,19 +112,44 @@ USAGE
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --image)        IMG="$2"; shift 2 ;;
-    --accel)        ACCEL="$2"; shift 2 ;;
-    --mem)          MEM="$2"; shift 2 ;;
-    --smp)          SMP="$2"; shift 2 ;;
-    --timeout)      TIMEOUT_S="$2"; shift 2 ;;
-    --limit-ms)     LIMIT_MS="$2"; shift 2 ;;
-    --watchdog-sec) WATCHDOG_SEC="$2"; shift 2 ;;
-    --log-dir)      LOG_DIR="$2"; shift 2 ;;
-    --check-logs)   CHECK_LOG="$2"; shift 2 ;;
+    --image)        [ $# -ge 2 ] || { echo "service-supervision-test: --image needs a value" >&2; exit 2; }; IMG="$2"; shift 2 ;;
+    --accel)        [ $# -ge 2 ] || { echo "service-supervision-test: --accel needs a value" >&2; exit 2; }; ACCEL="$2"; shift 2 ;;
+    --mem)          [ $# -ge 2 ] || { echo "service-supervision-test: --mem needs a value" >&2; exit 2; }; MEM="$2"; shift 2 ;;
+    --smp)          [ $# -ge 2 ] || { echo "service-supervision-test: --smp needs a value" >&2; exit 2; }; SMP="$2"; shift 2 ;;
+    --timeout)      [ $# -ge 2 ] || { echo "service-supervision-test: --timeout needs a value" >&2; exit 2; }; TIMEOUT_S="$2"; shift 2 ;;
+    --limit-ms)     [ $# -ge 2 ] || { echo "service-supervision-test: --limit-ms needs a value" >&2; exit 2; }; LIMIT_MS="$2"; shift 2 ;;
+    --watchdog-sec) [ $# -ge 2 ] || { echo "service-supervision-test: --watchdog-sec needs a value" >&2; exit 2; }; WATCHDOG_SEC="$2"; shift 2 ;;
+    --log-dir)      [ $# -ge 2 ] || { echo "service-supervision-test: --log-dir needs a value" >&2; exit 2; }; LOG_DIR="$2"; shift 2 ;;
+    --check-logs)   [ $# -ge 2 ] || { echo "service-supervision-test: --check-logs needs a value" >&2; exit 2; }; CHECK_LOG="$2"; shift 2 ;;
     -h|--help)      usage; exit 0 ;;
     *)              echo "service-supervision-test: unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+case "$ACCEL" in
+  auto|kvm|tcg) ;;
+  *) echo "service-supervision-test: --accel must be auto, kvm, or tcg (got '$ACCEL')" >&2; exit 2 ;;
+esac
+if ! [[ "$MEM" =~ ^[1-9][0-9]*[MmGg]?$ ]]; then
+  echo "service-supervision-test: --mem must be a positive integer/size (got '$MEM')" >&2; exit 2
+fi
+if ! [[ "$SMP" =~ ^[1-9][0-9]*$ ]] || [ "$SMP" -gt 128 ]; then
+  echo "service-supervision-test: --smp must be an integer 1..128 (got '$SMP')" >&2; exit 2
+fi
+if ! [[ "$TIMEOUT_S" =~ ^[1-9][0-9]*$ ]]; then
+  echo "service-supervision-test: --timeout must be a positive integer (got '$TIMEOUT_S')" >&2; exit 2
+fi
+if ! [[ "$LIMIT_MS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "service-supervision-test: --limit-ms must be a positive integer (got '$LIMIT_MS')" >&2; exit 2
+fi
+if ! [[ "$WATCHDOG_SEC" =~ ^[1-9][0-9]*$ ]]; then
+  echo "service-supervision-test: --watchdog-sec must be a positive integer (got '$WATCHDOG_SEC')" >&2; exit 2
+fi
+if [ -n "$LOG_DIR" ]; then _reject_unsafe_path "--log-dir" "$LOG_DIR"; fi
+_reject_unsafe_path "SUPERVISION_FAIL_DIR" "$FAIL_DIR"
+if [ -n "${OVMF_CODE:-}" ]; then _reject_unsafe_path "OVMF_CODE" "$OVMF_CODE"; fi
+if [ -n "${OVMF_VARS:-}" ]; then _reject_unsafe_path "OVMF_VARS" "$OVMF_VARS"; fi
+MAX_LOG_BYTES=16777216
 
 WATCHDOG_MS=$(( WATCHDOG_SEC * 1000 ))
 
@@ -171,7 +252,13 @@ check_logs() {
 }
 
 if [ -n "$CHECK_LOG" ]; then
-  [ -r "$CHECK_LOG" ] || { echo "service-supervision-test: unreadable serial log: $CHECK_LOG" >&2; exit 2; }
+  _reject_unsafe_path "--check-logs" "$CHECK_LOG"
+  if [ -L "$CHECK_LOG" ] || [ -p "$CHECK_LOG" ] || [ -d "$CHECK_LOG" ] || [ ! -f "$CHECK_LOG" ] || [ ! -r "$CHECK_LOG" ]; then
+    echo "service-supervision-test: unreadable or non-regular serial log: $CHECK_LOG" >&2; exit 2
+  fi
+  if [ "$(stat -c %s "$CHECK_LOG")" -gt "$MAX_LOG_BYTES" ]; then
+    echo "service-supervision-test: serial log exceeds ${MAX_LOG_BYTES} bytes: $CHECK_LOG" >&2; exit 2
+  fi
   check_logs "$CHECK_LOG"
   if [ "$FAIL" -ne 0 ]; then
     dump_failure_diagnostics "$CHECK_LOG"
@@ -181,6 +268,10 @@ if [ -n "$CHECK_LOG" ]; then
   exit $?
 fi
 
+_reject_unsafe_path "--image" "$IMG"
+if [ -L "$IMG" ] || [ -p "$IMG" ] || [ -d "$IMG" ]; then
+  echo "service-supervision-test: refusing non-regular --image: $IMG" >&2; exit 2
+fi
 if [ ! -r "$IMG" ]; then
   echo "SKIP: prebuilt systemd image not found or unreadable ($IMG)"
   exit 77
@@ -221,8 +312,9 @@ BASE_FMT="raw"
 case "$IMG_ABS" in *.qcow2) BASE_FMT="qcow2" ;; esac
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/wcos-supervision.XXXXXX")"
+chmod 700 "$TMP"
 cleanup() { rm -rf "$TMP"; }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 STAGE="$TMP/extra"
 mkdir -p "$STAGE/usr/local/sbin" \

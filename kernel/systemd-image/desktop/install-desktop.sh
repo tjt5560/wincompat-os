@@ -10,13 +10,91 @@
 #      WCOS_EXPLORER_BIN=<path> (optional) is installed as /usr/bin/wcos-explorer alongside
 # /usr/share/applications/wcos-explorer.desktop.
 set -euo pipefail
+
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../../.." && pwd)"
 PKGS="libpam-systemd,dbus-user-session,labwc,libegl1,libgles2,libgl1-mesa-dri,libgtk-4-1,libgtk4-layer-shell0,at-spi2-core,fonts-inter,fonts-wine"
-if [ "${1:-}" = --packages ]; then echo "$PKGS"; exit 0; fi
-DIR="${1:?usage: install-desktop.sh --packages | --check | ROOTFS}"
+if [ "$#" -ne 1 ]; then
+  echo "usage: install-desktop.sh --packages | --check | ROOTFS" >&2
+  exit 2
+fi
+if [ "$1" = --packages ]; then echo "$PKGS"; exit 0; fi
+DIR="$1"
 die() { echo "install-desktop: $*" >&2; exit 1; }
 S="$ROOT/shell/session"; L="$ROOT/compat/launcher"; SHELL_BIN="${WCOS_SHELL_BIN:-$HERE/wcos-shell-placeholder}"
 EXPLORER_BIN="${WCOS_EXPLORER_BIN:-}"
+if [ -n "${WCOS_SHELL_BIN:-}" ]; then
+  _reject_unsafe_path "WCOS_SHELL_BIN" "$WCOS_SHELL_BIN"
+  if [ -p "$WCOS_SHELL_BIN" ] || [ -d "$WCOS_SHELL_BIN" ]; then
+    echo "install-desktop: refusing non-regular WCOS_SHELL_BIN: $WCOS_SHELL_BIN" >&2; exit 2
+  fi
+fi
+if [ -n "$EXPLORER_BIN" ]; then
+  _reject_unsafe_path "WCOS_EXPLORER_BIN" "$EXPLORER_BIN"
+  if [ -p "$EXPLORER_BIN" ] || [ -d "$EXPLORER_BIN" ]; then
+    echo "install-desktop: refusing non-regular WCOS_EXPLORER_BIN: $EXPLORER_BIN" >&2; exit 2
+  fi
+fi
+if [ "$DIR" != --check ]; then
+  _reject_unsafe_path "ROOTFS" "$DIR"
+  if [ -L "$DIR" ] || [ -p "$DIR" ] || [ ! -d "$DIR" ]; then
+    echo "install-desktop: ROOTFS must be an existing regular directory: $DIR" >&2; exit 2
+  fi
+fi
 EXPLORER_DESKTOP="$S/applications/wcos-explorer.desktop"
 for f in "$S/wcos-desktop-session" "$S/labwc/rc.xml" "$S/labwc/menu.xml" "$EXPLORER_DESKTOP" "$SHELL_BIN" "$L/wcos-open" "$L/hung/wcos-hung.c"; do
   [ -f "$f" ] || die "missing $f"
@@ -40,7 +118,7 @@ if command -v readelf >/dev/null 2>&1 && head -c 4 "$SHELL_BIN" | grep -q $'^\x7
     die "$SHELL_BIN links libgtk4-layer-shell after libwayland-client (DT_NEEDED #$ls_line > #$wl_line); rebuild with gtk4-layer-shell linked first"
   fi
 fi
-HUNG="$(mktemp -d)"; trap 'rm -rf "$HUNG"' EXIT
+HUNG="$(mktemp -d)"; chmod 700 "$HUNG"; trap 'rm -rf "$HUNG"' EXIT INT TERM
 make -s -C "$L/hung" OUT="$HUNG" || die "wcos-hung.exe doesn't build"
 [ -s "$HUNG/wcos-hung.exe" ] || die "wcos-hung.exe wasn't built"
 if [ "$DIR" = --check ]; then echo "install-desktop: files ok"; exit 0; fi
