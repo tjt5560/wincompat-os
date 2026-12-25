@@ -4,10 +4,15 @@
 #include <windows.h>
 #include <stdio.h>
 
-int main(void)
+#define CHILDSTART_SLEEP_MS 3000U
+#define CHILDSTART_EXIT_CODE 7
+
+int main(int argc, char **argv)
 {
-    printf("CHILDSTART child pid=%lu\n", GetCurrentProcessId());
+    (void)argv;
+    if (argc != 1) return 2;
+    printf("CHILDSTART child pid=%lu\n", (unsigned long)GetCurrentProcessId());
     fflush(stdout);
-    Sleep(3000);
-    return 7;
+    Sleep(CHILDSTART_SLEEP_MS);
+    return CHILDSTART_EXIT_CODE;
 }

@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import pathlib
 import pwd
@@ -54,6 +55,125 @@ _EICAR_PARTS = (
 )
 
 
+
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+_USR_MERGE_SYMLINKS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
+_UNIT_RE = re.compile(r"^[A-Za-z0-9@._-]{1,128}$")
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+MAX_JSON_BYTES = 4 * 1024 * 1024
+MAX_DENY_LOG_BYTES = 16 * 1024 * 1024
+MAX_INSTALLER_BYTES = 512 * 1024 * 1024
+
+
+def _is_forbidden_sys_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
+
+
+def _assert_safe_path(path: pathlib.Path | str, *, label: str = "path", allow_usr_merge: bool = False, allow_final_symlink: bool = False) -> pathlib.Path:
+    raw = os.fspath(path)
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"unsafe {label}: empty or control character")
+    parts = pathlib.PurePosixPath(raw).parts
+    if ".." in parts:
+        raise ValueError(f"unsafe {label}: parent traversal not allowed")
+    if _is_forbidden_sys_path(raw):
+        raise ValueError(f"unsafe {label}: virtual filesystem path refused")
+    p = pathlib.Path(raw)
+    probe = p if p.is_absolute() else pathlib.Path.cwd() / p
+    cur = pathlib.Path("/")
+    check_parts = probe.parts[1:-1] if allow_final_symlink else probe.parts[1:]
+    for part in check_parts:
+        cur = cur / part
+        if allow_usr_merge and str(cur) in _USR_MERGE_SYMLINKS:
+            continue
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"unsafe {label}: symlink refused at {cur}")
+    try:
+        resolved = os.path.realpath(probe)
+    except OSError:
+        resolved = str(probe)
+    if _is_forbidden_sys_path(resolved):
+        raise ValueError(f"unsafe {label}: resolves into virtual filesystem")
+    return p
+
+
+def _strict_json_loads(text: str) -> Any:
+    def _no_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    def _no_nan(tok: str) -> Any:
+        raise ValueError(f"non-finite JSON constant: {tok!r}")
+
+    return json.loads(text, object_pairs_hook=_no_dups, parse_constant=_no_nan)
+
+
+def _read_bounded_text(path: pathlib.Path, *, max_bytes: int = MAX_JSON_BYTES, label: str = "file") -> str:
+    p = _assert_safe_path(path, label=label)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
+    fd = os.open(p, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"expected regular file for {label}: {p}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label} exceeds {max_bytes} bytes: {p}")
+        chunks: list[bytes] = []
+        total = 0
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            while True:
+                chunk = f.read(min(65536, max_bytes - total + 1))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"{label} exceeds {max_bytes} bytes: {p}")
+                chunks.append(chunk)
+        return b"".join(chunks).decode("utf-8", errors="replace")
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _safe_basename(name: Any, *, label: str = "filename") -> str:
+    if not isinstance(name, str) or not name or "/" in name or "\\" in name or name in (".", ".."):
+        raise ValueError(f"unsafe {label}: {name!r}")
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in name):
+        raise ValueError(f"unsafe {label}: control character")
+    return name
+
+
+def _atomic_write_text(path: pathlib.Path, text: str, *, mode: int = 0o600) -> None:
+    p = _assert_safe_path(path, label="output file")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = -1
+            f.write(text)
+            f.flush()
+        os.replace(tmp_name, p)
+    except Exception:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def make_eicar_mz_payload() -> bytes:
     """Build a minimal MZ-prefixed test file containing the EICAR test string."""
     return b"MZ" + b"\x00" * 62 + b"".join(_EICAR_PARTS) + b"\n"
@@ -61,16 +181,23 @@ def make_eicar_mz_payload() -> bytes:
 
 def sha256_file(path: pathlib.Path) -> str:
     """Hash a regular file without following symlinks or blocking on FIFOs."""
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-    fd = os.open(path, flags)
+    p = _assert_safe_path(path, label="installer", allow_final_symlink=True)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
+    fd = os.open(p, flags)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"expected regular file: {path}")
+            raise ValueError(f"expected regular file: {p}")
+        if st.st_size > MAX_INSTALLER_BYTES:
+            raise ValueError(f"file exceeds {MAX_INSTALLER_BYTES} bytes: {p}")
         h = hashlib.sha256()
+        total = 0
         with os.fdopen(fd, "rb") as f:
             fd = -1
             for chunk in iter(lambda: f.read(1 << 20), b""):
+                total += len(chunk)
+                if total > MAX_INSTALLER_BYTES:
+                    raise ValueError(f"file exceeds {MAX_INSTALLER_BYTES} bytes: {p}")
                 h.update(chunk)
         return h.hexdigest()
     finally:
@@ -94,8 +221,8 @@ def parse_gate_denials(text: str) -> list[dict[str, Any]]:
         if not payload:
             continue
         try:
-            rec = json.loads(payload)
-        except json.JSONDecodeError:
+            rec = _strict_json_loads(payload)
+        except (json.JSONDecodeError, ValueError):
             continue
         if isinstance(rec, dict) and rec.get("action") == "deny":
             denials.append(rec)
@@ -139,6 +266,10 @@ def render_gate_dropin(
         return None
     if mode not in ("on", "delay", "deny"):
         raise ValueError(f"unsupported gate mode: {mode!r}")
+    if deadline_s is not None and (isinstance(deadline_s, bool) or not math.isfinite(deadline_s) or deadline_s <= 0):
+        raise ValueError(f"deadline_s must be a finite number > 0: {deadline_s!r}")
+    if isinstance(delay_s, bool) or not math.isfinite(delay_s) or delay_s < 0:
+        raise ValueError(f"delay_s must be a finite number >= 0: {delay_s!r}")
     cmd = f"{GATE_EXEC_BASE} --enable"
     if deadline_s is not None:
         cmd += f" --deadline {deadline_s}"
@@ -164,6 +295,8 @@ class GateController:
         deadline_s: float | None = None,
         delay_s: float = 2.0,
     ) -> None:
+        if not _UNIT_RE.match(unit):
+            raise ValueError(f"unsafe systemd unit name: {unit!r}")
         self.unit = unit
         self.deny_log = deny_log
         self.deadline_s = deadline_s
@@ -184,7 +317,7 @@ class GateController:
         dropin_dir.mkdir(parents=True, exist_ok=True)
         content = render_gate_dropin(mode, deadline_s=self.deadline_s, delay_s=self.delay_s)
         assert content is not None
-        dropin.write_text(content, encoding="utf-8")
+        _atomic_write_text(dropin, content, mode=0o600)
         subprocess.run(["systemctl", "daemon-reload"], check=False)
         rc = subprocess.run(["systemctl", "restart", self.unit], check=False).returncode
         return {"mode": mode, "systemctl_rc": rc}
@@ -192,16 +325,8 @@ class GateController:
     def read_denials(self) -> list[dict[str, Any]]:
         chunks: list[str] = []
         try:
-            dfd = os.open(self.deny_log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-            try:
-                if stat.S_ISREG(os.fstat(dfd).st_mode):
-                    with os.fdopen(dfd, "r", encoding="utf-8", errors="replace") as df:
-                        dfd = -1
-                        chunks.append(df.read())
-            finally:
-                if dfd >= 0:
-                    os.close(dfd)
-        except OSError:
+            chunks.append(_read_bounded_text(self.deny_log, max_bytes=MAX_DENY_LOG_BYTES, label="deny_log"))
+        except (OSError, ValueError):
             pass
         cmd = ["journalctl", "-u", self.unit, "--no-pager", "-o", "cat"]
         if self._since_ts:
@@ -331,9 +456,17 @@ def run_suite(
     emit: Callable[[str], None] = _default_emit,
 ) -> dict[str, Any]:
     """Run all four DN-0005 real-installer phases and emit structured markers."""
-    meta = json.loads((fixture_dir / "expected.json").read_text(encoding="utf-8"))
-    installer = fixture_dir / meta["file"]
-    want_sha = meta["sha256"]
+    fixture_dir = _assert_safe_path(fixture_dir, label="fixture_dir")
+    install_root = _assert_safe_path(install_root, label="install_root")
+    _assert_safe_path(launcher, label="launcher", allow_usr_merge=True)
+    meta = _strict_json_loads(_read_bounded_text(fixture_dir / "expected.json", max_bytes=MAX_JSON_BYTES, label="expected.json"))
+    if not isinstance(meta, dict):
+        raise ValueError("expected.json must be a JSON object")
+    installer_name = _safe_basename(meta.get("file"), label="installer file")
+    want_sha = str(meta.get("sha256", "")).lower()
+    if not _SHA256_RE.match(want_sha):
+        raise ValueError("expected.json has invalid sha256")
+    installer = _assert_safe_path(fixture_dir / installer_name, label="installer")
     gate = gate or GateController()
 
     suite_t0 = time.monotonic()
@@ -360,7 +493,7 @@ def run_suite(
     if not installer.is_file():
         check("fixture-sha256", False, f"missing installer {installer}")
         results["all_ok"] = False
-        emit(f"INST-GATE: SUMMARY {json.dumps(results, sort_keys=True)}")
+        emit(f"INST-GATE: SUMMARY {json.dumps(results, sort_keys=True, allow_nan=False)}")
         return results
 
     got_sha = sha256_file(installer)
@@ -480,13 +613,13 @@ def run_suite(
                         emit(f"INST-GATE: GATE-LOG phase={phase} {jline}")
 
         results["phases"][phase] = phase_rec
-        emit(f"INST-GATE: RESULT {json.dumps(phase_rec, sort_keys=True)}")
+        emit(f"INST-GATE: RESULT {json.dumps(phase_rec, sort_keys=True, allow_nan=False)}")
 
     # Always restore gate to off at the end of the test run.
     step("cleanup", "gate-off-start")
     gate.set_mode("off")
     step("cleanup", "suite-done", f"all_ok={results['all_ok']}")
-    emit(f"INST-GATE: SUMMARY {json.dumps(results, sort_keys=True)}")
+    emit(f"INST-GATE: SUMMARY {json.dumps(results, sort_keys=True, allow_nan=False)}")
     return results
 
 
@@ -504,6 +637,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=float, default=180.0)
     ap.add_argument("--allow-same-partition", action="store_true")
     args = ap.parse_args(argv)
+    try:
+        _assert_safe_path(args.fixture_dir, label="--fixture-dir")
+        _assert_safe_path(args.install_root, label="--install-root")
+        _assert_safe_path(args.launcher, label="--launcher", allow_usr_merge=True)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.deadline is not None and (not math.isfinite(args.deadline) or args.deadline <= 0):
+        print("error: --deadline must be a finite number > 0", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.delay) or args.delay < 0:
+        print("error: --delay must be a finite number >= 0", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        print("error: --timeout must be a finite number > 0", file=sys.stderr)
+        return 2
 
     gate = GateController(deadline_s=args.deadline, delay_s=args.delay)
     res = run_suite(

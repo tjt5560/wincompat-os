@@ -47,12 +47,33 @@ RESULT_RE = re.compile(r"INST-GATE: RESULT (\{.*\})")
 SUMMARY_RE = re.compile(r"INST-GATE: SUMMARY (\{.*\})")
 
 
+
+MAX_CORPUS_BYTES = 4 * 1024 * 1024
+MAX_SERIAL_LOG_BYTES = 64 * 1024 * 1024
+
+
+def _assert_safe_path(path: pathlib.Path | str, *, label: str = "path") -> pathlib.Path:
+    return guest._assert_safe_path(path, label=label)
+
+
+def _read_bounded_text(path: pathlib.Path, *, max_bytes: int, label: str = "file") -> str:
+    return guest._read_bounded_text(path, max_bytes=max_bytes, label=label)
+
+
+def _strict_json_loads(text: str) -> Any:
+    return guest._strict_json_loads(text)
+
+
+def _atomic_write_text(path: pathlib.Path, text: str, *, mode: int = 0o600) -> None:
+    guest._atomic_write_text(path, text, mode=mode)
+
+
 def load_pinned_installer(
     corpus_path: pathlib.Path = CORPUS_TOML,
     app_id: str = INSTALLER_ID,
 ) -> dict[str, Any]:
     """Load the pinned installer entry from compat/apps/corpus.toml."""
-    data = tomllib.loads(corpus_path.read_text(encoding="utf-8"))
+    data = tomllib.loads(_read_bounded_text(corpus_path, max_bytes=MAX_CORPUS_BYTES, label="corpus.toml"))
     for app in data.get("app", []):
         if app.get("id") == app_id:
             if app.get("kind") != "installer":
@@ -66,21 +87,7 @@ def load_pinned_installer(
 
 def sha256_file(path: pathlib.Path) -> str:
     """Hash a regular file without following symlinks or blocking on FIFOs."""
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-    fd = os.open(path, flags)
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"expected regular file: {path}")
-        h = hashlib.sha256()
-        with os.fdopen(fd, "rb") as f:
-            fd = -1
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                h.update(chunk)
-        return h.hexdigest()
-    finally:
-        if fd >= 0:
-            os.close(fd)
+    return guest.sha256_file(path)
 
 
 def stage_payload(
@@ -92,7 +99,15 @@ def stage_payload(
     delay_s: float = 2.0,
 ) -> dict[str, Any]:
     """Stage the verified --extra-units tree for guest injection."""
+    stage_dir = _assert_safe_path(stage_dir, label="stage_dir")
+    installer_path = _assert_safe_path(installer_path, label="installer_path")
+    corpus_path = _assert_safe_path(corpus_path, label="corpus_path")
+    if deadline_s is not None and (isinstance(deadline_s, bool) or not math.isfinite(deadline_s) or deadline_s <= 0):
+        raise ValueError(f"deadline_s must be a finite number > 0: {deadline_s!r}")
+    if isinstance(delay_s, bool) or not math.isfinite(delay_s) or delay_s < 0:
+        raise ValueError(f"delay_s must be a finite number >= 0: {delay_s!r}")
     entry = load_pinned_installer(corpus_path=corpus_path)
+    guest._safe_basename(entry["file"], label="installer file")
     if not installer_path.is_file():
         raise FileNotFoundError(
             f"pinned installer not cached at {installer_path}; run compat/apps/fetch-apps.sh first"
@@ -131,8 +146,7 @@ def stage_payload(
         "delay_s": delay_s,
     }
     expected_dst = share_dir / "expected.json"
-    expected_dst.write_text(json.dumps(expected, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    expected_dst.chmod(0o644)
+    _atomic_write_text(expected_dst, json.dumps(expected, indent=2, sort_keys=True, allow_nan=False) + "\n", mode=0o644)
 
     unit_text = (HERE / "wcos-installer-gate.service").read_text(encoding="utf-8")
     extra_args = []
@@ -146,8 +160,7 @@ def stage_payload(
             "--fixture-dir /usr/local/share/wcos-installer-gate " + " ".join(extra_args),
         )
     unit_dst = unit_dir / "wcos-installer-gate.service"
-    unit_dst.write_text(unit_text, encoding="utf-8")
-    unit_dst.chmod(0o644)
+    _atomic_write_text(unit_dst, unit_text, mode=0o644)
 
     link = wants_dir / "wcos-installer-gate.service"
     if link.exists() or link.is_symlink():
@@ -157,8 +170,7 @@ def stage_payload(
     selftest_d = unit_dir / "wcos-selftest.service.d"
     selftest_d.mkdir(parents=True, exist_ok=True)
     dropin = selftest_d / "10-after-installer-gate.conf"
-    dropin.write_text("[Unit]\nAfter=wcos-installer-gate.service\n", encoding="utf-8")
-    dropin.chmod(0o644)
+    _atomic_write_text(dropin, "[Unit]\nAfter=wcos-installer-gate.service\n", mode=0o644)
 
     return expected
 
@@ -182,16 +194,16 @@ def judge_log(log_text: str) -> tuple[list[str], dict[str, Any]]:
         m_res = RESULT_RE.search(line)
         if m_res:
             try:
-                rec = json.loads(m_res.group(1))
+                rec = _strict_json_loads(m_res.group(1))
                 if isinstance(rec, dict) and "phase" in rec:
                     phases[rec["phase"]] = rec
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, ValueError):
                 problems.append(f"malformed RESULT JSON: {m_res.group(1)[:80]}")
         m_sum = SUMMARY_RE.search(line)
         if m_sum:
             try:
-                summary = json.loads(m_sum.group(1))
-            except json.JSONDecodeError:
+                summary = _strict_json_loads(m_sum.group(1))
+            except (json.JSONDecodeError, ValueError):
                 problems.append("malformed SUMMARY JSON")
 
     for req in guest.REQUIRED_CHECKS:
@@ -322,8 +334,8 @@ def run_guest(
     if not serial_log.is_file():
         print(f"FAIL: no serial log produced at {serial_log}", file=sys.stderr)
         return 1
-    problems, report = judge_log(serial_log.read_text(encoding="utf-8", errors="replace"))
-    (out_dir / "verdict.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    problems, report = judge_log(_read_bounded_text(serial_log, max_bytes=MAX_SERIAL_LOG_BYTES, label="serial.log"))
+    _atomic_write_text(out_dir / "verdict.json", json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n", mode=0o600)
     if problems:
         for p in problems:
             print(f"FAIL: {p}", file=sys.stderr)
@@ -355,8 +367,20 @@ def main(argv: list[str] | None = None) -> int:
     if not math.isfinite(args.delay) or args.delay < 0:
         print("error: --delay must be a finite number >= 0", file=sys.stderr)
         return 2
-    if args.timeout <= 0:
-        print("error: --timeout must be > 0", file=sys.stderr)
+    if args.timeout <= 0 or args.timeout > 86400:
+        print("error: --timeout must be in 1..86400", file=sys.stderr)
+        return 2
+    try:
+        if args.image is not None:
+            _assert_safe_path(args.image, label="--image")
+        _assert_safe_path(args.installer, label="--installer")
+        _assert_safe_path(args.out_dir, label="--out-dir")
+        if args.stage_only is not None:
+            _assert_safe_path(args.stage_only, label="--stage-only")
+        if args.verdict_only is not None:
+            _assert_safe_path(args.verdict_only, label="--verdict-only")
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 2
 
     if args.stage_only is not None:
@@ -374,9 +398,16 @@ def main(argv: list[str] | None = None) -> int:
         if not log_path.is_file():
             print(f"FAIL: missing {log_path}", file=sys.stderr)
             return 1
-        problems, report = judge_log(log_path.read_text(encoding="utf-8", errors="replace"))
-        (args.verdict_only / "verdict.json").write_text(
-            json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        try:
+            log_text = _read_bounded_text(log_path, max_bytes=MAX_SERIAL_LOG_BYTES, label="serial.log")
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        problems, report = judge_log(log_text)
+        _atomic_write_text(
+            args.verdict_only / "verdict.json",
+            json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n",
+            mode=0o600,
         )
         if problems:
             for p in problems:
