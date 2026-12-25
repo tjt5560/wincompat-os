@@ -61,10 +61,15 @@ FEATURE_ROW_RE = re.compile(r"^\|\s*`(P7-\d{2})`\s*\|(.+)\|$")
 DRV_ROW_RE = re.compile(r"^\|\s*`(P7-DRV)`\s*\|(.+)\|$")
 
 
-def _reject_special_or_symlink(path: Path) -> None:
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)
+
+
+def _reject_special_or_symlink(path: Path | str) -> Path:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
+    if not raw or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"refusing invalid path: {path!r}")
+    path = Path(raw)
     if ".." in path.parts:
         raise ValueError(f"refusing parent traversal in path: {path}")
     abs_norm = os.path.normpath(os.path.abspath(raw))
@@ -80,6 +85,7 @@ def _reject_special_or_symlink(path: Path) -> None:
             continue
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink: {node}")
+    return path
 
 
 def _read_regular_text(path: Path, max_bytes: int = MAX_FILE_BYTES) -> str:
@@ -89,6 +95,7 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_FILE_BYTES) -> str:
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(path), flags)
     try:
@@ -390,8 +397,14 @@ def write_evidence_bundle(
     repo_root: Path = REPO_ROOT,
 ) -> Path:
     """Atomically write a wcos-phase7-exit-evidence-v1 JSON bundle, refusing symlinks."""
-    _reject_special_or_symlink(dest)
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest = _reject_special_or_symlink(dest)
+    try:
+        st_existing = os.lstat(dest)
+    except FileNotFoundError:
+        st_existing = None
+    if st_existing is not None and not stat.S_ISREG(st_existing.st_mode):
+        raise ValueError(f"refusing non-regular evidence destination: {dest}")
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         rel_plan = str(plan_path.resolve().relative_to(repo_root.resolve()))
     except ValueError:
@@ -408,7 +421,7 @@ def write_evidence_bundle(
         "total_count": report["total_count"],
         "exits": report["exits"],
     }
-    payload = json.dumps(bundle, indent=2, sort_keys=True) + "\n"
+    payload = json.dumps(bundle, indent=2, sort_keys=True, allow_nan=False) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".phase7-evidence-", suffix=".tmp", dir=str(dest.parent))
     try:
         os.fchmod(fd, 0o600)
@@ -430,37 +443,39 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Verify WCOS Phase 7 exit criteria (Exits 1-5).")
     ap.add_argument("--dry-run", action="store_true", help="Validate plan parity and exit schemas without requiring all features VERIFIED.")
     ap.add_argument("--strict-spdx", action="store_true", help="Verify 100%% SPDX header coverage on tracked first-party source files.")
-    ap.add_argument("--plan", type=Path, default=DEFAULT_PLAN, help="Path to PHASE7_PLAN.md.")
+    ap.add_argument("--plan", type=str, default=str(DEFAULT_PLAN), help="Path to PHASE7_PLAN.md.")
     ap.add_argument("--json", action="store_true", help="Output structured JSON report.")
-    ap.add_argument("--write-evidence", type=Path, default=None, help="Atomically write a wcos-phase7-exit-evidence-v1 JSON bundle to PATH (refuses symlinks).")
+    ap.add_argument("--write-evidence", type=str, default=None, help="Atomically write a wcos-phase7-exit-evidence-v1 JSON bundle to PATH (refuses symlinks).")
     args = ap.parse_args(argv)
 
     try:
+        plan_path = _reject_special_or_symlink(args.plan)
+        evidence_path = _reject_special_or_symlink(args.write_evidence) if args.write_evidence is not None else None
         report = evaluate_phase7_exits(
-            args.plan,
+            plan_path,
             repo_root=REPO_ROOT,
             dry_run=args.dry_run,
             strict_spdx=args.strict_spdx,
         )
     except Exception as exc:
         if args.json:
-            print(json.dumps({"schema": "wcos-phase7-exits-v1", "passed": False, "error": str(exc)}))
+            print(json.dumps({"schema": "wcos-phase7-exits-v1", "passed": False, "error": str(exc)}, allow_nan=False))
         else:
             print(f"PHASE7-EXITS-ERROR: {exc}", file=sys.stderr)
         return 2
 
-    if args.write_evidence is not None:
+    if evidence_path is not None:
         try:
-            write_evidence_bundle(args.write_evidence, report, plan_path=args.plan, repo_root=REPO_ROOT)
+            write_evidence_bundle(evidence_path, report, plan_path=plan_path, repo_root=REPO_ROOT)
         except Exception as exc:
             if args.json:
-                print(json.dumps({"schema": "wcos-phase7-exits-v1", "passed": False, "error": str(exc)}))
+                print(json.dumps({"schema": "wcos-phase7-exits-v1", "passed": False, "error": str(exc)}, allow_nan=False))
             else:
                 print(f"PHASE7-EXITS-ERROR: {exc}", file=sys.stderr)
             return 2
 
     if args.json:
-        print(json.dumps(report, indent=2, sort_keys=True))
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     else:
         for e in report["exits"]:
             tag = "PASS" if e["passed"] else "FAIL"

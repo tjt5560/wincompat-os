@@ -29,10 +29,14 @@ def _is_forbidden_sys_path(raw: str) -> bool:
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
-def _assert_safe_path(path: Path, label: str = "commit message") -> Path:
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)
+
+
+def _assert_safe_path(path: Path | str, label: str = "commit message") -> Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL-containing path")
+    if not isinstance(raw, str) or not raw or "\x00" in raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty, NUL, or control-character path")
     path = Path(raw) if "Path" in globals() else pathlib.Path(raw)
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal in {path}")
@@ -57,6 +61,7 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_MSG_BYTES, label: str = 
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(path), flags)
     try:
@@ -117,7 +122,7 @@ def main(argv: list[str]) -> int:
     try:
         root = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
                                    text=True, check=True).stdout.strip())
-        message = _read_regular_text(Path(argv[1]), MAX_MSG_BYTES) if len(argv) > 1 else ""
+        message = _read_regular_text(_assert_safe_path(argv[1]), MAX_MSG_BYTES) if len(argv) > 1 else ""
         v = check(root, message)
     except Exception as e:  # advisory: never break a commit
         print(f"commit-guard: skipped ({e})", file=sys.stderr)

@@ -34,10 +34,15 @@ EXCLUDED_PREFIXES = (
 FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
 
 
-def _reject_special_or_symlink(path: Path) -> None:
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)
+
+
+def _reject_special_or_symlink(path: Path | str) -> Path:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
+    if not raw or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"refusing invalid path: {path!r}")
+    path = Path(raw)
     if ".." in path.parts:
         raise ValueError(f"refusing parent traversal in path: {path}")
     abs_norm = os.path.normpath(os.path.abspath(raw))
@@ -53,6 +58,7 @@ def _reject_special_or_symlink(path: Path) -> None:
             continue
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink: {node}")
+    return path
 
 
 def _read_regular_bytes(path: Path, max_bytes: int = MAX_JSON_BYTES) -> bytes:
@@ -62,6 +68,7 @@ def _read_regular_bytes(path: Path, max_bytes: int = MAX_JSON_BYTES) -> bytes:
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(path), flags)
     try:
@@ -93,6 +100,7 @@ def _read_regular_prefix(path: Path, max_bytes: int = 4096) -> bytes:
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(path), flags)
     try:
@@ -451,12 +459,12 @@ def evaluate_phase6(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Verify Phase 6 exit criteria (Exits 1-4).")
-    ap.add_argument("--repo-root", type=Path, default=REPO_ROOT, help="Repository root path")
+    ap.add_argument("--repo-root", type=str, default=str(REPO_ROOT), help="Repository root path")
     ap.add_argument("--dry-run", action="store_true", help="Run dry-run readiness & schema verification")
-    ap.add_argument("--demo-evidence", type=Path, default=None, help="Path to wcos-phase6-demo-evidence-v1 JSON")
+    ap.add_argument("--demo-evidence", type=str, default=None, help="Path to wcos-phase6-demo-evidence-v1 JSON")
     ap.add_argument(
         "--feedback-evidence",
-        type=Path,
+        type=str,
         default=None,
         help="Path to wcos-compat-feedback-triage-v1 JSON",
     )
@@ -465,12 +473,14 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     try:
-        _reject_special_or_symlink(args.repo_root)
+        repo_root = _reject_special_or_symlink(args.repo_root)
+        demo_ev = _reject_special_or_symlink(args.demo_evidence) if args.demo_evidence is not None else None
+        fb_ev = _reject_special_or_symlink(args.feedback_evidence) if args.feedback_evidence is not None else None
         rep = evaluate_phase6(
-            args.repo_root.resolve(),
+            repo_root.resolve(),
             dry_run=args.dry_run,
-            demo_evidence=args.demo_evidence,
-            feedback_evidence=args.feedback_evidence,
+            demo_evidence=demo_ev,
+            feedback_evidence=fb_ev,
             strict_spdx=args.strict_spdx,
         )
     except Exception as exc:
@@ -478,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.as_json:
-        print(json.dumps(rep, indent=2, sort_keys=True))
+        print(json.dumps(rep, indent=2, sort_keys=True, allow_nan=False))
     else:
         for e in rep["exits"]:
             status = "PASS" if e["passed"] else "FAIL"

@@ -62,10 +62,14 @@ def _is_forbidden_sys_path(raw: str) -> bool:
     return any(norm == pref or norm.startswith(pref + "/") for pref in _FORBIDDEN_SYS_PREFIXES)
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)
+
+
 def _assert_safe_path(path: Path | str, label: str = "path") -> Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL-containing path")
+    if not isinstance(raw, str) or not raw or "\x00" in raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty, NUL, or control-character path")
     p = Path(raw)
     if ".." in p.parts:
         raise ValueError(f"{label}: refusing parent traversal in {p}")
@@ -106,6 +110,7 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_JSON_BYTES) -> str:
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     try:
         fd = os.open(str(path), flags)
@@ -691,17 +696,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     group.add_argument(
         "--evidence-dir",
-        type=Path,
+        type=str,
         help="Evaluate a saved Phase 5 sign-off evidence directory.",
     )
     group.add_argument(
         "--live-evidence",
-        type=Path,
+        type=str,
         help="Ingest real KVM dual-boot + Live-ISO evidence (combined JSON file or directory).",
     )
     parser.add_argument(
         "--iso",
-        type=Path,
+        type=str,
         default=None,
         help="Optional path to a built Live-USB .iso artifact to verify alongside Exit 1.",
     )
@@ -714,11 +719,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.live_evidence is not None:
-            _assert_safe_path(args.live_evidence, label="--live-evidence")
+            args.live_evidence = _assert_safe_path(args.live_evidence, label="--live-evidence")
         if args.evidence_dir is not None:
-            _assert_safe_path(args.evidence_dir, label="--evidence-dir")
+            args.evidence_dir = _assert_safe_path(args.evidence_dir, label="--evidence-dir")
         if args.iso is not None:
-            _assert_safe_path(args.iso, label="--iso")
+            args.iso = _assert_safe_path(args.iso, label="--iso")
     except ValueError as exc:
         print(f"check_phase5_exits: ERROR {exc}", file=sys.stderr)
         return 2
