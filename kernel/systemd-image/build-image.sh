@@ -525,6 +525,9 @@ stage_system_check_into_rootfs() {
   if [ -f "$ROOT/security/scanner-proto/security_system_check.py" ] && [ ! -L "$ROOT/security/scanner-proto/security_system_check.py" ]; then
     "${_inst[@]}" -m 0755 "$ROOT/security/scanner-proto/security_system_check.py" "$dst/usr/libexec/wcos/security_system_check.py"
   fi
+  if [ -f "$ROOT/security/scanner-proto/live_usb_trust.py" ] && [ ! -L "$ROOT/security/scanner-proto/live_usb_trust.py" ]; then
+    "${_inst[@]}" -m 0755 "$ROOT/security/scanner-proto/live_usb_trust.py" "$dst/usr/libexec/wcos/live_usb_trust.py"
+  fi
   # Optional desktop icon launcher when Shell lands org.wcos.SystemCheck.desktop
   local desktop_src="$ROOT/shell/session/applications/org.wcos.SystemCheck.desktop"
   if [ -f "$desktop_src" ] && [ ! -L "$desktop_src" ]; then

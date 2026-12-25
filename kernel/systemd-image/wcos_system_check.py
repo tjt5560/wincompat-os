@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import importlib.util
+import errno
 import json
 import os
 import re
@@ -43,6 +44,8 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent.parent if (HERE.parent.parent / "kernel").is_dir() else HERE.parent
 UNSAFE_PREFIXES = ("/dev", "/proc", "/sys")
 DEFAULT_USB_MOUNTS = ("/run/wcos/usb-reports", "/mnt/wcos-persist")
+DEFAULT_MEDIA_ROOTS = ("/run/media", "/media")
+_NON_POSIX_CHMOD_ERRNOS = frozenset({errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS})
 TIMESTAMP_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z$")
 MAX_DMESG_BYTES = 2 * 1024 * 1024
 MAX_DMESG_LINES = 80
@@ -553,6 +556,61 @@ def _is_writable_safe_dir(path: Path) -> bool:
     return True
 
 
+def discover_usb_mounts(
+    explicit_mounts: tuple[Path, ...],
+    media_roots: tuple[Path, ...] = (),
+) -> tuple[Path, ...]:
+    """Return ordered, deduplicated USB mount candidates across explicit mounts and removable media roots.
+
+    Safely skips missing, unmounted, permission-denied, non-directory, or symlinked entries
+    under `/run/media` and `/media` (including mount labels containing spaces).
+    """
+    candidates: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(p: Path) -> None:
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            candidates.append(p)
+
+    for m in explicit_mounts:
+        _add(m)
+
+    for root in media_roots:
+        try:
+            _assert_no_traversal_or_symlink(root, "media root")
+            if not root.is_dir():
+                continue
+            level1 = sorted(root.iterdir(), key=lambda x: x.name)
+        except (SystemCheckError, OSError):
+            continue
+
+        for entry in level1:
+            try:
+                if entry.is_symlink() or not entry.is_dir():
+                    continue
+            except OSError:
+                continue
+            # Check depth-2 mounts first (/run/media/<user>/<label> or /media/<user>/<label>)
+            sub_dirs: list[Path] = []
+            try:
+                for sub in sorted(entry.iterdir(), key=lambda x: x.name):
+                    try:
+                        if not sub.is_symlink() and sub.is_dir():
+                            sub_dirs.append(sub)
+                    except OSError:
+                        continue
+            except OSError:
+                # Permission-denied or unmounted intermediate directory: skip safely
+                continue
+            for sub in sub_dirs:
+                _add(sub)
+            _add(entry)
+
+    return tuple(candidates)
+
+
 def choose_output_base(
     *,
     out_dir: Path | None,
@@ -580,7 +638,7 @@ def choose_output_base(
     return tmp_dir, "tmp"
 
 
-def _atomic_write_text(path: Path, text: str, mode: int = 0o600) -> None:
+def _atomic_write_text(path: Path, text: str, mode: int = 0o600, *, allow_non_posix_chmod: bool = False) -> None:
     _assert_no_traversal_or_symlink(path, f"output file {path.name}")
     parent = path.parent
     tmp_path = parent / f".wcos-syscheck-{secrets.token_hex(8)}.tmp"
@@ -590,7 +648,11 @@ def _atomic_write_text(path: Path, text: str, mode: int = 0o600) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
             fh.flush()
-            os.fchmod(fh.fileno(), mode)
+            try:
+                os.fchmod(fh.fileno(), mode)
+            except OSError as exc:
+                if not (allow_non_posix_chmod and exc.errno in _NON_POSIX_CHMOD_ERRNOS):
+                    raise
             os.fsync(fh.fileno())
         os.replace(tmp_path, path)
     except Exception:
@@ -637,7 +699,8 @@ def render_summary_text(report: dict[str, Any], *, bundle_dir_display: str) -> s
 def run_system_check(
     *,
     out_dir: Path | None = None,
-    usb_mounts: tuple[Path, ...] = tuple(Path(p) for p in DEFAULT_USB_MOUNTS),
+    usb_mounts: tuple[Path, ...] | None = None,
+    media_roots: tuple[Path, ...] | None = None,
     desktop_dir: Path | None = None,
     tmp_dir: Path = Path("/tmp"),
     timestamp_utc: str | None = None,
@@ -761,16 +824,27 @@ def run_system_check(
         },
     }
 
+    if usb_mounts is None:
+        eff_mounts = tuple(Path(p) for p in DEFAULT_USB_MOUNTS)
+        eff_media = tuple(Path(p) for p in DEFAULT_MEDIA_ROOTS) if media_roots is None else media_roots
+    else:
+        eff_mounts = usb_mounts
+        eff_media = () if media_roots is None else media_roots
+    resolved_usb_mounts = discover_usb_mounts(eff_mounts, media_roots=eff_media)
     base_dir, persistence = choose_output_base(
         out_dir=out_dir,
-        usb_mounts=usb_mounts,
+        usb_mounts=resolved_usb_mounts,
         desktop_dir=desktop_dir if desktop_dir is not None else (Path.home() / "Desktop"),
         tmp_dir=tmp_dir,
     )
     bundle_dir = base_dir / f"wcos-system-check-{ts}"
     _assert_no_traversal_or_symlink(bundle_dir, "bundle_dir")
     bundle_dir.mkdir(mode=0o700, parents=False, exist_ok=True)
-    os.chmod(bundle_dir, 0o700)
+    try:
+        os.chmod(bundle_dir, 0o700)
+    except OSError as exc:
+        if not (persistence == "usb" and exc.errno in _NON_POSIX_CHMOD_ERRNOS):
+            raise
 
     overall_status = _derive_overall_status(checks)
     bundle_dir_display = scrub_text(str(bundle_dir), extra_tokens=extra_tokens)
@@ -801,8 +875,9 @@ def run_system_check(
         extra_tokens=extra_tokens,
     )
 
-    _atomic_write_text(bundle_dir / "report.json", report_json, mode=0o600)
-    _atomic_write_text(bundle_dir / "summary.txt", summary_txt, mode=0o600)
+    usb_non_posix = persistence == "usb"
+    _atomic_write_text(bundle_dir / "report.json", report_json, mode=0o600, allow_non_posix_chmod=usb_non_posix)
+    _atomic_write_text(bundle_dir / "summary.txt", summary_txt, mode=0o600, allow_non_posix_chmod=usb_non_posix)
 
     return {
         "bundle_dir": str(bundle_dir),
@@ -860,11 +935,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"wcos-system-check: error: empty path argument refused for {flag}", file=sys.stderr)
                 return 2
     args = _build_parser().parse_args(argv)
-    usb_mounts = (
-        tuple(args.usb_mount)
-        if args.usb_mount is not None
-        else tuple(Path(p) for p in DEFAULT_USB_MOUNTS)
-    )
+    usb_mounts = tuple(args.usb_mount) if args.usb_mount is not None else None
     try:
         result = run_system_check(
             out_dir=args.out_dir,
