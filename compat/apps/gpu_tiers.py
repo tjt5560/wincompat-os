@@ -260,7 +260,12 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
     Raises ValueError or OSError fail-closed on symlinks, non-regular files, oversized
     files, or invalid JSON structure.
     """
-    p = pathlib.Path(os.fspath(path))
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+        raise ValueError("max_bytes must be a positive integer")
+    raw_p = os.fspath(path)
+    if not raw_p or "\x00" in raw_p or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_p):
+        raise ValueError(f"{path!r}: refusing empty or control-character path")
+    p = pathlib.Path(raw_p)
     if ".." in p.parts:
         raise ValueError(f"{path}: refusing parent traversal")
     for cand in (str(p), os.path.abspath(str(p)), str(p.resolve(strict=False))):
@@ -277,10 +282,6 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
             continue
         if stat.S_ISLNK(ast_st.st_mode):
             raise ValueError(f"{path}: refusing symlinked ancestor {anc}")
-
-    raw_p = os.fspath(path)
-    if not raw_p or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_p):
-        raise ValueError(f"{path}: refusing empty or control-character path")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(os.fspath(path), flags)
     try:

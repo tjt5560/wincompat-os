@@ -82,6 +82,12 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _raw_cli_path(raw: str) -> Path:
+    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    return Path(raw)
+
+
 def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
     raw = str(path)
     if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
@@ -135,6 +141,12 @@ def _compute_integrity_sha256(apps: list[dict[str, Any]], standalone_profiles: l
 
 def _atomic_write_json(path: Path, data: dict[str, Any], mode: int = 0o600) -> Path:
     _assert_safe_path(path, allow_missing=True)
+    try:
+        st_dst = os.lstat(str(path))
+        if not stat.S_ISREG(st_dst.st_mode):
+            raise ManifestError(f"refusing non-regular target: {path}", code="non-regular-refused")
+    except FileNotFoundError:
+        pass
     parent = path.parent
     _assert_safe_path(parent, allow_missing=True)
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -487,18 +499,18 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="WCOS installed Windows app setup manifest export & restore helper (P7-38, offline-only)."
     )
-    ap.add_argument("--state-root", type=Path, default=app_installer.DEFAULT_STATE_ROOT)
-    ap.add_argument("--profiles-dir", type=Path, default=None)
+    ap.add_argument("--state-root", type=_raw_cli_path, default=app_installer.DEFAULT_STATE_ROOT)
+    ap.add_argument("--profiles-dir", type=_raw_cli_path, default=None)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_exp = sub.add_parser("export", help="Export metadata-only app list & per-app compatibility profiles")
-    p_exp.add_argument("--output", type=Path, default=None, help="Write manifest JSON (0600) to PATH")
+    p_exp.add_argument("--output", type=_raw_cli_path, default=None, help="Write manifest JSON (0600) to PATH")
 
     p_val = sub.add_parser("validate", help="Validate a setup manifest file fail-closed")
-    p_val.add_argument("manifest", type=Path)
+    p_val.add_argument("manifest", type=_raw_cli_path)
 
     p_res = sub.add_parser("restore", help="Restore per-app profiles and list apps requiring reinstall")
-    p_res.add_argument("manifest", type=Path)
+    p_res.add_argument("manifest", type=_raw_cli_path)
     p_res.add_argument("--overwrite", action="store_true", help="Overwrite existing local per-app profiles")
     p_res.add_argument("--dry-run", action="store_true", help="Preview restore actions without writing files")
 

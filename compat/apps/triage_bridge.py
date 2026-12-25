@@ -56,6 +56,12 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _raw_cli_path(raw: str) -> pathlib.Path:
+    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    return pathlib.Path(raw)
+
+
 def _check_not_system_path(path: pathlib.Path, label: str) -> None:
     raw = str(path)
     if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
@@ -296,10 +302,14 @@ def render_bridge_markdown(summary: dict[str, Any]) -> str:
 
 def _write_atomic_0600(dest: pathlib.Path, content: str) -> None:
     _check_not_system_path(dest, "out")
-    if dest.is_symlink():
-        raise BridgeError(f"out: refusing symlink target {dest}")
-    if dest.exists() and dest.is_dir():
-        raise BridgeError(f"out: refusing directory target {dest}")
+    try:
+        st_dst = os.lstat(str(dest))
+        if stat.S_ISLNK(st_dst.st_mode):
+            raise BridgeError(f"out: refusing symlink target {dest}")
+        if not stat.S_ISREG(st_dst.st_mode):
+            raise BridgeError(f"out: refusing non-regular target {dest}")
+    except FileNotFoundError:
+        pass
     parent = dest.parent
     _check_not_system_path(parent, "out_parent")
     if parent.is_symlink():
@@ -326,11 +336,11 @@ def main(argv: list[str] | None = None) -> int:
         prog="triage_bridge.py",
         description="Offline Phase 6 Exit 4 triage bridge (wcos-compat-report-v1 + optional wcos-hw-report-v1).",
     )
-    ap.add_argument("--compat-report", type=pathlib.Path, required=True)
-    ap.add_argument("--hw-report", type=pathlib.Path, default=None)
-    ap.add_argument("--compat-center", type=pathlib.Path, default=DEFAULT_COMPAT_CENTER)
+    ap.add_argument("--compat-report", type=_raw_cli_path, required=True)
+    ap.add_argument("--hw-report", type=_raw_cli_path, default=None)
+    ap.add_argument("--compat-center", type=_raw_cli_path, default=DEFAULT_COMPAT_CENTER)
     ap.add_argument("--format", choices=("json", "markdown"), default="json")
-    ap.add_argument("--out", type=pathlib.Path, default=None)
+    ap.add_argument("--out", type=_raw_cli_path, default=None)
     args = ap.parse_args(argv)
 
     try:

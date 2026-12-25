@@ -85,6 +85,12 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _raw_cli_path(raw: str) -> pathlib.Path:
+    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    return pathlib.Path(raw)
+
+
 def _check_safe_path_boundary(path: pathlib.Path, label: str) -> None:
     raw = str(path)
     if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
@@ -117,10 +123,16 @@ def _check_safe_dir(path: pathlib.Path, label: str) -> None:
 
 def _atomic_write_bytes(dest: pathlib.Path, data: bytes, mode: int = 0o644) -> None:
     _check_safe_path_boundary(dest, "output")
-    if dest.is_symlink():
-        raise ValueError(f"refusing symlink target: {dest}")
+    try:
+        st_dst = os.lstat(str(dest))
+        if stat.S_ISLNK(st_dst.st_mode):
+            raise ValueError(f"refusing symlink target: {dest}")
+        if not stat.S_ISREG(st_dst.st_mode):
+            raise ValueError(f"refusing non-regular target: {dest}")
+    except FileNotFoundError:
+        pass
     tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}"
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), mode)
     try:
         os.fchmod(fd, mode)
         os.write(fd, data)
@@ -471,11 +483,11 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_st = sub.add_parser("stage", help="Stage verified tester bundle into a directory")
-    p_st.add_argument("out_dir", type=pathlib.Path)
+    p_st.add_argument("out_dir", type=_raw_cli_path)
     p_st.add_argument("--json", action="store_true")
 
     p_ver = sub.add_parser("verify", help="Verify a staged tester bundle fail-closed")
-    p_ver.add_argument("bundle_dir", type=pathlib.Path)
+    p_ver.add_argument("bundle_dir", type=_raw_cli_path)
     p_ver.add_argument("--json", action="store_true")
 
     args = ap.parse_args(argv)

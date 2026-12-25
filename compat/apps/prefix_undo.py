@@ -60,7 +60,20 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+
+
+def _raw_cli_path(raw: str) -> Path:
+    if not raw or "\x00" in raw or _has_control_chars(raw):
+        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    return Path(raw)
+
+
 def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
+    raw = str(path)
+    if not raw or "\x00" in raw or _has_control_chars(raw):
+        raise UndoError(f"empty or control-character path refused: {path!r}")
     if ".." in path.parts:
         raise UndoError(f"refusing parent traversal in path: {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -130,6 +143,12 @@ def _validate_snapshot_id(snapshot_id: str) -> str:
 
 def _atomic_write_json(target: Path, data: dict[str, Any]) -> None:
     _assert_safe_path(target, allow_missing=True)
+    try:
+        st_dst = os.lstat(str(target))
+        if not stat.S_ISREG(st_dst.st_mode):
+            raise UndoError(f"refusing non-regular target: {target}")
+    except FileNotFoundError:
+        pass
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = (json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
@@ -409,7 +428,7 @@ def delete_snapshot(
 
 def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="WCOS per-app undo (prefix snapshot & restore) CLI (P7-29)")
-    ap.add_argument("--state-root", type=Path, default=DEFAULT_STATE_ROOT)
+    ap.add_argument("--state-root", type=_raw_cli_path, default=DEFAULT_STATE_ROOT)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_create = sub.add_parser("create", help="Create a bounded snapshot of an app's isolated prefix")
