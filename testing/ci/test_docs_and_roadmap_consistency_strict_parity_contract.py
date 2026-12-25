@@ -40,6 +40,18 @@ FORBIDDEN_SUITE_CMD_PATTERNS = (
     re.compile(r"\bapt(?:-get)?\s+install\b"),
     re.compile(r"\bgit\s+push\b"),
 )
+# Git-ignored build/runtime output directory segments that are legitimately absent
+# on a fresh git checkout (such as the CI change-gate job before compilation/boot).
+BUILD_ARTIFACT_DIR_PARTS = frozenset({"build", "work", "target", "out", "results"})
+
+
+def _build_artifact_source_parent(rel_path: str) -> pathlib.Path | None:
+    """Return the owning source directory above a build-artifact segment, or None."""
+    parts = pathlib.PurePosixPath(rel_path).parts
+    for idx, part in enumerate(parts):
+        if part in BUILD_ARTIFACT_DIR_PARTS and idx > 0:
+            return REPO_ROOT.joinpath(*parts[:idx])
+    return None
 
 
 def _strip_fenced_code(text: str) -> str:
@@ -181,6 +193,9 @@ class DocsAndRoadmapConsistencyStrictParityContractTest(unittest.TestCase):
                     missing_targets.append(f"{name}: {clean} (escapes repo root)")
                     continue
                 if not candidate.exists():
+                    artifact_parent = _build_artifact_source_parent(clean)
+                    if artifact_parent is not None and artifact_parent.is_dir():
+                        continue
                     missing_targets.append(f"{name}: {clean}")
                     continue
                 if candidate.is_file() and candidate.suffix == ".py":
@@ -193,6 +208,19 @@ class DocsAndRoadmapConsistencyStrictParityContractTest(unittest.TestCase):
         self.assertEqual(forbidden_hits, [], f"Forbidden commands in suite.toml: {forbidden_hits}")
         self.assertEqual(missing_targets, [], f"Broken repo paths in suite.toml: {missing_targets}")
         self.assertEqual(missing_spdx, [], f"Referenced Python files missing SPDX: {missing_spdx}")
+
+    def test_build_artifact_path_classification_fresh_checkout_parity(self) -> None:
+        for artifact_rel, expected_parent in (
+            ("compat/peloader/build/wcos-peload", REPO_ROOT / "compat" / "peloader"),
+            ("kernel/boot/work/VERSION", REPO_ROOT / "kernel" / "boot"),
+            ("kernel/boot/work/bzImage-wcos", REPO_ROOT / "kernel" / "boot"),
+            ("kernel/systemd-image/work/wcos-systemd.img", REPO_ROOT / "kernel" / "systemd-image"),
+        ):
+            parent = _build_artifact_source_parent(artifact_rel)
+            self.assertEqual(parent, expected_parent)
+            self.assertTrue(parent is not None and parent.is_dir())
+        self.assertIsNone(_build_artifact_source_parent("testing/smoke/nonexistent.py"))
+        self.assertIsNone(_build_artifact_source_parent("docs/nonexistent.md"))
 
 
 if __name__ == "__main__":

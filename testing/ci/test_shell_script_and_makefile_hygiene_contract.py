@@ -239,6 +239,35 @@ class ShellScriptAndMakefileHygieneContractTests(unittest.TestCase):
             p = REPO_ROOT / rel
             self.assertTrue(p.is_file() and not p.is_symlink(), f"Makefile references missing script: {rel}")
 
+    def test_tracked_shell_scripts_have_no_set_e_trailing_and_jump_before_done(self) -> None:
+        """Catch the set -e trap where `[ cond ] && break` right before `done` returns 1."""
+        trailing_and_jump_re = re.compile(r"&&\s*(?:break|continue|return)\b")
+        offenders: list[str] = []
+        for rel in _tracked_shell_scripts():
+            lines = (REPO_ROOT / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+            for idx, line in enumerate(lines):
+                if line.strip() != "done":
+                    continue
+                prev_idx = idx - 1
+                while prev_idx >= 0 and (
+                    not lines[prev_idx].strip() or lines[prev_idx].lstrip().startswith("#")
+                ):
+                    prev_idx -= 1
+                if prev_idx < 0:
+                    continue
+                prev = lines[prev_idx].strip()
+                if prev.startswith(("if ", "elif ", "while ", "until ")):
+                    continue
+                if "||" in prev:
+                    continue
+                if trailing_and_jump_re.search(prev):
+                    offenders.append(f"{rel}:{prev_idx + 1}: {prev}")
+        self.assertEqual(
+            offenders,
+            [],
+            f"Shell loops with set -e trailing && break/continue/return before done: {offenders}",
+        )
+
     def test_self_strict_mpl2_spdx_and_zero_network_imports(self) -> None:
         src = Path(__file__).read_text(encoding="utf-8")
         head = "\n".join(src.splitlines()[:5])
