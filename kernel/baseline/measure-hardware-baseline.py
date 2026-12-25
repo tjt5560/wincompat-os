@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import errno
 import json
 import os
 import re
@@ -154,6 +155,40 @@ def parse_serial_log(log_text: str) -> dict[str, Any]:
 
 
 
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+
+
+def _redact_user_path(text: Any) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", str(text))
+
+
+def _is_readonly_target(directory: Path) -> bool:
+    cur = directory
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    try:
+        st_vfs = os.statvfs(str(cur))
+        if bool(st_vfs.f_flag & getattr(os, "ST_RDONLY", 1)):
+            return True
+    except OSError:
+        pass
+    try:
+        st = os.stat(str(cur))
+        if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            raise
+
+
 FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_LOG_BYTES = 32 * 1024 * 1024
 
@@ -224,7 +259,11 @@ def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
     _assert_safe_path(dest, "output")
     if dest.exists() and dest.is_dir():
         raise ValueError(f"output: refusing to overwrite directory: {dest}")
+    if _is_readonly_target(dest.parent):
+        raise PermissionError(errno.EROFS, "read-only output directory", str(dest.parent))
     dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if _is_readonly_target(dest.parent):
+        raise PermissionError(errno.EROFS, "read-only output directory", str(dest.parent))
     tmp_name = str(dest.parent / f".wcos-mhb-{os.getpid()}-{secrets.token_hex(6)}.tmp")
     flags = (
         os.O_WRONLY
@@ -236,7 +275,7 @@ def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
     )
     fd = os.open(tmp_name, flags, mode)
     try:
-        os.fchmod(fd, mode)
+        _best_effort_fchmod(fd, mode)
         raw = text.encode("utf-8")
         view = memoryview(raw)
         written = 0
@@ -288,13 +327,14 @@ def inspect_disk_footprint(image_path: Path | None) -> dict[str, Any]:
         )
         if proc.returncode == 0 and proc.stdout.strip():
             info = _strict_json_loads(proc.stdout, "qemu-img")
-            if isinstance(info.get("format"), str):
-                fmt = info["format"]
-            if isinstance(info.get("virtual-size"), int):
-                virtual_size = info["virtual-size"]
-            if isinstance(info.get("actual-size"), int):
-                allocated = info["actual-size"]
-    except (FileNotFoundError, subprocess.TimeoutExpired, ValueError):
+            if isinstance(info, dict):
+                if isinstance(info.get("format"), str):
+                    fmt = info["format"]
+                if isinstance(info.get("virtual-size"), int) and not isinstance(info.get("virtual-size"), bool):
+                    virtual_size = info["virtual-size"]
+                if isinstance(info.get("actual-size"), int) and not isinstance(info.get("actual-size"), bool):
+                    allocated = info["actual-size"]
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired, ValueError):
         pass
 
     footprint_bytes = virtual_size if virtual_size else apparent
@@ -374,8 +414,11 @@ def find_child_qemu_pid(parent_pid: int) -> int | None:
 def detect_accel(requested: str) -> str:
     if requested in ("kvm", "tcg"):
         return requested
-    if os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.R_OK | os.W_OK):
-        return "kvm"
+    try:
+        if os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.R_OK | os.W_OK):
+            return "kvm"
+    except OSError:
+        pass
     return "tcg"
 
 
@@ -680,7 +723,7 @@ def main(argv: list[str] | None = None) -> int:
         args.summary_out = _parse_cli_path(args.summary_out, "summary-out")
         args.serial_log_out = _parse_cli_path(args.serial_log_out, "serial-log-out")
     except ValueError as exc:
-        sys.stderr.write(f"error: {exc}\n")
+        sys.stderr.write(f"error: {_redact_user_path(exc)}\n")
         return 2
 
     accel = detect_accel(args.accel)
@@ -689,12 +732,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.from_log is not None:
         if not args.from_log.is_file():
-            sys.stderr.write(f"error: serial log not found: {args.from_log}\n")
+            sys.stderr.write(f"error: serial log not found: {_redact_user_path(args.from_log)}\n")
             return 2
         try:
             log_text = _read_safe_text(args.from_log, "from-log")
         except (ValueError, OSError) as exc:
-            sys.stderr.write(f"error: {exc}\n")
+            sys.stderr.write(f"error: {_redact_user_path(exc)}\n")
             return 2
         disk_path = args.disk_image
     else:
@@ -704,7 +747,7 @@ def main(argv: list[str] | None = None) -> int:
             bundle_dir = args.bundle.resolve()
             candidates = sorted(bundle_dir.glob("wcos-*.qcow2")) + sorted(bundle_dir.glob("wcos-*.img"))
             if not candidates:
-                sys.stderr.write(f"error: no wcos-*.qcow2 or wcos-*.img found in {bundle_dir}\n")
+                sys.stderr.write(f"error: no wcos-*.qcow2 or wcos-*.img found in {_redact_user_path(bundle_dir)}\n")
                 return 2
             disk_path = candidates[0]
             launcher = bundle_dir / "run-wcos-vm.sh"
@@ -713,13 +756,13 @@ def main(argv: list[str] | None = None) -> int:
         else:
             image_path = args.image.resolve()
             if not image_path.is_file():
-                sys.stderr.write(f"error: image not found: {image_path}\n")
+                sys.stderr.write(f"error: image not found: {_redact_user_path(image_path)}\n")
                 return 2
             disk_path = image_path
             launcher = args.launcher
 
         if not launcher.is_file():
-            sys.stderr.write(f"error: launcher not found: {launcher}\n")
+            sys.stderr.write(f"error: launcher not found: {_redact_user_path(launcher)}\n")
             return 2
 
         with tempfile.TemporaryDirectory(prefix="wcos-baseline-") as td:
@@ -742,7 +785,11 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     parsed_log = parse_serial_log(log_text)
-    disk_info = inspect_disk_footprint(disk_path)
+    try:
+        disk_info = inspect_disk_footprint(disk_path)
+    except (ValueError, OSError) as exc:
+        sys.stderr.write(f"error: {_redact_user_path(exc)}\n")
+        return 2
     report = evaluate_baseline(
         parsed_log=parsed_log,
         disk=disk_info,
@@ -760,7 +807,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.summary_out is not None:
             _atomic_write_text(args.summary_out, summary, mode=0o600)
     except (ValueError, OSError) as exc:
-        sys.stderr.write(f"error: {exc}\n")
+        sys.stderr.write(f"error: {_redact_user_path(exc)}\n")
         return 2
 
     sys.stdout.write(summary)

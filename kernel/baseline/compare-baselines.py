@@ -13,8 +13,10 @@ Options:
 """
 import argparse
 import difflib
+import errno
 import json
 import os
+import re
 import secrets
 import stat
 import sys
@@ -31,6 +33,40 @@ def infer_variant(data):
         return "wine"
     return "systemd"
 
+
+
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+
+
+def _redact_user_path(text):
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", str(text))
+
+
+def _is_readonly_target(directory):
+    cur = Path(directory)
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    try:
+        st_vfs = os.statvfs(str(cur))
+        if bool(st_vfs.f_flag & getattr(os, "ST_RDONLY", 1)):
+            return True
+    except OSError:
+        pass
+    try:
+        st = os.stat(str(cur))
+        if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _best_effort_fchmod(fd, mode):
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            raise
 
 
 FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
@@ -104,7 +140,11 @@ def _atomic_write_text(raw_path, text, mode=0o600):
     dest = _assert_safe_path(raw_path, "out")
     if dest.exists() and dest.is_dir():
         raise ValueError(f"out: refusing to overwrite directory: {dest}")
+    if _is_readonly_target(dest.parent):
+        raise PermissionError(errno.EROFS, "read-only output directory", str(dest.parent))
     dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if _is_readonly_target(dest.parent):
+        raise PermissionError(errno.EROFS, "read-only output directory", str(dest.parent))
     tmp_name = str(dest.parent / f".wcos-cmp-{os.getpid()}-{secrets.token_hex(6)}.tmp")
     flags = (
         os.O_WRONLY
@@ -116,7 +156,7 @@ def _atomic_write_text(raw_path, text, mode=0o600):
     )
     fd = os.open(tmp_name, flags, mode)
     try:
-        os.fchmod(fd, mode)
+        _best_effort_fchmod(fd, mode)
         raw = text.encode("utf-8")
         view = memoryview(raw)
         written = 0
@@ -145,8 +185,24 @@ def load_entry(spec):
         if maybe_label and maybe_path:
             label, path = maybe_label, maybe_path
     data = _strict_json_loads(_read_safe_text(path, "input"), str(path))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected top-level JSON object")
     if data.get("schema_version") != SCHEMA_VERSION:
         raise ValueError(f"{path}: expected schema_version {SCHEMA_VERSION!r}, got {data.get('schema_version')!r}")
+    for key in ("environment", "metrics", "checks", "target", "budgets"):
+        val = data.get(key)
+        if val is not None and not isinstance(val, dict):
+            raise ValueError(f"{path}: field {key!r} must be a JSON object")
+    metrics = data.get("metrics") or {}
+    for mkey in ("boot_time", "idle_ram", "disk_footprint", "guest"):
+        mval = metrics.get(mkey)
+        if mval is not None and not isinstance(mval, dict):
+            raise ValueError(f"{path}: metrics.{mkey} must be a JSON object")
+    checks = data.get("checks") or {}
+    for ckey in ("boot_time", "idle_ram", "disk_footprint"):
+        cval = checks.get(ckey)
+        if cval is not None and not isinstance(cval, dict):
+            raise ValueError(f"{path}: checks.{ckey} must be a JSON object")
     env = data.get("environment") or {}
     variant = infer_variant(data)
     runner = env.get("runner", "unknown")
@@ -312,24 +368,24 @@ def main(argv=None):
 
     try:
         entries = [load_entry(spec) for spec in args.inputs]
-    except (ValueError, OSError, UnicodeDecodeError) as exc:
-        sys.stderr.write(f"compare-baselines: {exc}\n")
+        report = render_report(entries, title=args.title)
+    except (ValueError, TypeError, OSError, UnicodeDecodeError) as exc:
+        sys.stderr.write(f"compare-baselines: {_redact_user_path(exc)}\n")
         return 2
-    report = render_report(entries, title=args.title)
 
     if args.check:
         try:
             _assert_safe_path(args.check, "check")
         except ValueError as exc:
-            sys.stderr.write(f"compare-baselines: {exc}\n")
+            sys.stderr.write(f"compare-baselines: {_redact_user_path(exc)}\n")
             return 2
         if not os.path.isfile(args.check):
-            sys.stderr.write(f"compare-baselines: --check target missing: {args.check}\n")
+            sys.stderr.write(f"compare-baselines: --check target missing: {_redact_user_path(args.check)}\n")
             return 1
         try:
             existing = _read_safe_text(args.check, "check")
         except (ValueError, OSError, UnicodeDecodeError) as exc:
-            sys.stderr.write(f"compare-baselines: {exc}\n")
+            sys.stderr.write(f"compare-baselines: {_redact_user_path(exc)}\n")
             return 2
         if existing != report:
             diff = difflib.unified_diff(
@@ -347,7 +403,7 @@ def main(argv=None):
         try:
             _atomic_write_text(args.out, report, mode=0o600)
         except (ValueError, OSError) as exc:
-            sys.stderr.write(f"compare-baselines: {exc}\n")
+            sys.stderr.write(f"compare-baselines: {_redact_user_path(exc)}\n")
             return 2
         print(f"compare-baselines: wrote {args.out}")
     else:

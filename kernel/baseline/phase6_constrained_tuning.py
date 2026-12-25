@@ -11,6 +11,7 @@ emits a deterministic `wcos-phase6-constrained-baseline-v1` JSON report.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import secrets
@@ -238,6 +239,40 @@ def compare_pair(
 
 
 
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+
+
+def _redact_user_path(text: Any) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", str(text))
+
+
+def _is_readonly_target(directory: Path) -> bool:
+    cur = directory
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    try:
+        st_vfs = os.statvfs(str(cur))
+        if bool(st_vfs.f_flag & getattr(os, "ST_RDONLY", 1)):
+            return True
+    except OSError:
+        pass
+    try:
+        st = os.stat(str(cur))
+        if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            raise
+
+
 FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_LOG_BYTES = 16 * 1024 * 1024
 
@@ -293,7 +328,11 @@ def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
     _assert_safe_path(dest, "out")
     if dest.exists() and dest.is_dir():
         raise ValueError(f"out: refusing to overwrite directory: {dest}")
+    if _is_readonly_target(dest.parent):
+        raise PermissionError(errno.EROFS, "read-only output directory", str(dest.parent))
     dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if _is_readonly_target(dest.parent):
+        raise PermissionError(errno.EROFS, "read-only output directory", str(dest.parent))
     tmp_name = str(dest.parent / f".wcos-p6-{os.getpid()}-{secrets.token_hex(6)}.tmp")
     flags = (
         os.O_WRONLY
@@ -305,7 +344,7 @@ def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
     )
     fd = os.open(tmp_name, flags, mode)
     try:
-        os.fchmod(fd, mode)
+        _best_effort_fchmod(fd, mode)
         raw = text.encode("utf-8")
         view = memoryview(raw)
         written = 0
@@ -407,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
         if out_path is not None:
             _atomic_write_text(out_path, payload, mode=0o600)
     except (ValueError, OSError) as exc:
-        sys.stderr.write(f"error: {exc}\n")
+        sys.stderr.write(f"error: {_redact_user_path(exc)}\n")
         return 2
     else:
         sys.stdout.write(payload)
