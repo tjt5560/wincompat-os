@@ -421,6 +421,162 @@ impl AutoTilingManager {
     }
 }
 
+/// Reject zero, negative, or implausibly large unsettled DRM/Wayland work areas before tiling.
+#[allow(dead_code)]
+pub fn sanitize_tiling_work_area(area: WorkArea) -> Option<WorkArea> {
+    if area.width <= 0 || area.height <= 0 || area.width > 32_768 || area.height > 32_768 {
+        None
+    } else {
+        Some(area)
+    }
+}
+
+/// TOCTOU-safe read of a persisted desktop tiling mode
+/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` + `fmeta` regular-file and size checks).
+/// Falls back cleanly to `DesktopLayoutMode::Floating` on missing, symlinked, or corrupt files.
+#[allow(dead_code)]
+pub fn load_tiling_mode_from_file(path: &std::path::Path) -> DesktopLayoutMode {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    const MAX_MODE_BYTES: u64 = 64;
+    let Some(raw) = path.to_str() else {
+        return DesktopLayoutMode::Floating;
+    };
+    if !path.is_absolute()
+        || raw.len() > 4096
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return DesktopLayoutMode::Floating;
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return DesktopLayoutMode::Floating;
+            }
+        }
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return DesktopLayoutMode::Floating;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_MODE_BYTES {
+        return DesktopLayoutMode::Floating;
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+    else {
+        return DesktopLayoutMode::Floating;
+    };
+    let Ok(fmeta) = file.metadata() else {
+        return DesktopLayoutMode::Floating;
+    };
+    if !fmeta.is_file() || fmeta.len() > MAX_MODE_BYTES {
+        return DesktopLayoutMode::Floating;
+    }
+    let mut buf = Vec::new();
+    if file.take(MAX_MODE_BYTES + 1).read_to_end(&mut buf).is_err()
+        || (buf.len() as u64) > MAX_MODE_BYTES
+    {
+        return DesktopLayoutMode::Floating;
+    }
+    let Ok(text) = String::from_utf8(buf) else {
+        return DesktopLayoutMode::Floating;
+    };
+    match text.trim().to_ascii_lowercase().as_str() {
+        "autotile" | "auto_tile" | "auto-tile" => DesktopLayoutMode::AutoTile,
+        _ => DesktopLayoutMode::Floating,
+    }
+}
+
+/// TOCTOU-safe atomic save of desktop tiling mode; fails closed on read-only Live USB dirs
+/// with zero partial `.tmp` files and clean offline copy (no raw user paths).
+#[allow(dead_code)]
+pub fn save_tiling_mode_atomic(
+    path: &std::path::Path,
+    mode: DesktopLayoutMode,
+) -> Result<(), &'static str> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    let Some(raw) = path.to_str() else {
+        return Err("Auto-tiling settings path is invalid.");
+    };
+    if !path.is_absolute()
+        || raw.len() > 4096
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("Auto-tiling settings path is invalid.");
+    }
+    let Some(parent) = path.parent() else {
+        return Err("Auto-tiling settings folder is unavailable.");
+    };
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return Err("Auto-tiling settings folder is not a safe local directory.");
+            }
+        }
+    }
+    if let Ok(m) = std::fs::symlink_metadata(path) {
+        if m.file_type().is_symlink() || !m.is_file() {
+            return Err("Auto-tiling settings file is not a regular local file.");
+        }
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let tmp = parent.join(format!(".wcos-tiling.tmp.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
+        .open(&tmp)
+    {
+        Ok(f) => f,
+        Err(e) if e.raw_os_error() == Some(30) => {
+            return Err("Storage is read-only. Tiling mode stays active for this session only.");
+        }
+        Err(_) => {
+            return Err("Could not save tiling mode. Changes stay active for this session only.");
+        }
+    };
+    let val = match mode {
+        DesktopLayoutMode::Floating => "floating",
+        DesktopLayoutMode::AutoTile => "auto_tile",
+    };
+    if f.write_all(val.as_bytes()).is_err() || f.sync_all().is_err() {
+        drop(f);
+        let _ = std::fs::remove_file(&tmp);
+        return Err("Could not save tiling mode. Changes stay active for this session only.");
+    }
+    drop(f);
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("Could not save tiling mode. Changes stay active for this session only.");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,5 +690,32 @@ mod tests {
         let placements = dt.layout(extreme);
         assert_eq!(placements.len(), 2);
         assert!(placements.iter().all(|p| p.outer_rect.width >= 1 && p.outer_rect.height >= 1));
+    }
+
+    #[test]
+    fn baremetal_auto_tiling_unsettled_geometry_and_readonly_state_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(sanitize_tiling_work_area(WorkArea { x: 0, y: 0, width: 0, height: 720 }).is_none());
+        assert!(sanitize_tiling_work_area(WorkArea { x: 0, y: 0, width: 1280, height: -5 }).is_none());
+        assert!(sanitize_tiling_work_area(WorkArea { x: 0, y: 0, width: 50_000, height: 720 }).is_none());
+        assert!(sanitize_tiling_work_area(WorkArea { x: 0, y: 0, width: 1920, height: 1080 }).is_some());
+
+        let dir = std::env::temp_dir().join(format!("wcos-at-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("tiling.conf");
+        save_tiling_mode_atomic(&f, DesktopLayoutMode::AutoTile).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(load_tiling_mode_from_file(&f), DesktopLayoutMode::AutoTile);
+        let err = save_tiling_mode_atomic(&dir.join("out.conf"), DesktopLayoutMode::Floating).unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.contains("this session only"));
+        assert!(!err.contains("wcos-at-ro"));
+
+        let link = dir.join("link.conf");
+        let _ = std::os::unix::fs::symlink(&f, &link);
+        assert_eq!(load_tiling_mode_from_file(&link), DesktopLayoutMode::Floating);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -350,6 +350,90 @@ impl ShortcutsOverlay {
     }
 }
 
+/// Clamp the Shortcuts overlay dimensions to an active DRM/Wayland monitor without underflow.
+/// Returns safe fallback `(640, 480)` when monitor geometry is unsettled (`<= 0` or `> 32_768`).
+#[allow(dead_code)]
+pub fn clamp_shortcuts_overlay_size(monitor_w: i32, monitor_h: i32) -> (i32, i32) {
+    if monitor_w <= 0 || monitor_h <= 0 || monitor_w > 32_768 || monitor_h > 32_768 {
+        return (640, 480);
+    }
+    let w = 680.min((monitor_w - 32).max(240).min(monitor_w));
+    let h = 520.min((monitor_h - 32).max(200).min(monitor_h));
+    (w, h)
+}
+
+/// TOCTOU-safe read of the last-viewed shortcuts context tab
+/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` + `fmeta` regular-file and size checks).
+/// Falls back cleanly to `ShortcutContext::All` on missing, symlinked, or corrupt files.
+#[allow(dead_code)]
+pub fn load_last_shortcut_context_from_file(path: &std::path::Path) -> ShortcutContext {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    const MAX_CTX_BYTES: u64 = 64;
+    let Some(raw) = path.to_str() else {
+        return ShortcutContext::All;
+    };
+    if !path.is_absolute()
+        || raw.len() > 4096
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return ShortcutContext::All;
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return ShortcutContext::All;
+            }
+        }
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return ShortcutContext::All;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_CTX_BYTES {
+        return ShortcutContext::All;
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+    else {
+        return ShortcutContext::All;
+    };
+    let Ok(fmeta) = file.metadata() else {
+        return ShortcutContext::All;
+    };
+    if !fmeta.is_file() || fmeta.len() > MAX_CTX_BYTES {
+        return ShortcutContext::All;
+    }
+    let mut buf = Vec::new();
+    if file.take(MAX_CTX_BYTES + 1).read_to_end(&mut buf).is_err()
+        || (buf.len() as u64) > MAX_CTX_BYTES
+    {
+        return ShortcutContext::All;
+    }
+    let Ok(text) = String::from_utf8(buf) else {
+        return ShortcutContext::All;
+    };
+    match text.trim().to_ascii_lowercase().as_str() {
+        "desktop" => ShortcutContext::Desktop,
+        "windows" => ShortcutContext::Windows,
+        "files" => ShortcutContext::Files,
+        "compat" | "settings" => ShortcutContext::CompatAndSettings,
+        _ => ShortcutContext::All,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,5 +480,30 @@ mod tests {
         assert!(matches_shortcut(item, ShortcutContext::All, ""));
         assert!(matches_shortcut(item, item.context, ""));
         assert!(!matches_shortcut(item, ShortcutContext::Files, ""));
+    }
+
+    #[test]
+    fn baremetal_shortcuts_unsettled_geometry_and_readonly_context_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(clamp_shortcuts_overlay_size(0, 720), (640, 480));
+        assert_eq!(clamp_shortcuts_overlay_size(1280, -10), (640, 480));
+        assert_eq!(clamp_shortcuts_overlay_size(99_999, 720), (640, 480));
+        let (w, h) = clamp_shortcuts_overlay_size(320, 240);
+        assert!(w > 0 && w <= 320 && h > 0 && h <= 240);
+
+        let dir = std::env::temp_dir().join(format!("wcos-sc-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("ctx.conf");
+        std::fs::write(&f, "windows\n").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(load_last_shortcut_context_from_file(&f), ShortcutContext::Windows);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let link = dir.join("link.conf");
+        let _ = std::os::unix::fs::symlink(&f, &link);
+        assert_eq!(load_last_shortcut_context_from_file(&link), ShortcutContext::All);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

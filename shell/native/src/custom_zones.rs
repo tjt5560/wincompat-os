@@ -320,6 +320,9 @@ impl CustomZoneTemplate {
     }
 
     pub fn resolve_zones(&self, area: WorkArea) -> Vec<WorkArea> {
+        if area.width <= 0 || area.height <= 0 {
+            return Vec::new();
+        }
         self.zones
             .iter()
             .filter(|z| z.is_valid())
@@ -510,6 +513,147 @@ impl CustomZoneManager {
     }
 }
 
+/// TOCTOU-safe read of a persisted custom-zone drag modifier
+/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` + `fmeta` regular-file and size checks).
+/// Falls back cleanly to `ZoneModifier::Shift` on missing, symlinked, or corrupt files.
+#[allow(dead_code)]
+pub fn load_zone_modifier_from_file(path: &std::path::Path) -> ZoneModifier {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    let Some(raw) = path.to_str() else {
+        return ZoneModifier::Shift;
+    };
+    if !path.is_absolute()
+        || raw.len() > 4096
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return ZoneModifier::Shift;
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return ZoneModifier::Shift;
+            }
+        }
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return ZoneModifier::Shift;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() as usize > MAX_MODIFIER_LEN {
+        return ZoneModifier::Shift;
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+    else {
+        return ZoneModifier::Shift;
+    };
+    let Ok(fmeta) = file.metadata() else {
+        return ZoneModifier::Shift;
+    };
+    if !fmeta.is_file() || fmeta.len() as usize > MAX_MODIFIER_LEN {
+        return ZoneModifier::Shift;
+    }
+    let mut buf = Vec::new();
+    if file
+        .take((MAX_MODIFIER_LEN + 1) as u64)
+        .read_to_end(&mut buf)
+        .is_err()
+        || buf.len() > MAX_MODIFIER_LEN
+    {
+        return ZoneModifier::Shift;
+    }
+    let Ok(text) = String::from_utf8(buf) else {
+        return ZoneModifier::Shift;
+    };
+    ZoneModifier::parse(&text).unwrap_or(ZoneModifier::Shift)
+}
+
+/// TOCTOU-safe atomic save of the custom-zone drag modifier; fails closed on read-only Live USB
+/// dirs with zero partial `.tmp` files and clean offline copy (no raw user paths).
+#[allow(dead_code)]
+pub fn save_zone_modifier_atomic(
+    path: &std::path::Path,
+    modifier: ZoneModifier,
+) -> Result<(), &'static str> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    let Some(raw) = path.to_str() else {
+        return Err("Custom zones settings path is invalid.");
+    };
+    if !path.is_absolute()
+        || raw.len() > 4096
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("Custom zones settings path is invalid.");
+    }
+    let Some(parent) = path.parent() else {
+        return Err("Custom zones settings folder is unavailable.");
+    };
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return Err("Custom zones settings folder is not a safe local directory.");
+            }
+        }
+    }
+    if let Ok(m) = std::fs::symlink_metadata(path) {
+        if m.file_type().is_symlink() || !m.is_file() {
+            return Err("Custom zones settings file is not a regular local file.");
+        }
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let tmp = parent.join(format!(".wcos-zones.tmp.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
+        .open(&tmp)
+    {
+        Ok(f) => f,
+        Err(e) if e.raw_os_error() == Some(30) => {
+            return Err("Storage is read-only. Custom zone settings stay active for this session only.");
+        }
+        Err(_) => {
+            return Err("Could not save custom zone settings. Changes stay active for this session only.");
+        }
+    };
+    if f.write_all(modifier.name().as_bytes()).is_err() || f.sync_all().is_err() {
+        drop(f);
+        let _ = std::fs::remove_file(&tmp);
+        return Err("Could not save custom zone settings. Changes stay active for this session only.");
+    }
+    drop(f);
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("Could not save custom zone settings. Changes stay active for this session only.");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,5 +731,31 @@ mod tests {
         assert!(CustomZoneTemplate::grid("   ", "Name", 2, 2, 8).is_err());
         let mut mgr = CustomZoneManager::default();
         assert!(mgr.drop_window("app\x07id", WorkArea { x: 0, y: 0, width: 1000, height: 800 }, 500, 400, true).is_none());
+    }
+
+    #[test]
+    fn baremetal_custom_zones_unsettled_geometry_and_readonly_state_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmpl = CustomZoneTemplate::grid("g", "Grid", 2, 2, 8).unwrap();
+        assert!(tmpl.resolve_zones(WorkArea { x: 0, y: 0, width: 0, height: 720 }).is_empty());
+        assert!(tmpl.resolve_zones(WorkArea { x: 0, y: 0, width: -10, height: 720 }).is_empty());
+
+        let dir = std::env::temp_dir().join(format!("wcos-cz-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("modifier.conf");
+        save_zone_modifier_atomic(&f, ZoneModifier::Alt).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(load_zone_modifier_from_file(&f), ZoneModifier::Alt);
+        let err = save_zone_modifier_atomic(&dir.join("out.conf"), ZoneModifier::Ctrl).unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.contains("this session only"));
+        assert!(!err.contains("wcos-cz-ro"));
+
+        let link = dir.join("link.conf");
+        let _ = std::os::unix::fs::symlink(&f, &link);
+        assert_eq!(load_zone_modifier_from_file(&link), ZoneModifier::Shift);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
