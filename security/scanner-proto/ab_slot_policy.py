@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import argparse
 import copy
+import errno
 import json
+import re
 import os
 import stat
 import sys
@@ -658,17 +660,38 @@ def save_state_file(path: str, state: dict[str, Any]) -> None:
     if os.path.isdir(path):
         raise ABSlotPolicyError("io", f"state destination must not be a directory: {path}")
     parent = os.path.dirname(os.path.abspath(path))
-    os.makedirs(parent, mode=0o700, exist_ok=True)
+    try:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+    except OSError as e:
+        raise ABSlotPolicyError("io", f"cannot create state directory: {e.strerror or e}") from None
 
     payload = (json.dumps(valid, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
-    fd, tmp_path = tempfile.mkstemp(prefix=".ab-slot-state-", suffix=".tmp", dir=parent)
+    try:
+        fd, tmp_path = tempfile.mkstemp(prefix=".ab-slot-state-", suffix=".tmp", dir=parent)
+    except OSError as e:
+        raise ABSlotPolicyError("io", f"cannot create temp state file (read-only or unwritable): {e.strerror or e}") from None
     try:
         with os.fdopen(fd, "wb") as f:
-            os.fchmod(f.fileno(), 0o600)
+            try:
+                os.fchmod(f.fileno(), 0o600)
+            except OSError as chmod_err:
+                if chmod_err.errno not in (
+                    errno.EPERM,
+                    errno.EOPNOTSUPP,
+                    getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+                    errno.EINVAL,
+                ):
+                    raise
             f.write(payload)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_path, path)
+    except OSError as e:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise ABSlotPolicyError("io", f"cannot persist state file: {e.strerror or e}") from None
     except Exception:
         try:
             os.unlink(tmp_path)
@@ -787,10 +810,12 @@ def main(argv: list[str] | None = None) -> int:
             }, allow_nan=False))
             return 0
     except ABSlotPolicyError as e:
-        print(json.dumps({"status": "rejected", "code": e.code, "detail": e.detail}, allow_nan=False), file=sys.stderr)
+        detail = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", e.detail)
+        print(json.dumps({"status": "rejected", "code": e.code, "detail": detail}, allow_nan=False), file=sys.stderr)
         return 2
     except (OSError, ValueError) as e:
-        print(json.dumps({"status": "rejected", "code": "io", "detail": str(e)}, allow_nan=False), file=sys.stderr)
+        detail = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e))
+        print(json.dumps({"status": "rejected", "code": "io", "detail": detail}, allow_nan=False), file=sys.stderr)
         return 2
     return 2
 

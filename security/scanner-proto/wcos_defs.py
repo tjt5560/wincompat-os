@@ -17,6 +17,7 @@ or failing binary, or any disagreement, rejects the update (codes verifier_unava
 import argparse
 import json
 import os
+import re
 import stat
 import sys
 
@@ -100,10 +101,12 @@ def main(argv=None) -> int:
             else:
                 out = store.status()
     except d.DefinitionsError as e:
-        print(f"wcos-defs: {e.code}: {e}", file=sys.stderr)
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e))
+        print(f"wcos-defs: {e.code}: {msg}", file=sys.stderr)
         return 2
     except OSError as e:
-        print(f"wcos-defs: io: {e.strerror or e}", file=sys.stderr)
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e.strerror or e))
+        print(f"wcos-defs: io: {msg}", file=sys.stderr)
         return 2
     if a.json:
         print(json.dumps(out, indent=2, sort_keys=True, allow_nan=False))

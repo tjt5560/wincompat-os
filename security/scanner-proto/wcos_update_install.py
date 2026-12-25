@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -81,16 +82,22 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     try:
         if a.status_file is not None:
-            u._check_safe_path(a.status_file, "status file")
+            try:
+                u._check_safe_path(a.status_file, "status file")
+            except OSError as e:
+                if "non-directory ancestor" not in str(e):
+                    raise
         out, rc = install(a.download_dir, a.store, a.keys), 0
     except (d.DefinitionsError, OSError) as e:
-        out, rc = {"state": "failed", "code": getattr(e, "code", "io"), "message": str(e)}, 2
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e))
+        out, rc = {"state": "failed", "code": getattr(e, "code", "io"), "message": msg}, 2
     out["finished_at"] = d.fmt_ts(time.time())
     if a.status_file and out["state"] != "nothing_to_install":
         try:
             u._write_json(a.status_file, out)
         except OSError as e:
-            print(f"wcos-update-install: cannot save the result: {e}", file=sys.stderr)
+            msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e))
+            print(f"wcos-update-install: cannot save the result: {msg}", file=sys.stderr)
     print(json.dumps(out, sort_keys=True, allow_nan=False))
     return rc
 

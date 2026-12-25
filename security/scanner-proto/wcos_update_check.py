@@ -234,7 +234,18 @@ def request_install(setting_dir: str) -> dict:
     """Ask the service to check and install now. In "off" mode nothing is asked for."""
     if read_setting(setting_dir)["mode"] == "off":
         return {"state": "off"}
-    os.close(os.open(os.path.join(setting_dir, REQUEST_NAME), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o660))
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_NOFOLLOW
+        | os.O_NONBLOCK
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    try:
+        os.close(os.open(os.path.join(setting_dir, REQUEST_NAME), flags, 0o660))
+    except OSError as e:
+        raise CheckError("io", f"cannot write install request marker: {e.strerror or e}") from None
     return {"state": "requested"}
 
 
@@ -259,7 +270,7 @@ def clear_download(download_dir: str) -> None:
         return
     try:
         os.remove(os.path.join(download_dir, "ready"))
-    except FileNotFoundError:
+    except OSError:
         pass
     set_dir = os.path.join(download_dir, "set")
     if os.path.islink(set_dir):
@@ -394,14 +405,16 @@ def main(argv=None) -> int:
                 signal.alarm(0)
         rc = 0
     except (CheckError, OSError) as e:
-        out, rc = {"state": "failed", "code": getattr(e, "code", "io"), "message": str(e)}, 2
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e))
+        out, rc = {"state": "failed", "code": getattr(e, "code", "io"), "message": msg}, 2
     if checking:
         out["checked_at"] = d.fmt_ts(time.time())
         if a.status_file is not None:
             try:
                 _write_json(os.path.abspath(a.status_file), out)
             except OSError as e:
-                print(f"wcos-update-check: cannot save the result: {e}", file=sys.stderr)
+                msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e))
+                print(f"wcos-update-check: cannot save the result: {msg}", file=sys.stderr)
                 rc = 2
     print(json.dumps(out, sort_keys=True, allow_nan=False))
     return rc
