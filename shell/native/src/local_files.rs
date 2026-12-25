@@ -17,6 +17,8 @@ pub const MAX_FILES_TOTAL: usize = 256;
 pub const MAX_DEPTH: usize = 2;
 pub const MAX_FILE_ID_BYTES: usize = 4096;
 pub const MAX_USER_PATH_BYTES: usize = 4096;
+pub const MAX_DIR_ENTRIES_SCAN: usize = 2048;
+pub const MAX_LOCAL_FILE_PREVIEW_BYTES: u64 = 16 * 1024 * 1024;
 const USER_DIRS: [&str; 3] = ["Documents", "Desktop", "Downloads"];
 
 /// Index bounded, symlink-safe regular files under `$HOME/{Documents,Desktop,Downloads}`
@@ -88,7 +90,7 @@ fn scan_dir(dir: &Path, category: &str, depth: usize, out: &mut Vec<App>) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    let mut entries: Vec<PathBuf> = rd.flatten().take(MAX_DIR_ENTRIES_SCAN).map(|e| e.path()).collect();
     entries.sort();
 
     for path in entries {
@@ -194,6 +196,35 @@ pub fn open_local_file(path: &Path) -> bool {
         .stderr(Stdio::null())
         .spawn()
         .is_ok()
+}
+
+
+/// TOCTOU-safe regular-file verification before previewing or handing off a local user file.
+/// Uses `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` + `fmeta.is_file()` + size cap,
+/// returning clean offline copy with no raw user paths.
+#[allow(dead_code)]
+pub fn verify_local_file_toctou(path: &Path) -> Result<(), &'static str> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    if !path.is_absolute() || !is_safe_user_path(path) || has_symlink_ancestor(path) {
+        return Err("File path is not allowed.");
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+        .map_err(|_| "File could not be opened safely.")?;
+    let fmeta = file
+        .metadata()
+        .map_err(|_| "File metadata could not be read.")?;
+    if !fmeta.is_file() || fmeta.len() > MAX_LOCAL_FILE_PREVIEW_BYTES {
+        return Err("Only regular files within the preview size limit are supported.");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -355,4 +386,29 @@ mod tests {
         let huge = format!("{FILE_ID_PREFIX}/tmp/{}", "a".repeat(MAX_FILE_ID_BYTES));
         assert!(file_path_from_id(&huge).is_none());
     }
+    #[test]
+    fn baremetal_local_files_toctou_and_bounded_scan_fail_closed() {
+        let base = std::env::temp_dir().join(format!("wcos-local-bm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let ok_file = base.join("note.txt");
+        fs::write(&ok_file, b"hello").unwrap();
+        assert!(verify_local_file_toctou(&ok_file).is_ok());
+
+        let link = base.join("link.txt");
+        std::os::unix::fs::symlink(&ok_file, &link).unwrap();
+        assert!(verify_local_file_toctou(&link).is_err());
+
+        assert!(verify_local_file_toctou(&base).is_err());
+        assert!(verify_local_file_toctou(Path::new("/proc/self/cmdline")).is_err());
+        assert!(verify_local_file_toctou(Path::new("/tmp/bad\0file.txt")).is_err());
+        assert!(verify_local_file_toctou(Path::new("relative.txt")).is_err());
+
+        let err = verify_local_file_toctou(&link).unwrap_err();
+        assert!(!err.contains(&base.to_string_lossy().to_string()));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
 }

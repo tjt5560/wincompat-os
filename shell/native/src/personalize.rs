@@ -967,7 +967,11 @@ impl PersonalizationPanel {
             .and_downcast::<gdk::Monitor>()
         {
             let g = mon.geometry();
-            let (w, h) = crate::geometry::window_size_for_screen(540, 560, g.width(), g.height());
+            let (w, h) = if g.width() > 0 && g.height() > 0 && g.width() <= MAX_PERSONALIZE_MONITOR_DIM && g.height() <= MAX_PERSONALIZE_MONITOR_DIM {
+                crate::geometry::window_size_for_screen(540, 560, g.width(), g.height())
+            } else {
+                clamp_personalize_window_size(g.width(), g.height())
+            };
             self.win.set_default_size(w, h);
         }
         self.win.present();
@@ -1139,6 +1143,57 @@ impl PersonalizationPanel {
     }
 }
 
+
+pub const MAX_PERSONALIZE_MONITOR_DIM: i32 = 32_768;
+
+/// Clamp Personalization window dimensions against unsettled, zero, negative, or oversized
+/// bare-metal DRM/Wayland monitor geometry without underflow or panic.
+pub fn clamp_personalize_window_size(screen_w: i32, screen_h: i32) -> (i32, i32) {
+    if screen_w <= 0
+        || screen_h <= 0
+        || screen_w > MAX_PERSONALIZE_MONITOR_DIM
+        || screen_h > MAX_PERSONALIZE_MONITOR_DIM
+    {
+        return (540, 560);
+    }
+    crate::geometry::window_size_for_screen(540, 560, screen_w, screen_h)
+}
+
+/// Probe whether the parent directory of `settings_path` is writable on a bare-metal Live USB
+/// without leaving `.tmp` residue. Returns clean offline copy with no raw user paths on `0o555`/`EROFS`.
+#[allow(dead_code)]
+pub fn check_settings_dir_writable(settings_path: &Path) -> Result<(), &'static str> {
+    if !is_safe_boot_entries_path(settings_path) {
+        return Err("Settings path is not allowed.");
+    }
+    let Some(dir) = settings_path.parent() else {
+        return Err("Settings folder is unavailable.");
+    };
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return Err("Settings folder is unavailable.");
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Settings folder must be a regular directory.");
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let probe = dir.join(format!(".wcos-pers-probe-{}.tmp", std::process::id()));
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(_) => Err("Live USB session is read-only; personalization changes apply to this session only."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1280,4 +1335,37 @@ mod tests {
             assert_eq!(info.slot_code, "live");
         }
     }
+    #[test]
+    fn baremetal_personalize_unsettled_geometry_and_readonly_dir_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        assert_eq!(clamp_personalize_window_size(0, 0), (540, 560));
+        assert_eq!(clamp_personalize_window_size(-120, 720), (540, 560));
+        assert_eq!(clamp_personalize_window_size(99_999, 1080), (540, 560));
+        let (w, h) = clamp_personalize_window_size(1920, 1080);
+        assert!(w > 0 && h > 0 && w <= 1920 && h <= 1080);
+
+        let base = std::env::temp_dir().join(format!("wcos-pers-bm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let conf = base.join("shell.conf");
+        assert!(check_settings_dir_writable(&conf).is_ok());
+
+        let ro = base.join("ro");
+        fs::create_dir_all(&ro).unwrap();
+        let ro_conf = ro.join("shell.conf");
+        fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
+        let res = check_settings_dir_writable(&ro_conf);
+        let leftovers: Vec<_> = fs::read_dir(&ro).unwrap().flatten().collect();
+        let _ = fs::set_permissions(&ro, fs::Permissions::from_mode(0o755));
+        assert!(res.is_err());
+        let err = res.unwrap_err();
+        assert!(err.contains("read-only") && !err.contains(&base.to_string_lossy().to_string()));
+        assert!(leftovers.is_empty(), "read-only probe must leave zero .tmp residue");
+
+        assert!(check_settings_dir_writable(Path::new("/tmp/bad\0/shell.conf")).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
+
 }

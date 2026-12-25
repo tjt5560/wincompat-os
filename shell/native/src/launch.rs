@@ -417,6 +417,76 @@ impl Launcher {
     }
 }
 
+
+pub const MAX_LAUNCH_BINARY_BYTES: u64 = 512 * 1024 * 1024;
+
+/// TOCTOU-safe regular-file verification for a launch target on bare-metal Live USB.
+/// Uses `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` + `fmeta.is_file()` + size cap,
+/// returning clean offline copy with no raw user paths.
+#[allow(dead_code)]
+pub fn verify_launch_target_toctou(path: &std::path::Path) -> Result<(), &'static str> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty()
+        || raw.len() > MAX_LAUNCH_PATH_BYTES
+        || !path.is_absolute()
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || raw.starts_with('-')
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("Launch target path is not allowed.");
+    }
+    for sys in ["/dev/", "/proc/", "/sys/"] {
+        if raw.starts_with(sys) || raw == &sys[..sys.len() - 1] {
+            return Err("System paths cannot be launched.");
+        }
+    }
+    if has_symlink_ancestor(path) {
+        return Err("Symlinked launch targets are not allowed.");
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+        .map_err(|_| "Launch target could not be opened safely.")?;
+    let fmeta = file
+        .metadata()
+        .map_err(|_| "Launch target metadata could not be read.")?;
+    if !fmeta.is_file() || fmeta.len() == 0 || fmeta.len() > MAX_LAUNCH_BINARY_BYTES {
+        return Err("Launch target must be a regular, non-empty file within size limits.");
+    }
+    Ok(())
+}
+
+/// Scrub raw user-home paths from launch diagnostic strings before logging.
+#[allow(dead_code)]
+pub fn scrub_launch_error_for_log(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len().min(256));
+    for word in msg.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if word.starts_with("/home/") || word.starts_with("/Users/") || word.starts_with("C:\\Users\\") {
+            out.push_str("<user-path>");
+        } else {
+            out.push_str(word);
+        }
+        if out.len() >= 256 {
+            out.truncate(256);
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,4 +508,32 @@ mod tests {
         assert!(validate_windows_exe("   ").is_err());
         assert!(validate_windows_exe(&"a".repeat(MAX_LAUNCH_PATH_BYTES + 1)).is_err());
     }
+    #[test]
+    fn baremetal_launch_toctou_and_pii_scrub_fail_closed() {
+        let base = std::env::temp_dir().join(format!("wcos-launch-bm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let bin = base.join("app.bin");
+        std::fs::write(&bin, b"ELF").unwrap();
+        assert!(verify_launch_target_toctou(&bin).is_ok());
+
+        let empty = base.join("empty.bin");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(verify_launch_target_toctou(&empty).is_err());
+
+        let link = base.join("link.bin");
+        std::os::unix::fs::symlink(&bin, &link).unwrap();
+        assert!(verify_launch_target_toctou(&link).is_err());
+
+        assert!(verify_launch_target_toctou(std::path::Path::new("/proc/self/exe")).is_err());
+        assert!(verify_launch_target_toctou(std::path::Path::new("/tmp/bad\0bin")).is_err());
+        assert!(verify_launch_target_toctou(&base).is_err());
+
+        let scrubbed = scrub_launch_error_for_log("failed to open /home/alice/bin/app.exe");
+        assert!(!scrubbed.contains("alice") && scrubbed.contains("<user-path>"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
 }

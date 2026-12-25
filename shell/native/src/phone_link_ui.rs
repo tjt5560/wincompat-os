@@ -557,6 +557,132 @@ impl PhoneLinkLayout {
     }
 }
 
+
+pub const MAX_PHONE_LINK_MONITOR_DIM: i32 = 32_768;
+
+fn has_symlink_ancestor_phone_link(path: &Path) -> bool {
+    let mut cur = std::path::PathBuf::new();
+    for comp in path.components() {
+        cur.push(comp);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_safe_phone_link_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty()
+        || raw.len() > MAX_PHONE_LINK_PATH_BYTES
+        || !path.is_absolute()
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    for sys in ["/dev/", "/proc/", "/sys/"] {
+        if raw.starts_with(sys) || raw == &sys[..sys.len() - 1] {
+            return false;
+        }
+    }
+    !has_symlink_ancestor_phone_link(path)
+}
+
+/// Clamp Phone Link pairing QR size against unsettled, zero, negative, or oversized
+/// bare-metal monitor geometry and extreme scale values without overflow or underflow.
+#[allow(dead_code)]
+pub fn clamp_phone_link_qr_px(screen_w: i32, screen_h: i32, scale_percent: u16) -> u32 {
+    let base = PhoneLinkLayout::for_scale(scale_percent, None).qr_box_px;
+    if screen_w <= 0
+        || screen_h <= 0
+        || screen_w > MAX_PHONE_LINK_MONITOR_DIM
+        || screen_h > MAX_PHONE_LINK_MONITOR_DIM
+    {
+        return base.clamp(128, 384);
+    }
+    let min_dim = (screen_w.min(screen_h) as u32) / 3;
+    base.min(min_dim.max(128)).clamp(128, 384)
+}
+
+/// TOCTOU-safe Phone Link state loader (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY`
+/// + `fmeta.is_file()` + `MAX_PHONE_LINK_JSON_BYTES` cap). Returns clean offline copy with no raw user paths.
+#[allow(dead_code)]
+pub fn load_phone_link_state_from_file(path: &Path) -> Result<PhoneLinkUiState, &'static str> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    if !is_safe_phone_link_path(path) {
+        return Err("Phone Link state path is not allowed.");
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+        .map_err(|_| "Phone Link state file is unavailable.")?;
+    let fmeta = file
+        .metadata()
+        .map_err(|_| "Phone Link state metadata is unavailable.")?;
+    if !fmeta.is_file() || (fmeta.len() as usize) > MAX_PHONE_LINK_JSON_BYTES {
+        return Err("Phone Link state file is invalid or too large.");
+    }
+    let mut buf = Vec::new();
+    file.take((MAX_PHONE_LINK_JSON_BYTES as u64) + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "Phone Link state file could not be read.")?;
+    if buf.len() > MAX_PHONE_LINK_JSON_BYTES {
+        return Err("Phone Link state file exceeds size limit.");
+    }
+    let text = String::from_utf8(buf).map_err(|_| "Phone Link state file is not valid UTF-8.")?;
+    parse_phone_link_state_json(&text).map_err(|_| "Phone Link state file is invalid.")
+}
+
+/// Probe whether the Phone Link state directory is writable on a bare-metal Live USB
+/// without leaving `.tmp` residue. Returns clean offline copy with no raw user paths on `0o555`/`EROFS`.
+#[allow(dead_code)]
+pub fn check_phone_link_state_dir_writable(state_path: &Path) -> Result<(), &'static str> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    if !is_safe_phone_link_path(state_path) {
+        return Err("Phone Link state path is not allowed.");
+    }
+    let Some(dir) = state_path.parent() else {
+        return Err("Phone Link state folder is unavailable.");
+    };
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return Err("Phone Link state folder is unavailable.");
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Phone Link state folder must be a regular directory.");
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let probe = dir.join(format!(".wcos-phone-probe-{}.tmp", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(_) => Err("Live USB session is read-only; Phone Link pairing cannot be saved."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -672,4 +798,49 @@ mod tests {
         assert!(phone_link_status_argv(&huge, Path::new("/tmp/s.json")).is_err());
         assert!(phone_link_status_argv("   ", Path::new("/tmp/s.json")).is_err());
     }
+    #[test]
+    fn baremetal_phone_link_toctou_load_readonly_dir_and_geometry_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let qr_zero = clamp_phone_link_qr_px(0, 0, 100);
+        assert!((128..=384).contains(&qr_zero));
+        let qr_neg = clamp_phone_link_qr_px(-640, 480, 200);
+        assert!((128..=384).contains(&qr_neg));
+        let qr_small = clamp_phone_link_qr_px(320, 240, 200);
+        assert_eq!(qr_small, 128);
+
+        let base = std::env::temp_dir().join(format!("wcos-phone-bm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let state_file = base.join("phone_link.json");
+        std::fs::write(
+            &state_file,
+            r#"{"schema":"wcos-phone-link-v1","enabled":false,"cloud_relay_enabled":false,"telemetry_enabled":false,"tls_min_version":"TLSv1.3","paired_devices":{}}"#,
+        )
+        .unwrap();
+        let loaded = load_phone_link_state_from_file(&state_file).unwrap();
+        assert!(!loaded.enabled);
+
+        let link = base.join("link.json");
+        std::os::unix::fs::symlink(&state_file, &link).unwrap();
+        assert!(load_phone_link_state_from_file(&link).is_err());
+        assert!(load_phone_link_state_from_file(Path::new("/proc/self/cmdline")).is_err());
+        assert!(load_phone_link_state_from_file(Path::new("/tmp/bad\0.json")).is_err());
+
+        let ro = base.join("ro");
+        std::fs::create_dir_all(&ro).unwrap();
+        let ro_state = ro.join("phone_link.json");
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let res = check_phone_link_state_dir_writable(&ro_state);
+        let leftovers: Vec<_> = std::fs::read_dir(&ro).unwrap().flatten().collect();
+        let _ = std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755));
+        assert!(res.is_err());
+        let err = res.unwrap_err();
+        assert!(err.contains("read-only") && !err.contains(&base.to_string_lossy().to_string()));
+        assert!(leftovers.is_empty(), "read-only probe must leave zero .tmp residue");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
 }
