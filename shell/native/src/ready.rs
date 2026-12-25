@@ -100,6 +100,82 @@ fn print(line: &str) {
     let _ = out.flush();
 }
 
+
+pub const MAX_READY_COORD: i32 = 32_768;
+pub const MAX_READY_PATH_BYTES: usize = 4096;
+
+/// Clamp unsettled, negative, or oversized bare-metal DRM/Wayland coordinates on a `Rect`
+/// without overflow or underflow.
+#[allow(dead_code)]
+pub fn sanitize_ready_rect(r: Rect) -> Rect {
+    Rect {
+        x: r.x.clamp(0, MAX_READY_COORD),
+        y: r.y.clamp(0, MAX_READY_COORD),
+        w: r.w.clamp(0, MAX_READY_COORD),
+        h: r.h.clamp(0, MAX_READY_COORD),
+    }
+}
+
+/// Probe whether a ready-log parent directory is writable on a bare-metal Live USB
+/// without leaving `.tmp` residue. Returns clean offline copy with no raw user paths on `0o555`/`EROFS`.
+#[allow(dead_code)]
+pub fn check_ready_log_dir_writable(log_path: &std::path::Path) -> Result<(), &'static str> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let raw = log_path.to_string_lossy();
+    if raw.trim().is_empty()
+        || raw.len() > MAX_READY_PATH_BYTES
+        || !log_path.is_absolute()
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || log_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("Ready log path is not allowed.");
+    }
+    for sys in ["/dev/", "/proc/", "/sys/"] {
+        if raw.starts_with(sys) || raw == &sys[..sys.len() - 1] {
+            return Err("System paths are not allowed for ready logs.");
+        }
+    }
+    let mut cur = std::path::PathBuf::new();
+    for comp in log_path.components() {
+        cur.push(comp);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return Err("Symlinked ready log paths are not allowed.");
+            }
+        }
+    }
+    let Some(dir) = log_path.parent() else {
+        return Err("Ready log folder is unavailable.");
+    };
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return Err("Ready log folder is unavailable.");
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Ready log folder must be a regular directory.");
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let probe = dir.join(format!(".wcos-ready-probe-{}.tmp", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(_) => Err("Live USB session is read-only; ready telemetry stays on stdout only."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,4 +240,45 @@ mod tests {
         );
         assert_eq!(wallpaper_line("   "), "WCOS-SHELL-WALLPAPER unknown");
     }
+    #[test]
+    fn baremetal_ready_geometry_clamp_and_readonly_dir_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let clamped = sanitize_ready_rect(Rect {
+            x: -50,
+            y: 99_999,
+            w: -1,
+            h: 80_000,
+        });
+        assert_eq!(
+            clamped,
+            Rect {
+                x: 0,
+                y: MAX_READY_COORD,
+                w: 0,
+                h: MAX_READY_COORD,
+            }
+        );
+
+        let base = std::env::temp_dir().join(format!("wcos-ready-bm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        assert!(check_ready_log_dir_writable(&base.join("ready.log")).is_ok());
+
+        let ro = base.join("ro");
+        std::fs::create_dir_all(&ro).unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let res = check_ready_log_dir_writable(&ro.join("ready.log"));
+        let leftovers: Vec<_> = std::fs::read_dir(&ro).unwrap().flatten().collect();
+        let _ = std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755));
+        assert!(res.is_err());
+        let err = res.unwrap_err();
+        assert!(err.contains("read-only") && !err.contains(&base.to_string_lossy().to_string()));
+        assert!(leftovers.is_empty(), "read-only probe must leave zero .tmp residue");
+
+        assert!(check_ready_log_dir_writable(std::path::Path::new("/proc/self/ready.log")).is_err());
+        assert!(check_ready_log_dir_writable(std::path::Path::new("/tmp/bad\0/ready.log")).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
 }

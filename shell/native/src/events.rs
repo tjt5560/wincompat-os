@@ -371,6 +371,103 @@ pub fn could_not_open(name: &str) -> Card {
     }
 }
 
+
+pub const MAX_EVENT_FILE_BYTES: u64 = 256 * 1024;
+pub const MAX_EVENT_PATH_BYTES: usize = 4096;
+
+fn has_symlink_ancestor_events(path: &std::path::Path) -> bool {
+    let mut cur = std::path::PathBuf::new();
+    for comp in path.components() {
+        cur.push(comp);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// TOCTOU-safe bounded event-log loader (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY`
+/// + `fmeta.is_file()` + `MAX_EVENT_FILE_BYTES` cap). Returns clean offline copy with no raw user paths.
+#[allow(dead_code)]
+pub fn load_event_lines_from_file(path: &std::path::Path) -> Result<Vec<Event>, &'static str> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty()
+        || raw.len() > MAX_EVENT_PATH_BYTES
+        || !path.is_absolute()
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("Event log path is not allowed.");
+    }
+    for sys in ["/dev/", "/proc/", "/sys/"] {
+        if raw.starts_with(sys) || raw == &sys[..sys.len() - 1] {
+            return Err("System paths cannot be read as event logs.");
+        }
+    }
+    if has_symlink_ancestor_events(path) {
+        return Err("Symlinked event log paths are not allowed.");
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+        .map_err(|_| "Event log could not be opened safely.")?;
+    let fmeta = file
+        .metadata()
+        .map_err(|_| "Event log metadata could not be read.")?;
+    if !fmeta.is_file() || fmeta.len() > MAX_EVENT_FILE_BYTES {
+        return Err("Event log must be a regular file within size limits.");
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_EVENT_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|_| "Event log could not be read.")?;
+    if (buf.len() as u64) > MAX_EVENT_FILE_BYTES {
+        return Err("Event log exceeds size limit.");
+    }
+    let mut splitter = Lines::default();
+    let mut out = Vec::new();
+    for line in splitter.push(&buf) {
+        if let Some(ev) = parse(&line) {
+            out.push(ev);
+        }
+    }
+    Ok(out)
+}
+
+/// Scrub raw user-home paths from event diagnostic strings.
+#[allow(dead_code)]
+pub fn scrub_event_user_path(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(256));
+    for word in raw.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if word.starts_with("/home/") || word.starts_with("/Users/") || word.starts_with("C:\\Users\\") {
+            out.push_str("<user-path>");
+        } else {
+            out.push_str(word);
+        }
+        if out.len() >= 256 {
+            out.truncate(256);
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,4 +646,29 @@ mod tests {
         assert_eq!(match_window("../app.exe", exes.into_iter()), None);
         assert_eq!(match_window("   ", exes.into_iter()), None);
     }
+    #[test]
+    fn baremetal_events_toctou_file_load_and_pii_scrub_fail_closed() {
+        let base = std::env::temp_dir().join(format!("wcos-events-bm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let log = base.join("events.jsonl");
+        std::fs::write(&log, "{\"event\":\"not-started\",\"file\":\"demo.exe\"}\n").unwrap();
+        let evs = load_event_lines_from_file(&log).unwrap();
+        assert_eq!(evs.len(), 1);
+
+        let link = base.join("link.jsonl");
+        std::os::unix::fs::symlink(&log, &link).unwrap();
+        let err = load_event_lines_from_file(&link).unwrap_err();
+        assert!(!err.contains(&base.to_string_lossy().to_string()));
+        assert!(load_event_lines_from_file(std::path::Path::new("/proc/self/cmdline")).is_err());
+        assert!(load_event_lines_from_file(std::path::Path::new("/tmp/bad\0.jsonl")).is_err());
+        assert!(load_event_lines_from_file(&base).is_err());
+
+        let scrubbed = scrub_event_user_path("blocked /home/alice/Downloads/app.exe");
+        assert!(!scrubbed.contains("alice") && scrubbed.contains("<user-path>"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
 }

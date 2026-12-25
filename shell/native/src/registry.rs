@@ -18,6 +18,7 @@ const MAX_NAME_CHARS: usize = 80;
 pub const MAX_REGISTERED_APPS: usize = 256;
 pub const MAX_MIMEAPPS_ENTRIES: usize = 512;
 pub const MAX_REGISTRY_PATH_BYTES: usize = 4096;
+pub const MAX_REGISTRY_DIR_ENTRIES: usize = 2048;
 const O_NOFOLLOW: i32 = 0x20000;
 const O_NONBLOCK: i32 = 0x800;
 const O_CLOEXEC: i32 = 0x80000;
@@ -167,6 +168,7 @@ pub fn discover_in_dir(apps_dir: &Path) -> Vec<RegisteredApp> {
     };
     let mut entries: Vec<(String, PathBuf)> = rd
         .flatten()
+        .take(MAX_REGISTRY_DIR_ENTRIES)
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
             if !name.starts_with("wcos-") || !name.ends_with(".desktop") {
@@ -555,6 +557,36 @@ fn is_valid_mime(mime: &str) -> bool {
     ok(top) && ok(sub)
 }
 
+
+/// Probe whether the registered-apps directory is writable on a bare-metal Live USB
+/// without leaving `.tmp` residue. Returns clean offline copy with no raw user paths on `0o555`/`EROFS`.
+#[allow(dead_code)]
+pub fn check_registry_dir_writable(apps_dir: &Path) -> Result<(), &'static str> {
+    if !is_safe_registry_path(apps_dir) || is_symlink(apps_dir) {
+        return Err("Applications folder path is not allowed.");
+    }
+    let Ok(meta) = fs::symlink_metadata(apps_dir) else {
+        return Err("Applications folder is unavailable.");
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Applications folder must be a regular directory.");
+    }
+    let probe = apps_dir.join(format!(".wcos-reg-probe-{}.tmp", std::process::id()));
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(_) => Err("Live USB session is read-only; app associations are read-only."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -718,4 +750,29 @@ application/json=wcos-notepadpp-x64-8.9.9.1.desktop;
         let huge_path = format!("/tmp/{}", "a".repeat(MAX_REGISTRY_PATH_BYTES + 1));
         assert!(!is_safe_registry_path(Path::new(&huge_path)));
     }
+    #[test]
+    fn baremetal_registry_bounded_scan_and_readonly_dir_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("wcos-reg-bm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        assert!(check_registry_dir_writable(&base).is_ok());
+
+        let ro = base.join("ro");
+        fs::create_dir_all(&ro).unwrap();
+        fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
+        let res = check_registry_dir_writable(&ro);
+        let leftovers: Vec<_> = fs::read_dir(&ro).unwrap().flatten().collect();
+        let _ = fs::set_permissions(&ro, fs::Permissions::from_mode(0o755));
+        assert!(res.is_err());
+        let err = res.unwrap_err();
+        assert!(err.contains("read-only") && !err.contains(&base.to_string_lossy().to_string()));
+        assert!(leftovers.is_empty(), "read-only probe must leave zero .tmp residue");
+
+        assert!(check_registry_dir_writable(Path::new("/proc/self")).is_err());
+        assert!(check_registry_dir_writable(Path::new("/tmp/bad\0/apps")).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
+
 }
