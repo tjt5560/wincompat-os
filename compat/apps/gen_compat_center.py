@@ -29,7 +29,7 @@ Status mapping (honest: an app is only "Works" if its recorded status says it pa
 import argparse, errno, difflib, importlib.util, json, os, pathlib, re, secrets, stat, sys, tempfile, tomllib
 
 _USER_PATH_RE = re.compile(
-    r"(?:/home/[^/\s'\"]+|/Users/[^/\s'\"]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s'\"]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
 )
 
 
@@ -312,7 +312,7 @@ def _assert_safe_fs_path(path: pathlib.Path, label: str) -> pathlib.Path:
     raw = str(path)
     if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: refusing parent traversal in {path}")
     for cand in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for pref in _FORBIDDEN_SYS_PREFIXES:
@@ -356,6 +356,8 @@ def _read_safe_text(path: pathlib.Path, label: str, max_bytes: int = _MAX_IO_BYT
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}: refusing non-regular file {path}")
+        if (st.st_mode & 0o444) == 0:
+            raise ValueError(f"{label}: refusing unreadable file (mode 0000) {_scrub_user_path(path)}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
         raw = os.read(fd, max_bytes + 1)
@@ -374,17 +376,22 @@ def _atomic_write_text(path: pathlib.Path, text: str, mode: int = 0o644) -> None
             raise ValueError(f"output: refusing non-regular target {path}")
     except FileNotFoundError:
         pass
-    if path.parent.exists():
+    existing_anc = None
+    for cand in (path.parent, *path.parent.parents):
+        if cand.exists():
+            existing_anc = cand
+            break
+    if existing_anc is not None:
         try:
-            if os.statvfs(str(path.parent)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(errno.EROFS, "output directory is read-only", str(path.parent))
+            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(existing_anc))
         except OSError as exc:
             if exc.errno == errno.EROFS:
                 raise
-        st_par = os.lstat(str(path.parent))
-        if (st_par.st_mode & 0o222) == 0 or not os.access(str(path.parent), os.W_OK | os.X_OK):
-            raise PermissionError(errno.EACCES, "output directory is not writable", str(path.parent))
-    else:
+        st_par = os.lstat(str(existing_anc))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", _scrub_user_path(existing_anc))
+    if not path.parent.exists():
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = text.encode("utf-8")
     tmp_name = str(path.parent / f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}")

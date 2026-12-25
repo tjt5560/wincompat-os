@@ -84,6 +84,15 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _raw_cli_path(raw: str) -> Path:
     if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
@@ -94,7 +103,7 @@ def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
     raw = str(path)
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ManifestError("refusing empty, whitespace-only, or control-character path", code="forbidden-path")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ManifestError(f"refusing parent traversal in path: {path}", code="forbidden-path")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
@@ -164,16 +173,21 @@ def _atomic_write_json(path: Path, data: dict[str, Any], mode: int = 0o600) -> P
         pass
     parent = path.parent
     _assert_safe_path(parent, allow_missing=True)
-    if parent.exists():
+    existing_anc = None
+    for cand in (parent, *parent.parents):
+        if cand.exists():
+            existing_anc = cand
+            break
+    if existing_anc is not None:
         try:
-            if os.statvfs(str(parent)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise ManifestError(f"output directory is read-only: {parent}", code="readonly-dir")
+            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise ManifestError(f"output directory is read-only: {_scrub_user_path(existing_anc)}", code="readonly-dir")
         except OSError:
             pass
-        st_par = os.lstat(str(parent))
-        if (st_par.st_mode & 0o222) == 0 or not os.access(str(parent), os.W_OK | os.X_OK):
-            raise ManifestError(f"output directory is not writable: {parent}", code="readonly-dir")
-    else:
+        st_par = os.lstat(str(existing_anc))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
+            raise ManifestError(f"output directory is not writable: {_scrub_user_path(existing_anc)}", code="readonly-dir")
+    if not parent.exists():
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if parent.is_symlink():
         raise ManifestError(f"refusing symlink parent directory: {parent}", code="symlink-refused")
@@ -440,6 +454,8 @@ def load_manifest(path: Path) -> dict[str, Any]:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ManifestError(f"manifest is not a regular file: {path}", code="not-regular-file")
+        if (st.st_mode & 0o444) == 0:
+            raise ManifestError(f"manifest is unreadable (mode 0000): {_scrub_user_path(path)}", code="unreadable-file")
         if st.st_size > MAX_MANIFEST_BYTES:
             raise ManifestError(
                 f"manifest exceeds {MAX_MANIFEST_BYTES} byte limit: {path}",
@@ -584,7 +600,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
     except (ManifestError, app_installer.InstallError, compat_profile.ProfileError, OSError) as exc:
         msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
-        print(f"setup-manifest: error: {msg}", file=sys.stderr)
+        print(f"setup-manifest: error: {_scrub_user_path(msg)}", file=sys.stderr)
         return 2
     return 0
 

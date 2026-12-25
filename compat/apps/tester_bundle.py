@@ -23,7 +23,7 @@ import argparse
 import re
 
 _USER_PATH_RE = re.compile(
-    r"(?:/home/[^/\s'\"]+|/Users/[^/\s'\"]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s'\"]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
 )
 
 
@@ -32,6 +32,7 @@ def _scrub_user_path(text: object) -> str:
     return _USER_PATH_RE.sub("<user-path>", str(text))
 import hashlib
 import importlib.util
+import errno
 import json
 import os
 import pathlib
@@ -106,7 +107,7 @@ def _check_safe_path_boundary(path: pathlib.Path, label: str) -> None:
     raw = str(path)
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: refusing parent traversal in {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
@@ -157,10 +158,31 @@ def _atomic_write_bytes(dest: pathlib.Path, data: bytes, mode: int = 0o644) -> N
             raise ValueError(f"refusing non-regular target: {dest}")
     except FileNotFoundError:
         pass
+    existing_anc = None
+    for cand in (dest.parent, *dest.parent.parents):
+        if cand.exists():
+            existing_anc = cand
+            break
+    if existing_anc is not None:
+        try:
+            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(existing_anc))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+        st_anc = os.lstat(str(existing_anc))
+        if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", _scrub_user_path(existing_anc))
+    if not dest.parent.exists():
+        dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), mode)
     try:
-        os.fchmod(fd, mode)
+        try:
+            os.fchmod(fd, mode)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(data)
         written = 0
         while written < len(view):
@@ -192,6 +214,8 @@ def _read_regular_bytes(path: pathlib.Path, label: str) -> bytes:
         raise ValueError(f"{label}: refusing symlink {path.name}")
     if not stat.S_ISREG(st.st_mode):
         raise ValueError(f"{label}: refusing non-regular file {path.name}")
+    if (st.st_mode & 0o444) == 0:
+        raise ValueError(f"{label}: refusing unreadable file (mode 0000) {path.name}")
     if st.st_size > MAX_BUNDLE_FILE_BYTES:
         raise ValueError(f"{label}: file exceeds {MAX_BUNDLE_FILE_BYTES} bytes")
     fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
@@ -331,6 +355,21 @@ def stage_tester_bundle(
     preflight_bytes = _read_regular_bytes(installer_preflight_path, "installer_preflight.py")
     triage_bridge_bytes = _read_regular_bytes(triage_bridge_path, "triage_bridge.py")
 
+    existing_out_anc = None
+    for cand in (out_dir, *out_dir.parents):
+        if cand.exists():
+            existing_out_anc = cand
+            break
+    if existing_out_anc is not None:
+        try:
+            if os.statvfs(str(existing_out_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(existing_out_anc))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+        st_anc = os.lstat(str(existing_out_anc))
+        if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_out_anc), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", _scrub_user_path(existing_out_anc))
     out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload_map = {
         "HOW_TO_REPORT_APP_COMPAT.md": report_guide_bytes,

@@ -25,18 +25,21 @@ META = struct.Struct("=IBBHQii")
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 _MAX_WATCH_FILES = 256
 _MAX_DRAIN_READS = 4096
-_USER_PATH_RE = re.compile(r"""(/(?:home|Users|run/media|media)/[^/\s:'"\)\]]+)""")
+_USER_PATH_RE = re.compile(r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s:'"\)\]]+|[A-Za-z]:\\+Users\\+[^\\/\s:'"\)\]]+)""")
 
 
 def _scrub_user_paths(text) -> str:
     return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
+_scrub_user_path = _scrub_user_paths
+
+
 def _assert_safe_watch_path(raw: str) -> str:
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError("watch path: empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw)
-    if ".." in p.parts:
+    if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"watch path: refusing parent traversal {raw}")
     for cand in (raw, os.path.abspath(raw), str(p.resolve(strict=False))):
         for pref in _FORBIDDEN_SYS_PREFIXES:
