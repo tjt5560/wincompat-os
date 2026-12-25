@@ -44,29 +44,44 @@ def judge(name, rc, out, scans, scopes):
     return bad
 
 
+MAX_PROC_READ_BYTES = 65536
+
+
+def _read_proc_bytes(path, max_bytes=MAX_PROC_READ_BYTES):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
+    fd = os.open(path, flags)
+    try:
+        return os.read(fd, max_bytes)
+    finally:
+        os.close(fd)
+
+
 def scan_scopes(stop, scopes):
     """Note the scope of each Wine process running one of our programs (not the launcher or the scan step)."""
     while not stop.is_set():
         for pid in filter(str.isdigit, os.listdir("/proc")):
             try:
-                with open("/proc/%s/cmdline" % pid, "rb") as fh:
-                    cmd = fh.read().decode("utf-8", "replace")
+                cmd = _read_proc_bytes("/proc/%s/cmdline" % pid).decode("utf-8", "replace")
                 if "wcos-" in cmd.replace("wcos-child-start", "") or "watch_opens" in cmd or "runuser" in cmd:
                     continue
                 for f in FILES[:2]:
                     if f in cmd:
-                        with open("/proc/%s/cgroup" % pid) as fh:
-                            scopes.setdefault(f, set()).add(fh.read().strip().split("::", 1)[-1])
+                        cg = _read_proc_bytes("/proc/%s/cgroup" % pid).decode("utf-8", "replace")
+                        scopes.setdefault(f, set()).add(cg.strip().split("::", 1)[-1])
             except OSError:
                 pass
         time.sleep(0.05)
 
 
 def sh(*cmd, **kw):
+    kw.setdefault("timeout", 30)
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
 def main():
+    if len(sys.argv) != 1:
+        print("wcos-child-start: unexpected arguments", file=sys.stderr)
+        return 2
     problems = 0
     say("kernel %s, %s" % (os.uname().release, sh("/usr/bin/wine", "--version").stdout.strip()))
     paths = [os.path.join(APP, f) for f in FILES]
@@ -78,7 +93,8 @@ def main():
         th.start()
         t0 = time.time()
         # Output goes to a file: Wine's background processes can keep a pipe open long after the program has ended.
-        with open("/run/wcos-child-start.out", "w+", errors="replace") as fh:
+        out_flags = os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
+        with os.fdopen(os.open("/run/wcos-child-start.out", out_flags, 0o600), "w+", errors="replace") as fh:
             try:
                 rc = subprocess.run(["python3", os.path.join(APP, "watch_opens.py")] + paths + ["--"] + cmd, cwd="/",
                                     stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, timeout=120).returncode

@@ -10,14 +10,16 @@
 # Prints "OVERLAY-BOOT: PASS|FAIL|INVALID ..." and exits 0, 1 or 2. INVALID means the run says nothing about the apps:
 # no non-root marker, no final line, or the guest's AVX2 state is not what --cpu asked for.
 set -uo pipefail
+IFS=$'\n\t'
+umask 077
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 KERNEL="${WCOS_KERNEL:-$ROOT/kernel/boot/work/bzImage-wcos}"; IMG="${WINE_IMG:-$ROOT/kernel/boot/work/rootfs-wine.ext4}"
-CPU=max; OVERLAY=; OUT=; LIMIT=2400; KIND=suite; JUDGE=
+CPU=max; OVERLAY=; OUT=; LIMIT=2400; KIND=suite; JUDGE=; JUDGE_SET=0
 while [ $# -gt 0 ]; do
-  [ $# -ge 2 ] || { echo "missing value for $1" >&2; exit 64; }
+  [ $# -ge 2 ] || { echo "missing value for $1" >&2; exit 2; }
   case "$1" in
-    --cpu) CPU=$2;; --overlay) OVERLAY=$2;; --out) OUT=$2;; --timeout) LIMIT=$2;; --kind) KIND=$2;; --judge) JUDGE=$2;;
-    *) echo "unknown option $1" >&2; exit 64;;
+    --cpu) CPU=$2;; --overlay) OVERLAY=$2;; --out) OUT=$2;; --timeout) LIMIT=$2;; --kind) KIND=$2;; --judge) JUDGE=$2; JUDGE_SET=1;;
+    *) echo "unknown option $1" >&2; exit 2;;
   esac; shift 2
 done
 case "$KIND" in suite|probe) ;; *) echo "bad --kind $KIND" >&2; exit 64;; esac
@@ -29,6 +31,7 @@ MAX_LOG_BYTES=$((32 * 1024 * 1024))
 check_safe_path() {  # LABEL PATH MODE(file|newdir)
   local label="$1" p="$2" mode="$3" cur sz
   [ -n "$p" ] || { echo "OVERLAY-BOOT: INVALID empty $label"; exit 2; }
+  case "$p" in *[[:cntrl:]]*) echo "OVERLAY-BOOT: INVALID control characters in $label"; exit 2;; esac
   case "/$p/" in */../*) echo "OVERLAY-BOOT: INVALID parent traversal in $label: $p"; exit 2;; esac
   for cand in "$p" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in
@@ -43,7 +46,7 @@ check_safe_path() {  # LABEL PATH MODE(file|newdir)
     [ ! -L "$cur" ] || { echo "OVERLAY-BOOT: INVALID symlinked ancestor in $label: $cur"; exit 2; }
   done
   if [ "$mode" = file ]; then
-    [ -f "$p" ] && [ ! -p "$p" ] || { echo "OVERLAY-BOOT: INVALID non-regular $label: $p"; exit 2; }
+    [ -f "$p" ] && [ ! -p "$p" ] && [ ! -S "$p" ] && [ ! -c "$p" ] && [ ! -b "$p" ] && [ ! -d "$p" ] || { echo "OVERLAY-BOOT: INVALID non-regular $label: $p"; exit 2; }
   fi
 }
 
@@ -70,7 +73,7 @@ judge() {  # LOG
   then echo "OVERLAY-BOOT: PASS cpu=$CPU avx2-cpus=$avx fault-lines=$faults: $last"; exit 0
   else echo "OVERLAY-BOOT: FAIL cpu=$CPU avx2-cpus=$avx fault-lines=$faults: $last"; exit 1; fi
 }
-if [ -n "$JUDGE" ]; then judge "$JUDGE"; fi
+if [ "$JUDGE_SET" -eq 1 ]; then judge "$JUDGE"; fi
 
 if [ -z "$OVERLAY" ] || [ -z "$OUT" ]; then echo "--overlay and --out are required" >&2; exit 64; fi
 check_safe_path "kernel" "$KERNEL" file

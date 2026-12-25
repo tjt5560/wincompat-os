@@ -18,7 +18,7 @@
 # Every line starts with "PHASE1-SCOPES-GUEST:". The verdict is "RESULT 2 apps, 2 scopes PASS|FAIL (...)".
 # The pure parts (parse_cgroup, gather, judge) read /proc and /sys/fs/cgroup through PROC_ROOT and
 # CGROUP_ROOT so the offline test can run them against a fake tree.
-import json, os, re, subprocess, sys, time
+import json, os, pathlib, re, stat, subprocess, sys, time
 
 PROC_ROOT = os.environ.get("WCOS_SCOPES_PROC_ROOT", "/proc")
 CGROUP_ROOT = os.environ.get("WCOS_SCOPES_CGROUP_ROOT", "/sys/fs/cgroup")
@@ -44,12 +44,58 @@ def parse_cgroup(text):
     return None
 
 
+MAX_READ_BYTES = 1024 * 1024
+
+
+def _has_control_chars(raw):
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+
+
+def _assert_safe_root(path, label):
+    if not path or "\x00" in path or _has_control_chars(path):
+        raise ValueError("%s: empty or control-character path" % label)
+    if ".." in pathlib.PurePosixPath(path).parts:
+        raise ValueError("%s: parent traversal refused" % label)
+    if os.path.islink(path):
+        raise ValueError("%s: symlink refused" % label)
+    return path
+
+
+def _strict_json_loads(raw):
+    def _no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError("duplicate JSON key: %r" % (k,))
+            out[k] = v
+        return out
+
+    def _reject_const(tok):
+        raise ValueError("non-finite JSON constant: %r" % (tok,))
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_reject_const)
+
+
 def read_text(path):
+    if not path or "\x00" in path or _has_control_chars(path) or ".." in pathlib.PurePosixPath(path).parts:
+        return None
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     try:
-        with open(path) as f:
-            return f.read()
+        fd = os.open(path, flags)
     except OSError:
         return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        raw = os.read(fd, MAX_READ_BYTES + 1)
+        if len(raw) > MAX_READ_BYTES:
+            return None
+        return raw.decode("utf-8", "replace")
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
 
 def read_pids(cgroup_root, unit):
@@ -155,7 +201,7 @@ def plan_for(exe, conf):
                        capture_output=True, text=True, env=env, timeout=120)
     if r.returncode != 0:
         raise RuntimeError("helper --plan rc=%d: %s %s" % (r.returncode, r.stdout.strip()[:200], r.stderr.strip()[:200]))
-    plan = json.loads(r.stdout)
+    plan = _strict_json_loads(r.stdout)
     if not plan.get("ok"):
         raise RuntimeError("helper plan not ok: %s" % r.stdout[:200])
     return plan
@@ -194,8 +240,13 @@ def main():
     for plan, app in zip(plans, apps):
         argv = plan["steps"][2]["argv"]
         say("launch app=%s argv=%s" % (app["name"], " ".join(argv)))
-        procs.append(subprocess.Popen(argv, cwd="/", stdin=subprocess.DEVNULL, start_new_session=True,
-                                      stdout=open("/run/wcos-scopetest/%s.out" % app["name"], "w"), stderr=subprocess.STDOUT))
+        out_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
+        out_fd = os.open("/run/wcos-scopetest/%s.out" % app["name"], out_flags, 0o600)
+        try:
+            procs.append(subprocess.Popen(argv, cwd="/", stdin=subprocess.DEVNULL, start_new_session=True,
+                                          stdout=out_fd, stderr=subprocess.STDOUT))
+        finally:
+            os.close(out_fd)
     t0 = time.time()
     while time.time() - t0 < LAUNCH_TIMEOUT:
         if all(read_pids(CGROUP_ROOT, a["unit"]) for a in apps):
@@ -229,6 +280,15 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 1:
+        print("wcos-phase1-scopes: unexpected arguments", file=sys.stderr)
+        sys.exit(2)
+    try:
+        _assert_safe_root(PROC_ROOT, "WCOS_SCOPES_PROC_ROOT")
+        _assert_safe_root(CGROUP_ROOT, "WCOS_SCOPES_CGROUP_ROOT")
+    except ValueError as e:
+        print("wcos-phase1-scopes: %s" % e, file=sys.stderr)
+        sys.exit(2)
     try:
         main()
     except Exception as e:   # any guest-side problem is a FAIL (never a SKIP)

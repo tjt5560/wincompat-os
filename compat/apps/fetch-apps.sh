@@ -7,6 +7,12 @@
 #      WCOS_APPS_CACHE (default kernel/boot/work/app-cache)  downloaded archives and host tools
 # Exit 1 if any pin does not match (the file is then not installed).
 set -euo pipefail
+IFS=$'\n\t'
+umask 077
+if [ "$#" -gt 0 ]; then
+  echo "fetch-apps: unexpected arguments" >&2
+  exit 2
+fi
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DEST="${WCOS_APPS_DIR:-$ROOT/kernel/boot/work/apps}"
 CACHE="${WCOS_APPS_CACHE:-$ROOT/kernel/boot/work/app-cache}"
@@ -14,6 +20,7 @@ CACHE="${WCOS_APPS_CACHE:-$ROOT/kernel/boot/work/app-cache}"
 check_safe_dir() {
   local label="$1" p="$2" cur
   [ -n "$p" ] || { echo "fetch-apps: $label: empty path" >&2; exit 2; }
+  case "$p" in *[[:cntrl:]]*) echo "fetch-apps: $label: refusing control characters" >&2; exit 2;; esac
   case "/$p/" in */../*) echo "fetch-apps: $label: refusing parent traversal: $p" >&2; exit 2;; esac
   for cand in "$p" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in
@@ -22,6 +29,7 @@ check_safe_dir() {
     esac
   done
   [ ! -L "$p" ] || { echo "fetch-apps: $label: refusing symlink: $p" >&2; exit 2; }
+  [ ! -e "$p" ] || [ -d "$p" ] || { echo "fetch-apps: $label: refusing non-directory path: $p" >&2; exit 2; }
   cur="$p"
   while [ "$cur" != "/" ] && [ "$cur" != "." ]; do
     cur="$(dirname -- "$cur")"
@@ -39,10 +47,14 @@ _FORBIDDEN_SYS = ("/dev", "/proc", "/sys")
 _MAX_META_BYTES = 4 * 1024 * 1024
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+
+
 def _assert_safe_path(p: pathlib.Path, label: str) -> pathlib.Path:
     raw = str(p)
-    if not raw or "\x00" in raw:
-        raise SystemExit(f"BAD  {label}: empty or NUL path")
+    if not raw or "\x00" in raw or _has_control_chars(raw):
+        raise SystemExit(f"BAD  {label}: empty or control-character path")
     if ".." in p.parts:
         raise SystemExit(f"BAD  {label}: refusing parent traversal {p}")
     for cand in (raw, os.path.abspath(raw), str(p.resolve(strict=False))):
@@ -65,14 +77,14 @@ def _assert_safe_path(p: pathlib.Path, label: str) -> pathlib.Path:
 
 def _assert_safe_rel(rel: str, label: str) -> str:
     norm = rel.replace("\\", "/")
-    if not norm or "\x00" in norm or norm.startswith("/") or ":" in norm or ".." in pathlib.PurePosixPath(norm).parts:
+    if not norm or "\x00" in norm or _has_control_chars(norm) or norm.startswith("/") or ":" in norm or ".." in pathlib.PurePosixPath(norm).parts:
         raise SystemExit(f"BAD  {label}: unsafe relative path {rel!r}")
     return norm
 
 
 def _read_regular_text(p: pathlib.Path, label: str, max_bytes: int = _MAX_META_BYTES) -> str:
     _assert_safe_path(p, label)
-    fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
+    fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -89,8 +101,12 @@ def _read_regular_text(p: pathlib.Path, label: str, max_bytes: int = _MAX_META_B
 
 def _atomic_write_bytes(p: pathlib.Path, data: bytes, mode: int = 0o644) -> None:
     _assert_safe_path(p, "output")
-    if p.exists() and p.is_dir():
-        raise SystemExit(f"BAD  output: path is a directory {p}")
+    try:
+        st_dst = os.lstat(str(p))
+        if not stat.S_ISREG(st_dst.st_mode):
+            raise SystemExit(f"BAD  output: refusing non-regular target {p}")
+    except FileNotFoundError:
+        pass
     p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=str(p.parent))
     try:
