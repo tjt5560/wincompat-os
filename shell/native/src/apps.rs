@@ -492,6 +492,13 @@ pub fn center_rows_with_hwcheck(
     rows
 }
 
+/// TOCTOU-safe loader for Start's compatibility database on bare-metal Live USB boots.
+/// Returns `None` on missing, symlinked, oversized, or corrupt files so Start shows `UNAVAILABLE`.
+#[allow(dead_code)]
+pub fn load_compat_records_for_start(path: &std::path::Path) -> Option<Records> {
+    crate::compat::load_records_from_file(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1004,5 +1011,20 @@ mod tests {
             CenterFilter::All,
             &"a".repeat(MAX_CENTER_QUERY_BYTES + 1)
         ));
+    }
+
+    #[test]
+    fn baremetal_start_notes_readonly_usb_and_missing_compat_fallback() {
+        let missing = load_compat_records_for_start(std::path::Path::new("/tmp/bad\0compat.json"));
+        assert!(missing.is_none());
+        let win_app = App {
+            id: "demo.desktop".into(),
+            name: "Demo".into(),
+            windows: true,
+            compat_id: Some("demo".into()),
+            ..App::default()
+        };
+        let n = notes_with_status(&win_app, missing.as_ref(), None).expect("notes for windows app");
+        assert_eq!(n.label, UNAVAILABLE);
     }
 }

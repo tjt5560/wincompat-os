@@ -280,6 +280,46 @@ pub fn display_path(path: &Path) -> String {
     clean(&path.to_string_lossy(), MAX_ADDRESS_INPUT_BYTES)
 }
 
+/// Strict TOCTOU-safe variant of `resolve()` for bare-metal Live USB folders:
+/// refuses any symlinked ancestor or target and verifies the opened directory fd
+/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` + `fmeta.is_dir()`).
+#[allow(dead_code)]
+pub fn resolve_strict_no_symlink(
+    input: &str,
+    current: &Path,
+    loc: &Locations,
+) -> Result<PathBuf, AddressError> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let path = resolve(input, current, loc)?;
+    for anc in path.ancestors() {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        let meta = fs::symlink_metadata(anc)
+            .map_err(|_| AddressError::NotFound(clean(input, 120)))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(AddressError::NotAFolder(clean(input, 120)));
+        }
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(&path)
+        .map_err(|_| AddressError::NotFound(clean(input, 120)))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|_| AddressError::NotFound(clean(input, 120)))?;
+    if !fmeta.is_dir() {
+        return Err(AddressError::NotAFolder(clean(input, 120)));
+    }
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,5 +500,32 @@ mod tests {
             resolve("docs", Path::new("/tmp/bad\x07cur"), &f.loc),
             Err(AddressError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn baremetal_resolve_strict_no_symlink_readonly_usb_and_oversized_nul() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wcos-addr-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let sub = dir.join("usb_docs");
+        fs::create_dir_all(&sub).unwrap();
+        let loc = Locations {
+            home: Some(dir.clone()),
+            prefix: Some(dir.join("prefix")),
+        };
+
+        let huge = format!("/{}", "a".repeat(MAX_ADDRESS_INPUT_BYTES + 32));
+        assert!(resolve_strict_no_symlink(&huge, &dir, &loc).is_err());
+        assert!(resolve_strict_no_symlink("/tmp/bad\0dir", &dir, &loc).is_err());
+
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o555)).unwrap();
+        let ok = resolve_strict_no_symlink(sub.to_str().unwrap(), &dir, &loc);
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(ok.unwrap(), sub);
+
+        let link = dir.join("sym_docs");
+        let _ = symlink(&sub, &link);
+        assert!(resolve_strict_no_symlink(link.to_str().unwrap(), &dir, &loc).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

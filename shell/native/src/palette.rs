@@ -757,6 +757,79 @@ impl PaletteLayoutMetrics {
     }
 }
 
+/// TOCTOU-safe read of a local command-palette recent-queries file
+/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` + `fmeta` regular-file and size checks).
+/// Returns an empty list on missing, symlinked, oversized, or corrupt files on Live USB boots.
+#[allow(dead_code)]
+pub fn load_recent_queries_from_file(path: &std::path::Path) -> Vec<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    const MAX_RECENT_BYTES: u64 = 16 * 1024;
+    let Some(raw_path) = path.to_str() else {
+        return Vec::new();
+    };
+    if !path.is_absolute()
+        || raw_path.len() > 4096
+        || raw_path.contains('\0')
+        || raw_path.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Vec::new();
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return Vec::new();
+            }
+        }
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Vec::new();
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > MAX_RECENT_BYTES {
+        return Vec::new();
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+    else {
+        return Vec::new();
+    };
+    let Ok(fmeta) = file.metadata() else {
+        return Vec::new();
+    };
+    if !fmeta.is_file() || fmeta.len() > MAX_RECENT_BYTES {
+        return Vec::new();
+    }
+    let mut buf = Vec::new();
+    if file
+        .take(MAX_RECENT_BYTES + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+        || (buf.len() as u64) > MAX_RECENT_BYTES
+    {
+        return Vec::new();
+    }
+    let Ok(text) = String::from_utf8(buf) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter(|line| is_valid_palette_query(line))
+        .map(|line| line.trim().to_string())
+        .take(MAX_PALETTE_RESULTS)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -860,5 +933,28 @@ mod tests {
         assert!(match_windows_words("control panel\x00").is_empty());
         assert_eq!(format_number(f64::NAN), "");
         assert_eq!(format_number(f64::INFINITY), "");
+    }
+
+    #[test]
+    fn baremetal_palette_readonly_usb_and_oversized_nul_queries_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(load_recent_queries_from_file(std::path::Path::new("/tmp/bad\0recent.txt")).is_empty());
+
+        let dir = std::env::temp_dir().join(format!("wcos-pal-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("recent.txt");
+        let huge = "x".repeat(MAX_PALETTE_QUERY_BYTES + 16);
+        std::fs::write(&f, format!("2 + 2\n{huge}\nbad\0line\nControl Panel\n")).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let loaded = load_recent_queries_from_file(&f);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(loaded, vec!["2 + 2", "Control Panel"]);
+
+        let link = dir.join("link.txt");
+        let _ = std::os::unix::fs::symlink(&f, &link);
+        assert!(load_recent_queries_from_file(&link).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

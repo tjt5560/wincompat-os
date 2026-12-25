@@ -457,6 +457,60 @@ pub fn parse(text: &str) -> Result<Records, &'static str> {
     parse_catalog(text).map(|c| c.records)
 }
 
+/// TOCTOU-safe read of `compat_center.json` (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY`
+/// + `fmeta` regular-file and `MAX_DATA_BYTES` checks). Returns `None` cleanly on any error
+/// so Start falls back to `UNAVAILABLE` without panicking on read-only Live USB boots.
+#[allow(dead_code)]
+pub fn load_records_from_file(path: &std::path::Path) -> Option<Records> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    let raw_path = path.to_str()?;
+    if !path.is_absolute()
+        || raw_path.len() > 4096
+        || raw_path.contains('\0')
+        || raw_path.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return None;
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return None;
+            }
+        }
+    }
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > MAX_DATA_BYTES {
+        return None;
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+        .ok()?;
+    let fmeta = file.metadata().ok()?;
+    if !fmeta.is_file() || fmeta.len() > MAX_DATA_BYTES {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_DATA_BYTES + 1).read_to_end(&mut buf).ok()?;
+    if (buf.len() as u64) > MAX_DATA_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(buf).ok()?;
+    parse(&text).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -669,5 +723,27 @@ mod tests {
             .join(",")
         );
         assert!(parse_catalog(&too_many_tiers).is_err());
+    }
+
+    #[test]
+    fn baremetal_load_records_from_file_toctou_readonly_and_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(load_records_from_file(std::path::Path::new("/tmp/bad\0compat.json")).is_none());
+
+        let dir = std::env::temp_dir().join(format!("wcos-compat-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("compat_center.json");
+        std::fs::write(&f, r#"{"format":1,"apps":[]}"#).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let loaded = load_records_from_file(&f);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(loaded.is_some());
+
+        let link = dir.join("link.json");
+        let _ = std::os::unix::fs::symlink(&f, &link);
+        assert!(load_records_from_file(&link).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
