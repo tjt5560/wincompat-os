@@ -33,12 +33,37 @@ RE_DONE = re.compile(r"^PHASE6-DEMO-DONE:\s+rc=(\d+)\s*$")
 RE_GUEST = re.compile(r"^PHASE6-DEMO-GUEST:\s+uname=(\S+)\s+uid=(\d+)\s+wine=(.+?)\s*$")
 
 
+def _strict_json_loads(raw: str, label: str) -> Any:
+    def _no_dup(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"{label}: duplicate JSON key {k!r}")
+            out[k] = v
+        return out
+
+    def _reject_const(tok: str) -> Any:
+        raise ValueError(f"{label}: non-standard JSON constant {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dup, parse_constant=_reject_const)
+
+
 def _reject_unsafe_path(path: pathlib.Path, label: str) -> None:
     raw = str(path)
-    if any(raw == p.rstrip("/") or raw.startswith(p) for p in FORBIDDEN_PREFIXES):
-        raise ValueError(f"{label}: refusing system path {path}")
+    if not raw.strip() or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL path refused")
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing path traversal {path}")
     if path.is_symlink():
         raise ValueError(f"{label}: refusing symlink {path}")
+    for ancestor in path.parents:
+        if ancestor == pathlib.Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise ValueError(f"{label}: refusing symlinked ancestor {ancestor}")
+    for candidate in (raw, str(path.resolve(strict=False))):
+        if any(candidate == p.rstrip("/") or candidate.startswith(p) for p in FORBIDDEN_PREFIXES):
+            raise ValueError(f"{label}: refusing system path {path}")
 
 
 def _read_regular_bytes(path: pathlib.Path, label: str, max_bytes: int = MAX_LOG_BYTES) -> bytes:
@@ -69,7 +94,7 @@ def _read_regular_bytes(path: pathlib.Path, label: str, max_bytes: int = MAX_LOG
 def _atomic_write_json(dest: pathlib.Path, payload: dict[str, Any], mode: int = 0o600) -> None:
     _reject_unsafe_path(dest, "output")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    text = json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".phase6-demo-", suffix=".tmp", dir=str(dest.parent))
     tmp_path = pathlib.Path(tmp_name)
     try:
@@ -89,7 +114,7 @@ def _atomic_write_json(dest: pathlib.Path, payload: dict[str, Any], mode: int = 
 
 def _load_works_ids(compat_center_path: pathlib.Path) -> set[str]:
     raw = _read_regular_bytes(compat_center_path, "compat_center", max_bytes=4 * 1024 * 1024)
-    data = json.loads(raw.decode("utf-8"))
+    data = _strict_json_loads(raw.decode("utf-8"), "compat_center")
     apps = data.get("apps")
     if not isinstance(apps, list):
         raise ValueError("compat_center.json missing 'apps' list")
@@ -120,7 +145,7 @@ def parse_demo_logs(
     wine_bytes = _read_regular_bytes(wine_log_path, "wine_log")
     meta_bytes = _read_regular_bytes(meta_path, "run_meta", max_bytes=1024 * 1024)
 
-    meta = json.loads(meta_bytes.decode("utf-8"))
+    meta = _strict_json_loads(meta_bytes.decode("utf-8"), "run_meta")
     if not isinstance(meta, dict):
         raise ValueError("run_meta must be a JSON object")
 

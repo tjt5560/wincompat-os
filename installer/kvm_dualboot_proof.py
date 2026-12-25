@@ -104,8 +104,13 @@ class ProofError(RuntimeError):
 
 
 def _reject_unsafe_path(path: Path, *, allow_missing: bool = False) -> Path:
-    """Refuse /dev, /proc, /sys, symlinks, and non-regular/non-dir special files."""
-    raw = os.path.abspath(str(path))
+    """Refuse /dev, /proc, /sys, traversal, symlinks, and non-regular/non-dir special files."""
+    orig = str(path)
+    if not orig.strip() or "\x00" in orig:
+        raise ProofError("refused empty or NUL path")
+    if ".." in path.parts:
+        raise ProofError(f"refused path traversal: {orig}")
+    raw = os.path.abspath(orig)
     for prefix in FORBIDDEN_PREFIXES:
         if raw == prefix or raw.startswith(prefix + os.sep):
             raise ProofError(f"refused forbidden system path: {raw}")
@@ -130,7 +135,7 @@ def _reject_unsafe_path(path: Path, *, allow_missing: bool = False) -> Path:
 
 def _sha256_file(path: Path) -> str:
     safe = _reject_unsafe_path(path, allow_missing=False)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     fd = os.open(str(safe), flags)
     try:
         st = os.fstat(fd)
@@ -149,7 +154,7 @@ def _sha256_file(path: Path) -> str:
 
 def _sha256_slice(path: Path, offset: int, length: int) -> str:
     safe = _reject_unsafe_path(path, allow_missing=False)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     fd = os.open(str(safe), flags)
     try:
         os.lseek(fd, offset, os.SEEK_SET)
@@ -173,7 +178,7 @@ def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     parent.mkdir(parents=True, exist_ok=True)
     _reject_unsafe_path(parent, allow_missing=False)
 
-    data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    data = (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-ev-", suffix=".tmp", dir=str(parent))
     try:
         os.fchmod(fd, 0o600)

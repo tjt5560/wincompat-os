@@ -521,19 +521,39 @@ def _read_bounded_regular_file(path: Path, max_bytes: int) -> Tuple[Optional[byt
         os.close(fd)
 
 
-def _assert_safe_metadata_dir(metadata_dir: Path) -> None:
-    """Refuse /dev, /proc, /sys, and symlinks for a metadata directory."""
+def _strict_json_loads(raw: str, label: str) -> Any:
+    def _no_dup(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key {k!r} in {label}")
+            out[k] = v
+        return out
+
+    def _reject_const(tok: str) -> Any:
+        raise ValueError(f"non-standard JSON constant {tok!r} in {label}")
+
+    return json.loads(raw, object_pairs_hook=_no_dup, parse_constant=_reject_const)
+
+
+def _assert_safe_metadata_dir(metadata_dir: Path, label: str = "metadata_dir") -> None:
+    """Refuse /dev, /proc, /sys, traversal, and symlinks/symlinked ancestors."""
     raw = str(metadata_dir)
-    for forbidden in ("/dev", "/proc", "/sys"):
-        if raw == forbidden or raw.startswith(forbidden + "/"):
-            raise rv.UnsafeTargetError(f"refusing system path: {raw!r}")
+    if not raw.strip() or "\x00" in raw:
+        raise rv.UnsafeTargetError(f"{label} is empty or contains NUL")
+    if ".." in metadata_dir.parts:
+        raise rv.UnsafeTargetError(f"refusing path traversal for {label}: {raw!r}")
     if metadata_dir.is_symlink():
-        raise rv.UnsafeTargetError("metadata_dir must not be a symlink")
-    if metadata_dir.exists():
-        resolved = str(metadata_dir.resolve())
+        raise rv.UnsafeTargetError(f"{label} must not be a symlink")
+    for ancestor in metadata_dir.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise rv.UnsafeTargetError(f"refusing symlinked ancestor for {label}: {ancestor}")
+    for candidate in (raw, str(metadata_dir.resolve(strict=False))):
         for forbidden in ("/dev", "/proc", "/sys"):
-            if resolved == forbidden or resolved.startswith(forbidden + "/"):
-                raise rv.UnsafeTargetError(f"refusing resolved system path: {resolved!r}")
+            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+                raise rv.UnsafeTargetError(f"refusing system path for {label}: {raw!r}")
 
 
 def diagnose_recovery_state(metadata_dir: Path) -> RecoveryDiagnostic:
@@ -595,8 +615,8 @@ def diagnose_recovery_state(metadata_dir: Path) -> RecoveryDiagnostic:
         )
 
     try:
-        meta = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        meta = _strict_json_loads(raw_bytes.decode("utf-8"), "boot_entries.json")
+    except (UnicodeDecodeError, ValueError):
         findings.append("boot_entries.json contains invalid JSON")
         return RecoveryDiagnostic(
             schema=RECOVERY_DIAG_SCHEMA,
@@ -796,8 +816,7 @@ def _scrub_hw_report_value(obj: Any) -> Any:
 def load_and_validate_hw_report(hw_report_path: Path) -> Dict[str, Any]:
     """Safely load, validate, and recursively PII-scrub a wcos-hw-report-v1 JSON file."""
     rv.assert_safe_temp_image_path(hw_report_path)
-    if hw_report_path.is_symlink():
-        raise rv.UnsafeTargetError("hw_report_path must not be a symlink")
+    _assert_safe_metadata_dir(hw_report_path, label="hw_report_path")
 
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
@@ -832,7 +851,7 @@ def load_and_validate_hw_report(hw_report_path: Path) -> Dict[str, Any]:
         os.close(fd)
 
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = _strict_json_loads(raw.decode("utf-8"), "hw_report")
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"hw_report is malformed JSON: {exc}") from exc
 
@@ -873,13 +892,11 @@ def capture_recovery_diagnostic(
     """Run offline recovery diagnosis and optionally attach/write redacted 0600 JSON reports."""
     _assert_safe_metadata_dir(metadata_dir)
     if out_report is not None:
+        _assert_safe_metadata_dir(out_report, label="out_report")
         rv.assert_safe_temp_image_path(out_report)
-        if out_report.is_symlink():
-            raise rv.UnsafeTargetError("out_report must not be a symlink")
     if hw_report_out is not None:
+        _assert_safe_metadata_dir(hw_report_out, label="hw_report_out")
         rv.assert_safe_temp_image_path(hw_report_out)
-        if hw_report_out.is_symlink():
-            raise rv.UnsafeTargetError("hw_report_out must not be a symlink")
         if hw_report_path is None:
             raise ValueError("hw_report_out requires hw_report_path")
 

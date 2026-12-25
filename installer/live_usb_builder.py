@@ -65,6 +65,40 @@ class InstallBudgetExceededError(ip.InstallPlanError):
         )
 
 
+def _assert_safe_usb_path(path: Path, label: str = "path") -> None:
+    raw = str(path)
+    if not raw.strip() or "\x00" in raw:
+        raise rv.UnsafeTargetError(f"{label} is empty or contains NUL")
+    if ".." in path.parts:
+        raise rv.UnsafeTargetError(f"path traversal refused for {label}: {raw}")
+    if path.is_symlink():
+        raise rv.UnsafeTargetError(f"{label} must not be a symlink")
+    for ancestor in path.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise rv.UnsafeTargetError(f"symlinked ancestor refused for {label}: {ancestor}")
+    for candidate in (raw, str(path.resolve(strict=False))):
+        for forbidden in ("/dev", "/proc", "/sys"):
+            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+                raise rv.UnsafeTargetError(f"refusing system path for {label}: {raw}")
+
+
+def _strict_json_loads(raw: str, label: str) -> Any:
+    def _no_dup(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key {k!r} in {label}")
+            out[k] = v
+        return out
+
+    def _reject_const(tok: str) -> Any:
+        raise ValueError(f"non-standard JSON constant {tok!r} in {label}")
+
+    return json.loads(raw, object_pairs_hook=_no_dup, parse_constant=_reject_const)
+
+
 def _sha256_file_range(path: Path, offset: int, length: int) -> str:
     h = hashlib.sha256()
     remaining = length
@@ -90,13 +124,11 @@ def build_live_usb_dry_run_plan(
     usb_size_bytes: int = rcv.DEFAULT_LIVE_USB_BYTES,
 ) -> Dict[str, Any]:
     """Validate target safety and return a deterministic Live-USB dry-run plan with zero writes."""
+    _assert_safe_usb_path(output_image, "output_image")
     rv.assert_safe_temp_image_path(output_image)
-    if output_image.is_symlink():
-        raise rv.UnsafeTargetError("output_image must not be a symlink")
     if manifest_out is not None:
+        _assert_safe_usb_path(manifest_out, "manifest_out")
         rv.assert_safe_temp_image_path(manifest_out)
-        if manifest_out.is_symlink():
-            raise rv.UnsafeTargetError("manifest_out must not be a symlink")
 
     plan = rcv.plan_live_usb_layout(usb_size_bytes)
     return {
@@ -121,13 +153,11 @@ def verify_and_build_live_usb(
     usb_size_bytes: int = rcv.DEFAULT_LIVE_USB_BYTES,
 ) -> Dict[str, Any]:
     """Verify signed Live-USB tree fail-closed, then materialize & verify sparse UEFI GPT USB image."""
+    _assert_safe_usb_path(output_image, "output_image")
     rv.assert_safe_temp_image_path(output_image)
-    if output_image.is_symlink():
-        raise rv.UnsafeTargetError("output_image must not be a symlink")
     if manifest_out is not None:
+        _assert_safe_usb_path(manifest_out, "manifest_out")
         rv.assert_safe_temp_image_path(manifest_out)
-        if manifest_out.is_symlink():
-            raise rv.UnsafeTargetError("manifest_out must not be a symlink")
 
     trust_doc = lut.verify_live_usb_tree(
         str(usb_tree_dir),
@@ -161,8 +191,10 @@ def export_install_error_log(
     extra_redact_literals: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """Write a PII/secret-redacted diagnostic log to the Live-USB logs directory (Criterion 7)."""
+    _assert_safe_usb_path(usb_logs_dir, "usb_logs_dir")
     rv.assert_safe_temp_image_path(usb_logs_dir)
     usb_logs_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(usb_logs_dir, 0o700)
     return lut.save_redacted_log_to_usb(
         raw_log,
         str(usb_logs_dir),
@@ -348,7 +380,11 @@ def run_offline_ab_update_and_rollback_check(
 
     # Sync boot_entries.json atomically to match final A/B policy state
     boot_entries_path = metadata_dir / "boot_entries.json"
-    boot_doc = json.loads(boot_entries_path.read_text(encoding="utf-8"))
+    _assert_safe_usb_path(boot_entries_path, "boot_entries.json")
+    raw_boot, boot_err = rcv._read_bounded_regular_file(boot_entries_path, rcv.MAX_BOOT_META_BYTES)
+    if boot_err is not None or raw_boot is None:
+        raise ValueError(f"cannot read boot_entries.json: {boot_err}")
+    boot_doc = _strict_json_loads(raw_boot.decode("utf-8"), "boot_entries.json")
     boot_doc["active_slot"] = final_state["boot_slot"]
     boot_doc["security_epoch"] = int(final_state["min_security_epoch"])
     ip._atomic_write_json(metadata_dir, "boot_entries.json", boot_doc)
