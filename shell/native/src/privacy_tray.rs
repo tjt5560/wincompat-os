@@ -7,7 +7,8 @@
 //! Windows apps via Wine); fails closed (`Degraded`) on malformed or symlinked input.
 
 use std::fs;
-use std::path::Path;
+use std::io::Read;
+use std::path::{Component, Path};
 
 use crate::json::{self, Value};
 use crate::text;
@@ -66,6 +67,11 @@ fn val_bool(v: &Value) -> Option<bool> {
 
 /// Parse a `wcos-privacy-indicators-v1` JSON snapshot into a `PrivacyBadge`.
 pub fn parse_snapshot(raw: &str) -> PrivacyBadge {
+    if raw.len() > MAX_PRIVACY_JSON_BYTES as usize {
+        return PrivacyBadge::Degraded {
+            reason: "Privacy indicator feed refused".to_string(),
+        };
+    }
     let Ok(Value::Obj(root)) = json::parse(raw) else {
         return PrivacyBadge::Degraded {
             reason: "Privacy indicator feed unreadable".to_string(),
@@ -161,7 +167,38 @@ pub fn parse_snapshot(raw: &str) -> PrivacyBadge {
 
 /// Read a local `wcos-privacy-indicators-v1` file safely (refuses symlinks and oversized files).
 /// Missing file returns `PrivacyBadge::Quiet` so desktops without the daemon stay calm.
+fn is_safe_snapshot_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    if s.is_empty() || s.contains('\0') {
+        return false;
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+            return false;
+        }
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub fn load_from_path(path: &Path) -> PrivacyBadge {
+    if !is_safe_snapshot_path(path) {
+        return PrivacyBadge::Degraded {
+            reason: "Privacy indicator feed refused".to_string(),
+        };
+    }
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return PrivacyBadge::Quiet,
@@ -176,7 +213,27 @@ pub fn load_from_path(path: &Path) -> PrivacyBadge {
             reason: "Privacy indicator feed refused".to_string(),
         };
     }
-    match fs::read_to_string(path) {
+    let Ok(file) = fs::File::open(path) else {
+        return PrivacyBadge::Degraded {
+            reason: "Privacy indicator feed unreadable".to_string(),
+        };
+    };
+    let mut buf = Vec::new();
+    if file
+        .take(MAX_PRIVACY_JSON_BYTES + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        return PrivacyBadge::Degraded {
+            reason: "Privacy indicator feed unreadable".to_string(),
+        };
+    }
+    if (buf.len() as u64) > MAX_PRIVACY_JSON_BYTES {
+        return PrivacyBadge::Degraded {
+            reason: "Privacy indicator feed refused".to_string(),
+        };
+    }
+    match String::from_utf8(buf) {
         Ok(s) => parse_snapshot(&s),
         Err(_) => PrivacyBadge::Degraded {
             reason: "Privacy indicator feed unreadable".to_string(),
@@ -444,5 +501,21 @@ mod tests {
         assert!(focus.handle_key(PrivacyTrayNavKey::OpenSecurityCenter, &badge));
         assert!(!focus.handle_key(PrivacyTrayNavKey::Escape, &badge));
         assert!(!focus.open);
+    }
+
+    #[test]
+    fn refuses_traversal_and_system_paths_in_load_from_path() {
+        assert!(matches!(
+            load_from_path(Path::new("/tmp/../etc/passwd")),
+            PrivacyBadge::Degraded { .. }
+        ));
+        assert!(matches!(
+            load_from_path(Path::new("/proc/self/cmdline")),
+            PrivacyBadge::Degraded { .. }
+        ));
+        assert!(matches!(
+            load_from_path(Path::new("/dev/null")),
+            PrivacyBadge::Degraded { .. }
+        ));
     }
 }

@@ -14,6 +14,8 @@ pub const MAX_CLIPBOARD_ENTRIES: usize = 40;
 pub const MAX_PINS: usize = 12;
 /// Maximum payload bytes accepted for a single text clipboard entry.
 pub const MAX_ENTRY_BYTES: usize = 64 * 1024;
+/// Maximum image byte_len accepted in clipboard metadata (64 MiB).
+pub const MAX_IMAGE_META_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum preview characters shown in the clipboard popup list.
 pub const MAX_PREVIEW_CHARS: usize = 120;
 
@@ -178,7 +180,7 @@ pub fn has_secret_mime_hint(mime_types: &[&str]) -> bool {
 /// forgot to attach a secret MIME hint.
 pub fn looks_like_private_key_block(content: &str) -> bool {
     let upper = content.to_ascii_uppercase();
-    upper.contains("-----BEGIN ") && upper.contains("PRIVATE KEY-----")
+    upper.contains("-----BEGIN ") && (upper.contains("PRIVATE KEY-----") || upper.contains("PRIVATE KEY BLOCK-----"))
 }
 
 /// In-memory bounded clipboard history with pins, retention, search, and secret-skipping.
@@ -286,7 +288,7 @@ impl ClipboardHistory {
             self.skipped_secret_count = self.skipped_secret_count.saturating_add(1);
             return RecordOutcome::SkippedSecret;
         }
-        if width == 0 || height == 0 || byte_len == 0 {
+        if width == 0 || height == 0 || byte_len == 0 || byte_len > MAX_IMAGE_META_BYTES || mime.contains('\0') {
             return RecordOutcome::SkippedEmptyOrOversized;
         }
         let clean_mime = text::clean(mime, 48);
@@ -685,5 +687,34 @@ mod tests {
         let layout = ClipboardLayoutMetrics::for_scale(200, None);
         assert_eq!(layout.theme, Theme::Aurora);
         assert_eq!(layout.row_height_px, 96);
+    }
+
+    #[test]
+    fn rejects_pgp_private_key_and_oversized_image_meta() {
+        let mut hist = ClipboardHistory::default();
+        assert_eq!(
+            hist.record_text(
+                "-----BEGIN PGP PRIVATE KEY BLOCK-----\nabc",
+                false,
+                &[],
+                false,
+                "term",
+                10,
+            ),
+            RecordOutcome::SkippedSecret
+        );
+        assert_eq!(
+            hist.record_image_meta(
+                "image/png",
+                100,
+                100,
+                MAX_IMAGE_META_BYTES + 1,
+                &[],
+                false,
+                "viewer",
+                11,
+            ),
+            RecordOutcome::SkippedEmptyOrOversized
+        );
     }
 }

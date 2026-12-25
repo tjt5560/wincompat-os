@@ -6,8 +6,8 @@
 //! "Out of date" appears without a new D-Bus call (F11).
 
 use std::fs;
-use std::io;
-use std::path::Path;
+use std::io::{self, Read};
+use std::path::{Component, Path};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -203,7 +203,38 @@ const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024;
 /// Inspect an optional local security status snapshot file (`WCOS_SECURITY_STATUS_FILE`)
 /// without following symlinks, returning a plain-language fallback notice if missing, empty,
 /// oversized, symlinked, or malformed.
+fn is_safe_snapshot_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    if s.is_empty() || s.contains('\0') {
+        return false;
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+            return false;
+        }
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub(crate) fn inspect_snapshot_file(path: &Path) -> Option<&'static str> {
+    if !is_safe_snapshot_path(path) {
+        return Some(
+            "Local security status snapshot is not a safe regular file and was ignored. Fail-closed protection defaults remain in place.",
+        );
+    }
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -230,7 +261,20 @@ pub(crate) fn inspect_snapshot_file(path: &Path) -> Option<&'static str> {
             "Local security status snapshot is empty. Fail-closed protection defaults remain in place and your desktop stays usable.",
         );
     }
-    let Ok(text) = fs::read_to_string(path) else {
+    let Ok(file) = fs::File::open(path) else {
+        return Some(
+            "Local security status snapshot could not be read as text. Fail-closed protection defaults remain in place.",
+        );
+    };
+    let mut buf = Vec::new();
+    if file.take(MAX_SNAPSHOT_BYTES + 1).read_to_end(&mut buf).is_err()
+        || (buf.len() as u64) > MAX_SNAPSHOT_BYTES
+    {
+        return Some(
+            "Local security status snapshot is not a safe regular file and was ignored. Fail-closed protection defaults remain in place.",
+        );
+    }
+    let Ok(text) = String::from_utf8(buf) else {
         return Some(
             "Local security status snapshot could not be read as text. Fail-closed protection defaults remain in place.",
         );
@@ -333,5 +377,18 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_traversal_and_system_snapshot_paths() {
+        assert!(inspect_snapshot_file(Path::new("/tmp/../etc/passwd"))
+            .unwrap()
+            .contains("not a safe regular file"));
+        assert!(inspect_snapshot_file(Path::new("/proc/self/cmdline"))
+            .unwrap()
+            .contains("not a safe regular file"));
+        assert!(inspect_snapshot_file(Path::new("/dev/null"))
+            .unwrap()
+            .contains("not a safe regular file"));
     }
 }

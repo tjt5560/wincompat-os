@@ -10,6 +10,7 @@ use crate::text;
 use crate::theme::Theme;
 
 pub const MAX_SNIPPETS: usize = 256;
+pub const MAX_SNIPPET_BODY_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextSnippet {
@@ -60,8 +61,8 @@ impl SnippetStore {
         if clean_trigger.len() < 2 || clean_trigger.chars().any(char::is_whitespace) {
             return Err("snippet trigger must be at least 2 non-whitespace characters".to_string());
         }
-        if body.is_empty() {
-            return Err("snippet body must not be empty".to_string());
+        if body.is_empty() || body.contains('\0') || body.len() > MAX_SNIPPET_BODY_BYTES {
+            return Err("snippet body must be non-empty, NUL-free, and within size limit".to_string());
         }
         let rec = TextSnippet {
             id: clean_id.clone(),
@@ -427,5 +428,13 @@ mod tests {
         assert_eq!(hidpi.theme, Theme::GlassSilk);
         assert_eq!(hidpi.row_height_px, 100);
         assert!(hidpi.focus_outline_px >= 4);
+    }
+
+    #[test]
+    fn rejects_nul_and_oversized_snippet_body() {
+        let mut store = SnippetStore::new();
+        assert!(store.upsert("s1", ";hi", "Hi", "a\0b", "General").is_err());
+        let huge = "x".repeat(MAX_SNIPPET_BODY_BYTES + 1);
+        assert!(store.upsert("s2", ";big", "Big", &huge, "General").is_err());
     }
 }
