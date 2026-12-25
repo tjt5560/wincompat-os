@@ -5,6 +5,6 @@
 
 void __stdcall start(void)
 {
-    Beep(440, 10);
+    (void)Beep(440, 10);
     ExitProcess(0);
 }

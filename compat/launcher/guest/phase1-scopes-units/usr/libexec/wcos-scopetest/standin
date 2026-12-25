@@ -2,5 +2,18 @@
 # SPDX-License-Identifier: MPL-2.0
 # WCOS Phase 1 exit 4, TEST ONLY: stand-in for /usr/bin/wine. The real launcher builds
 # "<wine> <exe> <args>"; the test config points "wine" here because the systemd image has no Wine.
-# It ignores its arguments and just stays alive so the scope can be inspected.
+# It validates arguments fail-closed against control characters and stays alive so the scope can be inspected.
+set -eu
+IFS="$(printf ' \t\n')"
+umask 077
+
+for arg in "$@"; do
+    case "$arg" in
+        *[[:cntrl:]]*)
+            printf 'standin: error: control character in argument\n' >&2
+            exit 2
+            ;;
+    esac
+done
+
 exec /bin/sleep 300

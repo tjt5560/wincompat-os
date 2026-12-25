@@ -2,5 +2,33 @@
 # SPDX-License-Identifier: MPL-2.0
 # WCOS launch-scan guest check, TEST ONLY: stand-in for /usr/bin/wine (the systemd image has no Wine).
 # The launcher runs "<wine> <exe> <args>" only after the in-scope scan said clean. Prints where it runs.
-echo "WCOS-LAUNCHSCAN-APP: started uid=$(id -u) cgroup=$(sed -n 's/^0:://p' /proc/self/cgroup) exe=$1"
+set -eu
+IFS="$(printf ' \t\n')"
+umask 077
+
+exe_arg=""
+if [ "$#" -gt 0 ]; then
+    exe_arg="$1"
+    if [ -z "$exe_arg" ]; then
+        printf 'standin-wine: error: empty exe argument\n' >&2
+        exit 2
+    fi
+    case "$exe_arg" in
+        *[[:cntrl:]]*)
+            printf 'standin-wine: error: control character in exe path\n' >&2
+            exit 2
+            ;;
+        ..|../*|*/..|*/../*)
+            printf 'standin-wine: error: parent traversal in exe path\n' >&2
+            exit 2
+            ;;
+        /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+            printf 'standin-wine: error: system path refused\n' >&2
+            exit 2
+            ;;
+    esac
+fi
+
+cgroup_val="$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null || true)"
+printf 'WCOS-LAUNCHSCAN-APP: started uid=%s cgroup=%s exe=%s\n' "$(id -u)" "$cgroup_val" "$exe_arg"
 exit 0

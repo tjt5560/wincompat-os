@@ -14,10 +14,14 @@ const char *lines[] = {
 void __stdcall start(void)
 {
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-    DWORD written;
-    for (volatile unsigned i = 0; i < sizeof lines / sizeof lines[0]; i++) {
-        const char *s = lines[i];
-        WriteFile(out, s, (DWORD)lstrlenA(s), &written, NULL);
+    DWORD written = 0;
+    if (out != NULL && out != INVALID_HANDLE_VALUE) {
+        for (volatile unsigned i = 0; i < sizeof lines / sizeof lines[0]; i++) {
+            const char *s = lines[i];
+            if (s != NULL) {
+                WriteFile(out, s, (DWORD)lstrlenA(s), &written, NULL);
+            }
+        }
     }
     ExitProcess(42);
 }

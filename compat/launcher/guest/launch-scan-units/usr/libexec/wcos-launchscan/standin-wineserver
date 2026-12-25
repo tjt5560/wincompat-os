@@ -2,5 +2,20 @@
 # SPDX-License-Identifier: MPL-2.0
 # WCOS launch-scan guest check, TEST ONLY: stand-in for "wineserver -p". Leaves a sleeper in the scope the
 # systemd-run step created, so the wineserver scope stays up like a persistent wineserver would.
+set -eu
+IFS="$(printf ' \t\n')"
+umask 077
+
+for arg in "$@"; do
+    case "$arg" in
+        -p|-k|-w|-d)
+            ;;
+        *)
+            printf 'standin-wineserver: error: unsupported argument\n' >&2
+            exit 2
+            ;;
+    esac
+done
+
 sleep 900 >/dev/null 2>&1 &
 exit 0

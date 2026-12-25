@@ -5,6 +5,7 @@
 
 int main(int argc, char **argv)
 {
-    printf("hello, world (argc=%d, argv0=%s)\n", argc, argv[0]);
+    const char *argv0 = (argc > 0 && argv != NULL && argv[0] != NULL) ? argv[0] : "";
+    printf("hello, world (argc=%d, argv0=%s)\n", argc, argv0);
     return 0;
 }
