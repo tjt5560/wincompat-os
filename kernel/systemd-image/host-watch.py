@@ -41,6 +41,8 @@ def _assert_safe_path(raw_path, label="path"):
             continue
         if ancestor.is_symlink():
             raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f"{label}: non-directory ancestor refused: {ancestor}")
     for candidate in (s, os.path.normpath(s), str(p.resolve(strict=False))):
         for forbidden in FORBIDDEN_PREFIXES:
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
@@ -165,6 +167,7 @@ def registers(sock):
 
 
 def main(marker, log, out, sock=None):
+    os.umask(0o077)
     try:
         if not str(marker).strip() or "\x00" in str(marker) or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in str(marker)):
             raise ValueError("marker: empty, NUL, or control-character marker refused")

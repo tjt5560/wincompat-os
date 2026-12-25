@@ -36,6 +36,8 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
             continue
         if ancestor.is_symlink():
             raise ValueError(f"symlinked ancestor refused for {label}: {ancestor}")
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f"non-directory ancestor refused for {label}: {ancestor}")
     for candidate in (raw, str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
@@ -138,6 +140,7 @@ def group_id(group_text, passwd_text):
 
 
 def main(argv):
+    os.umask(0o077)
     if len(argv) != 1:
         print(__doc__, file=sys.stderr)
         return 2

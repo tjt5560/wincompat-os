@@ -28,6 +28,8 @@ def _assert_safe_path(raw_path, label="path"):
             continue
         if ancestor.is_symlink():
             raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f"{label}: non-directory ancestor refused: {ancestor}")
     for candidate in (s, os.path.normpath(s), str(p.resolve(strict=False))):
         for forbidden in FORBIDDEN_PREFIXES:
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
@@ -93,6 +95,7 @@ def hmp(sock, cmds):
 
 
 def main(argv=None):
+    os.umask(0o077)
     args = sys.argv[1:] if argv is None else list(argv)
     if len(args) != 5:
         sys.stderr.write("stall-watch: usage: stall-watch.py SOCK LOG SECS MAX OUT\n")

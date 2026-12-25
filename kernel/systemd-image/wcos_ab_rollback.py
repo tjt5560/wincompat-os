@@ -76,6 +76,8 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
             continue
         if ancestor.is_symlink():
             raise ValueError(f"refusing symlinked ancestor for {label}: {ancestor}")
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f"non-directory ancestor refused for {label}: {ancestor}")
     for candidate in (raw, str(path.resolve(strict=False)), str(path.parent.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
@@ -508,14 +510,15 @@ def cancel_rollback(
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(
         description="WCOS P7-27 visible A/B slot status and safe rollback CLI."
     )
-    ap.add_argument("--esp-dir", type=pathlib.Path, default=pathlib.Path("/efi"))
+    ap.add_argument("--esp-dir", type=str, default="/efi")
     ap.add_argument(
         "--state-file",
-        type=pathlib.Path,
-        default=pathlib.Path("/var/lib/wcos/ab-rollback-state.json"),
+        type=str,
+        default="/var/lib/wcos/ab-rollback-state.json",
     )
     ap.add_argument("--cmdline", default=None, help="Override /proc/cmdline for host testing")
     ap.add_argument("--active-slot", choices=("a", "b"), default=None)
@@ -540,6 +543,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"AB-ROLLBACK: ERROR - empty path argument refused for {flag}", file=sys.stderr)
                 return 2
     args = ap.parse_args(argv)
+    for _lbl, _raw in (("--esp-dir", args.esp_dir), ("--state-file", args.state_file)):
+        if not isinstance(_raw, str) or not _raw.strip():
+            print(f"AB-ROLLBACK: ERROR - empty path argument refused for {_lbl}", file=sys.stderr)
+            return 2
+    args.esp_dir = pathlib.Path(args.esp_dir)
+    args.state_file = pathlib.Path(args.state_file)
     cmdline = args.cmdline
     if cmdline is None:
         proc_cmdline = pathlib.Path("/proc/cmdline")

@@ -442,10 +442,17 @@ def _assert_safe_probe_root(path: Path, label: str) -> None:
             continue
         if ancestor.is_symlink():
             raise ValueError(f"{label} must not have a symlinked ancestor: {ancestor}")
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f"{label}: non-directory ancestor refused: {ancestor}")
     if os.path.lexists(raw):
         st = os.lstat(raw)
-        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode):
-            raise ValueError(f"{label} must not be a FIFO or socket: {path}")
+        if (
+            stat.S_ISFIFO(st.st_mode)
+            or stat.S_ISSOCK(st.st_mode)
+            or stat.S_ISBLK(st.st_mode)
+            or stat.S_ISCHR(st.st_mode)
+        ):
+            raise ValueError(f"{label} must not be a special file: {path}")
 
 
 def run_preflight(
@@ -546,11 +553,12 @@ def format_human(report: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="WCOS hardware preflight & GPU-tier classifier")
-    ap.add_argument("--sysfs", type=Path, default=Path("/sys"), help="sysfs root (default: /sys)")
-    ap.add_argument("--proc", type=Path, default=Path("/proc"), help="procfs root (default: /proc)")
-    ap.add_argument("--dev", type=Path, default=Path("/dev"), help="devfs root (default: /dev)")
-    ap.add_argument("--disk-path", type=Path, default=Path("/"), help="path for disk capacity check (default: /)")
+    ap.add_argument("--sysfs", type=str, default="/sys", help="sysfs root (default: /sys)")
+    ap.add_argument("--proc", type=str, default="/proc", help="procfs root (default: /proc)")
+    ap.add_argument("--dev", type=str, default="/dev", help="devfs root (default: /dev)")
+    ap.add_argument("--disk-path", type=str, default="/", help="path for disk capacity check (default: /)")
     ap.add_argument("--min-ram-mib", type=int, default=3584, help="minimum RAM in MiB (default: 3584 for 4 GB target)")
     ap.add_argument("--min-disk-gib", type=float, default=64.0, help="minimum disk size in GiB (default: 64.0)")
     ap.add_argument("--vm-mode", action="store_true", help="use VM test thresholds (1536 MiB RAM, 1 GiB disk)")
@@ -570,6 +578,19 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"WCOS-HWCHECK: ERROR: empty path argument refused for {flag}", file=sys.stderr)
                 return 2
     args = ap.parse_args(argv)
+    for _lbl, _raw in (
+        ("--sysfs", args.sysfs),
+        ("--proc", args.proc),
+        ("--dev", args.dev),
+        ("--disk-path", args.disk_path),
+    ):
+        if not isinstance(_raw, str) or not _raw.strip():
+            print(f"WCOS-HWCHECK: ERROR: empty path argument refused for {_lbl}", file=sys.stderr)
+            return 2
+    args.sysfs = Path(args.sysfs)
+    args.proc = Path(args.proc)
+    args.dev = Path(args.dev)
+    args.disk_path = Path(args.disk_path)
 
     min_ram = 1536 if args.vm_mode else args.min_ram_mib
     min_disk = 1.0 if args.vm_mode else args.min_disk_gib
