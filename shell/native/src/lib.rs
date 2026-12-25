@@ -70,6 +70,8 @@ pub mod search_provider;
 pub mod security_status;
 #[path = "settings.rs"]
 pub mod settings;
+#[path = "system_check.rs"]
+pub mod system_check;
 #[path = "text.rs"]
 pub mod text;
 #[path = "theme.rs"]

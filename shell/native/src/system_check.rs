@@ -1,0 +1,524 @@
+// SPDX-License-Identifier: MPL-2.0
+//! One-click "WCOS System Check" UI model, shell-free launcher argv builder, and
+//! plain-English Pass/Warn/Fail summary renderer.
+//!
+//! Pure Rust, zero GTK, zero `unsafe`, zero network access. Runs
+//! `/usr/bin/wcos-system-check`, parses its PII-scrubbed JSON report fail-closed,
+//! and clearly displays whether the saved bundle landed on a writable USB
+//! partition (persisting across reboots) or fell back to Desktop / `/tmp`.
+
+use std::fs;
+use std::io::Read;
+use std::path::{Component, Path};
+
+use crate::json::{self, Value};
+use crate::text;
+use crate::theme::Theme;
+
+pub const SYSTEM_CHECK_BIN: &str = "/usr/bin/wcos-system-check";
+pub const SYSTEM_CHECK_DESKTOP_ID: &str = "org.wcos.SystemCheck.desktop";
+pub const MAX_REPORT_JSON_BYTES: usize = 512 * 1024;
+pub const MAX_CHECK_ITEMS: usize = 128;
+
+fn obj_get<'a>(val: &'a Value, key: &str) -> Option<&'a Value> {
+    if let Value::Obj(entries) = val {
+        entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    } else {
+        None
+    }
+}
+
+fn val_str(val: &Value) -> Option<&str> {
+    if let Value::Str(s) = val { Some(s.as_str()) } else { None }
+}
+
+fn val_bool(val: &Value) -> Option<bool> {
+    if let Value::Bool(b) = val { Some(*b) } else { None }
+}
+
+fn val_arr(val: &Value) -> Option<&[Value]> {
+    if let Value::Arr(a) = val { Some(a.as_slice()) } else { None }
+}
+
+fn validate_safe_local_path(path: &Path, label: &str) -> Result<String, String> {
+    if !path.is_absolute() {
+        return Err(format!("{label} must be an absolute path"));
+    }
+    let s = path
+        .to_str()
+        .ok_or_else(|| format!("{label} must be valid UTF-8"))?;
+    if s.contains('\0') || s.starts_with('-') {
+        return Err(format!("{label} contains invalid characters"));
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!("{label} must not contain '..' traversal"));
+    }
+    for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+            return Err(format!("refusing system path for {label}: {s}"));
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("refusing symlink for {label}: {s}"));
+        }
+    }
+    Ok(s.to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckVerdict {
+    Pass,
+    Warn,
+    Fail,
+}
+
+impl CheckVerdict {
+    pub fn parse_strict(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "pass" | "ok" => Some(Self::Pass),
+            "warn" | "warning" => Some(Self::Warn),
+            "fail" | "error" => Some(Self::Fail),
+            _ => None,
+        }
+    }
+
+    pub fn as_badge_label(self) -> &'static str {
+        match self {
+            Self::Pass => "PASS",
+            Self::Warn => "WARN",
+            Self::Fail => "FAIL",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportDestination {
+    UsbPartition,
+    Desktop,
+    TempFallback,
+    Custom,
+}
+
+impl ReportDestination {
+    pub fn plain_english_label(self) -> &'static str {
+        match self {
+            Self::UsbPartition => "Saved to USB partition (survives reboot)",
+            Self::Desktop => "Saved to Desktop (copy to USB before rebooting Live ISO)",
+            Self::TempFallback => "Saved to /tmp (temporary; copy off before reboot)",
+            Self::Custom => "Saved to local folder",
+        }
+    }
+}
+
+/// Classify where the diagnostic bundle was saved so the UI clearly distinguishes
+/// persistent USB storage from Live-session Desktop or `/tmp` fallbacks.
+pub fn classify_report_destination(path: &Path) -> ReportDestination {
+    let s = path.to_string_lossy();
+    if s.starts_with("/run/wcos/usb-reports")
+        || s.starts_with("/mnt/wcos-persist")
+        || s.starts_with("/run/media/")
+        || s.starts_with("/media/")
+    {
+        ReportDestination::UsbPartition
+    } else if s.contains("/Desktop/") || s.ends_with("/Desktop") {
+        ReportDestination::Desktop
+    } else if s.starts_with("/tmp/") || s == "/tmp" {
+        ReportDestination::TempFallback
+    } else {
+        ReportDestination::Custom
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemCheckItem {
+    pub id: String,
+    pub category: String,
+    pub title: String,
+    pub verdict: CheckVerdict,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemCheckSummary {
+    pub overall: CheckVerdict,
+    pub pii_scrubbed: bool,
+    pub report_path: String,
+    pub destination: ReportDestination,
+    pub pass_count: usize,
+    pub warn_count: usize,
+    pub fail_count: usize,
+    pub items: Vec<SystemCheckItem>,
+}
+
+/// Build a shell-free argv to invoke `/usr/bin/wcos-system-check --json`.
+/// Refuses symlinks, `..` traversal, NUL bytes, and `/dev|/proc|/sys` paths.
+pub fn system_check_run_argv(
+    bin_path: &str,
+    out_dir: Option<&Path>,
+) -> Result<Vec<String>, String> {
+    let bin = validate_safe_local_path(Path::new(bin_path), "system-check binary")?;
+    let mut argv = vec![bin, "--json".to_string()];
+    if let Some(dir) = out_dir {
+        let safe_dir = validate_safe_local_path(dir, "out-dir")?;
+        argv.push("--out-dir".to_string());
+        argv.push(safe_dir);
+    }
+    Ok(argv)
+}
+
+/// Strictly parse a `wcos-system-check` JSON report (fail-closed).
+pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, String> {
+    if raw.len() > MAX_REPORT_JSON_BYTES {
+        return Err("system check report exceeds size limit".to_string());
+    }
+    let val = json::parse(raw).map_err(|_| "invalid system check report JSON".to_string())?;
+    if obj_get(&val, "telemetry_enabled").and_then(val_bool) == Some(true) {
+        return Err("telemetry_enabled must be false".to_string());
+    }
+    let pii_scrubbed = obj_get(&val, "pii_scrubbed")
+        .and_then(val_bool)
+        .ok_or_else(|| "missing pii_scrubbed flag".to_string())?;
+    if !pii_scrubbed {
+        return Err("refusing report that is not PII-scrubbed".to_string());
+    }
+    let report_path_raw = obj_get(&val, "report_path")
+        .or_else(|| obj_get(&val, "bundle_dir"))
+        .and_then(val_str)
+        .ok_or_else(|| "missing report_path".to_string())?;
+    let safe_report_path = validate_safe_local_path(Path::new(report_path_raw), "report_path")?;
+    let destination = classify_report_destination(Path::new(&safe_report_path));
+
+    let raw_items = obj_get(&val, "checks")
+        .or_else(|| obj_get(&val, "items"))
+        .and_then(val_arr)
+        .ok_or_else(|| "missing checks array".to_string())?;
+    if raw_items.len() > MAX_CHECK_ITEMS {
+        return Err(format!("too many check items (max {MAX_CHECK_ITEMS})"));
+    }
+
+    let mut items = Vec::with_capacity(raw_items.len());
+    let mut pass_count = 0usize;
+    let mut warn_count = 0usize;
+    let mut fail_count = 0usize;
+
+    for (idx, row) in raw_items.iter().enumerate() {
+        let verdict_str = obj_get(row, "status")
+            .or_else(|| obj_get(row, "verdict"))
+            .and_then(val_str)
+            .ok_or_else(|| format!("check {idx} missing status"))?;
+        let verdict = CheckVerdict::parse_strict(verdict_str)
+            .ok_or_else(|| format!("check {idx} has unknown status: {verdict_str}"))?;
+        match verdict {
+            CheckVerdict::Pass => pass_count += 1,
+            CheckVerdict::Warn => warn_count += 1,
+            CheckVerdict::Fail => fail_count += 1,
+        }
+        items.push(SystemCheckItem {
+            id: text::clean(
+                obj_get(row, "id").and_then(val_str).unwrap_or("check"),
+                64,
+            ),
+            category: text::clean(
+                obj_get(row, "category").and_then(val_str).unwrap_or("System"),
+                48,
+            ),
+            title: text::clean(
+                obj_get(row, "title")
+                    .or_else(|| obj_get(row, "name"))
+                    .and_then(val_str)
+                    .unwrap_or("Check"),
+                96,
+            ),
+            verdict,
+            detail: text::clean(
+                obj_get(row, "detail")
+                    .or_else(|| obj_get(row, "summary"))
+                    .and_then(val_str)
+                    .unwrap_or(""),
+                180,
+            ),
+        });
+    }
+
+    let overall = if fail_count > 0 {
+        CheckVerdict::Fail
+    } else if warn_count > 0 {
+        CheckVerdict::Warn
+    } else {
+        CheckVerdict::Pass
+    };
+
+    Ok(SystemCheckSummary {
+        overall,
+        pii_scrubbed,
+        report_path: text::clean(&safe_report_path, 240),
+        destination,
+        pass_count,
+        warn_count,
+        fail_count,
+        items,
+    })
+}
+
+/// Safely read and parse a local `report.json` file (refuses symlinks, non-regular files,
+/// traversal, `/dev|/proc|/sys`, and oversized files).
+pub fn load_report_from_path(path: &Path) -> Result<SystemCheckSummary, String> {
+    let _ = validate_safe_local_path(path, "report file")?;
+    let meta = fs::symlink_metadata(path).map_err(|_| "report file unreadable".to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("report file must be a regular non-symlink file".to_string());
+    }
+    if meta.len() as usize > MAX_REPORT_JSON_BYTES {
+        return Err("report file exceeds size limit".to_string());
+    }
+    let file = fs::File::open(path).map_err(|_| "unable to open report file".to_string())?;
+    let mut raw = String::new();
+    file.take((MAX_REPORT_JSON_BYTES + 1) as u64)
+        .read_to_string(&mut raw)
+        .map_err(|_| "report file is not valid UTF-8".to_string())?;
+    parse_system_check_report_json(&raw)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemCheckNavKey {
+    Up,
+    Down,
+    Home,
+    End,
+    Rerun,
+    Escape,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SystemCheckUiState {
+    pub running: bool,
+    pub selected_index: usize,
+    pub summary: Option<SystemCheckSummary>,
+    pub last_error: Option<String>,
+}
+
+impl SystemCheckUiState {
+    pub fn apply_result(&mut self, res: Result<SystemCheckSummary, String>) {
+        self.running = false;
+        self.selected_index = 0;
+        match res {
+            Ok(summary) => {
+                self.summary = Some(summary);
+                self.last_error = None;
+            }
+            Err(err) => {
+                self.summary = None;
+                self.last_error = Some(text::clean(&err, 140));
+            }
+        }
+    }
+
+    /// Handle keyboard-only navigation; returns `true` when the user requests a re-run.
+    pub fn handle_key(&mut self, key: SystemCheckNavKey) -> bool {
+        let len = self.summary.as_ref().map(|s| s.items.len()).unwrap_or(0);
+        match key {
+            SystemCheckNavKey::Escape => {
+                self.selected_index = 0;
+                self.last_error = None;
+                false
+            }
+            SystemCheckNavKey::Home => {
+                self.selected_index = 0;
+                false
+            }
+            SystemCheckNavKey::End => {
+                self.selected_index = len.saturating_sub(1);
+                false
+            }
+            SystemCheckNavKey::Up => {
+                self.selected_index = self.selected_index.saturating_sub(1);
+                false
+            }
+            SystemCheckNavKey::Down => {
+                if self.selected_index + 1 < len {
+                    self.selected_index += 1;
+                }
+                false
+            }
+            SystemCheckNavKey::Rerun => {
+                if !self.running {
+                    self.running = true;
+                    return true;
+                }
+                false
+            }
+        }
+    }
+
+    pub fn status_banner(&self) -> String {
+        if self.running {
+            return "Running WCOS System Check offline…".to_string();
+        }
+        if let Some(ref err) = self.last_error {
+            return format!("System Check could not read report: {err}");
+        }
+        match &self.summary {
+            None => "Press Enter to run WCOS System Check and save a privacy-scrubbed report."
+                .to_string(),
+            Some(s) => format!(
+                "{}: {} passed, {} warnings, {} failed. {}",
+                s.overall.as_badge_label(),
+                s.pass_count,
+                s.warn_count,
+                s.fail_count,
+                s.destination.plain_english_label()
+            ),
+        }
+    }
+
+    pub fn report_location_banner(&self) -> String {
+        match &self.summary {
+            Some(s) => format!(
+                "{} — {}",
+                s.destination.plain_english_label(),
+                s.report_path
+            ),
+            None => "No diagnostic report saved yet.".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemCheckLayoutMetrics {
+    pub theme: Theme,
+    pub scale_percent: u16,
+    pub row_height_px: u32,
+    pub min_touch_px: u32,
+    pub focus_outline_px: u32,
+}
+
+impl SystemCheckLayoutMetrics {
+    pub fn for_scale(scale_percent: u16, theme: Option<Theme>) -> Self {
+        let clamped = if scale_percent == 0 {
+            100
+        } else {
+            scale_percent.clamp(100, 300)
+        };
+        Self {
+            theme: theme.unwrap_or_default(),
+            scale_percent: clamped,
+            row_height_px: (48 * u32::from(clamped)) / 100,
+            min_touch_px: (44 * u32::from(clamped)) / 100,
+            focus_outline_px: ((2 * u32::from(clamped)) / 100).max(2),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_USB_REPORT: &str = r#"{
+        "schema": "wcos-system-check-v1",
+        "pii_scrubbed": true,
+        "telemetry_enabled": false,
+        "report_path": "/run/wcos/usb-reports/wcos-system-check-20261224T213500Z",
+        "checks": [
+            {"id": "gpu", "category": "Hardware", "title": "Graphics driver", "status": "pass", "detail": "Vulkan + Wayland active"},
+            {"id": "wifi", "category": "Hardware", "title": "Wi-Fi firmware", "status": "warn", "detail": "Optional firmware pending"},
+            {"id": "sec", "category": "Security", "title": "YARA rules", "status": "pass", "detail": "Offline rules loaded"}
+        ]
+    }"#;
+
+    #[test]
+    fn argv_builder_refuses_symlinks_traversal_and_system_paths() {
+        let ok = system_check_run_argv(SYSTEM_CHECK_BIN, Some(Path::new("/run/wcos/usb-reports")))
+            .expect("valid argv");
+        assert_eq!(
+            ok,
+            vec![
+                "/usr/bin/wcos-system-check",
+                "--json",
+                "--out-dir",
+                "/run/wcos/usb-reports"
+            ]
+        );
+        assert!(system_check_run_argv("relative/bin", None).is_err());
+        assert!(system_check_run_argv(SYSTEM_CHECK_BIN, Some(Path::new("/tmp/../etc"))).is_err());
+        assert!(system_check_run_argv(SYSTEM_CHECK_BIN, Some(Path::new("/proc/self"))).is_err());
+
+        let dir = std::env::temp_dir().join(format!("wcos_syscheck_argv_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let real_out = dir.join("real");
+        let link_out = dir.join("link");
+        fs::create_dir_all(&real_out).unwrap();
+        std::os::unix::fs::symlink(&real_out, &link_out).unwrap();
+        assert!(system_check_run_argv(SYSTEM_CHECK_BIN, Some(&link_out)).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_report_classifies_usb_vs_desktop_and_fails_closed() {
+        let usb = parse_system_check_report_json(SAMPLE_USB_REPORT).expect("valid report");
+        assert_eq!(usb.overall, CheckVerdict::Warn);
+        assert_eq!(usb.destination, ReportDestination::UsbPartition);
+        assert_eq!(usb.pass_count, 2);
+        assert_eq!(usb.warn_count, 1);
+        assert_eq!(usb.fail_count, 0);
+
+        let desktop_json = SAMPLE_USB_REPORT.replace(
+            "/run/wcos/usb-reports/wcos-system-check-20261224T213500Z",
+            "/home/wcos/Desktop/wcos-system-check-20261224T213500Z",
+        );
+        let desk = parse_system_check_report_json(&desktop_json).expect("desktop report");
+        assert_eq!(desk.destination, ReportDestination::Desktop);
+
+        let unscrubbed = SAMPLE_USB_REPORT.replace("\"pii_scrubbed\": true", "\"pii_scrubbed\": false");
+        assert!(parse_system_check_report_json(&unscrubbed).is_err());
+        let bad_status = SAMPLE_USB_REPORT.replace("\"warn\"", "\"mystery\"");
+        assert!(parse_system_check_report_json(&bad_status).is_err());
+        let bad_path = SAMPLE_USB_REPORT.replace(
+            "/run/wcos/usb-reports/wcos-system-check-20261224T213500Z",
+            "/dev/null",
+        );
+        assert!(parse_system_check_report_json(&bad_path).is_err());
+    }
+
+    #[test]
+    fn load_report_from_path_refuses_symlinks() {
+        let dir = std::env::temp_dir().join(format!("wcos_syscheck_file_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("report.json");
+        let link = dir.join("report-link.json");
+        fs::write(&real, SAMPLE_USB_REPORT).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(load_report_from_path(&real).is_ok());
+        assert!(load_report_from_path(&link).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keyboard_navigation_and_plain_english_banners_work() {
+        let mut ui = SystemCheckUiState::default();
+        assert!(ui.status_banner().contains("WCOS System Check"));
+        assert!(ui.handle_key(SystemCheckNavKey::Rerun));
+        assert!(ui.status_banner().contains("Running"));
+        ui.apply_result(parse_system_check_report_json(SAMPLE_USB_REPORT));
+        assert!(ui.status_banner().contains("WARN: 2 passed, 1 warnings, 0 failed."));
+        assert!(ui.report_location_banner().contains("USB partition"));
+        ui.handle_key(SystemCheckNavKey::Down);
+        assert_eq!(ui.selected_index, 1);
+        ui.handle_key(SystemCheckNavKey::End);
+        assert_eq!(ui.selected_index, 2);
+        ui.handle_key(SystemCheckNavKey::Escape);
+        assert_eq!(ui.selected_index, 0);
+    }
+
+    #[test]
+    fn layout_clamps_hidpi_and_falls_back_to_aurora() {
+        let low = SystemCheckLayoutMetrics::for_scale(0, None);
+        assert_eq!(low.scale_percent, 100);
+        assert_eq!(low.theme, Theme::Aurora);
+        let high = SystemCheckLayoutMetrics::for_scale(450, Some(Theme::DuskRidges));
+        assert_eq!(high.scale_percent, 300);
+        assert_eq!(high.theme, Theme::DuskRidges);
+    }
+}

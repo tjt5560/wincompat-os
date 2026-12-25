@@ -142,6 +142,30 @@ fn center_app() -> App {
     }
 }
 
+/// Built-in WCOS System Check fallback so diagnostics stay searchable in Start.
+fn system_check_app() -> App {
+    App {
+        id: "org.wcos.SystemCheck.desktop".into(),
+        name: "WCOS System Check".into(),
+        exec: vec!["/usr/bin/wcos-system-check".into()],
+        words: [
+            "system",
+            "check",
+            "diagnostics",
+            "hardware",
+            "report",
+            "usb",
+            "compatibility",
+            "security",
+            "log",
+            "bundle",
+        ]
+        .map(String::from)
+        .into(),
+        ..App::default()
+    }
+}
+
 /// Built-in Files entry fallback so Files is always searchable in Start (P8).
 fn files_app() -> App {
     App {
@@ -406,6 +430,9 @@ fn assemble_unified_entries(
     found.extend(settings_section_apps());
     if !found.iter().any(|a| a.id == "wcos-explorer.desktop") {
         found.push(files_app());
+    }
+    if !found.iter().any(|a| a.id == "org.wcos.SystemCheck.desktop") {
+        found.push(system_check_app());
     }
     found.extend(local_files::index_user_files(home, hide_recent_files));
     if let Some(recs) = records {
