@@ -128,11 +128,37 @@ def _libc():
 
 # ----------------------------------------------------------------------------- config
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
-_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media)/[^/\s\'\"\):,]+")
+_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media|mnt)/[^/\s\'\"\):,]+")
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s\'\"\):,]+")
 
 
 def _scrub_user_path(text: object) -> str:
-    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+    return _WIN_USER_PATH_RE.sub("<user-dir>", _USER_PATH_RE.sub("/<user-dir>", str(text)))
+
+
+def _is_readonly_ancestor(path: str) -> bool:
+    cur = os.path.dirname(os.path.abspath(path)) or "/"
+    while True:
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if not parent or parent == cur:
+                return False
+            cur = parent
+            continue
+        except OSError:
+            return True
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return True
+        if (st.st_mode & 0o222) == 0:
+            return True
+        try:
+            if os.statvfs(cur).f_flag & getattr(os, "ST_RDONLY", 1):
+                return True
+        except OSError:
+            pass
+        return not os.access(cur, os.W_OK | os.X_OK)
 
 
 def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: bool = False) -> str:
@@ -262,7 +288,9 @@ class GateConfig:
         with os.fdopen(fd, "rb") as f:
             st = os.fstat(f.fileno())
             if not stat.S_ISREG(st.st_mode):
-                raise ValueError(f"gate config must be a regular file: {path}")
+                raise ValueError(f"gate config must be a regular file: {_scrub_user_path(path)}")
+            if (st.st_mode & 0o444) == 0:
+                raise PermissionError(errno.EACCES, f"gate config is unreadable: {_scrub_user_path(path)}")
             raw = f.read((1 << 20) + 1)
         if len(raw) > (1 << 20):
             raise ValueError(f"gate config exceeds 1 MiB limit: {path}")
@@ -491,6 +519,8 @@ class PendingStore:
         elif path and not defer_open:
             try:
                 _check_safe_path(path, "pending_file", check_final_symlink=True)
+                if _is_readonly_ancestor(path):
+                    raise PermissionError(errno.EACCES, "pending_file directory is read-only")
                 pfd = os.open(
                     path,
                     os.O_RDWR
@@ -688,6 +718,8 @@ class OpenGate:
         elif cfg.deny_log and not defer_deny_log_open:
             try:
                 _check_safe_path(cfg.deny_log, "deny_log", check_final_symlink=True)
+                if _is_readonly_ancestor(cfg.deny_log):
+                    raise PermissionError(errno.EACCES, "deny_log directory is read-only")
                 dfd = os.open(
                     cfg.deny_log,
                     os.O_WRONLY

@@ -37,6 +37,56 @@ KEEP_FREE = 200 << 20            # left on the disk for updates
 
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media|mnt)/[^/\s\'\"\):,]+")
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s\'\"\):,]+")
+
+
+def _scrub_user_path(text: object) -> str:
+    return _WIN_USER_PATH_RE.sub("<user-dir>", _USER_PATH_RE.sub("/<user-dir>", str(text)))
+
+
+def _best_effort_chmod(path: str, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError as e:
+        if e.errno not in (
+            errno.EPERM,
+            errno.EOPNOTSUPP,
+            getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+            errno.EINVAL,
+        ):
+            raise
+
+
+def _assert_writable_dir(path: str, label: str) -> None:
+    """Fail closed before creating or writing if deepest existing ancestor is 0o555 or ST_RDONLY."""
+    cur = os.path.abspath(path)
+    while True:
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if not parent or parent == cur:
+                return
+            cur = parent
+            continue
+        except OSError as e:
+            raise QuarantineError(f"cannot inspect {label} {_scrub_user_path(cur)}: {_scrub_user_path(e)}") from None
+        if stat.S_ISLNK(st.st_mode):
+            raise QuarantineError(f"refusing symlink ancestor in {label}: {_scrub_user_path(cur)}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise QuarantineError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
+        if (st.st_mode & 0o222) == 0:
+            raise QuarantineError(f"{label} {_scrub_user_path(cur)} is read-only or not writable")
+        try:
+            vfs = os.statvfs(cur)
+            if isinstance(getattr(vfs, "f_flag", None), int) and (vfs.f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise QuarantineError(f"{label} {_scrub_user_path(cur)} is on a read-only filesystem")
+        except OSError:
+            pass
+        if not os.access(cur, os.W_OK | os.X_OK):
+            raise QuarantineError(f"{label} {_scrub_user_path(cur)} is read-only or not writable")
+        return
 
 
 class QuarantineError(Exception):
@@ -60,11 +110,11 @@ def _check_safe_path(path: str, label: str, *, check_final_symlink: bool = True)
     if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         raise QuarantineError(f"invalid {label}: empty, whitespace-only, or control character")
     if ".." in path.replace("\\", "/").split("/"):
-        raise QuarantineError(f"refusing '..' traversal in {label}: {path}")
+        raise QuarantineError(f"refusing '..' traversal in {label}: {_scrub_user_path(path)}")
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise QuarantineError(f"refusing system path in {label}: {path}")
+                raise QuarantineError(f"refusing system path in {label}: {_scrub_user_path(path)}")
     absp = os.path.abspath(path)
     parts = [p for p in absp.split(os.sep) if p]
     check_parts = parts if check_final_symlink else parts[:-1]
@@ -76,11 +126,11 @@ def _check_safe_path(path: str, label: str, *, check_final_symlink: bool = True)
         except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
-            raise QuarantineError(f"refusing symlink component in {label}: {cur}")
+            raise QuarantineError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise QuarantineError(f"refusing special file component in {label}: {cur}")
+            raise QuarantineError(f"refusing special file component in {label}: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise QuarantineError(f"refusing non-directory ancestor in {label}: {cur}")
+            raise QuarantineError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return absp
 
 
@@ -103,16 +153,16 @@ def _fsync_dir(path: str) -> None:
 def ensure_store(store: str) -> None:
     store = _check_safe_path(store, "quarantine store")
     if os.path.islink(store):
-        raise QuarantineError(f"quarantine store {store} is a symlink; refusing")
+        raise QuarantineError(f"quarantine store {_scrub_user_path(store)} is a symlink; refusing")
+    _assert_writable_dir(store, "quarantine store")
     try:
         os.makedirs(store, mode=0o700, exist_ok=True)
         if os.path.islink(store) or not os.path.isdir(store):
-            raise QuarantineError(f"quarantine store {store} is not a directory")
-        if not os.access(store, os.W_OK):
-            raise QuarantineError(f"quarantine store {store} is read-only or not writable")
-        os.chmod(store, 0o700)
+            raise QuarantineError(f"quarantine store {_scrub_user_path(store)} is not a directory")
+        _assert_writable_dir(store, "quarantine store")
+        _best_effort_chmod(store, 0o700)
     except OSError as e:
-        raise QuarantineError(f"cannot use quarantine store {store}: {e}") from None
+        raise QuarantineError(f"cannot use quarantine store {_scrub_user_path(store)}: {_scrub_user_path(e)}") from None
 
 
 _ensure_store = ensure_store  # old name
@@ -225,13 +275,24 @@ def quarantine_file(path: str, store: str, detections: list | None = None,
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode):
         os.close(fd)
-        raise QuarantineError(f"not a regular file: {path}")
+        raise QuarantineError(f"not a regular file: {_scrub_user_path(path)}")
+    if (st.st_mode & 0o444) == 0:
+        os.close(fd)
+        raise QuarantineError(f"cannot read {_scrub_user_path(path)}: permission denied")
+    src_dir = os.path.dirname(path) or "."
     try:
-        src_vfs = os.statvfs(os.path.dirname(path) or ".")
-        st_rdonly = getattr(os, "ST_RDONLY", 1)
-        if src_vfs.f_flag & st_rdonly:
+        src_dir_st = os.lstat(src_dir)
+        if (src_dir_st.st_mode & 0o222) == 0:
             os.close(fd)
-            raise QuarantineError(f"cannot quarantine {path} from read-only media; file left in place")
+            raise QuarantineError(f"cannot quarantine {_scrub_user_path(path)} from read-only directory; file left in place")
+    except OSError:
+        pass
+    try:
+        src_vfs = os.statvfs(src_dir)
+        st_rdonly = getattr(os, "ST_RDONLY", 1)
+        if isinstance(getattr(src_vfs, "f_flag", None), int) and (src_vfs.f_flag & st_rdonly):
+            os.close(fd)
+            raise QuarantineError(f"cannot quarantine {_scrub_user_path(path)} from read-only media; file left in place")
     except OSError:
         pass
     try:
@@ -333,7 +394,7 @@ def _check_meta(meta, qid: str | None = None) -> dict:
         or len(op) > 4096
         or not os.path.isabs(op)
         or op.endswith(os.sep)
-        or ".." in op.split(os.sep)
+        or ".." in op.replace("\\", "/").split("/")
     ):
         raise ValueError("bad original_path")
     for k, hi in (("mode", 0o7777), ("uid", 2 ** 32 - 1), ("gid", 2 ** 32 - 1)):
@@ -357,6 +418,8 @@ def _read_meta(path: str):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError("record is not a regular file")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(errno.EACCES, "record is unreadable")
     except Exception:
         os.close(fd)
         raise
@@ -434,6 +497,8 @@ def restore_file(store: str, qid: str, dest: str | None = None, overwrite: bool 
             bst = os.fstat(bfd)
             if not stat.S_ISREG(bst.st_mode):
                 raise QuarantineError(f"quarantined content of {qid} is not a regular file")
+            if (bst.st_mode & 0o444) == 0:
+                raise QuarantineError(f"quarantined content of {qid} is unreadable: permission denied")
             if bst.st_size > MAX_STORE_BYTES:
                 raise QuarantineError(f"quarantined content of {qid} exceeds store size limit")
         except Exception:
@@ -448,6 +513,7 @@ def restore_file(store: str, qid: str, dest: str | None = None, overwrite: bool 
         raise QuarantineError(f"quarantined content of {qid} is unreadable: {e}") from None
     if _sha256(data) != meta["sha256"]:
         raise QuarantineError(f"quarantined content of {qid} is corrupt (sha256 mismatch)")
+    _assert_writable_dir(os.path.dirname(target) or ".", "restore directory")
     tmp = None
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)

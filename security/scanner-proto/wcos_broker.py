@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import errno
 import json
 import math
 import os
@@ -48,14 +49,21 @@ REQUIRED_SANDBOX = ("rlimits", "no_new_privs", "seccomp")
 STDERR_LINES_LOGGED = 50        # per engine process: a worker that spews cannot flood the journal
 STDERR_LINE_MAX = 300
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
-_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media)/[^/\s\'\"\):,]+")
+_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media|mnt)/[^/\s\'\"\):,]+")
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s\'\"\):,]+")
 
 
 def _scrub_user_path(text: object) -> str:
-    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+    return _WIN_USER_PATH_RE.sub("<user-dir>", _USER_PATH_RE.sub("/<user-dir>", str(text)))
 
 
 def _is_readonly_dir(path: str) -> bool:
+    try:
+        st = os.lstat(path)
+        if stat.S_ISDIR(st.st_mode) and (st.st_mode & 0o222) == 0:
+            return True
+    except OSError:
+        pass
     try:
         st_vfs = os.statvfs(path)
         if st_vfs.f_flag & getattr(os, "ST_RDONLY", 0):
@@ -63,6 +71,28 @@ def _is_readonly_dir(path: str) -> bool:
     except OSError:
         pass
     return not os.access(path, os.W_OK | os.X_OK)
+
+
+def _assert_writable_dir(path: str, label: str) -> None:
+    cur = os.path.abspath(path)
+    while True:
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if not parent or parent == cur:
+                return
+            cur = parent
+            continue
+        except OSError as e:
+            raise BrokerError(f"cannot inspect {label} {_scrub_user_path(cur)}: {_scrub_user_path(e)}") from None
+        if stat.S_ISLNK(st.st_mode):
+            raise BrokerError(f"{label} ancestor must not be a symlink: {_scrub_user_path(cur)}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise BrokerError(f"{label} ancestor is not a directory: {_scrub_user_path(cur)}")
+        if _is_readonly_dir(cur):
+            raise BrokerError(f"{label} is read-only: {_scrub_user_path(cur)}")
+        return
 
 
 def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: bool = False, allow_socket: bool = False) -> str:
@@ -429,6 +459,8 @@ class Broker:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
                 raise BrokerError("not a regular file")
+            if (st.st_mode & 0o444) == 0:
+                raise PermissionError(errno.EACCES, "Permission denied")
             return fd, st
         except BaseException:
             os.close(fd)
@@ -531,14 +563,12 @@ def serve(broker: Broker, sock_path: str, allowed_uids, stop=None, accept_timeou
     d = os.path.dirname(sock_path)
     if os.path.islink(d):
         raise BrokerError(f"socket directory must not be a symlink: {d}")
+    _assert_writable_dir(d, "socket directory")
     if not os.path.exists(d):
-        parent = os.path.dirname(d) or "/"
-        if os.path.exists(parent) and _is_readonly_dir(parent):
-            raise BrokerError(f"socket parent directory is read-only: {parent}")
         try:
             os.makedirs(d, mode=0o700, exist_ok=True)
         except OSError as e:
-            raise BrokerError(f"cannot create socket directory {d}: {e.strerror or e}") from None
+            raise BrokerError(f"cannot create socket directory {_scrub_user_path(d)}: {_scrub_user_path(e.strerror or e)}") from None
     try:
         dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC)
     except OSError as e:

@@ -61,11 +61,12 @@ HEX64 = set("0123456789abcdef")
 MAX_HASH_LIST_BYTES = 24 * 1024 * 1024
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 _MAX_RULE_FILE_BYTES = 16 * 1024 * 1024
-_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media)/[^/\s\'\"\):,]+")
+_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media|mnt)/[^/\s\'\"\):,]+")
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s\'\"\):,]+")
 
 
 def _scrub_user_path(text: object) -> str:
-    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+    return _WIN_USER_PATH_RE.sub("<user-dir>", _USER_PATH_RE.sub("/<user-dir>", str(text)))
 
 
 def _no_dup_keys(pairs: list) -> dict:
@@ -134,7 +135,9 @@ def load_hashes(path: str, required: bool = False) -> dict:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise RuleError(f"hash list is not a regular file: {path}")
+            raise RuleError(f"hash list is not a regular file: {_scrub_user_path(path)}")
+        if (st.st_mode & 0o444) == 0:
+            raise RuleError(f"cannot read hash list {_scrub_user_path(path)}: permission denied")
         with os.fdopen(fd, "rb") as f:
             fd = -1
             raw = f.read(MAX_HASH_LIST_BYTES + 1)
@@ -185,7 +188,9 @@ def compile_rules(paths: list, explicit: bool = False):
         try:
             st = os.fstat(rfd)
             if not stat.S_ISREG(st.st_mode):
-                raise RuleError(f"rule entry is not a regular file: {fp}")
+                raise RuleError(f"rule entry is not a regular file: {_scrub_user_path(fp)}")
+            if (st.st_mode & 0o444) == 0:
+                raise RuleError(f"cannot read rule file {_scrub_user_path(fp)}: permission denied")
             if st.st_size > _MAX_RULE_FILE_BYTES:
                 raise RuleError(f"rule file too large: {fp} (limit {_MAX_RULE_FILE_BYTES >> 20} MiB)")
         except OSError as e:
@@ -361,6 +366,11 @@ def scan_file(path: str, rules, hashes: dict, limits=None) -> dict:
         if not stat.S_ISREG(st.st_mode):
             res["verdict"] = "skipped"
             res["reason"] = "not a regular file"
+            os.close(fd)
+            return res
+        if (st.st_mode & 0o444) == 0:
+            res["verdict"] = "error"
+            res["reason"] = "permission denied (unreadable file)"
             os.close(fd)
             return res
         if st.st_size > MAX_FILE_SIZE:
