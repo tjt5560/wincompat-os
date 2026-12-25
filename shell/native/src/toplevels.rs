@@ -74,7 +74,10 @@ impl Toplevels {
         let (globals, queue) = match registry_queue_init::<State>(&conn) {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("wcos-shell: cannot read the Wayland registry ({e}); no window list");
+                eprintln!(
+                    "wcos-shell: cannot read the Wayland registry ({}); no window list",
+                    crate::text::clean(&crate::text::scrub_user_path(&e.to_string()), 200)
+                );
                 return None;
             }
         };
@@ -105,7 +108,10 @@ impl Toplevels {
         let _manager: manager::ZwlrForeignToplevelManagerV1 = match globals.bind(&qh, 1..=3, ()) {
             Ok(m) => m,
             Err(e) => {
-                eprintln!("wcos-shell: cannot bind the window list ({e})");
+                eprintln!(
+                    "wcos-shell: cannot bind the window list ({})",
+                    crate::text::clean(&crate::text::scrub_user_path(&e.to_string()), 200)
+                );
                 return None;
             }
         };

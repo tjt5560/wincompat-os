@@ -240,4 +240,24 @@ mod tests {
         let huge = format!("{}{}", "!".repeat(MAX_SURFACE_INPUT_BYTES + 32), "tail");
         assert_eq!(sanitize_surface_label(&huge), "unknown");
     }
+
+    #[test]
+    fn format_line_strips_paths_and_control_chars_from_surface_label() {
+        let s = FrameSummary {
+            frames: 60,
+            dropped: 0,
+            avg_fps: f64::NAN,
+            p50_us: 16_000,
+            p95_us: 17_000,
+            p99_us: 18_000,
+            max_us: 19_000,
+            total_us: 1_000_000,
+        };
+        let line = s.format_line("/home/alice/\x1b[31mbar\n");
+        assert!(!line.contains('/'));
+        assert!(!line.contains('\x1b'));
+        assert!(!line.contains('\n'));
+        assert!(line.contains("fps=0.0"));
+        assert!(!s.meets_60fps_target());
+    }
 }

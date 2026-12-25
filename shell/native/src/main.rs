@@ -154,7 +154,14 @@ fn is_known_cli_flag(flag: &str) -> bool {
 
 fn scrub_cli_user_path(raw: &str) -> String {
     let mut out = raw.to_string();
-    for prefix in ["/home/", "/Users/", "/run/media/", "/media/", "C:\\Users\\"] {
+    for prefix in [
+        "/home/",
+        "/Users/",
+        "/run/media/",
+        "/media/",
+        "C:\\Users\\",
+        "c:\\Users\\",
+    ] {
         while let Some(idx) = out.find(prefix) {
             let after = idx + prefix.len();
             let sep = if prefix.contains('\\') { '\\' } else { '/' };
@@ -169,24 +176,146 @@ fn scrub_cli_user_path(raw: &str) -> String {
 }
 
 #[allow(dead_code)]
+fn read_bounded_regular_file(path: &std::path::Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    const O_NOFOLLOW_LOCAL: i32 = 0x20000;
+    const O_NONBLOCK_LOCAL: i32 = 0x800;
+    const O_CLOEXEC_LOCAL: i32 = 0x80000;
+    const O_NOCTTY_LOCAL: i32 = 0x100;
+    let raw_s = path.to_string_lossy();
+    if !path.is_absolute()
+        || raw_s.trim().is_empty()
+        || raw_s.len() > 4096
+        || raw_s.contains('\0')
+        || raw_s.chars().any(|c| c.is_control())
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        || raw_s.replace('\\', "/").split('/').any(|seg| seg == "..")
+    {
+        return Err(format!(
+            "refusing invalid file path: {}",
+            scrub_cli_user_path(&raw_s)
+        ));
+    }
+    for sys in ["/dev/", "/proc/", "/sys/"] {
+        if raw_s.starts_with(sys) || raw_s == sys[..sys.len() - 1] {
+            return Err("refusing system pseudo-filesystem path".to_string());
+        }
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(format!(
+                    "refusing symlinked ancestor path: {}",
+                    scrub_cli_user_path(&raw_s)
+                ));
+            }
+        }
+    }
+    if let Ok(pre) = std::fs::symlink_metadata(path) {
+        if pre.file_type().is_symlink() || !pre.is_file() || (pre.permissions().mode() & 0o444) == 0
+        {
+            return Err(format!(
+                "refusing non-regular or unreadable file: {}",
+                scrub_cli_user_path(&raw_s)
+            ));
+        }
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW_LOCAL | O_NONBLOCK_LOCAL | O_CLOEXEC_LOCAL | O_NOCTTY_LOCAL)
+        .open(path)
+        .map_err(|_| format!("unable to open file: {}", scrub_cli_user_path(&raw_s)))?;
+    let meta = file
+        .metadata()
+        .map_err(|_| format!("unable to stat file: {}", scrub_cli_user_path(&raw_s)))?;
+    if !meta.is_file() || (meta.permissions().mode() & 0o444) == 0 {
+        return Err(format!(
+            "refusing non-regular or unreadable file: {}",
+            scrub_cli_user_path(&raw_s)
+        ));
+    }
+    if meta.len() as usize > max_bytes {
+        return Err("file exceeds maximum size limit".to_string());
+    }
+    let mut buf = Vec::new();
+    file.take((max_bytes.saturating_add(1)) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|_| format!("failed reading file: {}", scrub_cli_user_path(&raw_s)))?;
+    if buf.len() > max_bytes {
+        return Err("file exceeds maximum size limit".to_string());
+    }
+    Ok(buf)
+}
+
+#[allow(dead_code)]
 fn check_shell_config_dir_writable(dir: &std::path::Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    let meta = std::fs::symlink_metadata(dir).map_err(|_| {
+    let raw_s = dir.to_string_lossy();
+    if !dir.is_absolute()
+        || raw_s.trim().is_empty()
+        || raw_s.len() > 4096
+        || raw_s.contains('\0')
+        || raw_s.chars().any(|c| c.is_control())
+        || dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        || raw_s.replace('\\', "/").split('/').any(|seg| seg == "..")
+    {
+        return Err(format!(
+            "config directory path is invalid: {}",
+            scrub_cli_user_path(&raw_s)
+        ));
+    }
+    for sys in ["/dev/", "/proc/", "/sys/"] {
+        if raw_s.starts_with(sys) || raw_s == sys[..sys.len() - 1] {
+            return Err("refusing system pseudo-filesystem config directory".to_string());
+        }
+    }
+    for anc in dir.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(format!(
+                    "config directory has symlinked ancestor: {}",
+                    scrub_cli_user_path(&raw_s)
+                ));
+            }
+        }
+    }
+    let mut target = dir;
+    while std::fs::symlink_metadata(target).is_err() {
+        let Some(p) = target.parent() else {
+            break;
+        };
+        if p.as_os_str().is_empty() {
+            break;
+        }
+        target = p;
+    }
+    let meta = std::fs::symlink_metadata(target).map_err(|_| {
         format!(
             "config directory unavailable: {}",
-            scrub_cli_user_path(&dir.to_string_lossy())
+            scrub_cli_user_path(&raw_s)
         )
     })?;
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
         return Err(format!(
             "config path is not a directory: {}",
-            scrub_cli_user_path(&dir.to_string_lossy())
+            scrub_cli_user_path(&raw_s)
         ));
     }
     if (meta.permissions().mode() & 0o222) == 0 {
         return Err(format!(
             "config directory is read-only: {}",
-            scrub_cli_user_path(&dir.to_string_lossy())
+            scrub_cli_user_path(&raw_s)
         ));
     }
     Ok(())
@@ -769,7 +898,11 @@ impl Shell {
                 let loaded = wallpaper::validate_custom_path(&path.to_string_lossy())
                     .ok()
                     .and_then(|(valid, _)| {
-                        gdk::Texture::from_file(&gio::File::for_path(&valid)).ok()
+                        read_bounded_regular_file(&valid, wallpaper::MAX_WALLPAPER_BYTES as usize)
+                            .ok()
+                            .and_then(|bytes| {
+                                gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok()
+                            })
                     });
                 if let Some(tex) = loaded {
                     self.wallpaper_pic.set_paintable(Some(&tex));
@@ -1743,5 +1876,29 @@ mod tests {
 
         let _ = std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn baremetal_bounded_regular_reader_and_nested_0o555_config_dir_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wcos-main-bm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("wall.png");
+        std::fs::write(&f, b"pngdata").unwrap();
+
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err = read_bounded_regular_file(&f, 1024).unwrap_err();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(err.contains("unreadable"));
+        assert_eq!(read_bounded_regular_file(&f, 1024).unwrap(), b"pngdata");
+        assert!(read_bounded_regular_file(&f, 4).is_err());
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let nested_err = check_shell_config_dir_writable(&dir.join("nested")).unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(nested_err.contains("read-only"));
+        assert!(check_shell_config_dir_writable(std::path::Path::new("/tmp/a\\..\\b")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

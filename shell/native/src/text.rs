@@ -99,6 +99,35 @@ pub fn window_label(title: &str, app_id: &str) -> String {
     "Window".to_string()
 }
 
+/// Scrub local POSIX and Windows user-directory path segments so error messages
+/// and logs never expose usernames or personal paths.
+pub fn scrub_user_path(raw: &str) -> String {
+    let mut out = raw.to_string();
+    for prefix in ["/home/", "/Users/", "/run/media/", "/media/"] {
+        while let Some(idx) = out.find(prefix) {
+            let after = idx + prefix.len();
+            let end = out[after..]
+                .find(|c: char| c == '/' || c.is_whitespace() || c == '\'' || c == '\x22')
+                .map(|off| after + off)
+                .unwrap_or(out.len());
+            out.replace_range(idx..end, "/<user-dir>");
+        }
+    }
+    for prefix in ["C:\\Users\\", "c:\\Users\\"] {
+        while let Some(idx) = out.find(prefix) {
+            let after = idx + prefix.len();
+            let end = out[after..]
+                .find(|c: char| {
+                    c == '\\' || c == '/' || c.is_whitespace() || c == '\'' || c == '\x22'
+                })
+                .map(|off| after + off)
+                .unwrap_or(out.len());
+            out.replace_range(idx..end, "/<user-dir>");
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +187,25 @@ mod tests {
         assert_eq!(clean("a\u{2028}b\u{2029}c", 32), "a b c");
         let many = "x".repeat(MAX_CLEAN_CHARS + 100);
         assert_eq!(clean(&many, usize::MAX).chars().count(), MAX_CLEAN_CHARS);
+    }
+
+    #[test]
+    fn scrub_user_path_redacts_posix_media_and_windows_user_dirs() {
+        assert_eq!(
+            scrub_user_path("open /home/alice/.config/wcos/shell.conf failed"),
+            "open /<user-dir>/.config/wcos/shell.conf failed"
+        );
+        assert_eq!(
+            scrub_user_path("cannot read /run/media/bob/USB/report.json"),
+            "cannot read /<user-dir>/USB/report.json"
+        );
+        assert_eq!(
+            scrub_user_path("bad path C:\\Users\\carol\\Desktop\\x.png"),
+            "bad path /<user-dir>\\Desktop\\x.png"
+        );
+        assert_eq!(
+            scrub_user_path("c:\\Users\\dave\\file"),
+            "/<user-dir>\\file"
+        );
     }
 }
