@@ -43,11 +43,18 @@ DEFAULT_GUEST_GROUPS = ("wcos-guest",)
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 
+def _parse_cli_path(raw: str | Path, *, label: str = "path") -> Path:
+    raw_s = os.fspath(raw) if isinstance(raw, Path) else raw
+    if not isinstance(raw_s, str) or not raw_s.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_s):
+        raise ValueError(f"invalid {label}: empty, whitespace-only, or control character")
+    return Path(raw_s)
+
+
 def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
     raw = os.fspath(path)
     if (
         not isinstance(raw, str)
-        or not raw
+        or not raw.strip()
         or "\x00" in raw
         or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw)
     ):
@@ -60,7 +67,8 @@ def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
                 raise ValueError(f"refusing system path in {label}: {raw}")
     p = Path(os.path.abspath(raw))
     cur = Path(p.anchor)
-    for part in p.parts[1:]:
+    parts = p.parts[1:]
+    for idx, part in enumerate(parts):
         cur = cur / part
         try:
             st = os.lstat(cur)
@@ -68,6 +76,10 @@ def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
             break
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink component in {label}: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file component in {label}: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {cur}")
     return p
 
 
@@ -245,20 +257,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    default_root = str(Path(tempfile.gettempdir()) / "wcos-guest")
     p_start = sub.add_parser("start", help="Provision a new ephemeral guest session profile.")
-    p_start.add_argument("--sessions-root", type=Path, default=Path(tempfile.gettempdir()) / "wcos-guest")
+    p_start.add_argument("--sessions-root", type=str, default=default_root)
 
     p_reset = sub.add_parser("reset", help="Wipe an ephemeral guest session and verify zero residue.")
-    p_reset.add_argument("home_dir", type=Path)
-    p_reset.add_argument("--sessions-root", type=Path, default=Path(tempfile.gettempdir()) / "wcos-guest")
+    p_reset.add_argument("home_dir", type=str)
+    p_reset.add_argument("--sessions-root", type=str, default=default_root)
 
     p_val = sub.add_parser("validate", help="Validate a guest session profile JSON file.")
-    p_val.add_argument("profile_path", type=Path)
+    p_val.add_argument("profile_path", type=str)
 
+    os.umask(0o077)
     args = parser.parse_args(argv)
     if args.cmd == "start":
         try:
-            prof = create_guest_session(sessions_root=args.sessions_root)
+            prof = create_guest_session(sessions_root=_parse_cli_path(args.sessions_root, label="sessions_root"))
         except (OSError, ValueError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 2
@@ -266,7 +280,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "reset":
         try:
-            res = reset_guest_session(args.home_dir, sessions_root=args.sessions_root)
+            res = reset_guest_session(
+                _parse_cli_path(args.home_dir, label="home_dir"),
+                sessions_root=_parse_cli_path(args.sessions_root, label="sessions_root"),
+            )
         except (OSError, ValueError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 2
@@ -274,6 +291,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res["zero_residue"] else 1
     if args.cmd == "validate":
         try:
+            args.profile_path = _parse_cli_path(args.profile_path, label="profile_path")
             _assert_safe_path(args.profile_path, label="profile_path")
             flags = (
                 os.O_RDONLY

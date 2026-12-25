@@ -55,7 +55,7 @@ def _is_forbidden_system_path(path: str) -> bool:
 
 
 def _check_safe_path(path: str, label: str = "path") -> str:
-    if not isinstance(path, str) or not path or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+    if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
         raise ValueError(f"invalid {label}: empty or control character")
     if ".." in path.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {path}")
@@ -64,7 +64,7 @@ def _check_safe_path(path: str, label: str = "path") -> str:
     abs_p = os.path.abspath(path)
     parts = [p for p in abs_p.split(os.sep) if p]
     cur = os.sep if abs_p.startswith(os.sep) else ""
-    for part in parts:
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part)
         try:
             st = os.lstat(cur)
@@ -72,6 +72,10 @@ def _check_safe_path(path: str, label: str = "path") -> str:
             break
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink component in {label}: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file component in {label}: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {cur}")
     return abs_p
 
 
@@ -131,6 +135,7 @@ def _write_json_atomic(path: str, data: dict[str, Any]) -> None:
         | getattr(os, "O_DIRECTORY", 0)
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     dfd = os.open(parent, dflags)
     os.close(dfd)
@@ -143,6 +148,7 @@ def _write_json_atomic(path: str, data: dict[str, Any]) -> None:
         | os.O_EXCL
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(tmp, wflags, 0o600)
     try:
@@ -458,6 +464,7 @@ def main(argv: list[str] | None = None) -> int:
         if name == "record-crash":
             sp.add_argument("--reason", default="engine_crash")
 
+    os.umask(0o077)
     args = ap.parse_args(argv)
     try:
         _check_safe_path(args.store, "--store")

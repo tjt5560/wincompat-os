@@ -43,7 +43,8 @@ class WineProcessInfo:
     pe_path: str
 
     def app_id(self) -> str:
-        norm = self.pe_path.replace("\\", "/")
+        cleaned = "".join(ch for ch in self.pe_path if ord(ch) >= 0x20 and ord(ch) != 0x7F)
+        norm = cleaned.replace("\\", "/")
         base = posixpath.basename(norm).strip().lower()
         if not base:
             base = "unknown.exe"
@@ -70,6 +71,8 @@ class WineProcessMap:
         return info
 
     def put(self, info: WineProcessInfo) -> None:
+        if isinstance(info.pid, bool) or not isinstance(info.pid, int) or info.pid < 1:
+            raise ValueError("wine process pid must be a positive integer")
         if info.pid in self._entries:
             self._entries.move_to_end(info.pid)
         elif len(self._entries) >= self.max_entries:
@@ -273,10 +276,19 @@ class EventConsumer:
         max_lines: int = bcli.MAX_LINES_DEFAULT,
     ) -> dict:
         """Consume a bounded JSONL stream of wcos.security.event.v1 records."""
+        if isinstance(max_line_bytes, bool) or not isinstance(max_line_bytes, int) or max_line_bytes < 1 or max_line_bytes > 1_048_576:
+            raise ValueError("max_line_bytes must be between 1 and 1048576")
+        if isinstance(max_lines, bool) or not isinstance(max_lines, int) or max_lines < 1 or max_lines > 10_000_000:
+            raise ValueError("max_lines must be between 1 and 10000000")
         malformed = 0
         alerts_emitted = 0
         ev_fh = bcli._open_output_nosymlink(events_out_path) if events_out_path is not None else None
-        al_fh = bcli._open_output_nosymlink(alerts_out_path) if alerts_out_path is not None else None
+        try:
+            al_fh = bcli._open_output_nosymlink(alerts_out_path) if alerts_out_path is not None else None
+        except Exception:
+            if ev_fh is not None:
+                ev_fh.close()
+            raise
         try:
             for _, raw, err in bcli.iter_bounded_lines(
                 stream, max_line_bytes=max_line_bytes, max_lines=max_lines

@@ -34,8 +34,8 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 
 def _validate_worker_path(path: str, label: str = "path") -> str:
-    if not isinstance(path, str) or not path or "\x00" in path:
-        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+        raise ValueError(f"invalid {label}: empty, whitespace-only, or control character")
     if ".." in path.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {path}")
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
@@ -45,7 +45,7 @@ def _validate_worker_path(path: str, label: str = "path") -> str:
     abs_p = os.path.abspath(path)
     parts = [p for p in abs_p.split(os.sep) if p]
     cur = os.sep if abs_p.startswith(os.sep) else ""
-    for part in parts:
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part)
         try:
             st = os.lstat(cur)
@@ -53,6 +53,10 @@ def _validate_worker_path(path: str, label: str = "path") -> str:
             break
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink component in {label}: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file component in {label}: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {cur}")
     return abs_p
 
 
@@ -183,15 +187,16 @@ def main(argv=None) -> int:
     ap.add_argument("--require-uid-drop", action="store_true",
                     help="fail (exit 4) unless the worker can drop to an unprivileged uid; set by the broker when it runs as the system service")
     ap.add_argument("--no-sandbox", action="store_true", help="tests only; the broker never passes this by default")
+    os.umask(0o077)
     a = ap.parse_args(argv)
     if a.fd < 0 or a.max_file_mb < 1 or a.max_file_mb > 4096 or a.as_mb < 64 or a.as_mb > 65536:
         raise SystemExit(2)
     if a.compiled_fd is not None and (a.compiled_fd < 0 or a.compiled_fd == a.fd):
         raise SystemExit(2)
-    if a.expected_rule_count is not None and a.expected_rule_count < 0:
+    if a.expected_rule_count is not None and (a.expected_rule_count < 0 or a.expected_rule_count > 1_000_000):
         raise SystemExit(2)
     try:
-        if a.hashes:
+        if a.hashes is not None:
             _validate_worker_path(a.hashes, "hashes")
         for rp in (a.rules or ()):
             _validate_worker_path(rp, "rules")

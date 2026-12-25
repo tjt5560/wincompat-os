@@ -71,11 +71,18 @@ SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 
+def _parse_cli_path(raw: str | Path, *, label: str = "path") -> Path:
+    raw_s = os.fspath(raw) if isinstance(raw, Path) else raw
+    if not isinstance(raw_s, str) or not raw_s.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_s):
+        raise ValueError(f"invalid {label}: empty, whitespace-only, or control character")
+    return Path(raw_s)
+
+
 def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
     raw = os.fspath(path)
     if (
         not isinstance(raw, str)
-        or not raw
+        or not raw.strip()
         or "\x00" in raw
         or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw)
     ):
@@ -88,7 +95,8 @@ def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
                 raise ValueError(f"refusing system path in {label}: {raw}")
     p = Path(os.path.abspath(raw))
     cur = Path(p.anchor)
-    for part in p.parts[1:]:
+    parts = p.parts[1:]
+    for idx, part in enumerate(parts):
         cur = cur / part
         try:
             st = os.lstat(cur)
@@ -96,6 +104,10 @@ def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
             break
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink component in {label}: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file component in {label}: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {cur}")
     return p
 
 
@@ -449,28 +461,33 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_plan = sub.add_parser("stage", help="Validate target, stage read-only copy, and print sandbox plan JSON.")
-    p_plan.add_argument("target", type=Path)
-    p_plan.add_argument("--stage-root", type=Path, default=Path(tempfile.gettempdir()) / "wcos-sandbox")
+    default_root = str(Path(tempfile.gettempdir()) / "wcos-sandbox")
+    p_plan.add_argument("target", type=str)
+    p_plan.add_argument("--stage-root", type=str, default=default_root)
     p_plan.add_argument("--allow-network", action="store_true")
     p_plan.add_argument("--scan-verdict", default="clean")
 
     p_tear = sub.add_parser("teardown", help="Remove staged sandbox dir and verify zero residue.")
-    p_tear.add_argument("stage_dir", type=Path)
-    p_tear.add_argument("--stage-root", type=Path, default=Path(tempfile.gettempdir()) / "wcos-sandbox")
+    p_tear.add_argument("stage_dir", type=str)
+    p_tear.add_argument("--stage-root", type=str, default=default_root)
 
+    os.umask(0o077)
     args = parser.parse_args(argv)
     try:
         if args.cmd == "stage":
             plan = stage_disposable_sandbox(
-                args.target,
-                stage_root=args.stage_root,
+                _parse_cli_path(args.target, label="target"),
+                stage_root=_parse_cli_path(args.stage_root, label="stage_root"),
                 allow_network=args.allow_network,
                 scan_verdict=args.scan_verdict,
             )
             print(json.dumps(plan.to_dict(), indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "teardown":
-            res = teardown_disposable_sandbox(args.stage_dir, stage_root=args.stage_root)
+            res = teardown_disposable_sandbox(
+                _parse_cli_path(args.stage_dir, label="stage_dir"),
+                stage_root=_parse_cli_path(args.stage_root, label="stage_root"),
+            )
             print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
             return 0 if res["zero_residue"] else 1
     except (OSError, ValueError, PermissionError) as exc:
