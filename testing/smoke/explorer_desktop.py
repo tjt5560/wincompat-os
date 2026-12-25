@@ -119,9 +119,16 @@ def judge(log, raw_pics):
 
 
 def verdict(out):
-    out = pathlib.Path(out)
-    log = (out / "serial.log").read_text(errors="replace") if (out / "serial.log").is_file() else ""
-    raw = {s: (out / f"{s}.ppm").read_bytes() for s in STEPS if (out / f"{s}.ppm").is_file()}
+    out = shot._assert_safe_path(out, label="verdict dir")
+    if not out.is_dir():
+        raise ValueError(f"verdict dir: not a directory ({out})")
+    log_bytes = shot._read_regular_bytes(out / "serial.log", shot.MAX_LOG_BYTES, label="serial.log")
+    log = log_bytes.decode("utf-8", errors="replace") if log_bytes is not None else ""
+    raw = {}
+    for s in STEPS:
+        data = shot._read_regular_bytes(out / f"{s}.ppm", shot.MAX_PPM_BYTES, label=f"{s}.ppm")
+        if data is not None:
+            raw[s] = data
     problems = judge(log, raw)
     for p in problems:
         print(f"  problem: {p}")
@@ -224,11 +231,12 @@ def boot(image, out, limit):
                 proc.wait(10)
     for step in STEPS:
         ppm = out / f"{step}.ppm"
-        if ppm.is_file():
-            try:
-                shot.save_png(ppm, out / f"{step}.png")
-            except Exception:
-                pass
+        try:
+            raw_ppm = shot._read_regular_bytes(ppm, shot.MAX_PPM_BYTES, label=ppm.name)
+            if raw_ppm is not None:
+                shot._write_bytes_atomic_0600(out / f"{step}.png", shot.png(*shot.read_ppm(raw_ppm)), label=f"{step}.png")
+        except ValueError:
+            pass
 
 
 def main(argv=None):
@@ -237,16 +245,23 @@ def main(argv=None):
     ap.add_argument("--timeout", type=int, default=180)
     ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
     args = ap.parse_args(argv)
-    if args.verdict_only:
-        return verdict(args.verdict_only)
-    if not args.image:
-        print("SKIP: no desktop image given (set --image or WCOS_DESKTOP_IMAGE)")
-        return 77
-    out = pathlib.Path("testing/results/explorer-desktop") / time.strftime(f"%Y%m%d-%H%M%S-{os.getpid()}")
-    out.mkdir(parents=True, exist_ok=True)
-    boot(args.image, out, args.timeout)
-    print(f"EXPLORER-DESKTOP: pictures and logs in {out}")
-    return verdict(out)
+    try:
+        if args.timeout < 1 or args.timeout > shot.MAX_TIMEOUT_SEC:
+            raise ValueError(f"--timeout must be between 1 and {shot.MAX_TIMEOUT_SEC}")
+        if args.verdict_only is not None:
+            return verdict(args.verdict_only)
+        if not args.image:
+            print("SKIP: no desktop image given (set --image or WCOS_DESKTOP_IMAGE)")
+            return 77
+        img = shot._assert_safe_path(args.image, label="image")
+        out = pathlib.Path("testing/results/explorer-desktop") / time.strftime(f"%Y%m%d-%H%M%S-{os.getpid()}")
+        out.mkdir(parents=True, exist_ok=True, mode=0o700)
+        boot(img, out, args.timeout)
+        print(f"EXPLORER-DESKTOP: pictures and logs in {out}")
+        return verdict(out)
+    except ValueError as exc:
+        print(f"explorer_desktop: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

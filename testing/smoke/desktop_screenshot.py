@@ -77,8 +77,9 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
     if cur.is_symlink():
         raise ValueError(f"{label}: symlink refused ({raw!r})")
+    _USR_MERGE_LINKS = (pathlib.Path("/bin"), pathlib.Path("/sbin"), pathlib.Path("/lib"), pathlib.Path("/lib64"))
     for anc in cur.parents:
-        if anc.is_symlink():
+        if anc.is_symlink() and anc not in _USR_MERGE_LINKS:
             raise ValueError(f"{label}: symlinked ancestor directory refused ({anc})")
     return p
 

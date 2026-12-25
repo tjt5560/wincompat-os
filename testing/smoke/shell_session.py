@@ -10,6 +10,11 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import desktop_screenshot as shot  # noqa: E402
+
+_SAFE_SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "shell/native/src"
 SESSION = ROOT / "shell/session"
@@ -39,10 +44,15 @@ class Session:
     output to out/NAME.err."""
 
     def __init__(self, binary, out, name="session", settings="", env=None, display=None):
-        self.binary, self.out, self.name = pathlib.Path(binary), pathlib.Path(out), name
+        if not isinstance(name, str) or not _SAFE_SESSION_NAME_RE.match(name) or ".." in name:
+            raise ValueError(f"session name: unsafe session name refused ({name!r})")
+        self.binary = shot._assert_safe_path(binary, label="binary")
+        self.out = shot._assert_safe_path(out, label="out")
+        self.name = name
         self.log = self.out / f"{name}.log"
         self.err = self.out / f"{name}.err"
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="wcos-shell-"))
+        os.chmod(self.tmp, 0o700)
         self.settings = self.tmp / "config/wcos/shell.conf"
         self.data = self.tmp / "data"
         self.procs = []
@@ -50,8 +60,12 @@ class Session:
         self.env = {k: v for k, v in os.environ.items() if k not in drop}
         wrapper = self.tmp / "start-shell"
         # Says each time a shell is started, so a restart can't go unnoticed. exec keeps the shell's own name.
-        wrapper.write_text('#!/bin/sh\necho WCOS-TEST-SHELL-STARTED\nexec "$WCOS_TEST_SHELL" 2>>"$WCOS_TEST_ERR"\n')
-        wrapper.chmod(0o755)
+        shot._write_bytes_atomic_0600(
+            wrapper,
+            b'#!/bin/sh\necho WCOS-TEST-SHELL-STARTED\nexec "$WCOS_TEST_SHELL" 2>>"$WCOS_TEST_ERR"\n',
+            label="start-shell",
+        )
+        wrapper.chmod(0o700)
         self.env.update(HOME=str(self.tmp), XDG_RUNTIME_DIR=str(self.tmp), XDG_CONFIG_HOME=str(self.tmp / "config"),
                         XDG_DATA_HOME=str(self.data), WCOS_SHELL_CMD=str(wrapper), WCOS_TEST_SHELL=str(self.binary),
                         WCOS_TEST_ERR=str(self.err), WCOS_APP_DISPLAY_CMD="/bin/true",
@@ -61,10 +75,7 @@ class Session:
 
     def configure(self, text):
         """Replace the settings file in one step, as a careful settings page would."""
-        self.settings.parent.mkdir(parents=True, exist_ok=True)
-        new = self.settings.with_suffix(".new")
-        new.write_text(text)
-        new.replace(self.settings)
+        shot._write_bytes_atomic_0600(self.settings, text.encode("utf-8"), label="shell.conf")
 
     def __enter__(self):
         try:
@@ -96,7 +107,9 @@ class Session:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def lines(self, pattern):
-        return re.findall(pattern, self.log.read_text(errors="replace"), re.M)
+        raw = shot._read_regular_bytes(self.log, shot.MAX_LOG_BYTES, label=self.log.name)
+        text = raw.decode("utf-8", errors="replace") if raw is not None else ""
+        return re.findall(pattern, text, re.M)
 
     def wait(self, pattern, count=1, limit=20):
         """The last match once there are at least `count`. TimeoutError if they never come."""

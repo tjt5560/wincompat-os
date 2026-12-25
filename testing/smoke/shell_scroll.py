@@ -263,14 +263,25 @@ def run(binary, out, seconds, real_display):
             pad.close()
             if len(desk.lines(session.STARTED)) != 1:
                 facts["problems"].append("the shell restarted during the run")
-        facts.update(summary(desk.err.read_text(errors="replace"), begin, end))
+        err_bytes = shot._read_regular_bytes(desk.err, shot.MAX_LOG_BYTES, label=desk.err.name)
+        err_text = err_bytes.decode("utf-8", errors="replace") if err_bytes is not None else ""
+        facts.update(summary(err_text, begin, end))
     except (OSError, StopIteration, ValueError, subprocess.SubprocessError) as e:
         facts["problems"].append(str(e) or repr(e))
-    (out / "results.json").write_text(json.dumps(facts, indent=1))
+    themes._write_json_atomic_0600(out / "results.json", facts, label="results.json")
 
 
 def verdict(out):
-    facts = json.loads((out / "results.json").read_text()) if (out / "results.json").is_file() else {}
+    out = shot._assert_safe_path(out, label="verdict dir")
+    if not out.is_dir():
+        raise ValueError(f"verdict dir: not a directory ({out})")
+    res_bytes = shot._read_regular_bytes(out / "results.json", themes.MAX_JSON_BYTES, label="results.json")
+    if res_bytes is not None:
+        facts = themes._strict_json_loads(res_bytes.decode("utf-8"), label="results.json")
+        if not isinstance(facts, dict):
+            raise ValueError("results.json: expected a JSON object")
+    else:
+        facts = {}
     problems, reasons = judge(facts)
     if "numbers" in facts:
         print("  measured: " + ", ".join(f"{k} {v}" for k, v in facts["numbers"].items()))
@@ -294,17 +305,28 @@ def main(argv=None):
     ap.add_argument("--out", type=pathlib.Path)
     ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
     args = ap.parse_args(argv)
-    if args.verdict_only:
-        return verdict(args.verdict_only)
-    lacks = session.missing("grim") + ([] if os.access(args.bin, os.X_OK) else [f"a built shell at {args.bin}"])
-    if lacks:
-        print(f"SKIP: missing {', '.join(lacks)}, so Phase 3 exit 4 is not shown")
-        return 77
-    out = args.out or session.ROOT / "testing/results/shell-scroll" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    out.mkdir(parents=True, exist_ok=True)
-    run(args.bin.resolve(), out, args.seconds, args.real_display)
-    print(f"  results: {os.path.relpath(out, session.ROOT)}")
-    return verdict(out)
+    try:
+        if args.seconds < 1 or args.seconds > 3600:
+            raise ValueError("--seconds must be between 1 and 3600")
+        if args.verdict_only is not None:
+            return verdict(args.verdict_only)
+        bin_path = shot._assert_safe_path(args.bin, label="bin")
+        out = (
+            shot._assert_safe_path(args.out, label="out")
+            if args.out is not None
+            else session.ROOT / "testing/results/shell-scroll" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+        )
+        lacks = session.missing("grim") + ([] if os.access(bin_path, os.X_OK) else [f"a built shell at {bin_path}"])
+        if lacks:
+            print(f"SKIP: missing {', '.join(lacks)}, so Phase 3 exit 4 is not shown")
+            return 77
+        out.mkdir(parents=True, exist_ok=True, mode=0o700)
+        run(bin_path.resolve(), out, args.seconds, args.real_display)
+        print(f"  results: {os.path.relpath(out, session.ROOT)}")
+        return verdict(out)
+    except ValueError as exc:
+        print(f"shell_scroll: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

@@ -38,6 +38,28 @@ PARTS = ("taskbar", "start")
 VISIBLE = 12        # a pixel counts as different when its red, green and blue differ by more than this in total
 DIFFERENT = 0.25    # share of a part that must look different between two themes
 SAME = 0.995        # share that must match when it should look the same (the text cursor blinks)
+MAX_JSON_BYTES = 4 * 1024 * 1024
+MAX_BIN_BYTES = 128 * 1024 * 1024
+
+
+def _strict_json_loads(raw: str, label: str = "facts.json"):
+    def _no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"{label}: duplicate JSON key {k!r}")
+            out[k] = v
+        return out
+
+    def _no_nonfinite(tok):
+        raise ValueError(f"{label}: non-finite JSON constant {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
+
+
+def _write_json_atomic_0600(path, payload: dict, label: str = "facts.json") -> None:
+    data = (json.dumps(payload, indent=1, allow_nan=False) + "\n").encode("utf-8")
+    shot._write_bytes_atomic_0600(path, data, label=label)
 
 
 def differing(a, b, rect):
@@ -108,7 +130,7 @@ def run(binary, out):
                     desk.configure(f"theme = {theme}\n")
                     seen[theme] = seen.get(theme, 0) + 1
                     desk.wait(shown(theme), seen[theme], limit=10)
-                (out / f"{picture}.ppm").write_bytes(desk.still_picture())
+                shot._write_bytes_atomic_0600(out / f"{picture}.ppm", desk.still_picture(), label=f"{picture}.ppm")
             facts["sessions"][name] = {"rects": rects, "counts": {
                 "the shell was started": len(desk.lines(session.STARTED)),
                 "the taskbar said it was ready": len(desk.lines(session.READY)),
@@ -121,12 +143,26 @@ def run(binary, out):
             one(f"fresh-{theme}", theme, ((f"fresh-{theme}", theme),))
     except (OSError, StopIteration, subprocess.SubprocessError) as e:
         facts["problems"].append(str(e) or repr(e))
-    (out / "facts.json").write_text(json.dumps(facts, indent=1))
+    _write_json_atomic_0600(out / "facts.json", facts, label="facts.json")
 
 
 def verdict(out):
-    facts = json.loads((out / "facts.json").read_text()) if (out / "facts.json").is_file() else {}
-    problems = judge(facts, {p.stem: p.read_bytes() for p in out.glob("*.ppm")})
+    out = shot._assert_safe_path(out, label="verdict dir")
+    if not out.is_dir():
+        raise ValueError(f"verdict dir: not a directory ({out})")
+    facts_bytes = shot._read_regular_bytes(out / "facts.json", MAX_JSON_BYTES, label="facts.json")
+    if facts_bytes is not None:
+        facts = _strict_json_loads(facts_bytes.decode("utf-8"), label="facts.json")
+        if not isinstance(facts, dict):
+            raise ValueError("facts.json: expected a JSON object")
+    else:
+        facts = {}
+    pics = {}
+    for p in sorted(out.glob("*.ppm")):
+        raw = shot._read_regular_bytes(p, shot.MAX_PPM_BYTES, label=p.name)
+        if raw is not None:
+            pics[p.stem] = raw
+    problems = judge(facts, pics)
     for p in problems:
         print(f"  problem: {p}")
     print(f"SHELL-THEMES: {'FAIL' if problems else 'PASS'}")
@@ -139,21 +175,36 @@ def main(argv=None):
     ap.add_argument("--out", type=pathlib.Path)
     ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
     args = ap.parse_args(argv)
-    if args.verdict_only:
-        return verdict(args.verdict_only)
-    lacks = session.missing("grim") + ([] if os.access(args.bin, os.X_OK) else [f"a built shell at {args.bin}"])
-    if not lacks and b"WCOS-SHELL-THEME" not in args.bin.read_bytes():
-        lacks = ["theme switching in this shell"]
-    if lacks:
-        print(f"SKIP: missing {', '.join(lacks)}, so Phase 3 exit 3 is not shown")
-        return 77
-    out = args.out or session.ROOT / "testing/results/shell-themes" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    out.mkdir(parents=True, exist_ok=True)
-    run(args.bin.resolve(), out)
-    for ppm in out.glob("*.ppm"):
-        ppm.with_suffix(".png").write_bytes(shot.png(*shot.read_ppm(ppm.read_bytes())))
-    print(f"  pictures for a person to check: {os.path.relpath(out, session.ROOT)}")
-    return verdict(out)
+    try:
+        if args.verdict_only is not None:
+            return verdict(args.verdict_only)
+        bin_path = shot._assert_safe_path(args.bin, label="bin")
+        out = (
+            shot._assert_safe_path(args.out, label="out")
+            if args.out is not None
+            else session.ROOT / "testing/results/shell-themes" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+        )
+        lacks = session.missing("grim") + ([] if os.access(bin_path, os.X_OK) else [f"a built shell at {bin_path}"])
+        if not lacks:
+            raw_bin = shot._read_regular_bytes(bin_path, MAX_BIN_BYTES, label="bin")
+            if raw_bin is None or b"WCOS-SHELL-THEME" not in raw_bin:
+                lacks = ["theme switching in this shell"]
+        if lacks:
+            print(f"SKIP: missing {', '.join(lacks)}, so Phase 3 exit 3 is not shown")
+            return 77
+        out.mkdir(parents=True, exist_ok=True, mode=0o700)
+        run(bin_path.resolve(), out)
+        for ppm in out.glob("*.ppm"):
+            raw_ppm = shot._read_regular_bytes(ppm, shot.MAX_PPM_BYTES, label=ppm.name)
+            if raw_ppm is not None:
+                shot._write_bytes_atomic_0600(
+                    ppm.with_suffix(".png"), shot.png(*shot.read_ppm(raw_ppm)), label=ppm.with_suffix(".png").name
+                )
+        print(f"  pictures for a person to check: {os.path.relpath(out, session.ROOT)}")
+        return verdict(out)
+    except ValueError as exc:
+        print(f"shell_themes: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
