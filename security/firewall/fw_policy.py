@@ -333,6 +333,15 @@ def parse_policy(data: bytes) -> Policy:
     )
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _check_safe_path(path: str) -> None:
     if (
         not isinstance(path, str)
@@ -341,29 +350,39 @@ def _check_safe_path(path: str) -> None:
         or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path)
     ):
         raise PolicyError("unreadable", "invalid policy path")
+    sp = _scrub_user_path(path)
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if ".." in parts:
-        raise PolicyError("unreadable", f"policy path must not contain '..': {path}")
+        raise PolicyError("unreadable", f"policy path must not contain '..': {sp}")
     for candidate in (path, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
-            raise PolicyError("unreadable", f"policy path must not point into /dev, /proc, or /sys: {path}")
+            raise PolicyError("unreadable", f"policy path must not point into /dev, /proc, or /sys: {sp}")
     try:
         st = os.lstat(path)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         st = None
     except OSError as e:
-        raise PolicyError("unreadable", f"cannot stat policy {path}: {e.strerror}") from None
+        raise PolicyError("unreadable", f"cannot stat policy {sp}: {e.strerror}") from None
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise PolicyError("unreadable", f"policy {path} must not be a symlink")
+            raise PolicyError("unreadable", f"policy {sp} must not be a symlink")
         if not stat.S_ISREG(st.st_mode):
-            raise PolicyError("unreadable", f"policy {path} is not a regular file")
+            raise PolicyError("unreadable", f"policy {sp} is not a regular file")
     cur = os.path.dirname(os.path.abspath(path))
     seen: set[str] = set()
     while cur and cur not in seen:
         seen.add(cur)
-        if os.path.islink(cur):
-            raise PolicyError("unreadable", f"policy path has symlinked ancestor: {cur}")
+        try:
+            ast = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            ast = None
+        except OSError as e:
+            raise PolicyError("unreadable", f"cannot stat policy ancestor {_scrub_user_path(cur)}: {e.strerror}") from None
+        if ast is not None:
+            if stat.S_ISLNK(ast.st_mode):
+                raise PolicyError("unreadable", f"policy path has symlinked ancestor: {_scrub_user_path(cur)}")
+            if not stat.S_ISDIR(ast.st_mode):
+                raise PolicyError("unreadable", f"policy path has non-directory ancestor: {_scrub_user_path(cur)}")
         parent = os.path.dirname(cur)
         if parent == cur:
             break
@@ -372,6 +391,7 @@ def _check_safe_path(path: str) -> None:
 
 def load_policy(path: str) -> Policy:
     _check_safe_path(path)
+    sp = _scrub_user_path(path)
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -382,18 +402,22 @@ def load_policy(path: str) -> Policy:
     try:
         fd = os.open(path, flags)
     except OSError as e:
-        raise PolicyError("unreadable", f"cannot read policy {path}: {e.strerror}") from None
+        raise PolicyError("unreadable", f"cannot read policy {sp}: {e.strerror}") from None
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise PolicyError("unreadable", f"policy {path} is not a regular file")
+            raise PolicyError("unreadable", f"policy {sp} is not a regular file")
+        if (st.st_mode & 0o444) == 0:
+            raise PolicyError("unreadable", f"policy {sp} is not readable")
+        if st.st_size > MAX_POLICY_BYTES:
+            raise PolicyError("too-large", f"policy exceeds {MAX_POLICY_BYTES} bytes")
         with os.fdopen(fd, "rb") as f:
             fd = -1
             data = f.read(MAX_POLICY_BYTES + 1)
     except PolicyError:
         raise
     except OSError as e:
-        raise PolicyError("unreadable", f"cannot read policy {path}: {e.strerror}") from None
+        raise PolicyError("unreadable", f"cannot read policy {sp}: {e.strerror}") from None
     finally:
         if fd >= 0:
             try:

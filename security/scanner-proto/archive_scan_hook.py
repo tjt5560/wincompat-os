@@ -21,16 +21,20 @@ Design invariants:
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
+import lzma
 import os
 import posixpath
+import re
 import shutil
 import stat
 import sys
 import tarfile
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, Callable
 
@@ -40,6 +44,67 @@ MAX_ENTRIES = 4096
 MAX_TOTAL_UNCOMPRESSED = 512 * 1024 * 1024  # 512 MiB
 MAX_MEMBER_BYTES = 128 * 1024 * 1024  # 128 MiB
 MAX_COMPRESSION_RATIO = 100.0
+MAX_ARCHIVE_BYTES = 512 * 1024 * 1024  # 512 MiB cap on raw archive file size
+_USER_PATH_RE = re.compile(
+    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+"
+)
+_FAT_CHMOD_ERRNOS = frozenset(
+    e for e in (
+        errno.EPERM,
+        getattr(errno, "EOPNOTSUPP", errno.EPERM),
+        getattr(errno, "ENOTSUP", errno.EPERM),
+        errno.EINVAL,
+    )
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _is_readonly_dir(path: Path) -> bool:
+    cur = os.path.abspath(str(path))
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return False
+            cur = parent
+            continue
+        except OSError:
+            return True
+        if not stat.S_ISDIR(st.st_mode):
+            return True
+        if (st.st_mode & 0o222) == 0:
+            return True
+        try:
+            sv = os.statvfs(cur)
+            if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+                return True
+        except OSError:
+            pass
+        return not os.access(cur, os.W_OK | os.X_OK)
+    return False
+
+
+def _best_effort_chmod(path: Path, mode: int) -> None:
+    try:
+        os.chmod(str(path), mode)
+    except OSError as e:
+        if e.errno not in _FAT_CHMOD_ERRNOS:
+            raise
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as e:
+        if e.errno not in _FAT_CHMOD_ERRNOS:
+            raise
 
 
 def validate_member_name(name: str) -> str:
@@ -104,8 +169,9 @@ def _reject_system_path(path: Path) -> None:
         cur = cur.parent
 
 
-def _check_archive_path(archive_path: Path) -> None:
-    _reject_system_path(archive_path)
+def _open_regular_archive(archive_path: str | Path):
+    p = _parse_cli_path(archive_path)
+    _reject_system_path(p)
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -113,71 +179,95 @@ def _check_archive_path(archive_path: Path) -> None:
         | getattr(os, "O_CLOEXEC", 0)
         | getattr(os, "O_NOCTTY", 0)
     )
-    fd = os.open(str(archive_path), flags)
+    fd = os.open(str(p), flags)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"archive must be a regular file: {archive_path}")
+            raise ValueError(f"archive must be a regular file: {_scrub_user_path(p)}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(f"archive is not readable: {_scrub_user_path(p)}")
+        if st.st_size > MAX_ARCHIVE_BYTES:
+            raise ValueError(f"archive exceeds {MAX_ARCHIVE_BYTES} bytes")
+        fobj = os.fdopen(fd, "rb")
+        fd = -1
+        return p, fobj
     finally:
-        os.close(fd)
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
-def inspect_archive_readonly(archive_path: Path) -> dict[str, Any]:
+def _check_archive_path(archive_path: str | Path) -> None:
+    _p, fobj = _open_regular_archive(archive_path)
+    fobj.close()
+
+
+def inspect_archive_readonly(archive_path: str | Path) -> dict[str, Any]:
     """Inspect .zip or .tar archive metadata read-only with zip-slip and zip-bomb checks."""
-    _check_archive_path(archive_path)
+    p, fobj = _open_regular_archive(archive_path)
     entries: list[dict[str, Any]] = []
     total_uncompressed = 0
 
-    if zipfile.is_zipfile(archive_path):
-        fmt = "zip"
-        with zipfile.ZipFile(archive_path, "r") as zf:
-            infos = zf.infolist()
-            if len(infos) > MAX_ENTRIES:
-                raise ValueError(f"archive exceeds {MAX_ENTRIES} entries")
-            for info in infos:
-                if info.is_dir():
-                    continue
-                # Reject symlinks encoded in Unix external_attr
-                mode = (info.external_attr >> 16) & 0o170000
-                if mode == stat.S_IFLNK:
-                    raise ValueError(f"symlink member rejected: {info.filename!r}")
-                clean_name = validate_member_name(info.filename)
-                if info.file_size > MAX_MEMBER_BYTES:
-                    raise ValueError(f"member exceeds size cap: {clean_name}")
-                if info.compress_size > 0:
-                    ratio = info.file_size / info.compress_size
-                    if ratio > MAX_COMPRESSION_RATIO:
-                        raise ValueError(f"compression ratio bomb rejected ({ratio:.1f}x): {clean_name}")
-                total_uncompressed += info.file_size
-                if total_uncompressed > MAX_TOTAL_UNCOMPRESSED:
-                    raise ValueError("archive total uncompressed size exceeds cap")
-                entries.append(
-                    {
-                        "name": clean_name,
-                        "size": info.file_size,
-                        "compressed_size": info.compress_size,
-                    }
-                )
-    elif tarfile.is_tarfile(archive_path):
-        fmt = "tar"
-        with tarfile.open(archive_path, "r:*") as tf:
-            members = tf.getmembers()
-            if len(members) > MAX_ENTRIES:
-                raise ValueError(f"archive exceeds {MAX_ENTRIES} entries")
-            for m in members:
-                if m.isdir():
-                    continue
-                if m.issym() or m.islnk() or m.isdev() or m.isfifo():
-                    raise ValueError(f"special/symlink member rejected: {m.name!r}")
-                clean_name = validate_member_name(m.name)
-                if m.size > MAX_MEMBER_BYTES:
-                    raise ValueError(f"member exceeds size cap: {clean_name}")
-                total_uncompressed += m.size
-                if total_uncompressed > MAX_TOTAL_UNCOMPRESSED:
-                    raise ValueError("archive total uncompressed size exceeds cap")
-                entries.append({"name": clean_name, "size": m.size, "compressed_size": m.size})
-    else:
-        raise ValueError(f"unsupported archive format: {archive_path.name}")
+    with fobj:
+        is_zip = zipfile.is_zipfile(fobj)
+        fobj.seek(0)
+        if is_zip:
+            fmt = "zip"
+            with zipfile.ZipFile(fobj, "r") as zf:
+                infos = zf.infolist()
+                if len(infos) > MAX_ENTRIES:
+                    raise ValueError(f"archive exceeds {MAX_ENTRIES} entries")
+                for info in infos:
+                    if info.is_dir():
+                        continue
+                    # Reject symlinks encoded in Unix external_attr
+                    mode = (info.external_attr >> 16) & 0o170000
+                    if mode == stat.S_IFLNK:
+                        raise ValueError(f"symlink member rejected: {info.filename!r}")
+                    clean_name = validate_member_name(info.filename)
+                    if info.file_size > MAX_MEMBER_BYTES:
+                        raise ValueError(f"member exceeds size cap: {clean_name}")
+                    if info.compress_size > 0:
+                        ratio = info.file_size / info.compress_size
+                        if ratio > MAX_COMPRESSION_RATIO:
+                            raise ValueError(f"compression ratio bomb rejected ({ratio:.1f}x): {clean_name}")
+                    total_uncompressed += info.file_size
+                    if total_uncompressed > MAX_TOTAL_UNCOMPRESSED:
+                        raise ValueError("archive total uncompressed size exceeds cap")
+                    entries.append(
+                        {
+                            "name": clean_name,
+                            "size": info.file_size,
+                            "compressed_size": info.compress_size,
+                        }
+                    )
+        else:
+            is_tar = False
+            try:
+                with tarfile.open(fileobj=fobj, mode="r:*") as tf:
+                    is_tar = True
+                    fmt = "tar"
+                    members = tf.getmembers()
+                    if len(members) > MAX_ENTRIES:
+                        raise ValueError(f"archive exceeds {MAX_ENTRIES} entries")
+                    for m in members:
+                        if m.isdir():
+                            continue
+                        if m.issym() or m.islnk() or m.isdev() or m.isfifo():
+                            raise ValueError(f"special/symlink member rejected: {m.name!r}")
+                        clean_name = validate_member_name(m.name)
+                        if m.size > MAX_MEMBER_BYTES:
+                            raise ValueError(f"member exceeds size cap: {clean_name}")
+                        total_uncompressed += m.size
+                        if total_uncompressed > MAX_TOTAL_UNCOMPRESSED:
+                            raise ValueError("archive total uncompressed size exceeds cap")
+                        entries.append({"name": clean_name, "size": m.size, "compressed_size": m.size})
+            except tarfile.TarError:
+                if is_tar:
+                    raise
+                raise ValueError(f"unsupported archive format: {p.name}") from None
 
     return {
         "schema": SCHEMA_ID,
@@ -191,40 +281,47 @@ def inspect_archive_readonly(archive_path: Path) -> dict[str, Any]:
 
 
 def extract_and_scan_member(
-    archive_path: Path,
+    archive_path: str | Path,
     member_name: str,
     *,
-    staging_root: Path,
+    staging_root: str | Path,
     scanner_fn: Callable[[Path], str],
 ) -> dict[str, Any]:
     """Extract one validated member to an isolated 0700 dir and enforce fail-closed scan before open."""
-    report = inspect_archive_readonly(archive_path)
+    arc_path = _parse_cli_path(archive_path)
+    stage_path = _parse_cli_path(staging_root)
+    report = inspect_archive_readonly(arc_path)
     wanted = validate_member_name(member_name)
-    _reject_system_path(staging_root)
-    if staging_root.is_symlink() or staging_root.parent.is_symlink():
-        raise ValueError(f"refusing symlinked staging_root: {staging_root}")
-    staging_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    work_dir = Path(tempfile.mkdtemp(prefix="wcos-arc-", dir=str(staging_root)))
-    os.chmod(work_dir, 0o700)
+    _reject_system_path(stage_path)
+    if stage_path.is_symlink() or stage_path.parent.is_symlink():
+        raise ValueError(f"refusing symlinked staging_root: {_scrub_user_path(stage_path)}")
+    if _is_readonly_dir(stage_path):
+        raise OSError(errno.EROFS, f"staging_root is read-only or unwritable: {_scrub_user_path(stage_path)}")
+    stage_path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    work_dir = Path(tempfile.mkdtemp(prefix="wcos-arc-", dir=str(stage_path)))
+    _best_effort_chmod(work_dir, 0o700)
     out_file = work_dir / Path(wanted).name
 
     try:
         data: bytes | None = None
-        if report["format"] == "zip":
-            with zipfile.ZipFile(archive_path, "r") as zf:
-                for info in zf.infolist():
-                    if not info.is_dir() and validate_member_name(info.filename) == wanted:
-                        with zf.open(info, "r") as zf_in:
-                            data = zf_in.read(MAX_MEMBER_BYTES + 1)
-                        break
-        else:
-            with tarfile.open(archive_path, "r:*") as tf:
-                for m in tf.getmembers():
-                    if m.isfile() and validate_member_name(m.name) == wanted:
-                        fobj = tf.extractfile(m)
-                        if fobj is not None:
-                            data = fobj.read(MAX_MEMBER_BYTES + 1)
-                        break
+        _p, arc_fobj = _open_regular_archive(arc_path)
+        with arc_fobj:
+            if report["format"] == "zip":
+                with zipfile.ZipFile(arc_fobj, "r") as zf:
+                    for info in zf.infolist():
+                        if not info.is_dir() and validate_member_name(info.filename) == wanted:
+                            with zf.open(info, "r") as zf_in:
+                                data = zf_in.read(MAX_MEMBER_BYTES + 1)
+                            break
+            else:
+                with tarfile.open(fileobj=arc_fobj, mode="r:*") as tf:
+                    for m in tf.getmembers():
+                        if m.isfile() and validate_member_name(m.name) == wanted:
+                            fobj = tf.extractfile(m)
+                            if fobj is not None:
+                                with fobj:
+                                    data = fobj.read(MAX_MEMBER_BYTES + 1)
+                            break
         if data is None:
             raise KeyError(f"member not found: {wanted}")
         if len(data) > MAX_MEMBER_BYTES:
@@ -232,6 +329,7 @@ def extract_and_scan_member(
 
         fd = os.open(str(out_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0), 0o400)
         try:
+            _best_effort_fchmod(fd, 0o400)
             view = memoryview(data)
             written = 0
             while written < len(view):
@@ -255,8 +353,11 @@ def extract_and_scan_member(
             "byte_size": len(data),
         }
     except BaseException:
-        if out_file.exists():
-            os.chmod(out_file, 0o600)
+        if os.path.lexists(str(out_file)):
+            try:
+                _best_effort_chmod(out_file, 0o600)
+            except OSError:
+                pass
         shutil.rmtree(str(work_dir), ignore_errors=True)
         raise
 
@@ -274,9 +375,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "inspect":
         try:
-            doc = inspect_archive_readonly(args.archive)
-        except (OSError, ValueError, zipfile.BadZipFile, tarfile.TarError) as exc:
-            print(f"archive-scan-hook: {exc}", file=sys.stderr)
+            doc = inspect_archive_readonly(_parse_cli_path(args.archive))
+        except (OSError, ValueError, zipfile.BadZipFile, tarfile.TarError, EOFError, zlib.error, lzma.LZMAError) as exc:
+            print(f"archive-scan-hook: {_scrub_user_path(exc)}", file=sys.stderr)
             return 2
         print(json.dumps(doc, indent=2, sort_keys=True, allow_nan=False))
         return 0

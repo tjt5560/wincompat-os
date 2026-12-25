@@ -25,6 +25,7 @@ Exit codes: 0 ok, 1 runtime/apply failure (state is rolled back), 2 invalid poli
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -47,6 +48,60 @@ DEFAULT_STATE_DIR = "/var/lib/wcos/fw"
 NFT_TIMEOUT = 30
 LOG_PREFIX_IN = "WCOS-FW-IN-DROP "
 LOG_PREFIX_OUT_DEFAULT = "WCOS-FW-OUT-DEFAULT-DENY "
+
+
+_USER_PATH_RE = re.compile(
+    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+"
+)
+_FAT_CHMOD_ERRNOS = frozenset(
+    e for e in (
+        errno.EPERM,
+        getattr(errno, "EOPNOTSUPP", errno.EPERM),
+        getattr(errno, "ENOTSUP", errno.EPERM),
+        errno.EINVAL,
+    )
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _is_readonly_dir(path: str) -> bool:
+    cur = os.path.abspath(path)
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return False
+            cur = parent
+            continue
+        except OSError:
+            return True
+        if not stat.S_ISDIR(st.st_mode):
+            return True
+        if (st.st_mode & 0o222) == 0:
+            return True
+        try:
+            sv = os.statvfs(cur)
+            if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+                return True
+        except OSError:
+            pass
+        return not os.access(cur, os.W_OK | os.X_OK)
+    return False
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as e:
+        if e.errno not in _FAT_CHMOD_ERRNOS:
+            raise
 
 
 class FirewallError(Exception):
@@ -343,18 +398,19 @@ def _has_control_chars(s: str) -> bool:
 def _check_safe_path(path: str, label: str = "state path") -> None:
     if not isinstance(path, str) or not path.strip() or "\x00" in path or _has_control_chars(path):
         raise FirewallError(f"invalid {label}")
+    sp = _scrub_user_path(path)
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if ".." in parts:
-        raise FirewallError(f"{label} must not contain '..': {path}")
+        raise FirewallError(f"{label} must not contain '..': {sp}")
     for candidate in (path, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
-            raise FirewallError(f"{label} must not point into /dev, /proc, or /sys: {path}")
+            raise FirewallError(f"{label} must not point into /dev, /proc, or /sys: {sp}")
     try:
         st = os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
         st = None
     except OSError as e:
-        raise FirewallError(f"cannot inspect {label} {path}: {e.strerror or e}") from None
+        raise FirewallError(f"cannot inspect {label} {sp}: {e.strerror or e}") from None
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
             raise FirewallError(f"{label} is a symlink; refusing")
@@ -370,9 +426,9 @@ def _check_safe_path(path: str, label: str = "state path") -> None:
             ast = None
         if ast is not None:
             if stat.S_ISLNK(ast.st_mode):
-                raise FirewallError(f"{label} has symlinked ancestor: {cur}")
+                raise FirewallError(f"{label} has symlinked ancestor: {_scrub_user_path(cur)}")
             if not stat.S_ISDIR(ast.st_mode):
-                raise FirewallError(f"cannot write {label}: non-directory ancestor: {cur}")
+                raise FirewallError(f"cannot write {label}: non-directory ancestor: {_scrub_user_path(cur)}")
         parent = os.path.dirname(cur)
         if parent == cur:
             break
@@ -381,9 +437,12 @@ def _check_safe_path(path: str, label: str = "state path") -> None:
 
 def _atomic_write(path: str, data: str, mode: int = 0o600) -> None:
     _check_safe_path(path, "state file")
+    sp = _scrub_user_path(path)
     if os.path.isdir(path):
-        raise FirewallError(f"state file destination is a directory: {path}")
+        raise FirewallError(f"state file destination is a directory: {sp}")
     d = os.path.dirname(os.path.abspath(path))
+    if _is_readonly_dir(d):
+        raise FirewallError(f"cannot write state file {sp}: read-only or unwritable directory")
     tmp = os.path.join(d, f".tmp-{os.getpid()}-{secrets.token_hex(6)}")
     wflags = (
         os.O_WRONLY
@@ -397,10 +456,10 @@ def _atomic_write(path: str, data: str, mode: int = 0o600) -> None:
         os.makedirs(d, mode=0o700, exist_ok=True)
         fd = os.open(tmp, wflags, mode)
     except OSError as e:
-        raise FirewallError(f"cannot write state file {path}: {e.strerror or e}") from None
+        raise FirewallError(f"cannot write state file {sp}: {e.strerror or e}") from None
     try:
         with os.fdopen(fd, "w") as f:
-            os.fchmod(f.fileno(), mode)
+            _best_effort_fchmod(f.fileno(), mode)
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
@@ -410,7 +469,7 @@ def _atomic_write(path: str, data: str, mode: int = 0o600) -> None:
             os.unlink(tmp)
         except OSError:
             pass
-        raise FirewallError(f"cannot write state file {path}: {e.strerror or e}") from None
+        raise FirewallError(f"cannot write state file {sp}: {e.strerror or e}") from None
     except BaseException:
         try:
             os.unlink(tmp)
@@ -582,7 +641,7 @@ def _load(args):
     try:
         return fp.load_policy(args.policy)
     except fp.PolicyError as e:
-        print(f"wcos_fw: invalid policy: {e}", file=sys.stderr)
+        print(f"wcos_fw: invalid policy: {_scrub_user_path(e)}", file=sys.stderr)
         sys.exit(2)
 
 
@@ -635,7 +694,7 @@ def _app_id(args):
         aid = fp.app_id_for_path(args.path)
         base = fp.validate_cgroup_base(args.cgroup_base)
     except fp.PolicyError as e:
-        print(f"wcos_fw: {e}", file=sys.stderr)
+        print(f"wcos_fw: {_scrub_user_path(e)}", file=sys.stderr)
         return 2
     cg = fp.default_app_cgroup(aid, base)
     doc = {"path": args.path, "id": aid, "unit": fp.APP_UNIT_PREFIX + aid, "scope_unit": fp.APP_UNIT_PREFIX + aid + fp.APP_SCOPE_SUFFIX,
@@ -681,7 +740,7 @@ def main(argv=None) -> int:
     try:
         _check_safe_path(args.state_dir, "--state-dir")
     except FirewallError as e:
-        print(f"wcos_fw: {e}", file=sys.stderr)
+        print(f"wcos_fw: {_scrub_user_path(e)}", file=sys.stderr)
         return 2
     nft = Nft(args.nft)
     try:
@@ -750,8 +809,8 @@ def main(argv=None) -> int:
                 return 0
         print(json.dumps(res, allow_nan=False) if args.json or args.cmd in ("rollback", "remove") else res)
         return 0
-    except FirewallError as e:
-        print(f"wcos_fw: {e}", file=sys.stderr)
+    except (FirewallError, OSError) as e:
+        print(f"wcos_fw: {_scrub_user_path(e)}", file=sys.stderr)
         return 1
 
 

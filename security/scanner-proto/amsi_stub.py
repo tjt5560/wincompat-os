@@ -13,8 +13,10 @@ per docs/security/ENGINE_BROKER_IPC.md and security/M2_M4_ROADMAP.md:
 from __future__ import annotations
 
 import dataclasses
+import errno
 import fcntl
 import os
+import re
 import stat
 import tempfile
 from typing import Callable
@@ -55,11 +57,36 @@ def amsi_result_is_blocked(result: int) -> bool:
     )
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+"
+)
+_FAT_CHMOD_ERRNOS = frozenset(
+    e for e in (
+        errno.EPERM,
+        getattr(errno, "EOPNOTSUPP", errno.EPERM),
+        getattr(errno, "ENOTSUP", errno.EPERM),
+        errno.EINVAL,
+    )
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as e:
+        if e.errno not in _FAT_CHMOD_ERRNOS:
+            raise
+
+
 def _sanitize_label(raw: object, fallback: str = "amsi") -> str:
     if not isinstance(raw, str):
         return fallback
     cleaned = "".join(ch for ch in raw if ch >= " " and ch != "\x7f")
-    cleaned = cleaned.strip()[:MAX_LABEL_LEN]
+    cleaned = _scrub_user_path(cleaned).strip()[:MAX_LABEL_LEN]
     return cleaned or fallback
 
 
@@ -97,18 +124,23 @@ def _create_sealed_memfd(data: bytes) -> tuple[int, bool]:
 
     # Fallback: unlinked temporary regular file.
     tf = tempfile.TemporaryFile(mode="w+b")
+    dup_fd = -1
     try:
         tf.write(data)
         tf.flush()
         os.lseek(tf.fileno(), 0, os.SEEK_SET)
         dup_fd = os.dup(tf.fileno())
         os.set_inheritable(dup_fd, False)
-        try:
-            os.fchmod(dup_fd, 0o600)
-        except OSError:
-            pass
-        return dup_fd, False
+        _best_effort_fchmod(dup_fd, 0o600)
+        out_fd = dup_fd
+        dup_fd = -1
+        return out_fd, False
     finally:
+        if dup_fd >= 0:
+            try:
+                os.close(dup_fd)
+            except OSError:
+                pass
         tf.close()
 
 
@@ -324,11 +356,16 @@ class AmsiBrokerStub:
             return self._fail_closed(
                 "invalid_buffer_type", s_app, s_content, s_sess, mark_degraded=False
             )
-        if len(data) > self.max_buffer_bytes:
+        nbytes = data.nbytes if isinstance(data, memoryview) else len(data)
+        if nbytes > self.max_buffer_bytes:
             return self._fail_closed(
                 "buffer_too_large", s_app, s_content, s_sess, mark_degraded=False
             )
         raw = bytes(data)
+        if len(raw) > self.max_buffer_bytes:
+            return self._fail_closed(
+                "buffer_too_large", s_app, s_content, s_sess, mark_degraded=False
+            )
         try:
             fd, sealed = _create_sealed_memfd(raw)
         except OSError:
