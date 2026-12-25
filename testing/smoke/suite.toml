@@ -4255,3 +4255,33 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3", "git"]
 tags = ["fast", "testing"]
 timeout = 45
+
+# Host-only sandbox, guest-session & app-permissions isolation contract tests (security/scanner-proto/tests/test_sandbox_guest_and_app_permissions_isolation_contract.py).
+[[test]]
+name = "security.sandbox-guest-and-app-permissions-isolation-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_sandbox_guest_and_app_permissions_isolation_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only compat lifecycle & crash-explainer parity contract tests (compat/apps/tests/test_compat_lifecycle_and_crash_explainer_parity_contract.py).
+[[test]]
+name = "compat.compat-lifecycle-and-crash-explainer-parity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_lifecycle_and_crash_explainer_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only file-operations & local state recovery-banner contract tests (shell/native/tests/test_file_ops_and_local_state_recovery_banner_contract.py).
+[[test]]
+name = "shell.native.file-ops-and-local-state-recovery-banner-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_file_ops_and_local_state_recovery_banner_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
