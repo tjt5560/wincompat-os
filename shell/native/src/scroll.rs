@@ -7,6 +7,33 @@ use std::time::{Duration, Instant};
 
 /// Number of idle ticks after movement stops before flushing a scroll timing summary.
 pub const IDLE_FLUSH_TICKS: u32 = 12;
+/// Maximum byte length of a sanitized scroll timing surface label.
+pub const MAX_SURFACE_LABEL_BYTES: usize = 64;
+
+/// Strip control, whitespace, and BiDi override characters from a surface label.
+pub fn sanitize_surface_name(surface: &str) -> String {
+    let mut out = String::new();
+    for ch in surface.chars() {
+        if ch.is_control()
+            || ch.is_whitespace()
+            || matches!(
+                ch,
+                '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            )
+        {
+            continue;
+        }
+        if out.len() + ch.len_utf8() > MAX_SURFACE_LABEL_BYTES {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() {
+        "unknown".to_string()
+    } else {
+        out
+    }
+}
 
 /// Convert an elapsed duration to microseconds, saturating at `u64::MAX`.
 pub fn elapsed_us_clamped(d: Duration) -> u64 {
@@ -44,6 +71,7 @@ pub fn enable_smooth_scroll(scroll: &gtk::ScrolledWindow, surface: &'static str)
         return;
     }
 
+    let safe_surface = Rc::new(sanitize_surface_name(surface));
     let origin = Instant::now();
     let recorder = Rc::new(RefCell::new(FrameRecorder::new()));
     let active = Rc::new(Cell::new(false));
@@ -61,11 +89,12 @@ pub fn enable_smooth_scroll(scroll: &gtk::ScrolledWindow, surface: &'static str)
     }
 
     {
-        let (recorder, active, moved, idle_ticks) = (
+        let (recorder, active, moved, idle_ticks, safe_surface) = (
             recorder.clone(),
             active.clone(),
             moved.clone(),
             idle_ticks.clone(),
+            safe_surface.clone(),
         );
         scroll.add_tick_callback(move |_, _| {
             if active.get() {
@@ -80,7 +109,7 @@ pub fn enable_smooth_scroll(scroll: &gtk::ScrolledWindow, surface: &'static str)
                         idle_ticks.set(0);
                         let mut rec = recorder.borrow_mut();
                         if let Some(summary) = rec.summary() {
-                            println!("{}", summary.format_line(surface));
+                            println!("{}", summary.format_line(&safe_surface));
                         }
                         rec.reset();
                     } else {
@@ -95,7 +124,7 @@ pub fn enable_smooth_scroll(scroll: &gtk::ScrolledWindow, surface: &'static str)
     scroll.connect_unmap(move |_| {
         let mut rec = recorder.borrow_mut();
         if let Some(summary) = rec.summary() {
-            println!("{}", summary.format_line(surface));
+            println!("{}", summary.format_line(&safe_surface));
         }
         rec.reset();
     });
@@ -112,5 +141,11 @@ mod tests {
         assert_eq!(next_idle_ticks(0), (1, false));
         assert_eq!(next_idle_ticks(IDLE_FLUSH_TICKS - 1), (0, true));
         assert_eq!(next_idle_ticks(u32::MAX), (0, true));
+        assert_eq!(sanitize_surface_name("files\n\u{202E}list"), "fileslist");
+        assert_eq!(sanitize_surface_name("   "), "unknown");
+        assert_eq!(
+            sanitize_surface_name(&"a".repeat(MAX_SURFACE_LABEL_BYTES + 16)).len(),
+            MAX_SURFACE_LABEL_BYTES
+        );
     }
 }

@@ -200,13 +200,17 @@ impl SecurityPanel {
 }
 
 const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024;
+pub const MAX_SNAPSHOT_PATH_BYTES: usize = 4096;
 
 /// Inspect an optional local security status snapshot file (`WCOS_SECURITY_STATUS_FILE`)
 /// without following symlinks, returning a plain-language fallback notice if missing, empty,
 /// oversized, symlinked, or malformed.
 fn is_safe_snapshot_path(path: &Path) -> bool {
+    if path.as_os_str().is_empty() || path.as_os_str().len() > MAX_SNAPSHOT_PATH_BYTES {
+        return false;
+    }
     let s = path.to_string_lossy();
-    if s.is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
+    if s.trim().is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
         return false;
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -222,7 +226,7 @@ fn is_safe_snapshot_path(path: &Path) -> bool {
             break;
         }
         if let Ok(meta) = fs::symlink_metadata(anc) {
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
                 return false;
             }
         }
@@ -265,9 +269,10 @@ pub(crate) fn inspect_snapshot_file(path: &Path) -> Option<&'static str> {
     const O_NOFOLLOW: i32 = 0x20000;
     const O_NONBLOCK: i32 = 0x800;
     const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
     let Ok(file) = OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
         .open(path)
     else {
         return Some(
@@ -426,6 +431,13 @@ mod tests {
         let nul_p = dir.join("nul.json");
         fs::write(&nul_p, "{\"engine\":\"ready\"}\0").unwrap();
         assert!(inspect_snapshot_file(&nul_p).unwrap().contains("malformed"));
+        assert!(inspect_snapshot_file(Path::new("   "))
+            .unwrap()
+            .contains("not a safe regular file"));
+        let huge = format!("/tmp/{}", "a".repeat(MAX_SNAPSHOT_PATH_BYTES + 1));
+        assert!(inspect_snapshot_file(Path::new(&huge))
+            .unwrap()
+            .contains("not a safe regular file"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

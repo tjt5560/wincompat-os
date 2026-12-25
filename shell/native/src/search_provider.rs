@@ -177,6 +177,12 @@ pub fn percent_encode_query(query: &str) -> String {
 impl SearchProvider {
     /// Parse a persisted `search_provider` setting value; returns `None` on invalid input.
     pub fn parse_setting(raw: &str) -> Option<Self> {
+        if raw.len() > MAX_CUSTOM_TEMPLATE_LEN + 16
+            || raw.contains('\0')
+            || raw.chars().any(|c| c.is_control())
+        {
+            return None;
+        }
         let trimmed = raw.trim();
         if trimmed.eq_ignore_ascii_case("none") {
             return Some(SearchProvider::None);
@@ -285,7 +291,20 @@ pub fn validate_web_url(url: &str) -> bool {
     }
     let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..auth_end];
-    !authority.is_empty() && !authority.contains('@')
+    if !(!authority.is_empty() && !authority.contains('@')) {
+        return false;
+    }
+    let (host, port_ok) = match authority.split_once(':') {
+        Some((h, port)) => (
+            h,
+            !port.is_empty()
+                && port.len() <= 5
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|p| p >= 1),
+        ),
+        None => (authority, true),
+    };
+    port_ok && is_valid_host(host)
 }
 
 pub fn open_web_url(url: &str) -> bool {
@@ -421,5 +440,8 @@ mod tests {
         assert!(ddg.build_url("bad\x07query").is_none());
         assert!(ddg.build_url(&"a".repeat(MAX_SEARCH_QUERY_BYTES + 1)).is_none());
         assert!(!validate_web_url(&format!("{HTTPS_SCHEME}{SCHEME_SEP}user@example.org/")));
+        assert!(!validate_web_url(&format!("{HTTPS_SCHEME}{SCHEME_SEP}example.org:0/")));
+        assert!(SearchProvider::parse_setting("ddg\n").is_none());
+        assert!(SearchProvider::parse_setting(&"a".repeat(MAX_CUSTOM_TEMPLATE_LEN + 32)).is_none());
     }
 }

@@ -21,6 +21,12 @@ use crate::wallpaper::WallpaperChoice;
 
 /// Largest settings file read, in bytes. Anything longer is ignored as a whole.
 pub const MAX_SETTINGS_BYTES: usize = 64 * 1024;
+/// Maximum accepted byte length of a settings or recent-history path.
+pub const MAX_SETTINGS_PATH_BYTES: usize = 4096;
+const O_NOFOLLOW: i32 = 0x20000;
+const O_NONBLOCK: i32 = 0x800;
+const O_CLOEXEC: i32 = 0x80000;
+const O_NOCTTY: i32 = 0x100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -154,7 +160,7 @@ impl SettingsLoadReport {
 /// Parse settings text and report whether any line or known-key value was malformed.
 pub fn parse_checked(text: &str) -> (Settings, bool) {
     let mut s = Settings::default();
-    if text.len() > MAX_SETTINGS_BYTES {
+    if text.len() > MAX_SETTINGS_BYTES || text.contains('\0') {
         return (s, true);
     }
     let mut had_invalid = false;
@@ -245,8 +251,11 @@ pub fn parse(text: &str) -> Settings {
 /// Read `shell.conf` safely without following symlinks, returning defaults and a plain-language
 /// recovery status on missing, empty, oversized, symlinked, or malformed files.
 fn is_safe_settings_path(path: &Path) -> bool {
+    if path.as_os_str().is_empty() || path.as_os_str().len() > MAX_SETTINGS_PATH_BYTES {
+        return false;
+    }
     let s = path.to_string_lossy();
-    if s.is_empty() || s.contains('\0') {
+    if s.trim().is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
         return false;
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -262,7 +271,7 @@ fn is_safe_settings_path(path: &Path) -> bool {
             break;
         }
         if let Ok(meta) = fs::symlink_metadata(anc) {
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
                 return false;
             }
         }
@@ -301,12 +310,28 @@ pub fn load_from_path(path: &Path) -> SettingsLoadReport {
             status: SettingsLoadStatus::Unreadable,
         };
     }
-    let Ok(file) = fs::File::open(path) else {
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+    else {
         return SettingsLoadReport {
             settings: Settings::default(),
             status: SettingsLoadStatus::Unreadable,
         };
     };
+    let Ok(fmeta) = file.metadata() else {
+        return SettingsLoadReport {
+            settings: Settings::default(),
+            status: SettingsLoadStatus::Unreadable,
+        };
+    };
+    if !fmeta.is_file() || fmeta.len() as usize > MAX_SETTINGS_BYTES {
+        return SettingsLoadReport {
+            settings: Settings::default(),
+            status: SettingsLoadStatus::Unreadable,
+        };
+    }
     let mut buf = Vec::new();
     if file
         .take((MAX_SETTINGS_BYTES as u64) + 1)
@@ -377,7 +402,12 @@ pub fn save_atomic(path: &Path, settings: &Settings) -> io::Result<()> {
     }
     let tmp = parent.join(format!(".shell.conf.tmp.{}", std::process::id()));
     let _ = fs::remove_file(&tmp);
-    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
+        .open(&tmp)?;
     let data = settings.serialize();
     if let Err(e) = f.write_all(data.as_bytes()).and_then(|_| f.sync_all()) {
         let _ = fs::remove_file(&tmp);
@@ -402,7 +432,7 @@ pub fn clear_recent_history(data_dir: &Path) -> io::Result<bool> {
         ));
     }
     if let Ok(dmeta) = fs::symlink_metadata(data_dir) {
-        if dmeta.file_type().is_symlink() {
+        if dmeta.file_type().is_symlink() || !dmeta.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "recent history directory is a symlink",
@@ -729,5 +759,10 @@ taskbar = bottom
         );
         assert!(save_atomic(Path::new("/dev/null"), &Settings::default()).is_err());
         assert!(clear_recent_history(Path::new("/tmp/../etc")).is_err());
+        assert_eq!(load_from_path(Path::new("   ")).status, SettingsLoadStatus::Unreadable);
+        assert_eq!(load_from_path(Path::new("/tmp/bad\x07.conf")).status, SettingsLoadStatus::Unreadable);
+        let huge = format!("/tmp/{}", "a".repeat(MAX_SETTINGS_PATH_BYTES + 1));
+        assert_eq!(load_from_path(Path::new(&huge)).status, SettingsLoadStatus::Unreadable);
+        assert!(parse_checked("theme = aurora\0").1);
     }
 }

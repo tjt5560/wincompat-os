@@ -427,7 +427,7 @@ fn get_bool(map: &HashMap<String, glib::Variant>, key: &str) -> Option<bool> {
 
 fn get_string_array(map: &HashMap<String, glib::Variant>, key: &str) -> Option<Vec<String>> {
     let v = map.get(key)?;
-    if v.type_().as_str() != "as" {
+    if v.type_().as_str() != "as" || v.n_children() > MAX_NAMES {
         return None;
     }
     let mut out = Vec::with_capacity(v.n_children());
@@ -476,6 +476,10 @@ fn parse_not_inspected(v: &glib::Variant) -> Option<Vec<NotInspected>> {
         let time = get_u64(&entry, "time")?;
         let app_id = clean(&get_string(&entry, "app_id")?, 128);
         let formats = get_string_array(&entry, "formats")?;
+        if formats.len() > MAX_NAMES {
+            return None;
+        }
+        let formats = formats.into_iter().map(|f| clean(&f, 64)).collect();
         out.push(NotInspected {
             time,
             app_id,
@@ -1291,5 +1295,15 @@ mod tests {
         assert_eq!(format_unix_time(u64::MAX), "9999-12-31 23:59 UTC");
         let many: Vec<String> = (0..32).map(|_| "nsis".to_string()).collect();
         assert!(format_not_inspected_note(&many).contains("NSIS installer"));
+        let too_many_formats: Vec<String> = (0..(MAX_NAMES + 1)).map(|i| format!("fmt{i}")).collect();
+        let ni_entry = entry_dict(vec![
+            ("time", NOW.to_variant()),
+            ("app_id", "setup.exe".to_variant()),
+            ("formats", too_many_formats.to_variant()),
+        ]);
+        let mut ni_map = HashMap::new();
+        ni_map.insert("formats".to_string(), too_many_formats.to_variant());
+        assert!(get_string_array(&ni_map, "formats").is_none());
+        let _ = ni_entry;
     }
 }
