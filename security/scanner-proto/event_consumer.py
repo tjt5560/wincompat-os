@@ -115,10 +115,14 @@ def _parse_wine_obj(raw: object, expected_pid: int) -> WineProcessInfo | None:
         raise ValueError("wine.wineserver_pid must be a positive integer")
     prefix = raw["prefix"]
     pe_path = raw["pe_path"]
-    if not isinstance(prefix, str) or not prefix or "\x00" in prefix:
-        raise ValueError("wine.prefix must be a non-empty string without NUL")
-    if not isinstance(pe_path, str) or "\x00" in pe_path:
-        raise ValueError("wine.pe_path must be a string without NUL")
+    if (
+        not isinstance(prefix, str)
+        or not prefix
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in prefix)
+    ):
+        raise ValueError("wine.prefix must be a non-empty string without control chars")
+    if not isinstance(pe_path, str) or any(ord(c) < 0x20 or ord(c) == 0x7F for c in pe_path):
+        raise ValueError("wine.pe_path must be a string without control chars")
     return WineProcessInfo(
         pid=wpid,
         wineserver_pid=ws_pid,
@@ -155,8 +159,8 @@ def parse_producer_record(obj: dict) -> dict:
             raise ValueError(f"{int_key} must be a non-negative integer")
     for str_key in ("app_id", "exe", "path", "dst_path"):
         val = obj.get(str_key, "")
-        if not isinstance(val, str):
-            raise ValueError(f"{str_key} must be a string")
+        if not isinstance(val, str) or any(ord(c) < 0x20 or ord(c) == 0x7F for c in val):
+            raise ValueError(f"{str_key} must be a string without control chars")
 
     wine = _parse_wine_obj(obj.get("wine"), expected_pid=pid)
     return {
@@ -271,8 +275,8 @@ class EventConsumer:
         """Consume a bounded JSONL stream of wcos.security.event.v1 records."""
         malformed = 0
         alerts_emitted = 0
-        ev_fh = bcli._open_output_nosymlink(events_out_path) if events_out_path else None
-        al_fh = bcli._open_output_nosymlink(alerts_out_path) if alerts_out_path else None
+        ev_fh = bcli._open_output_nosymlink(events_out_path) if events_out_path is not None else None
+        al_fh = bcli._open_output_nosymlink(alerts_out_path) if alerts_out_path is not None else None
         try:
             for _, raw, err in bcli.iter_bounded_lines(
                 stream, max_line_bytes=max_line_bytes, max_lines=max_lines
@@ -287,11 +291,11 @@ class EventConsumer:
                     malformed += 1
                     continue
                 if ev_fh is not None and pe is not None:
-                    ev_fh.write(json.dumps(dataclasses.asdict(pe), separators=(",", ":"), sort_keys=True) + "\n")
+                    ev_fh.write(json.dumps(dataclasses.asdict(pe), separators=(",", ":"), sort_keys=True, allow_nan=False) + "\n")
                 for a in alerts:
                     alerts_emitted += 1
                     if al_fh is not None:
-                        al_fh.write(json.dumps(a, separators=(",", ":"), sort_keys=True) + "\n")
+                        al_fh.write(json.dumps(a, separators=(",", ":"), sort_keys=True, allow_nan=False) + "\n")
         finally:
             if ev_fh is not None:
                 ev_fh.close()

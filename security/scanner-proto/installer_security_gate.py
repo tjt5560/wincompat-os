@@ -180,14 +180,53 @@ def _is_plain_int(val: Any) -> bool:
     return isinstance(val, int) and not isinstance(val, bool)
 
 
-def _reject_forbidden_system_path(path: str) -> None:
+def _reject_constant(tok: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
+
+
+def _assert_safe_path(path: str, *, label: str = "path") -> str:
+    if (
+        not isinstance(path, str)
+        or not path
+        or "\x00" in path
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path)
+    ):
+        raise InstallerSecurityGateError(
+            "invalid_path",
+            f"invalid {label}: empty, NUL, or control character",
+        )
+    if ".." in path.replace("\\", "/").split("/"):
+        raise InstallerSecurityGateError(
+            "invalid_path",
+            f"refusing '..' traversal in {label}: {path}",
+        )
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
                 raise InstallerSecurityGateError(
                     "forbidden_path",
-                    f"refusing to access system path: {path}",
+                    f"refusing to access system path in {label}: {path}",
                 )
+    abs_path = os.path.abspath(path)
+    cur = os.path.sep
+    for part in abs_path.split(os.path.sep):
+        if not part:
+            continue
+        cur = os.path.join(cur, part)
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise InstallerSecurityGateError(
+                "io_error",
+                f"refusing symlink component in {label}: {cur}",
+            )
+    return abs_path
+
+
+def _reject_forbidden_system_path(path: str) -> None:
+    _assert_safe_path(path, label="path")
 
 
 def _open_dir_nofollow(path: str) -> int:
@@ -271,6 +310,7 @@ def _atomic_write_nofollow(
         or "/" in name
         or "\\" in name
         or "\x00" in name
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in name)
     ):
         raise InstallerSecurityGateError(
             "invalid_filename", f"unsafe output filename: {name!r}"
@@ -757,7 +797,7 @@ def load_and_validate_policy_file(path: str) -> dict[str, Any]:
     """Read and validate a policy JSON file using O_NOFOLLOW and duplicate-key rejection."""
     raw = _read_regular_file_nofollow(path, MAX_POLICY_BYTES)
     try:
-        parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=defs._no_dups)
+        parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=defs._no_dups, parse_constant=_reject_constant)
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise InstallerSecurityGateError(
             "policy_json_invalid", f"invalid policy JSON: {exc}"
@@ -853,7 +893,7 @@ def export_recovery_key(
         "mode": "0600",
         "secret_logged": False,
     }
-    receipt_json = json.dumps(receipt, sort_keys=True)
+    receipt_json = json.dumps(receipt, sort_keys=True, allow_nan=False)
     leaks = audit_installer_log_no_secrets(receipt_json, forbidden_secrets=[formatted])
     if leaks:
         raise InstallerSecurityGateError(
@@ -912,6 +952,11 @@ def verify_live_usb_to_root_handoff(
     out_receipt_path: str | None = None,
 ) -> dict[str, Any]:
     """Verify the full signed live-USB -> installer bundle -> installed root trust chain."""
+    _assert_safe_path(usb_root, label="usb_root")
+    _assert_safe_path(bundle_dir, label="bundle_dir")
+    _assert_safe_path(installed_root_path, label="installed_root_path")
+    if out_receipt_path is not None:
+        _assert_safe_path(out_receipt_path, label="out_receipt_path")
     validated_policy = validate_installer_security_policy(policy)
 
     if recovery_key_fingerprint_sha256 is not None:
@@ -1053,7 +1098,7 @@ def verify_live_usb_to_root_handoff(
         "local_account_only": True,
     }
 
-    receipt_bytes = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    receipt_bytes = (json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     leaks = audit_installer_log_no_secrets(receipt_bytes.decode("utf-8"))
     if leaks:
         raise InstallerSecurityGateError(
@@ -1062,12 +1107,12 @@ def verify_live_usb_to_root_handoff(
         )
 
     if out_receipt_path is not None:
-        abs_out = os.path.abspath(out_receipt_path)
+        abs_out = _assert_safe_path(out_receipt_path, label="out_receipt_path")
         _atomic_write_nofollow(
             os.path.dirname(abs_out),
             os.path.basename(abs_out),
             receipt_bytes,
-            mode=0o644,
+            mode=0o600,
         )
 
     return receipt
@@ -1076,7 +1121,7 @@ def verify_live_usb_to_root_handoff(
 def _cmd_validate_policy(args: argparse.Namespace) -> int:
     validated = load_and_validate_policy_file(args.policy)
     if args.json:
-        print(json.dumps(validated, indent=2, sort_keys=True))
+        print(json.dumps(validated, indent=2, sort_keys=True, allow_nan=False))
     else:
         enc = validated["encryption"]
         upd = validated["updates"]
@@ -1095,7 +1140,7 @@ def _cmd_export_recovery_key(args: argparse.Namespace) -> int:
         volume_label=args.volume_label,
     )
     if args.json:
-        print(json.dumps(receipt, indent=2, sort_keys=True))
+        print(json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False))
     else:
         print(
             f"RECOVERY-KEY-EXPORT: PASS "
@@ -1118,13 +1163,22 @@ def _cmd_audit_log(args: argparse.Namespace) -> int:
 
 
 def _cmd_verify_handoff(args: argparse.Namespace) -> int:
+    _assert_safe_path(args.keys, label="keys")
+    _assert_safe_path(args.policy, label="policy")
+    _assert_safe_path(args.usb_root, label="usb_root")
+    _assert_safe_path(args.bundle, label="bundle")
+    _assert_safe_path(args.installed_root, label="installed_root")
+    if args.slot_state is not None:
+        _assert_safe_path(args.slot_state, label="slot_state")
+    if args.out_receipt is not None:
+        _assert_safe_path(args.out_receipt, label="out_receipt")
     keys = defs.load_keys(args.keys)
     policy = load_and_validate_policy_file(args.policy)
     slot_state = None
     if args.slot_state:
         raw_slot = _read_regular_file_nofollow(args.slot_state, MAX_POLICY_BYTES)
         try:
-            slot_state = json.loads(raw_slot.decode("utf-8"), object_pairs_hook=defs._no_dups)
+            slot_state = json.loads(raw_slot.decode("utf-8"), object_pairs_hook=defs._no_dups, parse_constant=_reject_constant)
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             raise InstallerSecurityGateError(
                 "slot_state_json_invalid", f"invalid slot state JSON: {exc}"
@@ -1141,7 +1195,7 @@ def _cmd_verify_handoff(args: argparse.Namespace) -> int:
         out_receipt_path=args.out_receipt,
     )
     if args.json:
-        print(json.dumps(receipt, indent=2, sort_keys=True))
+        print(json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False))
     else:
         print(
             f"LIVE-USB-TRUST-HANDOFF: PASS "

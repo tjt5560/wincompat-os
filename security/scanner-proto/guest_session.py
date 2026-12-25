@@ -45,8 +45,13 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
     raw = os.fspath(path)
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if (
+        not isinstance(raw, str)
+        or not raw
+        or "\x00" in raw
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw)
+    ):
+        raise ValueError(f"invalid {label}: empty, NUL, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {raw}")
     for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
@@ -139,6 +144,8 @@ def create_guest_session(
         p.mkdir(parents=True, exist_ok=True)
         os.chmod(p, 0o700)
 
+    if timestamp_unix is not None and isinstance(timestamp_unix, bool):
+        raise ValueError("timestamp_unix must not be a bool")
     now = int(time.time()) if timestamp_unix is None else int(timestamp_unix)
     profile: dict[str, Any] = {
         "schema": SCHEMA_ID,
@@ -168,12 +175,37 @@ def create_guest_session(
         raise ValueError(f"invalid guest profile: {'; '.join(errs)}")
 
     profile_path = home_dir / ".wcos-guest-profile.json"
-    fd = os.open(str(profile_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o600)
+    tmp_profile = home_dir / f".wcos-guest-profile.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    payload = (json.dumps(profile, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    fd = os.open(
+        str(tmp_profile),
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0),
+        0o600,
+    )
     try:
-        os.write(fd, (json.dumps(profile, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        os.fchmod(fd, 0o600)
+        view = memoryview(payload)
+        written = 0
+        while written < len(payload):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write for guest profile")
+            written += n
         os.fsync(fd)
-    finally:
+    except Exception:
         os.close(fd)
+        try:
+            os.unlink(str(tmp_profile))
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    os.replace(str(tmp_profile), str(profile_path))
     return profile
 
 
@@ -225,23 +257,48 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.cmd == "start":
-        prof = create_guest_session(sessions_root=args.sessions_root)
-        print(json.dumps(prof, indent=2, sort_keys=True))
+        try:
+            prof = create_guest_session(sessions_root=args.sessions_root)
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(prof, indent=2, sort_keys=True, allow_nan=False))
         return 0
     if args.cmd == "reset":
-        res = reset_guest_session(args.home_dir, sessions_root=args.sessions_root)
-        print(json.dumps(res, indent=2, sort_keys=True))
+        try:
+            res = reset_guest_session(args.home_dir, sessions_root=args.sessions_root)
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
         return 0 if res["zero_residue"] else 1
     if args.cmd == "validate":
         try:
             _assert_safe_path(args.profile_path, label="profile_path")
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+            flags = (
+                os.O_RDONLY
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_NONBLOCK", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+                | getattr(os, "O_NOCTTY", 0)
+            )
             fd = os.open(str(args.profile_path), flags)
             try:
                 st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode) or st.st_size > 1024 * 1024:
+                max_bytes = 1024 * 1024
+                if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
                     raise ValueError("invalid guest profile file")
-                raw = os.read(fd, 1024 * 1024)
+                chunks: list[bytes] = []
+                total = 0
+                while True:
+                    buf = os.read(fd, 65536)
+                    if not buf:
+                        break
+                    total += len(buf)
+                    if total > max_bytes:
+                        raise ValueError("guest profile file exceeds 1 MiB cap")
+                    chunks.append(buf)
+                raw = b"".join(chunks)
             finally:
                 os.close(fd)
             doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dups, parse_constant=_reject_constant)

@@ -73,8 +73,13 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
     raw = os.fspath(path)
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if (
+        not isinstance(raw, str)
+        or not raw
+        or "\x00" in raw
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw)
+    ):
+        raise ValueError(f"invalid {label}: empty, NUL, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {raw}")
     for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
@@ -155,7 +160,13 @@ def validate_target_file(target: Path, max_bytes: int = MAX_TARGET_BYTES) -> tup
     """Fail-closed validation of target executable before staging; returns (size, sha256)."""
     _assert_safe_path(target, label="target")
     raw_str = str(target)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     fd = os.open(raw_str, flags)
     try:
         st = os.fstat(fd)
@@ -234,11 +245,57 @@ def stage_disposable_sandbox(
     safe_name = sanitize_filename(target.name)
     staged_target = in_dir / safe_name
 
-    # Temporarily allow owner write during copy, then lock to 0400/0500 read-only.
+    if isinstance(pids_max, bool) or not isinstance(pids_max, int) or pids_max < 1 or pids_max > 4096:
+        raise ValueError(f"invalid pids_max: {pids_max!r}")
+    if timestamp_unix is not None and isinstance(timestamp_unix, bool):
+        raise ValueError("timestamp_unix must not be a bool")
+
+    # Temporarily allow owner write during bounded O_NOFOLLOW copy, then lock to 0400/0500 read-only.
     os.chmod(in_dir, 0o700)
     try:
-        shutil.copyfile(str(target), str(staged_target))
-        os.chmod(staged_target, 0o400)
+        rflags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOCTTY", 0)
+        )
+        wflags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOCTTY", 0)
+        )
+        rfd = os.open(str(target), rflags)
+        try:
+            rst = os.fstat(rfd)
+            if not stat.S_ISREG(rst.st_mode) or rst.st_size > MAX_TARGET_BYTES:
+                raise ValueError(f"target changed or exceeds sandbox cap during stage: {target}")
+            wfd = os.open(str(staged_target), wflags, 0o600)
+            try:
+                copied = 0
+                while True:
+                    chunk = os.read(rfd, 65536)
+                    if not chunk:
+                        break
+                    copied += len(chunk)
+                    if copied > MAX_TARGET_BYTES:
+                        raise ValueError("target exceeds sandbox cap while copying")
+                    view = memoryview(chunk)
+                    written = 0
+                    while written < len(chunk):
+                        n = os.write(wfd, view[written:])
+                        if n <= 0:
+                            raise OSError("short write while staging target")
+                        written += n
+                os.fchmod(wfd, 0o400)
+                os.fsync(wfd)
+            finally:
+                os.close(wfd)
+        finally:
+            os.close(rfd)
     finally:
         os.chmod(in_dir, 0o500)
 
@@ -320,12 +377,37 @@ def stage_disposable_sandbox(
         created_unix=now,
     )
     meta_path = stage_dir / "plan.json"
-    fd = os.open(str(meta_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o600)
+    tmp_meta = stage_dir / f".plan.json.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    payload = (json.dumps(plan.to_dict(), indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    fd = os.open(
+        str(tmp_meta),
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0),
+        0o600,
+    )
     try:
-        os.write(fd, (json.dumps(plan.to_dict(), indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        os.fchmod(fd, 0o600)
+        view = memoryview(payload)
+        written = 0
+        while written < len(payload):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write for plan.json")
+            written += n
         os.fsync(fd)
-    finally:
+    except Exception:
         os.close(fd)
+        try:
+            os.unlink(str(tmp_meta))
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    os.replace(str(tmp_meta), str(meta_path))
     return plan
 
 
@@ -377,19 +459,23 @@ def main(argv: list[str] | None = None) -> int:
     p_tear.add_argument("--stage-root", type=Path, default=Path(tempfile.gettempdir()) / "wcos-sandbox")
 
     args = parser.parse_args(argv)
-    if args.cmd == "stage":
-        plan = stage_disposable_sandbox(
-            args.target,
-            stage_root=args.stage_root,
-            allow_network=args.allow_network,
-            scan_verdict=args.scan_verdict,
-        )
-        print(json.dumps(plan.to_dict(), indent=2, sort_keys=True))
-        return 0
-    if args.cmd == "teardown":
-        res = teardown_disposable_sandbox(args.stage_dir, stage_root=args.stage_root)
-        print(json.dumps(res, indent=2, sort_keys=True))
-        return 0 if res["zero_residue"] else 1
+    try:
+        if args.cmd == "stage":
+            plan = stage_disposable_sandbox(
+                args.target,
+                stage_root=args.stage_root,
+                allow_network=args.allow_network,
+                scan_verdict=args.scan_verdict,
+            )
+            print(json.dumps(plan.to_dict(), indent=2, sort_keys=True, allow_nan=False))
+            return 0
+        if args.cmd == "teardown":
+            res = teardown_disposable_sandbox(args.stage_dir, stage_root=args.stage_root)
+            print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
+            return 0 if res["zero_residue"] else 1
+    except (OSError, ValueError, PermissionError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     return 2
 
 
