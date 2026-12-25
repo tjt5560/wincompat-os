@@ -75,10 +75,39 @@ def parse_source(url: str):
     return m[1].lower(), port, m[3]
 
 
+def _reject_constant(token: str):
+    raise ValueError(f"disallowed JSON constant: {token!r}")
+
+
+def _check_safe_path(path: str, label: str = "path") -> None:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise OSError(f"invalid {label}")
+    parts = [part for part in path.replace("\\", "/").split("/") if part]
+    if ".." in parts:
+        raise OSError(f"{label} must not contain '..': {path}")
+    for candidate in (path, os.path.normpath(path), os.path.realpath(path)):
+        for pref in _FORBIDDEN_SYS_PREFIXES:
+            if candidate == pref or candidate.startswith(pref + "/"):
+                raise OSError(f"refusing system {label}: {path}")
+    if os.path.islink(path):
+        raise OSError(f"refusing symlink {label}: {path}")
+    cur = os.path.dirname(os.path.abspath(path))
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        if os.path.islink(cur):
+            raise OSError(f"refusing symlinked ancestor for {label}: {cur}")
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+
+
 def read_setting(directory: str) -> dict:
     """{"mode", "mirror"}. Raises CheckError('setting_unreadable') on any doubt; callers then ask nobody."""
     path = os.path.join(directory, SETTING_NAME)
     try:
+        _check_safe_path(directory, "setting directory")
         dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC)
         try:
             fd = os.open(SETTING_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
@@ -92,7 +121,7 @@ def read_setting(directory: str) -> dict:
             raw = f.read(4097)
         if len(raw) > 4096:
             raise ValueError("too large")
-        s = json.loads(raw.decode("utf-8"), object_pairs_hook=d._no_dups)
+        s = json.loads(raw.decode("utf-8"), object_pairs_hook=d._no_dups, parse_constant=_reject_constant)
         if not isinstance(s, dict) or set(s) != {"mode", "mirror"} or s["mode"] not in MODES:
             raise ValueError("unexpected content")
         if s["mirror"] is not None:
@@ -114,16 +143,14 @@ def _is_system_path(path: str) -> bool:
 
 
 def _write_json(path: str, obj: dict, mode: int = 0o640) -> None:
-    parent = os.path.dirname(path) or "."
-    if _is_system_path(path) or _is_system_path(parent):
-        raise OSError(f"refusing system path: {path}")
-    if os.path.islink(parent):
-        raise OSError(f"refusing symlink parent directory: {parent}")
-    if os.path.islink(path):
-        raise OSError(f"refusing symlink target: {path}")
+    _check_safe_path(path, "JSON output path")
+    if os.path.isdir(path):
+        raise OSError(f"refusing directory target: {path}")
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, mode=0o700, exist_ok=True)
     tmp = os.path.join(parent, f".tmp-{secrets.token_hex(4)}")
     try:
-        d._write_file(tmp, json.dumps(obj, sort_keys=True).encode() + b"\n", mode)
+        d._write_file(tmp, json.dumps(obj, sort_keys=True, allow_nan=False).encode() + b"\n", mode)
         if os.path.islink(path):
             raise OSError(f"refusing symlink target: {path}")
         os.replace(tmp, path)
@@ -198,8 +225,10 @@ def request_install(setting_dir: str) -> dict:
 
 
 def take_request(setting_dir: str) -> bool:
-    if os.path.islink(setting_dir):
-        raise CheckError("setting_unreadable", f"{setting_dir}: setting directory is a symlink")
+    try:
+        _check_safe_path(setting_dir, "setting directory")
+    except OSError as e:
+        raise CheckError("setting_unreadable", f"{setting_dir}: {e}") from None
     req = os.path.join(setting_dir, REQUEST_NAME)
     if os.path.islink(req):
         raise CheckError("setting_unreadable", f"{req}: request marker is a symlink")
@@ -230,8 +259,10 @@ def clear_download(download_dir: str) -> None:
 
 def download(source: tuple, m: dict, got: dict, download_dir: str, may_ask, get=fetch) -> bool:
     """Fetch every file of a verified manifest into DIR/set, then create DIR/ready. False: the setting changed."""
-    if os.path.islink(download_dir):
-        raise CheckError("bad_source", "download directory is a symlink")
+    try:
+        _check_safe_path(download_dir, "download directory")
+    except OSError as e:
+        raise CheckError("bad_source", str(e)) from None
     clear_download(download_dir)
     top = os.path.join(download_dir, "set")
     disk = os.statvfs(download_dir)

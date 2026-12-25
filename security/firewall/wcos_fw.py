@@ -30,6 +30,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -279,7 +280,7 @@ class Nft:
         if r.returncode != 0:
             raise FirewallError(f"nft -j list ruleset failed: {(r.stderr or '').strip()[:300]}")
         try:
-            doc = json.loads(r.stdout)
+            doc = json.loads(r.stdout, parse_constant=_reject_constant)
         except ValueError:
             raise FirewallError("nft -j list ruleset returned invalid JSON") from None
         if type(doc) is not dict or type(doc.get("nftables")) is not list:
@@ -321,8 +322,38 @@ def restore_script(previous_text) -> str:
 MAX_SNAPSHOT_BYTES = 1024 * 1024
 
 
+def _reject_constant(token: str):
+    raise ValueError(f"disallowed JSON constant: {token!r}")
+
+
+def _check_safe_path(path: str, label: str = "state path") -> None:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise FirewallError(f"invalid {label}")
+    parts = [part for part in path.replace("\\", "/").split("/") if part]
+    if ".." in parts:
+        raise FirewallError(f"{label} must not contain '..': {path}")
+    for candidate in (path, os.path.realpath(path)):
+        if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
+            raise FirewallError(f"{label} must not point into /dev, /proc, or /sys: {path}")
+    if os.path.islink(path):
+        raise FirewallError(f"{label} is a symlink; refusing")
+    cur = os.path.dirname(os.path.abspath(path))
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        if os.path.islink(cur):
+            raise FirewallError(f"{label} has symlinked ancestor: {cur}")
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+
+
 def _atomic_write(path: str, data: str, mode: int = 0o600) -> None:
-    d = os.path.dirname(path)
+    _check_safe_path(path, "state file")
+    if os.path.isdir(path):
+        raise FirewallError(f"state file destination is a directory: {path}")
+    d = os.path.dirname(os.path.abspath(path))
     try:
         os.makedirs(d, mode=0o700, exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=d)
@@ -330,10 +361,10 @@ def _atomic_write(path: str, data: str, mode: int = 0o600) -> None:
         raise FirewallError(f"cannot write state file {path}: {e.strerror or e}") from None
     try:
         with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), mode)
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(tmp, mode)
         os.replace(tmp, path)
     except OSError as e:
         try:
@@ -406,14 +437,34 @@ def _restore(nft: Nft, previous, reason: str):
 
 
 def rollback(nft: Nft, state_dir: str):
+    _check_safe_path(state_dir, "state directory")
     path = os.path.join(state_dir, "previous.nft")
-    if os.path.islink(path):
-        raise FirewallError("previous.nft is a symlink; refusing")
+    _check_safe_path(path, "previous.nft")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = -1
     try:
-        with open(path) as f:
+        fd = os.open(path, flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise FirewallError("previous.nft is not a regular file; refusing")
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
+            fd = -1
             text = f.read(MAX_SNAPSHOT_BYTES + 1)
-    except OSError as e:
-        raise FirewallError(f"no previous ruleset recorded ({e.strerror})") from None
+    except FirewallError:
+        raise
+    except (OSError, UnicodeDecodeError) as e:
+        raise FirewallError(f"no previous ruleset recorded ({getattr(e, 'strerror', None) or e})") from None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
     if len(text) > MAX_SNAPSHOT_BYTES:
         raise FirewallError("previous.nft exceeds size limit; refusing")
     prefix = f"add table {TABLE}\ndelete table {TABLE}\n"

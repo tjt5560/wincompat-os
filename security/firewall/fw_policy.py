@@ -333,8 +333,37 @@ def parse_policy(data: bytes) -> Policy:
     )
 
 
+def _check_safe_path(path: str) -> None:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise PolicyError("unreadable", "invalid policy path")
+    parts = [part for part in path.replace("\\", "/").split("/") if part]
+    if ".." in parts:
+        raise PolicyError("unreadable", f"policy path must not contain '..': {path}")
+    for candidate in (path, os.path.realpath(path)):
+        if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
+            raise PolicyError("unreadable", f"policy path must not point into /dev, /proc, or /sys: {path}")
+    if os.path.islink(path):
+        raise PolicyError("unreadable", f"policy {path} must not be a symlink")
+    cur = os.path.dirname(os.path.abspath(path))
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        if os.path.islink(cur):
+            raise PolicyError("unreadable", f"policy path has symlinked ancestor: {cur}")
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+
+
 def load_policy(path: str) -> Policy:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    _check_safe_path(path)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     try:
         fd = os.open(path, flags)
     except OSError as e:

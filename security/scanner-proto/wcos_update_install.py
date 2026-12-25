@@ -38,8 +38,11 @@ def _safe_remove_source(source: str) -> None:
 
 
 def install(download_dir: str, store: str, keys_dir: str, health_check=d.engine_health_check) -> dict:
-    if os.path.islink(download_dir):
-        raise d.DefinitionsError("bad_source", "download directory is a symlink")
+    for label, pth in (("download directory", download_dir), ("store directory", store), ("keys directory", keys_dir)):
+        try:
+            u._check_safe_path(pth, label)
+        except OSError as e:
+            raise d.DefinitionsError("bad_source", str(e)) from None
     ready = os.path.join(download_dir, "ready")
     source = os.path.join(download_dir, "set")
     if os.path.islink(ready):
@@ -82,7 +85,7 @@ def main(argv=None) -> int:
     out["finished_at"] = d.fmt_ts(time.time())
     if a.status_file and out["state"] != "nothing_to_install":
         try:
-            u._write_json(os.path.abspath(a.status_file), out)
+            u._write_json(a.status_file, out)
         except OSError as e:
             print(f"wcos-update-install: cannot save the result: {e}", file=sys.stderr)
     print(json.dumps(out, sort_keys=True))
