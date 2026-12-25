@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import stat
 import sys
 import tempfile
@@ -83,15 +84,15 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _raw_cli_path(raw: str) -> Path:
-    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
     return Path(raw)
 
 
 def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
     raw = str(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise ManifestError("refusing empty or control-character path", code="forbidden-path")
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ManifestError("refusing empty, whitespace-only, or control-character path", code="forbidden-path")
     if ".." in path.parts:
         raise ManifestError(f"refusing parent traversal in path: {path}", code="forbidden-path")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -106,10 +107,23 @@ def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
             st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ManifestError(f"refusing non-directory ancestor: {anc}", code="forbidden-path") from exc
         if stat.S_ISLNK(st.st_mode):
             raise ManifestError(f"refusing symlinked ancestor: {anc}", code="symlink-refused")
-    if path.is_symlink():
-        raise ManifestError(f"refusing symlink path: {path}", code="symlink-refused")
+        if not stat.S_ISDIR(st.st_mode):
+            raise ManifestError(f"refusing non-directory ancestor: {anc}", code="forbidden-path")
+    try:
+        t_st = os.lstat(str(path))
+    except FileNotFoundError:
+        t_st = None
+    except NotADirectoryError as exc:
+        raise ManifestError(f"refusing non-directory ancestor in path: {path}", code="forbidden-path") from exc
+    if t_st is not None:
+        if stat.S_ISLNK(t_st.st_mode):
+            raise ManifestError(f"refusing symlink path: {path}", code="symlink-refused")
+        if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
+            raise ManifestError(f"refusing special file path: {path}", code="forbidden-path")
     if not allow_missing and not path.exists():
         raise ManifestError(f"path does not exist: {path}", code="not-found")
     return path
@@ -153,16 +167,32 @@ def _atomic_write_json(path: Path, data: dict[str, Any], mode: int = 0o600) -> P
     if parent.is_symlink():
         raise ManifestError(f"refusing symlink parent directory: {parent}", code="symlink-refused")
 
-    text = json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-manifest-", suffix=".tmp", dir=str(parent))
+    payload = (json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    tmp_name = str(parent / f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}")
+    fd = os.open(
+        tmp_name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
+        mode,
+    )
     try:
         os.fchmod(fd, mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write while writing setup manifest")
+            written += n
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
         os.replace(tmp_name, str(path))
-    except Exception:
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp_name)
         except OSError:
@@ -496,6 +526,7 @@ def restore_manifest(
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(
         description="WCOS installed Windows app setup manifest export & restore helper (P7-38, offline-only)."
     )

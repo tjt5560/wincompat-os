@@ -8,6 +8,7 @@ and documented in docs/kernel/GPU_DRIVER_PACKAGING.md and docs/compat/GPU_TIER_C
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import pathlib
@@ -263,8 +264,8 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
         raise ValueError("max_bytes must be a positive integer")
     raw_p = os.fspath(path)
-    if not raw_p or "\x00" in raw_p or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_p):
-        raise ValueError(f"{path!r}: refusing empty or control-character path")
+    if not raw_p or not raw_p.strip() or "\x00" in raw_p or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_p):
+        raise ValueError(f"{path!r}: refusing empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw_p)
     if ".." in p.parts:
         raise ValueError(f"{path}: refusing parent traversal")
@@ -280,8 +281,23 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
             ast_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{path}: refusing non-directory ancestor {anc}") from exc
         if stat.S_ISLNK(ast_st.st_mode):
             raise ValueError(f"{path}: refusing symlinked ancestor {anc}")
+        if not stat.S_ISDIR(ast_st.st_mode):
+            raise ValueError(f"{path}: refusing non-directory ancestor {anc}")
+    try:
+        t_st = os.lstat(raw_p)
+    except FileNotFoundError:
+        t_st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{path}: refusing non-directory ancestor") from exc
+    if t_st is not None:
+        if stat.S_ISLNK(t_st.st_mode):
+            raise OSError(errno.ELOOP, "refusing symlink", raw_p)
+        if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
+            raise ValueError(f"{path}: refusing special file")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(os.fspath(path), flags)
     try:
