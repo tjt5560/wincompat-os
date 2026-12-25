@@ -18,7 +18,7 @@ DEST="${WCOS_APPS_DIR:-$ROOT/kernel/boot/work/apps}"
 CACHE="${WCOS_APPS_CACHE:-$ROOT/kernel/boot/work/app-cache}"
 
 scrub_path() {
-  printf '%s' "$1" | sed -E 's#/(home|run/media|media)/[^/[:space:]]+#/<user-dir>#g'
+  printf '%s' "$1" | sed -E 's#/(home|Users|run/media|media)/[^/[:space:]]+#/<user-dir>#g; s#[A-Za-z]:[/\\]Users[/\\][^/\\[:space:]]+#/<user-dir>#g'
 }
 
 check_safe_dir() {
@@ -26,7 +26,7 @@ check_safe_dir() {
   sp="$(scrub_path "$p")"
   [ -n "$p" ] || { echo "fetch-apps: $label: empty path" >&2; exit 2; }
   case "$p" in *[[:cntrl:]]*) echo "fetch-apps: $label: refusing control characters" >&2; exit 2;; esac
-  case "/$p/" in */../*) echo "fetch-apps: $label: refusing parent traversal: $sp" >&2; exit 2;; esac
+  case "/${p//\\//}/" in */../*) echo "fetch-apps: $label: refusing parent traversal: $sp" >&2; exit 2;; esac
   for cand in "$p" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
@@ -35,9 +35,13 @@ check_safe_dir() {
   done
   [ ! -L "$p" ] || { echo "fetch-apps: $label: refusing symlink: $sp" >&2; exit 2; }
   [ ! -e "$p" ] || [ -d "$p" ] || { echo "fetch-apps: $label: refusing non-directory path: $sp" >&2; exit 2; }
-  if [ -d "$p" ]; then
-    perm="$(stat -c %a -- "$p" 2>/dev/null || echo 0)"
-    if [ $(( 8#$perm & 0222 )) -eq 0 ] || [ ! -w "$p" ]; then
+  local probe="$p"
+  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+    probe="$(dirname -- "$probe")"
+  done
+  if [ -d "$probe" ]; then
+    perm="$(stat -c %a -- "$probe" 2>/dev/null || echo 0)"
+    if [ $(( 8#$perm & 0222 )) -eq 0 ] || [ ! -w "$probe" ] || ! python3 -c 'import os,sys; sys.exit(1 if (os.statvfs(sys.argv[1]).f_flag & getattr(os,"ST_RDONLY",1)) else 0)' "$probe" 2>/dev/null; then
       echo "fetch-apps: $label: refusing read-only directory: $sp" >&2; exit 2
     fi
   fi
@@ -100,6 +104,8 @@ def _read_regular_text(p: pathlib.Path, label: str, max_bytes: int = _MAX_META_B
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise SystemExit(f"BAD  {label}: refusing non-regular file {p}")
+        if (st.st_mode & 0o444) == 0:
+            raise SystemExit(f"BAD  {label}: refusing unreadable file {p}")
         if st.st_size > max_bytes:
             raise SystemExit(f"BAD  {label}: exceeds {max_bytes} byte limit")
         raw = os.read(fd, max_bytes + 1)

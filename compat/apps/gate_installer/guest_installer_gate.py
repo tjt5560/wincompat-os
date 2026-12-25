@@ -155,7 +155,7 @@ def _safe_basename(name: Any, *, label: str = "filename") -> str:
     return name
 
 
-_USER_PATH_RE = re.compile(r"""(/(?:home|Users|run/media|media)/[^/\s:'"\)\]]+)""")
+_USER_PATH_RE = re.compile(r"""(/(?:home|Users|run/media|media)/[^/\s:'"\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:'"\)\]]+)""")
 
 
 def _scrub_user_paths(text: Any) -> str:
@@ -163,16 +163,19 @@ def _scrub_user_paths(text: Any) -> str:
 
 
 def _ensure_dir_writable(d: pathlib.Path, *, label: str = "output directory") -> None:
+    probe = pathlib.Path(os.path.abspath(str(d)))
+    while not os.path.lexists(str(probe)) and probe != probe.parent:
+        probe = probe.parent
     try:
-        st = os.lstat(str(d))
+        st = os.lstat(str(probe))
     except FileNotFoundError:
         return
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise ValueError(f"{label}: parent is not a safe directory")
-    if (st.st_mode & 0o222) == 0 or not os.access(str(d), os.W_OK | os.X_OK):
+    if (st.st_mode & 0o222) == 0 or not os.access(str(probe), os.W_OK | os.X_OK):
         raise PermissionError(f"{label}: read-only directory")
     try:
-        vfs = os.statvfs(str(d))
+        vfs = os.statvfs(str(probe))
         if getattr(vfs, "f_flag", 0) & getattr(os, "ST_RDONLY", 1):
             raise PermissionError(f"{label}: read-only filesystem")
     except OSError:

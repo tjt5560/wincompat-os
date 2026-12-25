@@ -119,6 +119,7 @@ def stage_payload(
             f"SHA-256 mismatch for {installer_path}: got {got_sha}, expected {want_sha}"
         )
 
+    guest._ensure_dir_writable(stage_dir, label="stage-dir")
     sbin_dir = stage_dir / "usr/local/sbin"
     share_dir = stage_dir / "usr/local/share/wcos-installer-gate"
     unit_dir = stage_dir / "etc/systemd/system"
@@ -305,17 +306,30 @@ def run_guest(
     require_data_image: bool = True,
 ) -> int:
     if not image.is_file():
-        print(f"error: image not found: {image}", file=sys.stderr)
-        return 1
+        print(f"error: image not found: {guest._scrub_user_paths(image)}", file=sys.stderr)
+        return 2
+    try:
+        st_img = os.lstat(str(image))
+    except OSError as exc:
+        print(f"error: {guest._scrub_user_paths(exc)}", file=sys.stderr)
+        return 2
+    if not stat.S_ISREG(st_img.st_mode) or (st_img.st_mode & 0o444) == 0:
+        print(f"error: image is not a readable regular file: {guest._scrub_user_paths(image)}", file=sys.stderr)
+        return 2
     if not RUN_UEFI_QEMU.is_file():
-        print(f"error: QEMU runner not found: {RUN_UEFI_QEMU}", file=sys.stderr)
+        print(f"error: QEMU runner not found: {guest._scrub_user_paths(RUN_UEFI_QEMU)}", file=sys.stderr)
         return 1
     if require_data_image:
         ok, detail = check_dn0006_image(image)
         if not ok:
-            print(f"error: {detail}", file=sys.stderr)
+            print(f"error: {guest._scrub_user_paths(detail)}", file=sys.stderr)
             return 1
 
+    try:
+        guest._ensure_dir_writable(out_dir, label="out-dir")
+    except (OSError, ValueError) as exc:
+        print(f"error: {guest._scrub_user_paths(exc)}", file=sys.stderr)
+        return 2
     out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     serial_log = out_dir / "serial.log"
     with tempfile.TemporaryDirectory(prefix="wcos-dn0005-inst-") as tmp:
@@ -332,7 +346,7 @@ def run_guest(
             print(f"warning: run-uefi-qemu.sh exited {proc.returncode}", file=sys.stderr)
 
     if not serial_log.is_file():
-        print(f"FAIL: no serial log produced at {serial_log}", file=sys.stderr)
+        print(f"FAIL: no serial log produced at {guest._scrub_user_paths(serial_log)}", file=sys.stderr)
         return 1
     problems, report = judge_log(_read_bounded_text(serial_log, max_bytes=MAX_SERIAL_LOG_BYTES, label="serial.log"))
     _atomic_write_text(out_dir / "verdict.json", json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n", mode=0o600)

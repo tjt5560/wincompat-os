@@ -29,7 +29,7 @@ case "$KIND" in suite|probe) ;; *) echo "bad --kind $KIND" >&2; exit 64;; esac
 MAX_LOG_BYTES=$((32 * 1024 * 1024))
 
 scrub_path() {
-  printf '%s' "$1" | sed -E 's#/(home|run/media|media)/[^/[:space:]]+#/<user-dir>#g'
+  printf '%s' "$1" | sed -E 's#/(home|Users|run/media|media)/[^/[:space:]]+#/<user-dir>#g; s#[A-Za-z]:[/\\]Users[/\\][^/\\[:space:]]+#/<user-dir>#g'
 }
 
 check_safe_path() {  # LABEL PATH MODE(file|newdir)
@@ -37,7 +37,7 @@ check_safe_path() {  # LABEL PATH MODE(file|newdir)
   sp="$(scrub_path "$p")"
   [ -n "$p" ] || { echo "OVERLAY-BOOT: INVALID empty $label"; exit 2; }
   case "$p" in *[[:cntrl:]]*) echo "OVERLAY-BOOT: INVALID control characters in $label"; exit 2;; esac
-  case "/$p/" in */../*) echo "OVERLAY-BOOT: INVALID parent traversal in $label: $sp"; exit 2;; esac
+  case "/${p//\\//}/" in */../*) echo "OVERLAY-BOOT: INVALID parent traversal in $label: $sp"; exit 2;; esac
   for cand in "$p" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
@@ -55,10 +55,13 @@ check_safe_path() {  # LABEL PATH MODE(file|newdir)
     perm="$(stat -c %a -- "$p" 2>/dev/null || echo 0)"
     [ $(( 8#$perm & 0444 )) -ne 0 ] && [ -r "$p" ] || { echo "OVERLAY-BOOT: INVALID unreadable $label: $sp"; exit 2; }
   elif [ "$mode" = newdir ]; then
-    par="$(dirname -- "$p")"
+    par="$p"
+    while [ ! -e "$par" ] && [ "$par" != "/" ] && [ "$par" != "." ]; do
+      par="$(dirname -- "$par")"
+    done
     if [ -d "$par" ]; then
       perm="$(stat -c %a -- "$par" 2>/dev/null || echo 0)"
-      if [ $(( 8#$perm & 0222 )) -eq 0 ] || [ ! -w "$par" ]; then
+      if [ $(( 8#$perm & 0222 )) -eq 0 ] || [ ! -w "$par" ] || ! python3 -c 'import os,sys; sys.exit(1 if (os.statvfs(sys.argv[1]).f_flag & getattr(os,"ST_RDONLY",1)) else 0)' "$par" 2>/dev/null; then
         echo "OVERLAY-BOOT: INVALID read-only parent for $label: $(scrub_path "$par")"; exit 2
       fi
     fi

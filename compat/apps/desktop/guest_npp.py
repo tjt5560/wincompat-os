@@ -86,7 +86,7 @@ def _assert_safe_path(path, label="path"):
     return p
 
 
-_USER_PATH_RE = re.compile(r"""(/(?:home|Users|run/media|media)/[^/\s:'"\)\]]+)""")
+_USER_PATH_RE = re.compile(r"""(/(?:home|Users|run/media|media)/[^/\s:'"\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:'"\)\]]+)""")
 _MAX_PINNED_BYTES = 512 * 1024 * 1024
 
 
