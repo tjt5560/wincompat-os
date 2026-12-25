@@ -107,6 +107,11 @@ def identity(st):
 def open_exe(path):
     """O_RDONLY|O_NOFOLLOW (+O_NONBLOCK so a swapped-in FIFO cannot hang us, +O_CLOEXEC), then fstat.
     -> (fd, identity). A symlink at the last component fails with ELOOP and blocks."""
+    norm = os.path.normpath(os.path.abspath(os.fspath(path)))
+    for candidate in (os.fspath(path), norm):
+        for pref in ("/dev", "/proc", "/sys"):
+            if candidate == pref or candidate.startswith(pref + "/"):
+                raise Blocked("scan failed", "refusing system path: %s" % printable(path))
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError as e:

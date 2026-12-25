@@ -117,6 +117,15 @@ def _load_gpu_tiers() -> Any:
 
 def _read_regular_file_capped(path: str | os.PathLike[str], max_bytes: int = MAX_REPORT_BYTES) -> bytes:
     """Open a regular file without following symlinks or blocking on FIFOs."""
+    p_obj = Path(os.fspath(path))
+    if p_obj.is_symlink():
+        raise _HwcheckReadError(HWERR_SYMLINK, "report is a symlink")
+    if p_obj.parent.is_symlink():
+        raise _HwcheckReadError(HWERR_SYMLINK, "report parent is a symlink")
+    for candidate in (str(p_obj), str(p_obj.resolve(strict=False))):
+        for pref in ("/dev", "/proc", "/sys"):
+            if candidate == pref or candidate.startswith(pref + "/"):
+                raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing system path")
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     try:
         fd = os.open(os.fspath(path), flags)

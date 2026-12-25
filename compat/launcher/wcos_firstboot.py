@@ -128,9 +128,19 @@ def _validate_reg_file(reg_path: str, label: str) -> None:
         raise PrefixError("prefix-corrupt", f"{label} has corrupt header (expected Wine registry): {reg_path}", errno.EINVAL)
 
 
+def _check_not_system_path(path: str | pathlib.Path, label: str) -> None:
+    p_obj = pathlib.Path(path)
+    for candidate in (str(p_obj), str(p_obj.resolve(strict=False))):
+        for pref in ("/dev", "/proc", "/sys"):
+            if candidate == pref or candidate.startswith(pref + "/"):
+                raise PrefixError("prefix-corrupt", f"refusing system path for {label}: {path}", errno.EACCES)
+
+
 def validate_prefix_dir(home: str | None, prefix: str) -> None:
     """Fail closed if home or prefix is missing, symlinked, read-only, unwritable, or corrupt."""
+    _check_not_system_path(prefix, "Wine prefix")
     if home:
+        _check_not_system_path(home, "app data home")
         hst = _check_not_symlink(home, "app data home")
         if hst is None:
             raise PrefixError("app-data-missing", f"app data folder {home} is missing or not mounted", errno.ENOENT)
@@ -163,8 +173,11 @@ def validate_prefix_dir(home: str | None, prefix: str) -> None:
 
 
 def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> None:
+    _check_not_system_path(dest, "output file")
     if dest.is_symlink():
         raise PrefixError("prefix-corrupt", f"refusing to overwrite symlink: {dest}", errno.ELOOP)
+    if dest.parent.is_symlink():
+        raise PrefixError("prefix-corrupt", f"refusing symlinked parent directory: {dest.parent}", errno.ELOOP)
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-tmp-", dir=str(dest.parent))
     try:
@@ -406,6 +419,10 @@ def install_file_associations(
 
 
 def classify_windows_target(path: str) -> dict[str, Any]:
+    for candidate in (path, str(pathlib.Path(path).resolve(strict=False))):
+        for pref in ("/dev", "/proc", "/sys"):
+            if candidate == pref or candidate.startswith(pref + "/"):
+                return {"kind": "invalid", "supported": False, "code": "unsafe-path", "message": f"Refusing system path: {path}"}
     """Fail-closed preflight classification for .exe vs .msi vs corrupt/invalid targets."""
     try:
         st = os.lstat(path)

@@ -42,12 +42,14 @@ def _load_module(name: str, path: pathlib.Path) -> Any:
 
 
 def _check_safe_output_path(path: pathlib.Path) -> None:
-    s = str(path)
-    for prefix in FORBIDDEN_SYSTEM_PREFIXES:
-        if s == prefix or s.startswith(prefix + "/"):
-            raise ValueError(f"refusing system path: {path}")
+    for candidate in (str(path), str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_SYSTEM_PREFIXES:
+            if candidate == prefix or candidate.startswith(prefix + "/"):
+                raise ValueError(f"refusing system path: {path}")
     if path.is_symlink():
         raise ValueError(f"refusing symlink output path: {path}")
+    if path.parent.is_symlink():
+        raise ValueError(f"refusing symlinked parent directory: {path.parent}")
     if path.exists() and path.is_dir():
         raise ValueError(f"output path is a directory: {path}")
 
