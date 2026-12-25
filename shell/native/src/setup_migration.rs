@@ -39,6 +39,7 @@ fn val_i64(val: &Value) -> Option<i64> {
 
 pub const SETUP_MANIFEST_SCHEMA: &str = "wcos-compat-setup-manifest-v1";
 pub const MAX_SETUP_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_SETUP_MANIFEST_APPS: usize = 512;
 const FORBIDDEN_BINARY_KEYS: &[&str] = &[
     "binary",
     "exe_bytes",
@@ -89,7 +90,7 @@ fn has_symlink_ancestor(path: &Path) -> bool {
 
 fn validate_safe_user_path(path: &Path) -> Result<String, String> {
     let s = path.to_string_lossy();
-    if !path.is_absolute() || s.contains('\0') {
+    if !path.is_absolute() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
         return Err("path must be absolute without NUL bytes".to_string());
     }
     if path
@@ -127,21 +128,27 @@ fn validate_source_filename(name: &str) -> Result<String, String> {
         || name.contains('\\')
         || name.contains("..")
         || name.contains('\0')
+        || name.chars().any(|c| c.is_control())
     {
         return Err(format!("invalid source_filename: {name}"));
     }
     Ok(text::clean(name, 96))
 }
 
+fn validate_safe_cli_path(cli_path: &str) -> Result<String, String> {
+    if !cli_path.starts_with('/') || cli_path.contains('\0') || cli_path.chars().any(|c| c.is_control()) {
+        return Err("compat_cli.py path must be absolute without control characters".to_string());
+    }
+    validate_safe_user_path(Path::new(cli_path))
+}
+
 /// Shell-free argv to export a `wcos-compat-setup-manifest-v1` file.
 pub fn manifest_export_argv(cli_path: &str, output_path: &Path) -> Result<Vec<String>, String> {
-    if !cli_path.starts_with('/') || cli_path.contains('\0') {
-        return Err("compat_cli.py path must be absolute".to_string());
-    }
+    let cli = validate_safe_cli_path(cli_path)?;
     let out = validate_safe_user_path(output_path)?;
     Ok(vec![
         "python3".to_string(),
-        cli_path.to_string(),
+        cli,
         "manifest".to_string(),
         "export".to_string(),
         "--output".to_string(),
@@ -151,13 +158,11 @@ pub fn manifest_export_argv(cli_path: &str, output_path: &Path) -> Result<Vec<St
 
 /// Shell-free argv to validate a manifest file.
 pub fn manifest_validate_argv(cli_path: &str, manifest_path: &Path) -> Result<Vec<String>, String> {
-    if !cli_path.starts_with('/') || cli_path.contains('\0') {
-        return Err("compat_cli.py path must be absolute".to_string());
-    }
+    let cli = validate_safe_cli_path(cli_path)?;
     let src = validate_safe_user_path(manifest_path)?;
     Ok(vec![
         "python3".to_string(),
-        cli_path.to_string(),
+        cli,
         "manifest".to_string(),
         "validate".to_string(),
         src,
@@ -171,13 +176,11 @@ pub fn manifest_restore_argv(
     dry_run: bool,
     overwrite: bool,
 ) -> Result<Vec<String>, String> {
-    if !cli_path.starts_with('/') || cli_path.contains('\0') {
-        return Err("compat_cli.py path must be absolute".to_string());
-    }
+    let cli = validate_safe_cli_path(cli_path)?;
     let src = validate_safe_user_path(manifest_path)?;
     let mut argv = vec![
         "python3".to_string(),
-        cli_path.to_string(),
+        cli,
         "manifest".to_string(),
         "restore".to_string(),
         src,
@@ -193,7 +196,7 @@ pub fn manifest_restore_argv(
 
 /// Strictly parse Compat's `wcos-compat-setup-manifest-v1` JSON (fail-closed).
 pub fn parse_setup_manifest_json(raw: &str) -> Result<SetupManifestSummary, String> {
-    if raw.len() > MAX_SETUP_MANIFEST_BYTES {
+    if raw.len() > MAX_SETUP_MANIFEST_BYTES || raw.contains('\0') {
         return Err("setup manifest exceeds maximum size".to_string());
     }
     let val = json::parse(raw).map_err(|_| "invalid setup manifest JSON".to_string())?;
@@ -224,6 +227,9 @@ pub fn parse_setup_manifest_json(raw: &str) -> Result<SetupManifestSummary, Stri
     let raw_apps = obj_get(&val, "apps")
         .and_then(val_arr)
         .ok_or_else(|| "missing apps array".to_string())?;
+    if raw_apps.len() > MAX_SETUP_MANIFEST_APPS {
+        return Err(format!("too many apps in setup manifest (max {MAX_SETUP_MANIFEST_APPS})"));
+    }
     let mut apps = Vec::with_capacity(raw_apps.len());
     for app in raw_apps {
         for key in FORBIDDEN_BINARY_KEYS {
@@ -331,8 +337,8 @@ impl SetupMigrationUiState {
                 }
             }
             SetupMigrationKey::Down => {
-                if self.selected_app_index + 1 < count {
-                    self.selected_app_index += 1;
+                if self.selected_app_index.saturating_add(1) < count {
+                    self.selected_app_index = self.selected_app_index.saturating_add(1);
                 }
             }
             SetupMigrationKey::Back => {
@@ -502,5 +508,13 @@ mod tests {
         assert!(manifest_export_argv("/usr/bin/compat_cli.py", Path::new("/proc/self/mem")).is_err());
         let big = " ".repeat(MAX_SETUP_MANIFEST_BYTES + 1);
         assert!(parse_setup_manifest_json(&big).is_err());
+    }
+
+    #[test]
+    fn rejects_control_char_paths_and_nul_manifest() {
+        assert!(manifest_export_argv("/usr/bin/compat\x07.py", Path::new("/tmp/m.json")).is_err());
+        assert!(manifest_export_argv("/usr/bin/../bin/compat.py", Path::new("/tmp/m.json")).is_err());
+        assert!(manifest_validate_argv("/usr/bin/compat.py", Path::new("/tmp/m\n.json")).is_err());
+        assert!(parse_setup_manifest_json("{\"schema\":\"wcos-compat-setup-manifest-v1\"}\0").is_err());
     }
 }

@@ -5,7 +5,8 @@
 //! A local 60-second timer re-evaluates definition expiry against the system clock so
 //! "Out of date" appears without a new D-Bus call (F11).
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::os::unix::fs::OpenOptionsExt;
 use std::io::{self, Read};
 use std::path::{Component, Path};
 use std::rc::Rc;
@@ -205,7 +206,7 @@ const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024;
 /// oversized, symlinked, or malformed.
 fn is_safe_snapshot_path(path: &Path) -> bool {
     let s = path.to_string_lossy();
-    if s.is_empty() || s.contains('\0') {
+    if s.is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
         return false;
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -261,11 +262,28 @@ pub(crate) fn inspect_snapshot_file(path: &Path) -> Option<&'static str> {
             "Local security status snapshot is empty. Fail-closed protection defaults remain in place and your desktop stays usable.",
         );
     }
-    let Ok(file) = fs::File::open(path) else {
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .open(path)
+    else {
         return Some(
             "Local security status snapshot could not be read as text. Fail-closed protection defaults remain in place.",
         );
     };
+    let Ok(fmeta) = file.metadata() else {
+        return Some(
+            "Local security status snapshot could not be read as text. Fail-closed protection defaults remain in place.",
+        );
+    };
+    if !fmeta.is_file() || fmeta.len() > MAX_SNAPSHOT_BYTES {
+        return Some(
+            "Local security status snapshot is not a safe regular file and was ignored. Fail-closed protection defaults remain in place.",
+        );
+    }
     let mut buf = Vec::new();
     if file.take(MAX_SNAPSHOT_BYTES + 1).read_to_end(&mut buf).is_err()
         || (buf.len() as u64) > MAX_SNAPSHOT_BYTES
@@ -279,6 +297,11 @@ pub(crate) fn inspect_snapshot_file(path: &Path) -> Option<&'static str> {
             "Local security status snapshot could not be read as text. Fail-closed protection defaults remain in place.",
         );
     };
+    if text.contains('\0') {
+        return Some(
+            "Local security status snapshot is malformed and was ignored. Fail-closed protection defaults remain in place.",
+        );
+    }
     if text.trim().is_empty() {
         return Some(
             "Local security status snapshot is empty. Fail-closed protection defaults remain in place and your desktop stays usable.",
@@ -390,5 +413,19 @@ mod tests {
         assert!(inspect_snapshot_file(Path::new("/dev/null"))
             .unwrap()
             .contains("not a safe regular file"));
+    }
+
+    #[test]
+    fn rejects_control_char_path_and_nul_snapshot_body() {
+        assert!(inspect_snapshot_file(Path::new("/tmp/snap\x07.json"))
+            .unwrap()
+            .contains("not a safe regular file"));
+        let dir = std::env::temp_dir().join(format!("wcos-sec-nul-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let nul_p = dir.join("nul.json");
+        fs::write(&nul_p, "{\"engine\":\"ready\"}\0").unwrap();
+        assert!(inspect_snapshot_file(&nul_p).unwrap().contains("malformed"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

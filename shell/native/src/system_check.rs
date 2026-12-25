@@ -9,7 +9,8 @@
 //! the saved bundle landed on a writable USB partition (persisting across reboots)
 //! or fell back to Desktop / `/tmp`.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::os::unix::fs::OpenOptionsExt;
 use std::io::Read;
 use std::path::{Component, Path};
 
@@ -51,6 +52,20 @@ fn val_arr(val: &Value) -> Option<&[Value]> {
     if let Value::Arr(a) = val { Some(a.as_slice()) } else { None }
 }
 
+fn has_symlink_ancestor(path: &Path) -> bool {
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn validate_safe_local_path(path: &Path, label: &str) -> Result<String, String> {
     if !path.is_absolute() {
         return Err(format!("{label} must be an absolute path"));
@@ -58,7 +73,7 @@ fn validate_safe_local_path(path: &Path, label: &str) -> Result<String, String> 
     let s = path
         .to_str()
         .ok_or_else(|| format!("{label} must be valid UTF-8"))?;
-    if s.contains('\0') || s.starts_with('-') {
+    if s.contains('\0') || s.starts_with('-') || s.chars().any(|c| c.is_control()) {
         return Err(format!("{label} contains invalid characters"));
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -68,6 +83,9 @@ fn validate_safe_local_path(path: &Path, label: &str) -> Result<String, String> 
         if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
             return Err(format!("refusing system path for {label}: {s}"));
         }
+    }
+    if has_symlink_ancestor(path) {
+        return Err(format!("refusing symlinked ancestor for {label}: {s}"));
     }
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
@@ -193,7 +211,7 @@ pub fn authorized_system_check_argv(
 
 /// Strictly parse a `wcos-system-check` JSON report (fail-closed).
 pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, String> {
-    if raw.len() > MAX_REPORT_JSON_BYTES {
+    if raw.len() > MAX_REPORT_JSON_BYTES || raw.contains('\0') {
         return Err("system check report exceeds size limit".to_string());
     }
     let val = json::parse(raw).map_err(|_| "invalid system check report JSON".to_string())?;
@@ -234,9 +252,9 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         let verdict = CheckVerdict::parse_strict(verdict_str)
             .ok_or_else(|| format!("check {idx} has unknown status: {verdict_str}"))?;
         match verdict {
-            CheckVerdict::Pass => pass_count += 1,
-            CheckVerdict::Warn => warn_count += 1,
-            CheckVerdict::Fail => fail_count += 1,
+            CheckVerdict::Pass => pass_count = pass_count.saturating_add(1),
+            CheckVerdict::Warn => warn_count = warn_count.saturating_add(1),
+            CheckVerdict::Fail => fail_count = fail_count.saturating_add(1),
         }
         items.push(SystemCheckItem {
             id: text::clean(
@@ -296,7 +314,20 @@ pub fn load_report_from_path(path: &Path) -> Result<SystemCheckSummary, String> 
     if meta.len() as usize > MAX_REPORT_JSON_BYTES {
         return Err("report file exceeds size limit".to_string());
     }
-    let file = fs::File::open(path).map_err(|_| "unable to open report file".to_string())?;
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .open(path)
+        .map_err(|_| "unable to open report file".to_string())?;
+    let fmeta = file
+        .metadata()
+        .map_err(|_| "report file unreadable".to_string())?;
+    if !fmeta.is_file() || fmeta.len() > MAX_REPORT_JSON_BYTES as u64 {
+        return Err("report file must be a bounded regular non-symlink file".to_string());
+    }
     let mut raw = String::new();
     file.take((MAX_REPORT_JSON_BYTES + 1) as u64)
         .read_to_string(&mut raw)
@@ -642,5 +673,18 @@ mod tests {
         let high = SystemCheckLayoutMetrics::for_scale(450, Some(Theme::DuskRidges));
         assert_eq!(high.scale_percent, 300);
         assert_eq!(high.theme, Theme::DuskRidges);
+    }
+
+    #[test]
+    fn rejects_control_char_paths_symlink_ancestors_and_nul_report() {
+        assert!(system_check_run_argv("/usr/bin/wcos-system-check\x07", None).is_err());
+        assert!(parse_system_check_report_json("{\"pii_scrubbed\":true}\0").is_err());
+        let dir = std::env::temp_dir().join(format!("wcos-syscheck-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("real")).unwrap();
+        let sym_dir = dir.join("link");
+        std::os::unix::fs::symlink(dir.join("real"), &sym_dir).unwrap();
+        assert!(load_report_from_path(&sym_dir.join("report.json")).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

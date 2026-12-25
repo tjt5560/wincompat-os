@@ -11,6 +11,7 @@ use crate::theme::Theme;
 
 pub const MAX_SNIPPETS: usize = 256;
 pub const MAX_SNIPPET_BODY_BYTES: usize = 16 * 1024;
+pub const MAX_SEARCH_QUERY_BYTES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextSnippet {
@@ -61,7 +62,13 @@ impl SnippetStore {
         if clean_trigger.len() < 2 || clean_trigger.chars().any(char::is_whitespace) {
             return Err("snippet trigger must be at least 2 non-whitespace characters".to_string());
         }
-        if body.is_empty() || body.contains('\0') || body.len() > MAX_SNIPPET_BODY_BYTES {
+        if body.is_empty()
+            || body.contains('\0')
+            || body.len() > MAX_SNIPPET_BODY_BYTES
+            || body
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        {
             return Err("snippet body must be non-empty, NUL-free, and within size limit".to_string());
         }
         let rec = TextSnippet {
@@ -107,7 +114,7 @@ impl SnippetStore {
 
     /// Search snippets across trigger, title, category, and body (case-insensitive).
     pub fn search(&self, query: &str) -> Vec<&TextSnippet> {
-        let q = query.trim().to_ascii_lowercase();
+        let q = text::clean(query, MAX_SEARCH_QUERY_BYTES).trim().to_ascii_lowercase();
         if q.is_empty() {
             return self.items.iter().collect();
         }
@@ -221,9 +228,9 @@ pub fn search_shortcuts<'a>(
     query: &str,
     scope_filter: Option<&str>,
 ) -> Vec<&'a ShortcutEntry> {
-    let q = query.trim().to_ascii_lowercase();
+    let q = text::clean(query, MAX_SEARCH_QUERY_BYTES).trim().to_ascii_lowercase();
     let scope_q = scope_filter
-        .map(|s| s.trim().to_ascii_lowercase())
+        .map(|s| text::clean(s, 64).trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
     entries
         .iter()
@@ -298,8 +305,8 @@ impl CheatsheetNavState {
                 None
             }
             CheatsheetNavKey::Down => {
-                if self.selected_index + 1 < self.item_count {
-                    self.selected_index += 1;
+                if self.selected_index.saturating_add(1) < self.item_count {
+                    self.selected_index = self.selected_index.saturating_add(1);
                 }
                 None
             }
@@ -436,5 +443,13 @@ mod tests {
         assert!(store.upsert("s1", ";hi", "Hi", "a\0b", "General").is_err());
         let huge = "x".repeat(MAX_SNIPPET_BODY_BYTES + 1);
         assert!(store.upsert("s2", ";big", "Big", &huge, "General").is_err());
+    }
+
+    #[test]
+    fn rejects_control_char_snippet_body_and_sanitizes_queries() {
+        let mut store = SnippetStore::new();
+        assert!(store.upsert("bad", ";bad", "Bad", "hi\x07there", "General").is_err());
+        assert!(store.upsert("ok", ";ok", "Ok", "line1\nline2\tindent", "General").is_ok());
+        assert_eq!(store.search("\x07ok").len(), 1);
     }
 }
