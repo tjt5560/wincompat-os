@@ -123,17 +123,27 @@ def _atomic_write_json(target: Path, data: dict[str, Any]) -> None:
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
     try:
         os.fchmod(fd, 0o600)
-        os.write(fd, payload)
+        view = memoryview(payload)
+        while view:
+            n = os.write(fd, view)
+            if n <= 0:
+                raise OSError("short write while writing shader cache metadata")
+            view = view[n:]
         os.fsync(fd)
-    except Exception:
         os.close(fd)
+        fd = -1
+        os.replace(tmp_name, str(target))
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp_name)
         except OSError:
             pass
         raise
-    os.close(fd)
-    os.replace(tmp_name, str(target))
 
 
 def _walk_cache_files(backend_dir: Path) -> list[tuple[Path, int, float]]:
@@ -166,10 +176,13 @@ def _read_driver_stamp(app_dir: Path) -> str | None:
     if not os.path.lexists(str(stamp_file)):
         return None
     _assert_safe_path(stamp_file)
-    fd = os.open(
-        str(stamp_file),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
-    )
+    try:
+        fd = os.open(
+            str(stamp_file),
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
+        )
+    except OSError as exc:
+        raise ShaderCacheError(f"cannot open driver stamp {stamp_file}: {exc.strerror or exc}") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -177,15 +190,20 @@ def _read_driver_stamp(app_dir: Path) -> str | None:
         if st.st_size > 8192:
             raise ShaderCacheError(f"driver stamp exceeds 8192 bytes: {stamp_file}")
         raw_bytes = os.read(fd, 8193)
+    except OSError as exc:
+        raise ShaderCacheError(f"cannot read driver stamp {stamp_file}: {exc.strerror or exc}") from exc
     finally:
         os.close(fd)
     if len(raw_bytes) > 8192:
         raise ShaderCacheError(f"driver stamp exceeds 8192 bytes: {stamp_file}")
-    data = json.loads(
-        raw_bytes.decode("utf-8"),
-        parse_constant=_reject_json_constant,
-        object_pairs_hook=_strict_json_pairs,
-    )
+    try:
+        data = json.loads(
+            raw_bytes.decode("utf-8"),
+            parse_constant=_reject_json_constant,
+            object_pairs_hook=_strict_json_pairs,
+        )
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ShaderCacheError(f"corrupt driver stamp JSON {stamp_file}: {exc}") from exc
     if not isinstance(data, dict):
         raise ShaderCacheError("driver stamp JSON must be an object")
     stamp = data.get("driver_stamp")
@@ -485,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "check-driver":
             print(json.dumps(check_driver_invalidation(args.app_id, args.driver_stamp, cache_root=args.cache_root), indent=2, sort_keys=True, allow_nan=False))
             return 0
-    except ShaderCacheError as exc:
+    except (ShaderCacheError, OSError) as exc:
         print(f"shader-cache: error: {exc}", file=sys.stderr)
         return 2
     return 2

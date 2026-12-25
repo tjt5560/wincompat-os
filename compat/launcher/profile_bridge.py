@@ -314,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
             out = apply_logpixels_reg(prefix_dir, args.dpi)
             print(json.dumps({"written": str(out), "log_pixels": args.dpi}, allow_nan=False))
             return 0
-    except BridgeError as exc:
+    except (BridgeError, OSError) as exc:
         print(f"profile-bridge: error: {exc}", file=sys.stderr)
         return 2
     return 2

@@ -120,9 +120,14 @@ def _validate_reg_file(reg_path: str, label: str) -> None:
         raise PrefixError("prefix-corrupt", f"{label} is not a regular file: {reg_path}", errno.EINVAL)
     if st.st_size < len(WINE_REG_MAGIC):
         raise PrefixError("prefix-corrupt", f"{label} is empty or truncated ({st.st_size} bytes): {reg_path}", errno.EINVAL)
-    fd = os.open(reg_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
+    try:
+        fd = os.open(reg_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
+    except OSError as exc:
+        raise PrefixError("prefix-corrupt", f"cannot open {label} {reg_path}: {exc.strerror or exc}", exc.errno or errno.EIO) from exc
     try:
         head = os.read(fd, 64)
+    except OSError as exc:
+        raise PrefixError("prefix-corrupt", f"cannot read {label} {reg_path}: {exc.strerror or exc}", exc.errno or errno.EIO) from exc
     finally:
         os.close(fd)
     if not head.startswith(WINE_REG_MAGIC):
@@ -354,7 +359,8 @@ def init_offline_prefix(
                 dirs_exist_ok=True,
                 ignore=shutil.ignore_patterns("system.reg", ".wcos-template-version"),
             )
-            shutil.copy2(os.path.join(template_dir, "system.reg"), sys_reg)
+            shutil.copyfile(os.path.join(template_dir, "system.reg"), sys_reg)
+            os.chmod(sys_reg, 0o600)
             os.unlink(mark)
         except BaseException:
             if os.path.exists(sys_reg):
@@ -403,7 +409,9 @@ def _check_safe_xdg_dir(xdg_data_home: pathlib.Path) -> tuple[pathlib.Path, path
     mime_pkg_dir = xdg_data_home / "mime" / "packages"
     if mimeapps.is_symlink():
         raise ValueError(f"refusing symlinked mimeapps.list: {mimeapps}")
-    check_dir = apps_dir if apps_dir.is_dir() else (xdg_data_home if xdg_data_home.is_dir() else xdg_data_home.parent)
+    check_dir = apps_dir
+    while not check_dir.is_dir() and check_dir != check_dir.parent:
+        check_dir = check_dir.parent
     if check_dir.is_dir():
         _check_writable_dir(str(check_dir), "XDG_DATA_HOME")
     return apps_dir, mimeapps, mime_pkg_dir

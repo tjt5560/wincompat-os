@@ -113,10 +113,13 @@ def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
 
 def _read_manifest_json(path: Path) -> dict[str, Any]:
     _assert_safe_path(path, allow_missing=False)
-    fd = os.open(
-        str(path),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
-    )
+    try:
+        fd = os.open(
+            str(path),
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
+        )
+    except OSError as exc:
+        raise UndoError(f"cannot open snapshot manifest {path}: {exc.strerror or exc}") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -334,7 +337,8 @@ def create_snapshot(
         for rel, src, _sz in files:
             dst = payload_dir / rel
             dst.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
+            shutil.copyfile(src, dst)
+            os.chmod(dst, 0o600)
             file_hashes[rel] = _sha256_file(dst)
 
         manifest: dict[str, Any] = {
@@ -514,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
             removed = delete_snapshot(args.app_id, args.snapshot_id, state_root=args.state_root)
             print(json.dumps({"app_id": args.app_id, "snapshot_id": args.snapshot_id, "removed": removed}, allow_nan=False))
             return 0
-    except UndoError as exc:
+    except (UndoError, OSError) as exc:
         print(f"prefix-undo: error: {exc}", file=sys.stderr)
         return 2
     return 2

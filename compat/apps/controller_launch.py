@@ -241,10 +241,13 @@ def load_controller_config(controller_dir: Path, app_id: str) -> dict[str, Any]:
     _assert_safe_storage_path(path)
     if not path.exists():
         return default_controller_config(app_id)
-    fd = os.open(
-        str(path),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
-    )
+    try:
+        fd = os.open(
+            str(path),
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
+        )
+    except OSError as exc:
+        raise ControllerLaunchError(f"cannot open controller config {path}: {exc.strerror or exc}", code="io-error") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -342,13 +345,14 @@ def _classify_controller_driver(name: str) -> str:
 
 def probe_connected_controllers(input_dir: Path = DEFAULT_INPUT_BY_ID_DIR) -> list[dict[str, str]]:
     """Read-only directory scan for connected gamepad/joystick nodes (never opens devices)."""
-    if not input_dir.exists() or not input_dir.is_dir():
-        return []
-    found: list[dict[str, str]] = []
     try:
-        entries = sorted(os.scandir(str(input_dir)), key=lambda e: e.name)
+        if not input_dir.exists() or not input_dir.is_dir():
+            return []
+        with os.scandir(str(input_dir)) as it:
+            entries = sorted(it, key=lambda e: e.name)
     except OSError:
         return []
+    found: list[dict[str, str]] = []
     for entry in entries:
         low = entry.name.lower()
         if not (low.endswith("-event-joystick") or low.endswith("-joystick") or "gamepad" in low):
