@@ -10,7 +10,7 @@
 int main(int argc, char **argv)
 {
     (void)argv;
-    if (argc != 1) return 2;
+    if (argc != 1 || !argv || !argv[0]) return 2;
     printf("CHILDSTART child pid=%lu\n", (unsigned long)GetCurrentProcessId());
     fflush(stdout);
     Sleep(CHILDSTART_SLEEP_MS);

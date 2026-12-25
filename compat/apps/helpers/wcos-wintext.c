@@ -85,6 +85,7 @@ static wchar_t buf_cls[128];
 static int parse_bounded_int(const wchar_t *s, int min_v, int max_v, int *out)
 {
     if (!s || !s[0]) return 0;
+    if (!(s[0] >= L'0' && s[0] <= L'9') && !(s[0] == L'-' && s[1] >= L'0' && s[1] <= L'9')) return 0;
     errno = 0;
     wchar_t *end = NULL;
     long v = wcstol(s, &end, 10);
@@ -98,6 +99,23 @@ static int valid_arg_wstr(const wchar_t *s)
     if (!s) return 0;
     size_t len = wcsnlen(s, WINTEXT_MAX_ARG_WCHARS + 1);
     return len <= WINTEXT_MAX_ARG_WCHARS;
+}
+
+static int valid_safe_arg_wstr(const wchar_t *s)
+{
+    if (!s || !s[0] || !valid_arg_wstr(s)) return 0;
+    for (const wchar_t *p = s; *p; p++) {
+        if (*p < 0x20 || *p == 0x7f) return 0;
+    }
+    return 1;
+}
+
+static void sanitize_utf8_inplace(char *s)
+{
+    if (!s) return;
+    for (unsigned char *p = (unsigned char *)s; *p; p++) {
+        if (*p < 0x20 || *p == 0x7f) *p = ' ';
+    }
 }
 
 static void put_utf8(const char *label, const wchar_t *w)
@@ -236,6 +254,7 @@ static BOOL CALLBACK dump_cb(HWND h, LPARAM lp)
     u[0] = 0;
     WideCharToMultiByte(CP_UTF8, 0, title, -1, u, (int)sizeof u, NULL, NULL);
     u[sizeof u - 1] = 0;
+    sanitize_utf8_inplace(u);
     printf("WINTEXT window hwnd=%p owner=%p title=%s\n", (void *)h, (void *)GetWindow(h, GW_OWNER), u);
     put_utf8("window-class", cls);
     return TRUE;
@@ -256,6 +275,8 @@ static BOOL CALLBACK dump_all_cb(HWND h, LPARAM lp)
     WideCharToMultiByte(CP_UTF8, 0, title, -1, ut, (int)sizeof ut, NULL, NULL);
     WideCharToMultiByte(CP_UTF8, 0, cls, -1, uc, (int)sizeof uc, NULL, NULL);
     ut[sizeof ut - 1] = uc[sizeof uc - 1] = 0;
+    sanitize_utf8_inplace(ut);
+    sanitize_utf8_inplace(uc);
     printf("WINTEXT win hwnd=%p owner=%p pid=%lu vis=%d en=%d class=%s title=%s\n", (void *)h,
            (void *)GetWindow(h, GW_OWNER), (unsigned long)pid, IsWindowVisible(h) ? 1 : 0,
            IsWindowEnabled(h) ? 1 : 0, uc, ut);
@@ -345,13 +366,14 @@ static void fill_dialog(const wchar_t *file)
 
 int wmain(int argc, wchar_t **argv)
 {
+    if (argc <= 0 || !argv) return 2;
     int i = 1, do_close = 0;
     for (; i < argc && argv[i][0] == L'-' && argv[i][1] == L'-'; i++) {
         if (wcscmp(argv[i], L"--close") == 0) do_close = 1;
         else if (wcscmp(argv[i], L"--save") == 0) g_save = 1;
         else if (wcscmp(argv[i], L"--noedit") == 0) g_noedit = 1;
-        else if (wcscmp(argv[i], L"--class") == 0 && i + 1 < argc) { g_cls = argv[++i]; if (!valid_arg_wstr(g_cls) || !g_cls[0]) { fprintf(stderr, "wcos-wintext: invalid --class\n"); return 2; } }
-        else if (wcscmp(argv[i], L"--saveas") == 0 && i + 1 < argc) { g_saveas = argv[++i]; if (!valid_arg_wstr(g_saveas)) { fprintf(stderr, "wcos-wintext: invalid --saveas\n"); return 2; } }
+        else if (wcscmp(argv[i], L"--class") == 0 && i + 1 < argc) { g_cls = argv[++i]; if (!valid_safe_arg_wstr(g_cls)) { fprintf(stderr, "wcos-wintext: invalid --class\n"); return 2; } }
+        else if (wcscmp(argv[i], L"--saveas") == 0 && i + 1 < argc) { g_saveas = argv[++i]; if (!valid_safe_arg_wstr(g_saveas)) { fprintf(stderr, "wcos-wintext: invalid --saveas\n"); return 2; } }
         else if (wcscmp(argv[i], L"--type") == 0 && i + 1 < argc) { g_type = argv[++i]; if (!valid_arg_wstr(g_type)) { fprintf(stderr, "wcos-wintext: invalid --type\n"); return 2; } }
         else if (wcscmp(argv[i], L"--sci-type") == 0 && i + 1 < argc) { g_scitype = argv[++i]; if (!valid_arg_wstr(g_scitype)) { fprintf(stderr, "wcos-wintext: invalid --sci-type\n"); return 2; } }
         else if (wcscmp(argv[i], L"--cmd") == 0 && i + 1 < argc) { if (!parse_bounded_int(argv[++i], 1, WINTEXT_MAX_CMD_ID, &g_cmd)) { fprintf(stderr, "wcos-wintext: invalid --cmd\n"); return 2; } }
@@ -364,12 +386,12 @@ int wmain(int argc, wchar_t **argv)
             g_dialog_act = argv[++i];
             if (wcscmp(g_dialog_act, L"close") != 0 && wcscmp(g_dialog_act, L"ok") != 0) { fprintf(stderr, "wcos-wintext: --dialog needs close or ok\n"); return 2; }
         }
-        else if (wcscmp(argv[i], L"--dialog-file") == 0 && i + 1 < argc) { g_dlgfile = argv[++i]; if (!valid_arg_wstr(g_dlgfile)) { fprintf(stderr, "wcos-wintext: invalid --dialog-file\n"); return 2; } }
+        else if (wcscmp(argv[i], L"--dialog-file") == 0 && i + 1 < argc) { g_dlgfile = argv[++i]; if (!valid_safe_arg_wstr(g_dlgfile)) { fprintf(stderr, "wcos-wintext: invalid --dialog-file\n"); return 2; } }
         else { fprintf(stderr, "wcos-wintext: bad option\n"); return 2; }
     }
     if (i >= argc) { fprintf(stderr, "usage: wcos-wintext [--class CLASS|*] [--noedit] [--type TEXT] [--saveas FILE] [--save] [--dump] [--dump-all] [--dialog close|ok] [--dialog-wait N] [--wait-enabled N] [--close] [--close-retry] TITLE-SUBSTRING [TIMEOUT-SECONDS]\n"); return 2; }
     g_want = argv[i++];
-    if (!valid_arg_wstr(g_want) || !g_want[0]) { fprintf(stderr, "wcos-wintext: invalid TITLE-SUBSTRING\n"); return 2; }
+    if (!valid_safe_arg_wstr(g_want)) { fprintf(stderr, "wcos-wintext: invalid TITLE-SUBSTRING\n"); return 2; }
     int timeout = 60;
     if (i < argc) {
         if (!parse_bounded_int(argv[i++], 1, WINTEXT_MAX_TIMEOUT_SECS, &timeout)) { fprintf(stderr, "wcos-wintext: invalid TIMEOUT-SECONDS\n"); return 2; }

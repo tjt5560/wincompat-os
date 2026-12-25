@@ -43,6 +43,7 @@ static BOOL CALLBACK look(HWND window, LPARAM unused)
     ok = QueryFullProcessImageNameW(process, 0, path, &size);
     CloseHandle(process);
     if (!ok || size == 0 || size >= (DWORD)(sizeof path / sizeof path[0])) return TRUE;
+    path[size] = L'\0';
     path[(sizeof path / sizeof path[0]) - 1] = L'\0';
     bs = wcsrchr(path, L'\\');
     fs = wcsrchr(path, L'/');
@@ -58,6 +59,7 @@ static BOOL CALLBACK look(HWND window, LPARAM unused)
 
 int wmain(int argc, wchar_t **argv)
 {
+    if (!argv) return 2;
     if (argc != 2 || !valid_exe_name(argv[1])) return 2;
     wanted = argv[1];
     if (!EnumWindows(look, 0)) return 1;

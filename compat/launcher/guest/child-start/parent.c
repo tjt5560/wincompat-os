@@ -26,7 +26,11 @@ static int sibling(wchar_t *out, size_t out_cap, const wchar_t *name)
     if (!out || out_cap == 0 || !valid_sibling_name(name)) return 0;
     DWORD n = GetModuleFileNameW(NULL, out, (DWORD)out_cap);
     if (n == 0 || (size_t)n >= out_cap) return 0;
+    for (DWORD i = 0; i < n; i++) {
+        if (out[i] < 0x20 || out[i] == 0x7f) return 0;
+    }
     while (n > 0 && out[n - 1] != L'\\' && out[n - 1] != L'/') n--;
+    if (n == 0) return 0;
     size_t nlen = wcslen(name);
     if (nlen >= out_cap || (size_t)n > out_cap - 1 - nlen) return 0;
     wmemcpy(out + n, name, nlen);
@@ -45,7 +49,7 @@ int main(int argc, char **argv)
     int value;
 
     (void)argv;
-    if (argc != 1) return 2;
+    if (argc != 1 || !argv || !argv[0]) return 2;
 
     printf("CHILDSTART parent pid=%lu\n", (unsigned long)GetCurrentProcessId());
     fflush(stdout);
