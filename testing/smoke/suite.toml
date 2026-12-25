@@ -5242,3 +5242,22 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["testing", "fast"]
 timeout = 30
+[[test]]
+name = "shell.capture-center-clipboard-and-controller-boundary-contract-unit"
+description = "Shell capture, center, clipboard, and controller_launcher boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_capture_center_clipboard_and_controller_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["shell", "fast"]
+timeout = 30
+
+[[test]]
+name = "security.behavioural-crash-rollback-and-definitions-strict-boundary-contract-unit"
+description = "Security behavioural_cli, behavioural_rules, crash_rollback, and definitions strict boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_behavioural_crash_rollback_and_definitions_strict_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["security", "fast"]
+timeout = 30
