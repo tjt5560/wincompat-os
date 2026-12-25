@@ -7,7 +7,82 @@
 # Kernel command line knobs: wcos.minfree=<MB> (free space needed on /, default 1024).
 # Run as the unprivileged app account (wcos-guest-init starts this script as wcos-app, uid 1001,
 # HOME=/var/lib/wcos-app). The prefix lives in HOME and is owned by that account.
+
+_reject_unsafe_path() {
+  _rp_label="$1"; _rp_p="$2"
+  if [ -z "$_rp_p" ]; then
+    echo "error: ${_rp_label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$_rp_p" in
+    *".."*)
+      _rp_old_ifs="$IFS"
+      IFS='/'
+      for _rp_comp in $_rp_p; do
+        if [ "$_rp_comp" = ".." ]; then
+          IFS="$_rp_old_ifs"
+          echo "error: refusing '..' traversal in ${_rp_label}: $_rp_p" >&2
+          exit 2
+        fi
+      done
+      IFS="$_rp_old_ifs"
+      ;;
+  esac
+  case "$_rp_p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${_rp_label}: $_rp_p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$_rp_p" ]; then
+    echo "error: refusing symlink in ${_rp_label}: $_rp_p" >&2
+    exit 2
+  fi
+  _rp_cur="$_rp_p"
+  while :; do
+    _rp_parent="$(dirname -- "$_rp_cur")"
+    if [ "$_rp_parent" = "$_rp_cur" ] || [ "$_rp_parent" = "." ] || [ "$_rp_parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$_rp_parent" ]; then
+      echo "error: refusing symlinked ancestor in ${_rp_label}: $_rp_parent" >&2
+      exit 2
+    fi
+    _rp_cur="$_rp_parent"
+  done
+  _rp_check_dir="$(dirname -- "$_rp_p")"
+  if [ -d "$_rp_check_dir" ] && command -v realpath >/dev/null 2>&1; then
+    _rp_res="$(realpath -m -- "$_rp_p" 2>/dev/null || true)"
+    case "$_rp_res" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${_rp_label}: $_rp_res" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+
+if [ "$#" -gt 0 ]; then
+  echo "usage: wcos-wine-tests.sh" >&2
+  exit 2
+fi
+case "${WCOS_NO_WINE_TEMPLATE:-0}" in
+  0|1) ;;
+  *) echo "error: WCOS_NO_WINE_TEMPLATE must be 0 or 1" >&2; exit 2 ;;
+esac
 export HOME="${HOME:-/var/lib/wcos-app}"; export WINEPREFIX="${WINEPREFIX:-$HOME/.wine}"
+_reject_unsafe_path "HOME" "$HOME"
+_reject_unsafe_path "WINEPREFIX" "$WINEPREFIX"
+if [ -n "${WCOS_WINE_TEMPLATE:-}" ]; then
+  _reject_unsafe_path "WCOS_WINE_TEMPLATE" "$WCOS_WINE_TEMPLATE"
+  if [ -L "$WCOS_WINE_TEMPLATE" ] || [ -p "$WCOS_WINE_TEMPLATE" ]; then
+    echo "error: refusing non-directory WCOS_WINE_TEMPLATE: $WCOS_WINE_TEMPLATE" >&2
+    exit 2
+  fi
+fi
+WT_TMP="$(mktemp -d /tmp/wcos-wine-tests.XXXXXX)"
+chmod 0700 "$WT_TMP"
+trap 'rm -rf "$WT_TMP"' EXIT INT TERM
 export WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
 export LANG=C.UTF-8 XDG_RUNTIME_DIR=/tmp/xdg
 mkdir -p /tmp/xdg && chmod 0700 /tmp/xdg
@@ -43,7 +118,7 @@ echo "WCOS-WINE: $(wine --version)"
 df -h / /tmp /dev/shm | sed "s/^/  | df: /"; df -i / | sed "s/^/  | df -i: /"
 
 # --- 0. guest disk space: fail early and clearly instead of a half-created prefix ------------
-MIN_MB=$(sed -n 's/.*wcos\.minfree=\([0-9]*\).*/\1/p' /proc/cmdline); MIN_MB=${MIN_MB:-1024}
+MIN_MB=$(head -c 4096 /proc/cmdline | sed -n 's/.*wcos\.minfree=\([0-9]*\).*/\1/p'); MIN_MB=${MIN_MB:-1024}
 AVAIL_MB=$(df -Pm / | awk 'NR==2{print $4}')
 t0
 if [ "${AVAIL_MB:-0}" -lt "$MIN_MB" ]; then
@@ -57,8 +132,8 @@ TPL="${WCOS_WINE_TEMPLATE:-/usr/share/wcos/wine-prefix-template}"
 WINE_VER="$(wine --version)"
 t0
 if [ "${WCOS_NO_WINE_TEMPLATE:-0}" != 1 ] \
-  && [ -f "$TPL/.wcos-template-version" ] \
-  && [ "$(cat "$TPL/.wcos-template-version")" = "$WINE_VER" ] \
+  && [ ! -L "$TPL/.wcos-template-version" ] && [ ! -p "$TPL/.wcos-template-version" ] && [ -f "$TPL/.wcos-template-version" ] \
+  && [ "$(head -c 256 "$TPL/.wcos-template-version")" = "$WINE_VER" ] \
   && [ -f "$TPL/system.reg" ] \
   && [ ! -f "$WINEPREFIX/system.reg" ]; then
   mkdir -p "$WINEPREFIX" && chmod 0700 "$WINEPREFIX"
