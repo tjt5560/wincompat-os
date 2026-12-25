@@ -11,8 +11,23 @@ IFS=$'\n\t'
 umask 077
 
 _scrub_path() {
-  local s="$1"
-  s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+  local s="${1:-}"
+  local sed_bin="" tr_bin=""
+  sed_bin="$(command -v sed 2>/dev/null || true)"
+  if [ -z "$sed_bin" ] && [ -x /usr/bin/sed ]; then sed_bin=/usr/bin/sed; fi
+  if [ -z "$sed_bin" ] && [ -x /bin/sed ]; then sed_bin=/bin/sed; fi
+  tr_bin="$(command -v tr 2>/dev/null || true)"
+  if [ -z "$tr_bin" ] && [ -x /usr/bin/tr ]; then tr_bin=/usr/bin/tr; fi
+  if [ -z "$tr_bin" ] && [ -x /bin/tr ]; then tr_bin=/bin/tr; fi
+  if [ -n "$sed_bin" ]; then
+    s="$(printf '%s' "$s" | "$sed_bin" -E \
+      -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#g' \
+      -e 's#(/(home|Users|run/media|media|mnt)/)[^/[:space:]:",;'\'']+#/<user-dir>#g' \
+      -e 's#/root(/[^[:space:]:",;'\'']*)?#/<user-dir>\1#g')"
+  fi
+  if [ -n "$tr_bin" ]; then
+    s="$(printf '%s' "$s" | "$tr_bin" '\000-\037\177' ' ')"
+  fi
   printf '%s' "$s"
 }
 
@@ -30,11 +45,12 @@ _reject_unsafe_path() {
       exit 2
       ;;
   esac
-  case "$p" in
+  local p_norm="${p//\\//}"
+  case "$p_norm" in
     *".."*)
       local old_ifs="$IFS" comp
       IFS='/'
-      for comp in $p; do
+      for comp in $p_norm; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
           echo "error: refusing '..' traversal in ${label}: $sp" >&2
@@ -44,7 +60,7 @@ _reject_unsafe_path() {
       IFS="$old_ifs"
       ;;
   esac
-  case "$p" in
+  case "$p_norm" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
@@ -54,7 +70,7 @@ _reject_unsafe_path() {
     echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
-  if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ] || { [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; }; then
     echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
@@ -87,12 +103,13 @@ _reject_unsafe_path() {
 _reject_unreadable_file() {
   local label="$1" p="$2"
   if [ -e "$p" ]; then
-    if [ ! -r "$p" ] || ! python3 -c '
-import os, stat, sys
-st = os.stat(sys.argv[1])
-if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
-    sys.exit(1)
-' "$p" 2>/dev/null; then
+    local mode_oct=""
+    mode_oct="$(stat -c '%a' -- "$p" 2>/dev/null || true)"
+    if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#444) == 0 )); then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+    if [ ! -r "$p" ]; then
       echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
       exit 2
     fi

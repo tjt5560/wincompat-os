@@ -16,7 +16,23 @@ umask 077
 
 _scrub_path() {
   local s="${1:-}"
-  printf '%s' "$s" | sed -E 's#(/(home|Users|run/media|media)/)[^/[:space:]",;]+#/<user-dir>#g' | tr '\000-\037\177' ' '
+  local sed_bin="" tr_bin=""
+  sed_bin="$(command -v sed 2>/dev/null || true)"
+  if [ -z "$sed_bin" ] && [ -x /usr/bin/sed ]; then sed_bin=/usr/bin/sed; fi
+  if [ -z "$sed_bin" ] && [ -x /bin/sed ]; then sed_bin=/bin/sed; fi
+  tr_bin="$(command -v tr 2>/dev/null || true)"
+  if [ -z "$tr_bin" ] && [ -x /usr/bin/tr ]; then tr_bin=/usr/bin/tr; fi
+  if [ -z "$tr_bin" ] && [ -x /bin/tr ]; then tr_bin=/bin/tr; fi
+  if [ -n "$sed_bin" ]; then
+    s="$(printf '%s' "$s" | "$sed_bin" -E \
+      -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#g' \
+      -e 's#(/(home|Users|run/media|media|mnt)/)[^/[:space:]:",;'\'']+#/<user-dir>#g' \
+      -e 's#/root(/[^[:space:]:",;'\'']*)?#/<user-dir>\1#g')"
+  fi
+  if [ -n "$tr_bin" ]; then
+    s="$(printf '%s' "$s" | "$tr_bin" '\000-\037\177' ' ')"
+  fi
+  printf '%s' "$s"
 }
 
 _reject_readonly_dir() {
@@ -48,56 +64,61 @@ _reject_readonly_dir() {
 
 _reject_unreadable_file() {
   local label="$1" p="$2"
-  local mode_oct=""
-  mode_oct="$(stat -c '%a' -- "$p" 2>/dev/null || true)"
-  if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#444) == 0 )); then
-    echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
-    exit 2
-  fi
-  if [ ! -r "$p" ]; then
-    echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
-    exit 2
+  if [ -e "$p" ]; then
+    local mode_oct=""
+    mode_oct="$(stat -c '%a' -- "$p" 2>/dev/null || true)"
+    if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#444) == 0 )); then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+    if [ ! -r "$p" ]; then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
   fi
 }
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
+  local sp
+  sp="$(_scrub_path "$p")"
   if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $(_scrub_path "$p")" >&2
+      echo "error: refusing control character in ${label}: $sp" >&2
       exit 2
       ;;
   esac
-  case "$p" in
+  local p_norm="${p//\\//}"
+  case "$p_norm" in
     *".."*)
       local old_ifs="$IFS" comp
       IFS='/'
-      for comp in $p; do
+      for comp in $p_norm; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $(_scrub_path "$p")" >&2
+          echo "error: refusing '..' traversal in ${label}: $sp" >&2
           exit 2
         fi
       done
       IFS="$old_ifs"
       ;;
   esac
-  case "$p" in
+  case "$p_norm" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $(_scrub_path "$p")" >&2
+      echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $(_scrub_path "$p")" >&2
+    echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
   if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ] || { [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; }; then
-    echo "error: refusing special file in ${label}: $(_scrub_path "$p")" >&2
+    echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -160,6 +181,13 @@ done
 if [ ! -d "$SP/rules" ] || [ "$(find "$SP/rules" -maxdepth 4 -type f | wc -l)" -eq 0 ]; then
   echo "install-security: security/scanner-proto/rules is empty" >&2
   miss=1
+else
+  while IFS= read -r rf; do
+    _reject_unsafe_path "security-rule" "$rf"
+    if [ -f "$rf" ]; then
+      _reject_unreadable_file "security-rule" "$rf"
+    fi
+  done < <(find "$SP/rules" -maxdepth 4 -mindepth 1)
 fi
 [ "$miss" = 0 ] || exit 1
 L="$D/usr/lib/wcos/security"

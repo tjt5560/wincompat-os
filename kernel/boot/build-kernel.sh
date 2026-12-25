@@ -18,8 +18,23 @@ IFS=$'\n\t'
 umask 077
 
 _scrub_path() {
-  local s="$1"
-  s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+  local s="${1:-}"
+  local sed_bin="" tr_bin=""
+  sed_bin="$(command -v sed 2>/dev/null || true)"
+  if [ -z "$sed_bin" ] && [ -x /usr/bin/sed ]; then sed_bin=/usr/bin/sed; fi
+  if [ -z "$sed_bin" ] && [ -x /bin/sed ]; then sed_bin=/bin/sed; fi
+  tr_bin="$(command -v tr 2>/dev/null || true)"
+  if [ -z "$tr_bin" ] && [ -x /usr/bin/tr ]; then tr_bin=/usr/bin/tr; fi
+  if [ -z "$tr_bin" ] && [ -x /bin/tr ]; then tr_bin=/bin/tr; fi
+  if [ -n "$sed_bin" ]; then
+    s="$(printf '%s' "$s" | "$sed_bin" -E \
+      -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#g' \
+      -e 's#(/(home|Users|run/media|media|mnt)/)[^/[:space:]:",;'\'']+#/<user-dir>#g' \
+      -e 's#/root(/[^[:space:]:",;'\'']*)?#/<user-dir>\1#g')"
+  fi
+  if [ -n "$tr_bin" ]; then
+    s="$(printf '%s' "$s" | "$tr_bin" '\000-\037\177' ' ')"
+  fi
   printf '%s' "$s"
 }
 
@@ -37,11 +52,12 @@ _reject_unsafe_path() {
       exit 2
       ;;
   esac
-  case "$p" in
+  local p_norm="${p//\\//}"
+  case "$p_norm" in
     *".."*)
       local old_ifs="$IFS" comp
       IFS='/'
-      for comp in $p; do
+      for comp in $p_norm; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
           echo "error: refusing '..' traversal in ${label}: $sp" >&2
@@ -51,7 +67,7 @@ _reject_unsafe_path() {
       IFS="$old_ifs"
       ;;
   esac
-  case "$p" in
+  case "$p_norm" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
@@ -61,7 +77,7 @@ _reject_unsafe_path() {
     echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
-  if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ] || { [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; }; then
     echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
@@ -92,30 +108,28 @@ _reject_unsafe_path() {
 }
 
 _reject_readonly_dir() {
-  local label="$1" d="$2"
-  local probe="$d"
-  while [ ! -e "$probe" ]; do
-    local next_p
-    next_p="$(dirname -- "$probe")"
-    [ "$next_p" = "$probe" ] && break
-    probe="$next_p"
+  local label="$1" p="$2"
+  local cur="$p"
+  while [ ! -e "$cur" ] && [ ! -L "$cur" ]; do
+    local parent
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ]; then
+      break
+    fi
+    cur="$parent"
   done
-  if [ -d "$probe" ]; then
-    if ! python3 -c '
-import os, stat, sys
-p = sys.argv[1]
-st = os.stat(p)
-if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
-    sys.exit(1)
-try:
-    vfs = os.statvfs(p)
-    if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
-        sys.exit(1)
-except OSError:
-    sys.exit(1)
-' "$probe" 2>/dev/null; then
-      echo "error: refusing read-only ${label} directory: $(_scrub_path "$probe")" >&2
+  if [ -e "$cur" ]; then
+    local mode_oct=""
+    mode_oct="$(stat -c '%a' -- "$cur" 2>/dev/null || true)"
+    if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#222) == 0 )); then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$cur")" >&2
       exit 2
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+      if ! python3 -c 'import os, sys; st = os.statvfs(sys.argv[1]); sys.exit(1 if (st.f_flag & getattr(os, "ST_RDONLY", 1)) else 0)' "$cur" 2>/dev/null; then
+        echo "error: refusing read-only filesystem for ${label}: $(_scrub_path "$cur")" >&2
+        exit 2
+      fi
     fi
   fi
 }
@@ -123,12 +137,13 @@ except OSError:
 _reject_unreadable_file() {
   local label="$1" p="$2"
   if [ -e "$p" ]; then
-    if [ ! -r "$p" ] || ! python3 -c '
-import os, stat, sys
-st = os.stat(sys.argv[1])
-if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
-    sys.exit(1)
-' "$p" 2>/dev/null; then
+    local mode_oct=""
+    mode_oct="$(stat -c '%a' -- "$p" 2>/dev/null || true)"
+    if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#444) == 0 )); then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+    if [ ! -r "$p" ]; then
       echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
       exit 2
     fi
@@ -284,12 +299,19 @@ if [ "$WITH_HARDWARE_MODULES" = 1 ]; then
   [ -d "$HW_DIR" ] || { echo "error: missing hardware fragments dir: $(_scrub_path "$HW_DIR")" >&2; exit 1; }
   python3 "$HW_MERGE" --check --base "$BASE_CFG" --hardware-dir "$HW_DIR" >/dev/null
   while IFS= read -r hw_frag; do
-    [ -n "$hw_frag" ] && EXTRA_FRAGMENTS+=("$HW_DIR/$hw_frag")
+    if [ -n "$hw_frag" ]; then
+      _reject_unsafe_path "hardware fragment" "$HW_DIR/$hw_frag"
+      _reject_unreadable_file "hardware fragment" "$HW_DIR/$hw_frag"
+      EXTRA_FRAGMENTS+=("$HW_DIR/$hw_frag")
+    fi
   done < <(python3 "$HW_MERGE" --list --hardware-dir "$HW_DIR")
 fi
 
 # Stop early if a fragment asks for forced dm-verity signatures without what they depend on
 VERITY_CHECK="$ROOT/kernel/config/check_verity_sig.py"
+_reject_unsafe_path "verity check tool" "$VERITY_CHECK"
+[ -f "$VERITY_CHECK" ] || { echo "error: missing verity check tool: $(_scrub_path "$VERITY_CHECK")" >&2; exit 1; }
+_reject_unreadable_file "verity check tool" "$VERITY_CHECK"
 python3 "$VERITY_CHECK" "$BASE_CFG" "${EXTRA_FRAGMENTS[@]}"
 
 if [ "$DRY_RUN" = 1 ]; then
