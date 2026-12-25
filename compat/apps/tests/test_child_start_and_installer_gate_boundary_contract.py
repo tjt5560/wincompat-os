@@ -30,14 +30,14 @@ class ChildStartCStaticBoundaryTests(unittest.TestCase):
     def test_child_c_and_childstart_c_invariants(self) -> None:
         child_src = (CHILD_DIR / "child.c").read_text(encoding="utf-8")
         dll_src = (CHILD_DIR / "childstart.c").read_text(encoding="utf-8")
-        self.assertIn("if (argc != 1) return 2;", child_src)
+        self.assertIn("if (argc != 1 || !argv || !argv[0]) return 2;", child_src)
         self.assertIn("#define CHILDSTART_SLEEP_MS 3000U", child_src)
         self.assertIn("#define CHILDSTART_EXIT_CODE 7", child_src)
         self.assertIn("#define CHILDSTART_EXPORT_VALUE 42", dll_src)
 
     def test_parent_c_overflow_safe_sibling_and_handle_cleanup(self) -> None:
         src = (CHILD_DIR / "parent.c").read_text(encoding="utf-8")
-        self.assertIn("if (argc != 1) return 2;", src)
+        self.assertIn("if (argc != 1 || !argv || !argv[0]) return 2;", src)
         self.assertIn("valid_sibling_name(", src)
         self.assertIn("if (nlen >= out_cap || (size_t)n > out_cap - 1 - nlen) return 0;", src)
         self.assertIn("wmemcpy(out + n, name, nlen);", src)

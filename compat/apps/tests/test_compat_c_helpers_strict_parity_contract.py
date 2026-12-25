@@ -173,7 +173,7 @@ class CompatCHelpersStrictParityContractTests(unittest.TestCase):
 
         hung_src = HUNG_C.read_text(encoding="utf-8")
         self.assertIn("if (!argv) return 2;", hung_src)
-        self.assertIn("if (argc != 2 || !valid_exe_name(argv[1])) return 2;", hung_src)
+        self.assertIn("if (argc != 2 || !argv[1] || !valid_exe_name(argv[1])) return 2;", hung_src)
         self.assertIn("path[size] = L'\\0';", hung_src)
 
         wintext_src = WINTEXT_C.read_text(encoding="utf-8")
