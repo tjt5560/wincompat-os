@@ -79,7 +79,7 @@ def read_setting(directory: str) -> dict:
     """{"mode", "mirror"}. Raises CheckError('setting_unreadable') on any doubt; callers then ask nobody."""
     path = os.path.join(directory, SETTING_NAME)
     try:
-        dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC)
         try:
             fd = os.open(SETTING_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
         except FileNotFoundError:
@@ -102,12 +102,32 @@ def read_setting(directory: str) -> dict:
         raise CheckError("setting_unreadable", f"{path}: {e}") from None
 
 
-def _write_json(path: str, obj: dict) -> None:
-    tmp = os.path.join(os.path.dirname(path), f".tmp-{secrets.token_hex(4)}")
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _is_system_path(path: str) -> bool:
+    for candidate in (os.path.normpath(path), os.path.realpath(path)):
+        for pref in _FORBIDDEN_SYS_PREFIXES:
+            if candidate == pref or candidate.startswith(pref + "/"):
+                return True
+    return False
+
+
+def _write_json(path: str, obj: dict, mode: int = 0o640) -> None:
+    parent = os.path.dirname(path) or "."
+    if _is_system_path(path) or _is_system_path(parent):
+        raise OSError(f"refusing system path: {path}")
+    if os.path.islink(parent):
+        raise OSError(f"refusing symlink parent directory: {parent}")
+    if os.path.islink(path):
+        raise OSError(f"refusing symlink target: {path}")
+    tmp = os.path.join(parent, f".tmp-{secrets.token_hex(4)}")
     try:
-        d._write_file(tmp, json.dumps(obj, sort_keys=True).encode() + b"\n", 0o640)
+        d._write_file(tmp, json.dumps(obj, sort_keys=True).encode() + b"\n", mode)
+        if os.path.islink(path):
+            raise OSError(f"refusing symlink target: {path}")
         os.replace(tmp, path)
-        d._fsync_dir(os.path.dirname(path))
+        d._fsync_dir(parent)
     except BaseException:
         try:
             os.remove(tmp)
@@ -178,8 +198,13 @@ def request_install(setting_dir: str) -> dict:
 
 
 def take_request(setting_dir: str) -> bool:
+    if os.path.islink(setting_dir):
+        raise CheckError("setting_unreadable", f"{setting_dir}: setting directory is a symlink")
+    req = os.path.join(setting_dir, REQUEST_NAME)
+    if os.path.islink(req):
+        raise CheckError("setting_unreadable", f"{req}: request marker is a symlink")
     try:
-        os.remove(os.path.join(setting_dir, REQUEST_NAME))
+        os.remove(req)
         return True
     except FileNotFoundError:
         return False
@@ -187,15 +212,26 @@ def take_request(setting_dir: str) -> bool:
 
 def clear_download(download_dir: str) -> None:
     """The marker goes first, so the installer never sees it beside a half-written set."""
+    if os.path.islink(download_dir):
+        return
     try:
         os.remove(os.path.join(download_dir, "ready"))
     except FileNotFoundError:
         pass
-    shutil.rmtree(os.path.join(download_dir, "set"), ignore_errors=True)
+    set_dir = os.path.join(download_dir, "set")
+    if os.path.islink(set_dir):
+        try:
+            os.unlink(set_dir)
+        except OSError:
+            pass
+    else:
+        shutil.rmtree(set_dir, ignore_errors=True)
 
 
 def download(source: tuple, m: dict, got: dict, download_dir: str, may_ask, get=fetch) -> bool:
     """Fetch every file of a verified manifest into DIR/set, then create DIR/ready. False: the setting changed."""
+    if os.path.islink(download_dir):
+        raise CheckError("bad_source", "download directory is a symlink")
     clear_download(download_dir)
     top = os.path.join(download_dir, "set")
     disk = os.statvfs(download_dir)
