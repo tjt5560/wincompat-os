@@ -10,10 +10,17 @@
 #             PASS only if the guest connects and reads back exactly that banner. ICMP echo to 10.0.2.2 and a DNS
 #             query to 10.0.2.3 (both answered by QEMU's user-net itself, no internet) are extra evidence only.
 # Lines start with "PHASE1-FW-GUEST:"; the host script turns them into the PHASE1-FIREWALL verdicts.
+set -u
+IFS=$(printf '\n\t')
+umask 077
+if [ "$#" -ne 0 ]; then
+  echo "wcos-phase1-fw: unexpected arguments" >&2
+  exit 2
+fi
 export PYTHONDONTWRITEBYTECODE=1
 PORT=18080
 D=/run/wcos-phase1-fw
-mkdir -p $D
+mkdir -p "$D"
 say() { echo "PHASE1-FW-GUEST: $*"; }
 ind() { sed 's/^/PHASE1-FW-GUEST: | /'; }
 
@@ -38,16 +45,21 @@ else
 fi
 
 # --- TCP listener
-cat > $D/listen.py <<'PY'
-import socket, sys, threading, time
+cat > "$D/listen.py" <<'PY'
+import os, socket, sys
 port, out = int(sys.argv[1]), sys.argv[2]
+if not (1 <= port <= 65535):
+    raise SystemExit(2)
+_WFLAGS = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("0.0.0.0", port)); s.listen(8)
-open(out + ".ready", "w").write("1")
+with os.fdopen(os.open(out + ".ready", _WFLAGS | os.O_TRUNC, 0o600), "w", encoding="utf-8") as rf:
+    rf.write("1")
 n = 0
 while True:
     c, a = s.accept(); n += 1
-    with open(out, "a") as f: f.write("%s:%s\n" % a)
+    with os.fdopen(os.open(out, _WFLAGS | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
+        f.write("%s:%s\n" % a)
     try: c.sendall(b"wcos-phase1-fw\n")
     except OSError: pass
     c.close()
@@ -125,7 +137,7 @@ except Exception as e:
 # TCP connect to the host listener at 10.0.2.2:<port>; the banner must match exactly
 port = sys.argv[1] if len(sys.argv) > 1 else ""
 want = sys.argv[2] if len(sys.argv) > 2 else ""
-if port.isdigit() and want:
+if port.isdigit() and 1 <= int(port) <= 65535 and want:
     try:
         s = socket.create_connection(("10.0.2.2", int(port)), 10)
         s.settimeout(10)

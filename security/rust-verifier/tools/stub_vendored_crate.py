@@ -7,36 +7,198 @@ resolves for every platform), the licence files, and adds an empty src/lib.rs. E
 removed. .cargo-checksum.json keeps the original "package" checksum (the Cargo.lock checksum) and
 lists the hashes of the files that remain, so cargo's directory-source integrity check still passes.
 """
-import hashlib, json, os, shutil, sys
+import hashlib
+import json
+import os
+import shutil
+import stat
+import sys
 
-STUB_LIB = "// WCOS: stubbed vendored crate. Only needed on targets or cfgs WCOS does not build;\n" \
-           "// sources removed to save space. See docs/LICENSE_ALLOWLIST.md.\n" \
-           "compile_error!(\"this vendored crate is a stub; re-vendor it before building for this target\");\n"
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+MAX_FILE_BYTES = 32 * 1024 * 1024
 
-def keep(name):
-    n = name.upper()
-    return name == "Cargo.toml" or n.startswith(("LICENSE", "COPYING", "COPYRIGHT", "NOTICE", "AUTHORS", "CONTRIBUTORS"))
+STUB_LIB = (
+    "// WCOS: stubbed vendored crate. Only needed on targets or cfgs WCOS does not build;\n"
+    "// sources removed to save space. See docs/LICENSE_ALLOWLIST.md.\n"
+    "compile_error!(\"this vendored crate is a stub; re-vendor it before building for this target\");\n"
+)
 
-def stub(d):
-    ck = json.load(open(os.path.join(d, ".cargo-checksum.json")))
-    for n in os.listdir(d):
-        p = os.path.join(d, n)
-        if n == ".cargo-checksum.json" or (keep(n) and os.path.isfile(p)):
+
+def _no_duplicate_keys(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_non_finite(token: str):
+    raise ValueError(f"non-finite JSON constant not allowed: {token!r}")
+
+
+def _strict_json_loads(raw: str):
+    return json.loads(raw, object_pairs_hook=_no_duplicate_keys, parse_constant=_reject_non_finite)
+
+
+def _assert_safe_crate_dir(path: str) -> str:
+    if (
+        not isinstance(path, str)
+        or not path
+        or "\x00" in path
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path)
+    ):
+        raise ValueError("crate path must be a non-empty string without control characters")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in crate path: {path}")
+    absp = os.path.abspath(path)
+    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path: {cand}")
+    parts = [part for part in absp.split(os.sep) if part]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for part in parts:
+        cur = os.path.join(cur, part) if cur else part
+        st = os.lstat(cur)
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component: {cur}")
+        if cur == absp and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"crate path must be a directory: {cur}")
+    if not os.path.isfile(os.path.join(absp, "Cargo.toml")):
+        raise ValueError(f"missing Cargo.toml in crate directory: {absp}")
+    if not os.path.isfile(os.path.join(absp, ".cargo-checksum.json")):
+        raise ValueError(f"missing .cargo-checksum.json in crate directory: {absp}")
+    return absp
+
+
+def _read_regular_bytes(path: str, max_bytes: int = MAX_FILE_BYTES) -> bytes:
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing non-regular file: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"file exceeds {max_bytes} bytes: {path}")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            data = f.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError(f"file exceeds {max_bytes} bytes: {path}")
+        return data
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _atomic_write_text(path: str, content: str) -> None:
+    parent = os.path.dirname(path) or "."
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        st = None
+    if st is not None and not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"refusing to overwrite non-regular file: {path}")
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    base = os.path.basename(path)
+    tmp = None
+    fd = -1
+    for attempt in range(32):
+        cand = os.path.join(parent, f".{base}.{os.getpid()}.{attempt}.tmp")
+        try:
+            fd = os.open(cand, flags, 0o600)
+            tmp = cand
+            break
+        except FileExistsError:
             continue
-        shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
-    os.mkdir(os.path.join(d, "src"))
-    open(os.path.join(d, "src", "lib.rs"), "w").write(STUB_LIB)
+    if fd < 0 or tmp is None:
+        raise OSError("could not create unique temporary file")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = -1
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def keep(name: str) -> bool:
+    n = name.upper()
+    return name == "Cargo.toml" or n.startswith(
+        ("LICENSE", "COPYING", "COPYRIGHT", "NOTICE", "AUTHORS", "CONTRIBUTORS")
+    )
+
+
+def stub(d: str) -> None:
+    safe_dir = _assert_safe_crate_dir(d)
+    ck_path = os.path.join(safe_dir, ".cargo-checksum.json")
+    ck = _strict_json_loads(_read_regular_bytes(ck_path).decode("utf-8"))
+    if not isinstance(ck, dict) or "package" not in ck or (ck["package"] is not None and not isinstance(ck["package"], str)):
+        raise ValueError(f"invalid .cargo-checksum.json in {safe_dir}")
+    for n in os.listdir(safe_dir):
+        p = os.path.join(safe_dir, n)
+        st = os.lstat(p)
+        if n == ".cargo-checksum.json" or (keep(n) and stat.S_ISREG(st.st_mode)):
+            continue
+        if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode):
+            shutil.rmtree(p)
+        else:
+            os.unlink(p)
+    os.mkdir(os.path.join(safe_dir, "src"), 0o700)
+    _atomic_write_text(os.path.join(safe_dir, "src", "lib.rs"), STUB_LIB)
     files = {}
-    for root, _, names in os.walk(d):
+    for root, _, names in os.walk(safe_dir, followlinks=False):
         for n in names:
             p = os.path.join(root, n)
-            rel = os.path.relpath(p, d)
+            rel = os.path.relpath(p, safe_dir)
             if rel == ".cargo-checksum.json":
                 continue
-            files[rel] = hashlib.sha256(open(p, "rb").read()).hexdigest()
-    json.dump({"files": dict(sorted(files.items())), "package": ck["package"]},
-              open(os.path.join(d, ".cargo-checksum.json"), "w"), separators=(",", ":"))
+            files[rel] = hashlib.sha256(_read_regular_bytes(p)).hexdigest()
+    payload = json.dumps(
+        {"files": dict(sorted(files.items())), "package": ck["package"]},
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    _atomic_write_text(ck_path, payload)
 
-for d in sys.argv[1:]:
-    stub(d)
-    print("stubbed", os.path.basename(d.rstrip("/")))
+
+def main(argv=None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or any(a.startswith("-") for a in args):
+        print("usage: stub_vendored_crate.py <crate-dir> [<crate-dir> ...]", file=sys.stderr)
+        return 2
+    try:
+        for d in args:
+            stub(d)
+            print("stubbed", os.path.basename(d.rstrip("/")))
+    except (ValueError, OSError) as e:
+        print(f"stub_vendored_crate: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

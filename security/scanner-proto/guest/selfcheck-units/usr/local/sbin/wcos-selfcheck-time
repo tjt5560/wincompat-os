@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Time the broker's self-check scan in the guest. Test-only; never part of the image.
 
 The broker cuts a self-check off after 2 s. If a healthy engine needs longer here, a blocked broker could never
@@ -9,33 +10,84 @@ The second round keeps every CPU busy. The engine's start is shown too, but the 
 """
 import argparse
 import os
+import stat
 import subprocess
 import sys
+import time
 
-ap = argparse.ArgumentParser()
-ap.add_argument("--lib", default="/usr/lib/wcos/security")
-ap.add_argument("--config", default="/etc/wcos/security/broker.json")
-ap.add_argument("--starts", type=int, default=10)
-ap.add_argument("--warm", type=int, default=5)
-a = ap.parse_args()
-sys.path.insert(0, a.lib)
-import time  # noqa: E402
-
-import wcos_broker as wb  # noqa: E402
-import wcos_dbus as wd  # noqa: E402
-
-LIMIT = getattr(wd, "SELF_CHECK_TIMEOUT", 2.0) * 1000
-SAMPLE = getattr(wd, "SELF_CHECK_SAMPLE", b"WCOS broker self-check: harmless sample\n")
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+MAX_CONFIG_BYTES = 1 * 1024 * 1024
 
 
-def say(text):
+def _assert_safe_path(path: str, label: str = "path", *, expect_dir: bool = False) -> str:
+    if (
+        not isinstance(path, str)
+        or not path
+        or "\x00" in path
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path)
+    ):
+        raise ValueError(f"invalid {label}: empty, NUL, or control character")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in {label}: {path}")
+    absp = os.path.abspath(path)
+    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in {label}: {cand}")
+    parts = [part for part in absp.split(os.sep) if part]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for part in parts:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component in {label}: {cur}")
+        if cur == absp:
+            if expect_dir:
+                if not stat.S_ISDIR(st.st_mode):
+                    raise ValueError(f"{label} must be a directory: {cur}")
+            elif not stat.S_ISREG(st.st_mode):
+                raise ValueError(f"{label} must be a regular file: {cur}")
+    return absp
+
+
+def _read_regular_bytes(path: str, max_bytes: int = MAX_CONFIG_BYTES) -> bytes:
+    safe = _assert_safe_path(path, "--config", expect_dir=False)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(safe, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing non-regular file: {safe}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"config file exceeds {max_bytes} bytes: {safe}")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            data = f.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError(f"config file exceeds {max_bytes} bytes: {safe}")
+        return data
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def say(text: str) -> None:
     print("WCOS-SELFCHECK: " + text, flush=True)
 
 
-def scan(engine):
+def scan(engine, sample: bytes) -> float:
     fd = os.memfd_create("sample", os.MFD_CLOEXEC)
     try:
-        os.write(fd, SAMPLE)
+        os.write(fd, sample)
         t = time.monotonic()
         r = engine.scan_fd(fd, "self-check")
         ms = (time.monotonic() - t) * 1000
@@ -46,23 +98,23 @@ def scan(engine):
     return ms
 
 
-def show(load, kind, values):
+def show(load: str, kind: str, values: list[float]) -> None:
     values = sorted(values)
     say("load=%s %s n=%d min_ms=%.1f median_ms=%.1f max_ms=%.1f" % (
         load, kind, len(values), values[0], values[len(values) // 2], values[-1]))
 
 
-def measure(load, cfg):
+def measure(load: str, cfg, wb, starts_n: int, warm_n: int, sample: bytes) -> float:
     starts, first, warm = [], [], []
-    for _ in range(a.starts):
+    for _ in range(starts_n):
         engine = wb.Engine(rules=cfg.rules, hashes=cfg.hashes, timeout=cfg.engine_timeout,
                            max_file_mb=max(1, (cfg.max_file_size + (1 << 20) - 1) >> 20))
         try:
             t = time.monotonic()
             engine.start()
             starts.append((time.monotonic() - t) * 1000)
-            first.append(scan(engine))
-            warm += [scan(engine) for _ in range(a.warm)]
+            first.append(scan(engine, sample))
+            warm += [scan(engine, sample) for _ in range(warm_n)]
         finally:
             engine.close()
     show(load, "start", starts)
@@ -71,23 +123,55 @@ def measure(load, cfg):
     return max(first + warm)
 
 
-def main():
-    with open(a.config, "rb") as f:
-        cfg = wd.Config.parse(f.read())
-    virt = subprocess.run(["systemd-detect-virt", "--vm"], capture_output=True, text=True).stdout.strip() or "none"
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--lib", default="/usr/lib/wcos/security")
+    ap.add_argument("--config", default="/etc/wcos/security/broker.json")
+    ap.add_argument("--starts", type=int, default=10)
+    ap.add_argument("--warm", type=int, default=5)
+    a = ap.parse_args(argv)
+    try:
+        lib_dir = _assert_safe_path(a.lib, "--lib", expect_dir=True)
+        cfg_bytes = _read_regular_bytes(a.config)
+        if not (1 <= a.starts <= 1000):
+            raise ValueError("--starts must be in 1..1000")
+        if not (0 <= a.warm <= 1000):
+            raise ValueError("--warm must be in 0..1000")
+    except (ValueError, OSError) as e:
+        say("FAIL error=%s: %s" % (type(e).__name__, str(e)[:200]))
+        return 2
+
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
+    import wcos_broker as wb  # noqa: E402
+    import wcos_dbus as wd  # noqa: E402
+
+    limit_ms = getattr(wd, "SELF_CHECK_TIMEOUT", 2.0) * 1000
+    sample = getattr(wd, "SELF_CHECK_SAMPLE", b"WCOS broker self-check: harmless sample\n")
+    cfg = wd.Config.parse(cfg_bytes)
+    virt = subprocess.run(
+        ["systemd-detect-virt", "--vm"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    ).stdout.strip() or "none"
     cpus = os.cpu_count() or 1
-    say("virt=%s cpus=%d limit_ms=%d" % (virt, cpus, LIMIT))
-    worst = {"idle": measure("idle", cfg)}
+    say("virt=%s cpus=%d limit_ms=%d" % (virt, cpus, limit_ms))
+    worst = {"idle": measure("idle", cfg, wb, a.starts, a.warm, sample)}
     busy = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(cpus)]
     try:
-        worst["busy"] = measure("busy", cfg)
+        worst["busy"] = measure("busy", cfg, wb, a.starts, a.warm, sample)
     finally:
-        for p in busy:
-            p.kill()
-            p.wait()
-    ok = max(worst.values()) < LIMIT
+        for proc in busy:
+            proc.kill()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+    ok = max(worst.values()) < limit_ms
     say("%s idle_max_ms=%.1f busy_max_ms=%.1f limit_ms=%d virt=%s" % (
-        "PASS" if ok else "FAIL", worst["idle"], worst["busy"], LIMIT, virt))
+        "PASS" if ok else "FAIL", worst["idle"], worst["busy"], limit_ms, virt))
     return 0 if ok else 1
 
 

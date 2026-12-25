@@ -2,6 +2,27 @@
 # WCOS Security slot 3 guest check, TEST ONLY (injected with run-uefi-qemu.sh --extra-units; never part of the image).
 # Started by wcos-sec3.service after wcos-firewall, wcos-boot-check, boot-complete.target and bless-boot,
 # and before wcos-selftest.service (which then waits for it). All output lines start with "WCOS-SEC:".
+set -u
+IFS=$(printf '\n\t')
+umask 022
+if [ "$#" -ne 0 ]; then
+  echo "wcos-sec3: unexpected arguments" >&2
+  exit 2
+fi
+check_safe_path() {
+  case "$1" in
+    ""|*[[:cntrl:]]*|*"/.."*|*"../"*|".."|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "wcos-sec3: refusing unsafe path: $1" >&2
+      exit 2 ;;
+  esac
+  if [ -L "$1" ]; then
+    echo "wcos-sec3: refusing symlink path: $1" >&2
+    exit 2
+  fi
+}
+if [ -n "${DBUSPY+x}" ]; then
+  check_safe_path "$DBUSPY"
+fi
 export PYTHONDONTWRITEBYTECODE=1
 U=wcos-security-broker.service
 APP="setpriv --reuid=wcos-app --regid=wcos-app --init-groups"
@@ -27,13 +48,17 @@ import asyncio, os, sys
 from dbus_next import BusType, Message, MessageType, Variant
 from dbus_next.aio import MessageBus
 async def main():
-    fd = os.open(sys.argv[1], os.O_RDONLY)
-    bus = MessageBus(bus_type=BusType.SYSTEM, negotiate_unix_fd=True)
-    await bus.connect()
-    ctx = {k: Variant("s", v) for k, v in {"app_id": "sec3", "exe_path": sys.argv[1], "purpose": "wine-preexec"}.items()}
-    rep = await bus.call(Message(destination="org.wcos.Security1", path="/org/wcos/Security1",
-                                 interface="org.wcos.Security1", member="Scan", signature="ha{sv}",
-                                 body=[0, ctx], unix_fds=[fd]))
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
+    fd = os.open(sys.argv[1], flags)
+    try:
+        bus = MessageBus(bus_type=BusType.SYSTEM, negotiate_unix_fd=True)
+        await bus.connect()
+        ctx = {k: Variant("s", v) for k, v in {"app_id": "sec3", "exe_path": sys.argv[1], "purpose": "wine-preexec"}.items()}
+        rep = await bus.call(Message(destination="org.wcos.Security1", path="/org/wcos/Security1",
+                                     interface="org.wcos.Security1", member="Scan", signature="ha{sv}",
+                                     body=[0, ctx], unix_fds=[fd]))
+    finally:
+        os.close(fd)
     if rep.message_type == MessageType.ERROR:
         print("ERROR", rep.error_name, rep.body); return 2
     d = {k: v.value for k, v in rep.body[0].items()}
