@@ -23,7 +23,8 @@ _reject_unsafe_path() {
   case "$p" in
     *[[:cntrl:]]*) echo "parse-result: control character in log path" >&2; return 1 ;;
   esac
-  case "/$p/" in
+  local norm="${p//\\//}"
+  case "/$norm/" in
     */../*) echo "parse-result: refusing '..' traversal: $sp" >&2; return 1 ;;
   esac
   case "$p" in
@@ -73,9 +74,15 @@ PY
     echo "parse-result: log is unreadable: $(_fw_scrub_path "$log")" >&2
     exit 1
   fi
-elif [ ! -r "$log" ]; then
-  echo "parse-result: log is unreadable: $(_fw_scrub_path "$log")" >&2
-  exit 1
+else
+  mode=""
+  if command -v stat >/dev/null 2>&1; then
+    mode=$(stat -c '%a' -- "$log" 2>/dev/null || true)
+  fi
+  if [ ! -r "$log" ] || { [ -n "$mode" ] && [ "$((8#$mode & 8#444))" -eq 0 ]; }; then
+    echo "parse-result: log is unreadable: $(_fw_scrub_path "$log")" >&2
+    exit 1
+  fi
 fi
 sz=$(wc -c < "$log" 2>/dev/null || echo 0)
 if ! [[ "$sz" =~ ^[0-9]+$ ]] || [ "$sz" -gt "$MAX_LOG_BYTES" ]; then

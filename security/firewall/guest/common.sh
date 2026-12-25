@@ -14,7 +14,7 @@ EXPECTED_PASSED=53
 _fw_scrub_path() {
   local s=${1:-}
   if command -v sed >/dev/null 2>&1; then
-    printf '%s' "$s" | sed -E 's#(/home|/Users|/run/media|/media)/[^/[:space:]'\''"`:;,)]+#/<user-dir>#g'
+    printf '%s' "$s" | sed -E 's#(/home|/Users|/run/media|/media|/mnt)/[^/[:space:]'\''"`:;,)]+#/<user-dir>#g; s#[A-Za-z]:\\Users\\[^\\/[:space:]'\''"`:;,)]+#<user-dir>#g'
   else
     printf '%s' "$s"
   fi
@@ -33,7 +33,8 @@ _fw_reject_unsafe_path() {
       exit 2
       ;;
   esac
-  case "/$p/" in
+  local norm="${p//\\//}"
+  case "/$norm/" in
     */../*)
       echo "firewall-guest: refusing '..' traversal in $label: $sp" >&2
       exit 2
@@ -110,9 +111,15 @@ PY
       [ "$parent" = "$cur" ] && break
       cur="$parent"
     done
-    if [ -e "$cur" ] && { [ ! -d "$cur" ] || [ ! -w "$cur" ]; }; then
-      echo "firewall-guest: refusing read-only or unwritable $label: $sp" >&2
-      exit 2
+    if [ -e "$cur" ]; then
+      local mode=""
+      if command -v stat >/dev/null 2>&1; then
+        mode=$(stat -c '%a' -- "$cur" 2>/dev/null || true)
+      fi
+      if [ ! -d "$cur" ] || [ ! -w "$cur" ] || { [ -n "$mode" ] && [ "$((8#$mode & 8#222))" -eq 0 ]; }; then
+        echo "firewall-guest: refusing read-only or unwritable $label: $sp" >&2
+        exit 2
+      fi
     fi
   fi
 }
@@ -139,9 +146,15 @@ PY
       echo "firewall-guest: $label is unreadable: $sp" >&2
       exit 2
     fi
-  elif [ ! -r "$p" ]; then
-    echo "firewall-guest: $label is unreadable: $sp" >&2
-    exit 2
+  else
+    local mode=""
+    if command -v stat >/dev/null 2>&1; then
+      mode=$(stat -c '%a' -- "$p" 2>/dev/null || true)
+    fi
+    if [ ! -r "$p" ] || { [ -n "$mode" ] && [ "$((8#$mode & 8#444))" -eq 0 ]; }; then
+      echo "firewall-guest: $label is unreadable: $sp" >&2
+      exit 2
+    fi
   fi
 }
 

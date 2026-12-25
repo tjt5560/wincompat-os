@@ -334,7 +334,7 @@ def parse_policy(data: bytes) -> Policy:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+|[A-Za-z]:\\Users\\[^\\/\s'\"`:;,)\]]+)"
 )
 
 

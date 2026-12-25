@@ -63,10 +63,10 @@ echo "kernel sha256:    $(sha256sum "$WORK/bzImage.copy" | cut -d' ' -f1)"
 echo "initramfs sha256: $(sha256sum "$WORK/initramfs-fw.cpio.gz" | cut -d' ' -f1)"
 python3 - <<'PY' &
 import socket, time
-s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-end = time.time() + 150
-while time.time() < end:
-    s.sendto(b"wcos-fw-inbound-probe", ("127.0.0.1", 47123)); time.sleep(0.5)
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    end = time.time() + 150
+    while time.time() < end:
+        s.sendto(b"wcos-fw-inbound-probe", ("127.0.0.1", 47123)); time.sleep(0.5)
 PY
 SENDER=$!
 date

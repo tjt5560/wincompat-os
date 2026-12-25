@@ -51,7 +51,7 @@ LOG_PREFIX_OUT_DEFAULT = "WCOS-FW-OUT-DEFAULT-DENY "
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+|[A-Za-z]:\\Users\\[^\\/\s'\"`:;,)\]]+)"
 )
 _FAT_CHMOD_ERRNOS = frozenset(
     e for e in (
@@ -424,6 +424,10 @@ def _check_safe_path(path: str, label: str = "state path") -> None:
             ast = os.lstat(cur)
         except (FileNotFoundError, NotADirectoryError):
             ast = None
+        except OSError as e:
+            raise FirewallError(
+                f"cannot inspect {label} ancestor {_scrub_user_path(cur)}: {e.strerror or e}"
+            ) from None
         if ast is not None:
             if stat.S_ISLNK(ast.st_mode):
                 raise FirewallError(f"{label} has symlinked ancestor: {_scrub_user_path(cur)}")
@@ -551,6 +555,8 @@ def rollback(nft: Nft, state_dir: str):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise FirewallError("previous.nft is not a regular file; refusing")
+        if (st.st_mode & 0o444) == 0:
+            raise FirewallError("previous.nft is not readable; refusing")
         with os.fdopen(fd, "r", encoding="utf-8") as f:
             fd = -1
             text = f.read(MAX_SNAPSHOT_BYTES + 1)

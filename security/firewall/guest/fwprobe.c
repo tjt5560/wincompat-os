@@ -40,7 +40,7 @@ static int valid_ip_arg(const char *ip) {
   if (!ip || ip[0] == '\0') return 0;
   for (i = 0; ip[i] != '\0'; i++) {
     unsigned char ch = (unsigned char)ip[i];
-    if (i >= 63 || ch < 0x20 || ch == 0x7f) return 0;
+    if (i >= 15 || !((ch >= '0' && ch <= '9') || ch == '.')) return 0;
   }
   return 1;
 }
@@ -94,7 +94,10 @@ static int udpsend(const char *ip, int port) {
     printf("udpsend: socket errno=%d (%s)\n", errno, strerror(errno));
     return 2;
   }
-  ssize_t n = sendto(s, "wcos-fwprobe", 13, 0, (struct sockaddr *)&a, sizeof a);
+  ssize_t n;
+  do {
+    n = sendto(s, "wcos-fwprobe", 13, 0, (struct sockaddr *)&a, sizeof a);
+  } while (n < 0 && errno == EINTR);
   int e = errno;
   close(s);
   if (n < 0) {
@@ -140,6 +143,7 @@ static int udprecv(int port, int secs) {
     if (r == 0) continue;
     ssize_t n = recv(s, b, sizeof b, 0);
     if (n < 0) {
+      if (errno == EINTR) continue;
       fprintf(stderr, "udprecv: recv errno=%d (%s)\n", errno, strerror(errno));
       continue;
     }

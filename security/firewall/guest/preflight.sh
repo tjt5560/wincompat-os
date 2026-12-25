@@ -23,7 +23,8 @@ _reject_unsafe_path() {
   case "$p" in
     *[[:cntrl:]]*) echo "preflight: control character in $label path" >&2; return 1 ;;
   esac
-  case "/$p/" in
+  local norm="${p//\\//}"
+  case "/$norm/" in
     */../*) echo "preflight: refusing '..' traversal in $label: $sp" >&2; return 1 ;;
   esac
   case "$p" in
@@ -64,7 +65,7 @@ command -v pgrep >/dev/null || { echo "preflight: SKIP: pgrep not found, cannot 
 running=$(pgrep -a qemu-system 2>/dev/null | head -c 65536 || true)
 if [ -n "$running" ]; then
   echo "preflight: another qemu-system is running; not booting:" >&2
-  printf '%s\n' "$running" >&2
+  printf '%s\n' "$(_fw_scrub_path "$running")" >&2
   exit 3
 fi
 if [ -d "$KERNEL" ]; then

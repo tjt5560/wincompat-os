@@ -46,7 +46,7 @@ copy_with_libs() {   # copy_with_libs <binary> <dest-inside-stage>; also copies 
   [ -f "$bin" ] && [ -r "$bin" ] && [ ! -p "$bin" ] && [ ! -S "$bin" ] && [ ! -b "$bin" ] && [ ! -c "$bin" ] || { echo "build.sh: unsafe binary: $(_fw_scrub_path "$bin")" >&2; exit 2; }
   cp -L -- "$bin" "$STAGE/$dest"
   { ldd "$bin" 2>/dev/null || true; } | head -c 1048576 | awk '$2 == "=>" && $3 ~ /^\// { print $3; next } $1 ~ /^\// { print $1 }' | while read -r l; do
-    [ -f "$l" ] && [ -r "$l" ] && [ ! -p "$l" ] && cp -L --parents -- "$l" "$STAGE"
+    if [ -f "$l" ] && [ -r "$l" ] && [ ! -p "$l" ]; then cp -L --parents -- "$l" "$STAGE"; fi
   done
   return 0
 }
@@ -56,19 +56,19 @@ if [ -n "${WCOS_FW_STAGE:-}" ]; then
   [ -d "$S" ] || skip "WCOS_FW_STAGE=$S is not a directory"
   [ -x "$S/bin/busybox" ] || skip "WCOS_FW_STAGE has no executable bin/busybox"
   NFTSRC=
-  for c in "$S/usr/sbin/nft" "$S/sbin/nft"; do [ -x "$c" ] && NFTSRC=$c && break; done
+  for c in "$S/usr/sbin/nft" "$S/sbin/nft"; do if [ -x "$c" ]; then NFTSRC=$c; break; fi; done
   [ -n "$NFTSRC" ] || skip "WCOS_FW_STAGE has no executable usr/sbin/nft"
   _fw_reject_unreadable_file "$S/bin/busybox" "busybox"
   _fw_reject_unreadable_file "$NFTSRC" "nft"
   cp -L -- "$S/bin/busybox" "$STAGE/bin/busybox"
   cp -L -- "$NFTSRC" "$STAGE/usr/sbin/nft"
-  for d in lib lib64 usr/lib; do [ -d "$S/$d" ] && { mkdir -p "$STAGE/$d"; cp -a -- "$S/$d/." "$STAGE/$d/"; }; done
+  for d in lib lib64 usr/lib; do if [ -d "$S/$d" ]; then mkdir -p "$STAGE/$d"; cp -a -- "$S/$d/." "$STAGE/$d/"; fi; done
   rm -rf -- "$STAGE/lib/modules"
   SRC="WCOS_FW_STAGE=$(_fw_scrub_path "$S")"
 else
-  BB=$(command -v busybox || true); [ -n "$BB" ] || for c in /usr/bin/busybox /bin/busybox; do [ -x "$c" ] && BB=$c && break; done
+  BB=$(command -v busybox || true); if [ -z "$BB" ]; then for c in /usr/bin/busybox /bin/busybox; do if [ -x "$c" ]; then BB=$c; break; fi; done; fi
   [ -n "$BB" ] || skip "busybox not found on the host (install busybox-static or set WCOS_FW_STAGE)"
-  NFTSRC=$(command -v nft || true); [ -n "$NFTSRC" ] || for c in /usr/sbin/nft /sbin/nft /usr/bin/nft; do [ -x "$c" ] && NFTSRC=$c && break; done
+  NFTSRC=$(command -v nft || true); if [ -z "$NFTSRC" ]; then for c in /usr/sbin/nft /sbin/nft /usr/bin/nft; do if [ -x "$c" ]; then NFTSRC=$c; break; fi; done; fi
   [ -n "$NFTSRC" ] || skip "nft not found on the host (install nftables or set WCOS_FW_STAGE)"
   copy_with_libs "$BB" bin/busybox
   copy_with_libs "$NFTSRC" usr/sbin/nft
