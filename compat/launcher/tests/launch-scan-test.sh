@@ -47,10 +47,74 @@ _reject_unsafe_path() {
   done
 }
 
+_scrub_path() {
+  local s="${1:-}"
+  s="$(printf '%s' "$s" | sed -E 's#/(home|Users)/[^/[:space:]]+#/<user-dir>#g; s#([A-Za-z]:\\Users\\)[^\\[:space:]]+#\1<user-dir>#g')"
+  printf '%s' "$s"
+}
+
+_reject_readonly_dir() {
+  local label="$1" p="$2" cur=""
+  cur="${p%/}"
+  [ -z "$cur" ] && cur="/"
+  while [ ! -e "$cur" ] && [ "$cur" != "/" ]; do
+    if [[ "$cur" == */* ]]; then
+      cur="${cur%/*}"
+      [ -z "$cur" ] && cur="/"
+    else
+      cur="."
+      break
+    fi
+  done
+  if [ -L "$cur" ] || [ ! -d "$cur" ]; then
+    echo "error: unsafe $label directory: $(_scrub_path "$p")" >&2; exit 2
+  fi
+  if ! python3 - "$cur" <<'PYEOF'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.lstat(p)
+    sv = os.statvfs(p)
+except OSError:
+    sys.exit(1)
+if not stat.S_ISDIR(st.st_mode):
+    sys.exit(1)
+if (st.st_mode & 0o222) == 0:
+    sys.exit(1)
+if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+    sys.exit(1)
+sys.exit(0)
+PYEOF
+  then
+    echo "error: read-only $label directory: $(_scrub_path "$p")" >&2; exit 2
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  if [ -L "$p" ] || [ -d "$p" ] || [ ! -f "$p" ]; then
+    echo "error: unreadable $label file: $(_scrub_path "$p")" >&2; exit 2
+  fi
+  if ! python3 - "$p" <<'PYEOF'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.lstat(p)
+except OSError:
+    sys.exit(1)
+if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0:
+    sys.exit(1)
+sys.exit(0)
+PYEOF
+  then
+    echo "error: unreadable $label file: $(_scrub_path "$p")" >&2; exit 2
+  fi
+}
+
 if [ -n "${WCOS_LAUNCHSCAN_IMAGE+x}" ]; then _reject_unsafe_path "WCOS_LAUNCHSCAN_IMAGE" "$WCOS_LAUNCHSCAN_IMAGE"; fi
 if [ -n "${WCOS_LAUNCHSCAN_OUT+x}" ]; then _reject_unsafe_path "WCOS_LAUNCHSCAN_OUT" "$WCOS_LAUNCHSCAN_OUT"; fi
-if [ -n "${WCOS_LAUNCHSCAN_BOOT_TIMEOUT+x}" ] && ! [[ "$WCOS_LAUNCHSCAN_BOOT_TIMEOUT" =~ ^[0-9]+$ ]]; then echo "error: invalid WCOS_LAUNCHSCAN_BOOT_TIMEOUT" >&2; exit 2; fi
-if [ -n "${WCOS_LAUNCHSCAN_FIRST_BUDGET+x}" ] && ! [[ "$WCOS_LAUNCHSCAN_FIRST_BUDGET" =~ ^[0-9]+$ ]]; then echo "error: invalid WCOS_LAUNCHSCAN_FIRST_BUDGET" >&2; exit 2; fi
+if [ -n "${WCOS_LAUNCHSCAN_BOOT_TIMEOUT+x}" ] && { ! [[ "$WCOS_LAUNCHSCAN_BOOT_TIMEOUT" =~ ^[0-9]+$ ]] || [ "$WCOS_LAUNCHSCAN_BOOT_TIMEOUT" -lt 1 ] || [ "$WCOS_LAUNCHSCAN_BOOT_TIMEOUT" -gt 86400 ]; }; then echo "error: invalid WCOS_LAUNCHSCAN_BOOT_TIMEOUT" >&2; exit 2; fi
+if [ -n "${WCOS_LAUNCHSCAN_FIRST_BUDGET+x}" ] && { ! [[ "$WCOS_LAUNCHSCAN_FIRST_BUDGET" =~ ^[0-9]+$ ]] || [ "$WCOS_LAUNCHSCAN_FIRST_BUDGET" -lt 1 ] || [ "$WCOS_LAUNCHSCAN_FIRST_BUDGET" -gt 86400 ]; }; then echo "error: invalid WCOS_LAUNCHSCAN_FIRST_BUDGET" >&2; exit 2; fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 cd "$ROOT" || exit 1
@@ -90,7 +154,7 @@ skip() { echo "LAUNCHSCAN: SKIP $*"; exit 77; }
 # judge LOGFILE BOOT_RC SHA_CHANGED -> prints the verdict line, returns 0 on PASS
 judge() {
   local log="$1" boot_rc="$2" sha_changed="$3" why=()
-  local clean; clean=$(tr -d '\r' < "$log" 2>/dev/null || true)
+  local clean; clean=$(head -c 16777216 -- "$log" 2>/dev/null | tr -d '\r' || true)
   has() { printf '%s\n' "$clean" | grep -aq -- "$1"; }
   if ! printf '%s\n' "$clean" | grep -aEq "LAUNCHSCAN-GUEST: RESULT launch-scan $MODE via=[a-z-]+ PASS"; then
     local g; g=$(printf '%s\n' "$clean" | grep -a "LAUNCHSCAN-GUEST: RESULT" | tail -n1 | sed 's/.*LAUNCHSCAN-GUEST: //' || true)
@@ -142,7 +206,8 @@ judge() {
 }
 
 if [ -n "$VERDICT_LOG" ]; then
-  [ -r "$VERDICT_LOG" ] || { echo "LAUNCHSCAN: $MODE FAIL (no such log: $VERDICT_LOG)"; exit 1; }
+  [ -e "$VERDICT_LOG" ] || { echo "LAUNCHSCAN: $MODE FAIL (no such log: $(_scrub_path "$VERDICT_LOG"))"; exit 1; }
+  _reject_unreadable_file "--verdict-only" "$VERDICT_LOG"
   judge "$VERDICT_LOG" 0 0; exit $?
 fi
 
@@ -175,7 +240,10 @@ stage_wcos_run() {
 
 OUTDIR="${WCOS_LAUNCHSCAN_OUT:-testing/results/launch-scan-$(date +%Y%m%d-%H%M%S)}"
 # this script's own output (LAUNCHSCAN lines, guest excerpt, verdict) is also kept in $OUTDIR/host.out
-mkdir -p "$OUTDIR" || { echo "LAUNCHSCAN: $MODE FAIL (cannot create $OUTDIR)"; exit 1; }
+[ ! -e "$OUTDIR" ] || [ -d "$OUTDIR" ] || { echo "error: OUTDIR is not a directory: $(_scrub_path "$OUTDIR")" >&2; exit 2; }
+_reject_readonly_dir "OUTDIR" "$OUTDIR"
+_reject_unsafe_path "host.out" "$OUTDIR/host.out"
+mkdir -p "$OUTDIR" || { echo "LAUNCHSCAN: $MODE FAIL (cannot create $(_scrub_path "$OUTDIR"))"; exit 1; }
 exec > >(tee -a "$OUTDIR/host.out") 2>&1
 HOST_TEE=$!
 trap 'exec 1>&- 2>&-; wait "$HOST_TEE" 2>/dev/null' EXIT
@@ -212,7 +280,7 @@ else
   [ -x "$UEFI" ] || skip "$UEFI missing"
   # the first 7zr launch may take up to the first-launch budget (600 s) on top of the boot; QEMU's own default is 900 s
   BOOT_RC=0; timeout "${WCOS_LAUNCHSCAN_BOOT_TIMEOUT:-2400}" env QEMU_TIMEOUT="${QEMU_TIMEOUT:-2400}" QEMU_LOG="$BOOTLOG" "$UEFI" --extra-units "$STAGE" "$IMG" > "$OUTDIR/qemu.out" 2>&1 || BOOT_RC=$?
-  tr -d '\r' < "$BOOTLOG" > "$OUTDIR/serial.clean.log" 2>/dev/null || true || true
+  head -c 16777216 -- "$BOOTLOG" 2>/dev/null | tr -d '\r' > "$OUTDIR/serial.clean.log" || true
   bp=0; bf=0
   for pat in "WCOS-SELFTEST: loader=systemd-boot " "WCOS-SELFTEST: pid1=systemd" "WCOS-BOOTCHECK: OK" "(^|: )WCOS-SYSTEMD-OK$" "reboot: Power down"; do
     if grep -aEq "$pat" "$OUTDIR/serial.clean.log"; then bp=$((bp+1)); else bf=$((bf+1)); echo "  missing marker: $pat"; fi
@@ -221,7 +289,7 @@ else
   [ "$bf" = 0 ] || BOOT_RC=1
 fi
 echo "LAUNCHSCAN: boot finished in $(( $(date +%s) - START ))s, boot test exit $BOOT_RC"
-tr -d '\r' < "$BOOTLOG" > "$OUTDIR/serial.clean.log" 2>/dev/null
+head -c 16777216 -- "$BOOTLOG" 2>/dev/null | tr -d '\r' > "$OUTDIR/serial.clean.log"
 # systemd-boot-test.sh only echoes WCOS- lines, so the guest check's lines are copied from the serial log itself;
 # the suite entries require several LAUNCHSCAN-GUEST lines on this script's stdout.
 # up to 400: a first-launch timeout adds at most 240 bounded 'diag:' lines

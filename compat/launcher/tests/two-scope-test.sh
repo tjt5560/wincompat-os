@@ -53,9 +53,73 @@ _reject_unsafe_path() {
   done
 }
 
+_scrub_path() {
+  local s="${1:-}"
+  s="$(printf '%s' "$s" | sed -E 's#/(home|Users)/[^/[:space:]]+#/<user-dir>#g; s#([A-Za-z]:\\Users\\)[^\\[:space:]]+#\1<user-dir>#g')"
+  printf '%s' "$s"
+}
+
+_reject_readonly_dir() {
+  local label="$1" p="$2" cur=""
+  cur="${p%/}"
+  [ -z "$cur" ] && cur="/"
+  while [ ! -e "$cur" ] && [ "$cur" != "/" ]; do
+    if [[ "$cur" == */* ]]; then
+      cur="${cur%/*}"
+      [ -z "$cur" ] && cur="/"
+    else
+      cur="."
+      break
+    fi
+  done
+  if [ -L "$cur" ] || [ ! -d "$cur" ]; then
+    echo "error: unsafe $label directory: $(_scrub_path "$p")" >&2; exit 2
+  fi
+  if ! python3 - "$cur" <<'PYEOF'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.lstat(p)
+    sv = os.statvfs(p)
+except OSError:
+    sys.exit(1)
+if not stat.S_ISDIR(st.st_mode):
+    sys.exit(1)
+if (st.st_mode & 0o222) == 0:
+    sys.exit(1)
+if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+    sys.exit(1)
+sys.exit(0)
+PYEOF
+  then
+    echo "error: read-only $label directory: $(_scrub_path "$p")" >&2; exit 2
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  if [ -L "$p" ] || [ -d "$p" ] || [ ! -f "$p" ]; then
+    echo "error: unreadable $label file: $(_scrub_path "$p")" >&2; exit 2
+  fi
+  if ! python3 - "$p" <<'PYEOF'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.lstat(p)
+except OSError:
+    sys.exit(1)
+if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0:
+    sys.exit(1)
+sys.exit(0)
+PYEOF
+  then
+    echo "error: unreadable $label file: $(_scrub_path "$p")" >&2; exit 2
+  fi
+}
+
 if [ -n "${WCOS_SCOPES_IMAGE+x}" ]; then _reject_unsafe_path "WCOS_SCOPES_IMAGE" "$WCOS_SCOPES_IMAGE"; fi
 if [ -n "${WCOS_SCOPES_OUT+x}" ]; then _reject_unsafe_path "WCOS_SCOPES_OUT" "$WCOS_SCOPES_OUT"; fi
-if [ -n "${WCOS_SCOPES_BOOT_TIMEOUT+x}" ] && ! [[ "$WCOS_SCOPES_BOOT_TIMEOUT" =~ ^[0-9]+$ ]]; then echo "error: invalid WCOS_SCOPES_BOOT_TIMEOUT" >&2; exit 2; fi
+if [ -n "${WCOS_SCOPES_BOOT_TIMEOUT+x}" ] && { ! [[ "$WCOS_SCOPES_BOOT_TIMEOUT" =~ ^[0-9]+$ ]] || [ "$WCOS_SCOPES_BOOT_TIMEOUT" -lt 1 ] || [ "$WCOS_SCOPES_BOOT_TIMEOUT" -gt 86400 ]; }; then echo "error: invalid WCOS_SCOPES_BOOT_TIMEOUT" >&2; exit 2; fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 cd "$ROOT" || exit 1
@@ -70,7 +134,7 @@ skip() { echo "PHASE1-SCOPES: SKIP $*"; exit 77; }
 # judge LOGFILE BOOT_RC SHA_CHANGED -> prints the verdict line, returns 0 on PASS
 judge() {
   local log="$1" boot_rc="$2" sha_changed="$3" why=()
-  local clean; clean=$(tr -d '\r' < "$log" 2>/dev/null || true)
+  local clean; clean=$(head -c 16777216 -- "$log" 2>/dev/null | tr -d '\r' || true)
   has() { printf '%s\n' "$clean" | grep -aq -- "$1"; }
   if ! has "PHASE1-SCOPES-GUEST: RESULT 2 apps, 2 scopes PASS"; then
     local g; g=$(printf '%s\n' "$clean" | grep -a "PHASE1-SCOPES-GUEST: RESULT" | tail -n1 | sed 's/.*PHASE1-SCOPES-GUEST: //' || true)
@@ -92,7 +156,8 @@ judge() {
 if [ "${1:-}" = --verdict-only ]; then
   [ $# -eq 2 ] || { echo "usage: $0 [--verdict-only SERIAL_LOG]" >&2; exit 2; }
   _reject_unsafe_path "--verdict-only" "$2"
-  [ -r "$2" ] || { echo "PHASE1-SCOPES: 2 apps, 2 scopes FAIL (no such log: $2)"; exit 1; }
+  [ -e "$2" ] || { echo "PHASE1-SCOPES: 2 apps, 2 scopes FAIL (no such log: $(_scrub_path "$2"))"; exit 1; }
+  _reject_unreadable_file "--verdict-only" "$2"
   rc=0; judge "$2" 0 0 || rc=$?; exit "$rc"
 elif [ $# -gt 0 ]; then
   echo "usage: $0 [--verdict-only SERIAL_LOG]" >&2; exit 2
@@ -107,6 +172,8 @@ for t in sha256sum timeout; do command -v "$t" >/dev/null || skip "$t missing"; 
 [ -d "$PAYLOAD" ] && [ -f "$HELPER" ] || { echo "PHASE1-SCOPES: 2 apps, 2 scopes FAIL (payload $PAYLOAD or $HELPER missing)"; exit 1; }
 
 OUTDIR="${WCOS_SCOPES_OUT:-testing/results/phase1-scopes-$(date +%Y%m%d-%H%M%S)}"
+[ ! -e "$OUTDIR" ] || [ -d "$OUTDIR" ] || { echo "error: OUTDIR is not a directory: $(_scrub_path "$OUTDIR")" >&2; exit 2; }
+_reject_readonly_dir "OUTDIR" "$OUTDIR"
 STAGE="$OUTDIR/payload"
 mkdir -p "$OUTDIR" && rm -rf "$STAGE" && cp -a "$PAYLOAD" "$STAGE" \
   && install -d -m 0755 "$STAGE/usr/libexec/wcos" && install -m 0755 "$HELPER" "$STAGE/usr/libexec/wcos/wcos-run-helper" \
@@ -119,7 +186,7 @@ echo "PHASE1-SCOPES: payload staged in $STAGE (guest units + real wcos-run-helpe
 START=$(date +%s)
 BOOT_RC=0; timeout "${WCOS_SCOPES_BOOT_TIMEOUT:-900}" "$BOOT" --extra-units "$STAGE" > "$OUTDIR/boot-test.out" 2>&1 || BOOT_RC=$?
 echo "PHASE1-SCOPES: boot finished in $(( $(date +%s) - START ))s, boot test exit $BOOT_RC"
-tr -d '\r' < "$BOOTLOG" > "$OUTDIR/serial.clean.log" 2>/dev/null || true
+head -c 16777216 -- "$BOOTLOG" 2>/dev/null | tr -d '\r' > "$OUTDIR/serial.clean.log" || true
 grep -a "PHASE1-SCOPES-GUEST\|WCOS-BOOTCHECK\|WCOS-EXTRA\|systemd-boot-test:" "$OUTDIR/boot-test.out" | sed 's/^/  | /' | head -80 || true
 SHA_AFTER=$(sha256sum "$IMG" | cut -d' ' -f1)
 CHANGED=0; [ "$SHA_BEFORE" = "$SHA_AFTER" ] || CHANGED=1
