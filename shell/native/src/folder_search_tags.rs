@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::text;
 use crate::theme::Theme;
@@ -17,6 +17,39 @@ use crate::theme::Theme;
 pub const MAX_TAGS_PER_FILE: usize = 8;
 pub const MAX_SEARCH_RESULTS: usize = 500;
 pub const MAX_SEARCH_DEPTH: usize = 8;
+pub const MAX_TAGGED_FILES: usize = 4096;
+pub const MAX_QUERY_LEN: usize = 256;
+
+
+pub fn is_safe_folder_path(path: &Path) -> bool {
+    let Some(s) = path.to_str() else {
+        return false;
+    };
+    if s.is_empty()
+        || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return false;
+    }
+    if matches!(s, "/dev" | "/proc" | "/sys")
+        || s.starts_with("/dev/")
+        || s.starts_with("/proc/")
+        || s.starts_with("/sys/")
+    {
+        return false;
+    }
+    let mut cur = PathBuf::new();
+    for comp in path.components() {
+        cur.push(comp);
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return false;
+            }
+        }
+    }
+    true
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FileTagColor {
@@ -57,6 +90,12 @@ impl TagStore {
             return Err("tag name must be 1..=32 characters".to_string());
         }
         let key = path.into();
+        if !is_safe_folder_path(&key) {
+            return Err("disallowed path for file tag".to_string());
+        }
+        if !self.by_path.contains_key(&key) && self.by_path.len() >= MAX_TAGGED_FILES {
+            return Err(format!("max {MAX_TAGGED_FILES} tagged files"));
+        }
         let list = self.by_path.entry(key).or_default();
         if let Some(existing) = list
             .iter_mut()
@@ -129,6 +168,15 @@ pub fn search_folder(
     query: &FolderSearchQuery,
     tags: &TagStore,
 ) -> Result<Vec<FolderSearchHit>, String> {
+    if !is_safe_folder_path(root) {
+        return Err("disallowed search root path".to_string());
+    }
+    if query.text.len() > MAX_QUERY_LEN
+        || query.text.contains('\0')
+        || query.text.chars().any(|c| c.is_control())
+    {
+        return Err("invalid search query text".to_string());
+    }
     let root_meta = fs::symlink_metadata(root)
         .map_err(|e| format!("cannot inspect search root: {e}"))?;
     if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
@@ -459,5 +507,20 @@ mod tests {
             folder_search_status_banner(&q, &Err("symlink root".to_string()))
                 .contains("symlink root")
         );
+    }
+
+    #[test]
+    fn rejects_traversal_system_paths_and_control_queries() {
+        assert!(!is_safe_folder_path(Path::new("")));
+        assert!(!is_safe_folder_path(Path::new("/tmp/../etc")));
+        assert!(!is_safe_folder_path(Path::new("/proc/self")));
+        assert!(!is_safe_folder_path(Path::new("/tmp/bad\x07dir")));
+        let mut store = TagStore::new();
+        assert!(store.add_tag("/proc/self/cmdline", "bad", FileTagColor::Slate).is_err());
+        let bad_q = FolderSearchQuery {
+            text: "bad\0query".to_string(),
+            ..Default::default()
+        };
+        assert!(search_folder(&std::env::temp_dir(), &bad_q, &store).is_err());
     }
 }

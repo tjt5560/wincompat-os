@@ -6,10 +6,12 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Hard cap on items renamed in a single batch operation.
 pub const MAX_BATCH_RENAME_ITEMS: usize = 1000;
+/// Maximum single filename length in bytes (POSIX NAME_MAX).
+pub const MAX_FILENAME_BYTES: usize = 255;
 /// Hidden temporary prefix used during two-phase rename so cycles never clobber files.
 const BATCH_TMP_PREFIX: &str = ".wcos-batch-rename-tmp-";
 
@@ -151,10 +153,43 @@ fn validate_filename(name: &str) -> Option<String> {
     if name.is_empty() || name == "." || name == ".." {
         return Some("resulting name is empty or reserved".into());
     }
-    if name.contains('/') || name.contains('\\') || name.contains('\0') {
-        return Some("resulting name contains invalid path separator or NUL".into());
+    if name.len() > MAX_FILENAME_BYTES {
+        return Some("resulting name exceeds maximum filename length".into());
+    }
+    if name.contains('/') || name.contains('\\') || name.contains('\0') || name.chars().any(|c| c.is_control()) {
+        return Some("resulting name contains invalid path separator or control character".into());
     }
     None
+}
+
+pub fn is_safe_batch_dir(dir: &Path) -> bool {
+    let Some(s) = dir.to_str() else {
+        return false;
+    };
+    if s.is_empty()
+        || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
+        || dir.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return false;
+    }
+    if matches!(s, "/dev" | "/proc" | "/sys")
+        || s.starts_with("/dev/")
+        || s.starts_with("/proc/")
+        || s.starts_with("/sys/")
+    {
+        return false;
+    }
+    let mut cur = PathBuf::new();
+    for comp in dir.components() {
+        cur.push(comp);
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn validate_date_stamp(raw: &str) -> Option<String> {
@@ -264,6 +299,12 @@ pub fn apply_batch_rename(
     dir: &Path,
     plan: &BatchRenamePlan,
 ) -> Result<BatchRenameUndoRecord, String> {
+    if !is_safe_batch_dir(dir) {
+        return Err("refusing batch rename in disallowed directory".into());
+    }
+    if plan.rows.len() > MAX_BATCH_RENAME_ITEMS {
+        return Err("batch rename plan exceeds maximum item cap".into());
+    }
     if plan.has_conflicts() {
         return Err("cannot apply batch rename plan with conflicts".into());
     }
@@ -282,6 +323,12 @@ pub fn apply_batch_rename(
 
     let source_set: HashSet<&str> = changes.iter().map(|(o, _)| o.as_str()).collect();
     for (old_name, new_name) in &changes {
+        if let Some(reason) = validate_filename(old_name) {
+            return Err(format!("invalid source name ({old_name}): {reason}"));
+        }
+        if let Some(reason) = validate_filename(new_name) {
+            return Err(format!("invalid target name ({new_name}): {reason}"));
+        }
         let src = dir.join(old_name);
         let meta = fs::symlink_metadata(&src)
             .map_err(|e| format!("source missing ({old_name}): {e}"))?;
@@ -306,6 +353,12 @@ pub fn apply_batch_rename(
 /// Safely undo a completed batch rename. Refuses if any renamed file disappeared or if an
 /// unexpected file now occupies an original name.
 pub fn undo_batch_rename(record: &BatchRenameUndoRecord) -> Result<usize, String> {
+    if !is_safe_batch_dir(&record.dir) {
+        return Err("undo refused: disallowed directory".into());
+    }
+    if record.pairs.len() > MAX_BATCH_RENAME_ITEMS {
+        return Err("undo refused: record exceeds maximum item cap".into());
+    }
     if record.pairs.is_empty() {
         return Ok(0);
     }
@@ -317,9 +370,15 @@ pub fn undo_batch_rename(record: &BatchRenameUndoRecord) -> Result<usize, String
     let current_set: HashSet<&str> = reverse.iter().map(|(cur, _)| cur.as_str()).collect();
 
     for (cur_name, orig_name) in &reverse {
+        if validate_filename(cur_name).is_some() || validate_filename(orig_name).is_some() {
+            return Err("undo refused: invalid filename in undo record".into());
+        }
         let cur = record.dir.join(cur_name);
-        if fs::symlink_metadata(&cur).is_err() {
-            return Err(format!("undo refused: renamed file changed or missing ({cur_name})"));
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) if !meta.file_type().is_symlink() => {}
+            _ => {
+                return Err(format!("undo refused: renamed file changed, symlinked, or missing ({cur_name})"));
+            }
         }
         if !current_set.contains(orig_name.as_str()) {
             let orig = record.dir.join(orig_name);
@@ -434,5 +493,22 @@ mod tests {
         assert!(undo_batch_rename(&undo).is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_control_chars_traversal_and_system_dirs() {
+        assert!(!is_safe_batch_dir(Path::new("")));
+        assert!(!is_safe_batch_dir(Path::new("/tmp/../etc")));
+        assert!(!is_safe_batch_dir(Path::new("/proc/self")));
+        assert!(!is_safe_batch_dir(Path::new("/tmp/bad\x07dir")));
+        let plan = build_rename_preview(
+            &["ok.txt".into()],
+            &BatchRenameRule {
+                prefix: "bad\x1b_".into(),
+                ..BatchRenameRule::default()
+            },
+        );
+        assert!(plan.has_conflicts());
+        assert!(apply_batch_rename(Path::new("/proc"), &BatchRenamePlan { rows: vec![] }).is_err());
     }
 }

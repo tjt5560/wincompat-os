@@ -1112,6 +1112,13 @@ fn source_name(src: &Path, verb: &str) -> Result<OsString> {
 /// allowing POSIX shared-memory tmpfs under `/dev/shm`.
 pub fn is_forbidden_system_path(p: &Path) -> bool {
     let s = p.to_string_lossy();
+    if s.is_empty()
+        || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
+        || p.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return true;
+    }
     if s == "/dev/shm" || s.starts_with("/dev/shm/") {
         return false;
     }
@@ -3053,5 +3060,12 @@ mod tests {
         assert!(is_forbidden_system_path(Path::new("/dev/null")));
         assert!(!is_forbidden_system_path(Path::new("/dev/shm/wcos-test")));
         assert!(new_folder(Path::new("/proc"), OsStr::new("x"), false).is_err());
+    }
+
+    #[test]
+    fn dev_shm_traversal_and_control_chars_are_forbidden() {
+        assert!(is_forbidden_system_path(Path::new("/dev/shm/../../proc/self/mem")));
+        assert!(is_forbidden_system_path(Path::new("/tmp/bad\x07path")));
+        assert!(is_forbidden_system_path(Path::new("")));
     }
 }

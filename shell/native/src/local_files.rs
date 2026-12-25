@@ -15,13 +15,27 @@ use crate::text;
 pub const FILE_ID_PREFIX: &str = "/file:";
 pub const MAX_FILES_TOTAL: usize = 256;
 pub const MAX_DEPTH: usize = 2;
+pub const MAX_FILE_ID_BYTES: usize = 4096;
 const USER_DIRS: [&str; 3] = ["Documents", "Desktop", "Downloads"];
 
 /// Index bounded, symlink-safe regular files under `$HOME/{Documents,Desktop,Downloads}`
 /// for local Start search (P8). Returns an empty list when `hide_recent_files` is enabled (P5).
+fn has_symlink_ancestor(p: &Path) -> bool {
+    let mut cur = PathBuf::new();
+    for comp in p.components() {
+        cur.push(comp);
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn is_safe_user_path(p: &Path) -> bool {
     let s = p.to_string_lossy();
-    if s.is_empty() || s.contains('\0') {
+    if s.is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
         return false;
     }
     if p.components()
@@ -38,7 +52,7 @@ fn is_safe_user_path(p: &Path) -> bool {
 }
 
 pub fn index_user_files(home: &Path, hide_recent_files: bool) -> Vec<App> {
-    if !is_safe_user_path(home) {
+    if !is_safe_user_path(home) || has_symlink_ancestor(home) {
         return Vec::new();
     }
     if hide_recent_files {
@@ -126,6 +140,9 @@ fn scan_dir(dir: &Path, category: &str, depth: usize, out: &mut Vec<App>) {
 /// Extract an absolute local path from a `/file:...` Start entry ID.
 #[allow(dead_code)]
 pub fn file_path_from_id(id: &str) -> Option<PathBuf> {
+    if id.len() > MAX_FILE_ID_BYTES {
+        return None;
+    }
     let raw = id.strip_prefix(FILE_ID_PREFIX)?;
     if raw.is_empty() || raw.contains('\0') {
         return None;
@@ -140,7 +157,7 @@ pub fn file_path_from_id(id: &str) -> Option<PathBuf> {
 /// Open a local user file's containing folder in `wcos-explorer`, refusing symlinks.
 #[allow(dead_code)]
 pub fn open_local_file(path: &Path) -> bool {
-    if !path.is_absolute() || !is_safe_user_path(path) {
+    if !path.is_absolute() || !is_safe_user_path(path) || has_symlink_ancestor(path) {
         return false;
     }
     let Ok(meta) = fs::symlink_metadata(path) else {
@@ -320,5 +337,12 @@ mod tests {
         assert!(file_path_from_id("file:///dev/null").is_none());
         assert!(index_user_files(Path::new("/proc"), false).is_empty());
         assert!(!open_local_file(Path::new("/tmp/../etc/passwd")));
+    }
+
+    #[test]
+    fn rejects_control_chars_and_oversized_file_ids() {
+        assert!(file_path_from_id("/file:/tmp/bad\x1bname").is_none());
+        let huge = format!("{FILE_ID_PREFIX}/tmp/{}", "a".repeat(MAX_FILE_ID_BYTES));
+        assert!(file_path_from_id(&huge).is_none());
     }
 }
