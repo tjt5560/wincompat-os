@@ -194,12 +194,14 @@ def _clean_label(raw: str, max_len: int = MAX_PATH_LEN) -> str:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+"
+    r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+"
 )
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"`:;,)\]]+")
 
 
 def _scrub_user_path(text: object) -> str:
-    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+    out = _USER_PATH_RE.sub("/<user-dir>", str(text))
+    return _WIN_USER_PATH_RE.sub("/<user-dir>", out)
 
 
 def _norm_path(raw: str) -> str:

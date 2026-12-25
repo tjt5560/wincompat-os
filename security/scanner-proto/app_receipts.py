@@ -181,6 +181,44 @@ def _parse_cli_path(raw: str | Path) -> Path:
     return Path(raw_s)
 
 
+_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+")
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"`:;,)\]]+")
+
+
+def _scrub_user_path(text: object) -> str:
+    out = _USER_PATH_RE.sub("/<user-dir>", str(text))
+    return _WIN_USER_PATH_RE.sub("/<user-dir>", out)
+
+
+def _assert_writable_dir(dir_path: Path, label: str = "receipts_dir") -> None:
+    cur = Path(os.path.abspath(str(dir_path)))
+    while True:
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            parent = cur.parent
+            if parent == cur:
+                raise PermissionError(f"no existing ancestor for {label}: {_scrub_user_path(dir_path)}") from None
+            cur = parent
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlinked {label} ancestor: {_scrub_user_path(cur)}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory {label} ancestor: {_scrub_user_path(cur)}")
+        if (st.st_mode & 0o222) == 0:
+            raise PermissionError(f"read-only {label} (0o555/no write bits): {_scrub_user_path(cur)}")
+        if hasattr(os, "statvfs"):
+            try:
+                stv = os.statvfs(cur)
+            except OSError:
+                stv = None
+            if stv is not None and isinstance(getattr(stv, "f_flag", None), int) and (stv.f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise PermissionError(f"read-only filesystem for {label}: {_scrub_user_path(cur)}")
+        if not os.access(str(cur), os.W_OK | os.X_OK):
+            raise PermissionError(f"{label} is not writable: {_scrub_user_path(cur)}")
+        return
+
+
 def _reject_system_path(path: Path) -> None:
     raw = str(path)
     if not raw.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
@@ -189,16 +227,16 @@ def _reject_system_path(path: Path) -> None:
         raise ValueError(f"refusing parent-traversal path: {path}")
     for candidate in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
-            raise ValueError(f"refusing system path: {path}")
+            raise ValueError(f"refusing system path: {_scrub_user_path(path)}")
     try:
         st_self = os.lstat(raw)
     except FileNotFoundError:
         st_self = None
     if st_self is not None:
         if stat.S_ISLNK(st_self.st_mode):
-            raise ValueError(f"refusing symlinked receipts path: {path}")
+            raise ValueError(f"refusing symlinked receipts path: {_scrub_user_path(path)}")
         if stat.S_ISFIFO(st_self.st_mode) or stat.S_ISSOCK(st_self.st_mode) or stat.S_ISBLK(st_self.st_mode) or stat.S_ISCHR(st_self.st_mode):
-            raise ValueError(f"refusing special file receipts path: {path}")
+            raise ValueError(f"refusing special file receipts path: {_scrub_user_path(path)}")
     cur = Path(os.path.abspath(raw)).parent
     seen: set[str] = set()
     while str(cur) not in seen:
@@ -209,9 +247,9 @@ def _reject_system_path(path: Path) -> None:
             st_cur = None
         if st_cur is not None:
             if stat.S_ISLNK(st_cur.st_mode):
-                raise ValueError(f"refusing symlinked receipts ancestor: {cur}")
+                raise ValueError(f"refusing symlinked receipts ancestor: {_scrub_user_path(cur)}")
             if not stat.S_ISDIR(st_cur.st_mode):
-                raise ValueError(f"refusing non-directory receipts ancestor: {cur}")
+                raise ValueError(f"refusing non-directory receipts ancestor: {_scrub_user_path(cur)}")
         if cur.parent == cur:
             break
         cur = cur.parent
@@ -232,7 +270,9 @@ def _read_lines_no_follow(path: Path, max_bytes: int) -> list[bytes]:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"not a regular file: {path}")
+            raise ValueError(f"not a regular file: {_scrub_user_path(path)}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(f"receipts file is unreadable (mode 000): {_scrub_user_path(path)}")
         cap = max_bytes * 2
         if st.st_size > cap:
             raise ValueError(f"receipts file unexpectedly large: {st.st_size} bytes")
@@ -255,6 +295,7 @@ def _write_lines_atomic(path: Path, lines: list[bytes], mode: int = 0o640) -> No
     _reject_system_path(path)
     if path.is_dir():
         raise ValueError(f"refusing to overwrite directory: {path}")
+    _assert_writable_dir(path.parent, "receipts_dir")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = b"".join(ln.rstrip(b"\r\n") + b"\n" for ln in lines)
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-receipts-", suffix=".tmp", dir=str(path.parent))

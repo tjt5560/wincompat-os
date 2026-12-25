@@ -583,24 +583,66 @@ def _reject_constant(token: str) -> Any:
     raise ValueError(f"disallowed JSON constant: {token!r}")
 
 
+_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+")
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"`:;,)\]]+")
+
+
+def _scrub_user_path(text: object) -> str:
+    out = _USER_PATH_RE.sub("/<user-dir>", str(text))
+    return _WIN_USER_PATH_RE.sub("/<user-dir>", out)
+
+
+def _assert_writable_dir(dir_path: str, label: str = "state directory") -> None:
+    cur = os.path.abspath(dir_path)
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                raise ABSlotPolicyError("io", f"no existing ancestor for {label}: {_scrub_user_path(dir_path)}") from None
+            cur = parent
+            continue
+        except OSError as exc:
+            raise ABSlotPolicyError("io", f"cannot inspect {label}: {_scrub_user_path(exc)}") from None
+        if stat.S_ISLNK(st.st_mode):
+            raise ABSlotPolicyError("io", f"{label} has symlinked ancestor: {_scrub_user_path(cur)}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise ABSlotPolicyError("io", f"{label} has non-directory ancestor: {_scrub_user_path(cur)}")
+        if (st.st_mode & 0o222) == 0:
+            raise ABSlotPolicyError("io", f"{label} is read-only (0o555/no write bits): {_scrub_user_path(cur)}")
+        if hasattr(os, "statvfs"):
+            try:
+                stv = os.statvfs(cur)
+            except OSError:
+                stv = None
+            if stv is not None and isinstance(getattr(stv, "f_flag", None), int) and (stv.f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise ABSlotPolicyError("io", f"{label} is on a read-only filesystem: {_scrub_user_path(cur)}")
+        if not os.access(cur, os.W_OK | os.X_OK):
+            raise ABSlotPolicyError("io", f"{label} is not writable: {_scrub_user_path(cur)}")
+        return
+
+
 def _check_safe_path(path: str, label: str = "state path") -> None:
     if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
         raise ABSlotPolicyError("io", f"invalid {label}")
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if ".." in parts:
-        raise ABSlotPolicyError("io", f"{label} must not contain '..': {path}")
+        raise ABSlotPolicyError("io", f"{label} must not contain '..': {_scrub_user_path(path)}")
     for candidate in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
-            raise ABSlotPolicyError("io", f"{label} must not point into /dev, /proc, or /sys: {path}")
+            raise ABSlotPolicyError("io", f"{label} must not point into /dev, /proc, or /sys: {_scrub_user_path(path)}")
     try:
         st_self = os.lstat(path)
     except FileNotFoundError:
         st_self = None
     if st_self is not None:
         if stat.S_ISLNK(st_self.st_mode):
-            raise ABSlotPolicyError("io", f"{label} must not be a symlink: {path}")
+            raise ABSlotPolicyError("io", f"{label} must not be a symlink: {_scrub_user_path(path)}")
         if stat.S_ISFIFO(st_self.st_mode) or stat.S_ISSOCK(st_self.st_mode) or stat.S_ISBLK(st_self.st_mode) or stat.S_ISCHR(st_self.st_mode):
-            raise ABSlotPolicyError("io", f"{label} must not be a special file: {path}")
+            raise ABSlotPolicyError("io", f"{label} must not be a special file: {_scrub_user_path(path)}")
     cur = os.path.dirname(os.path.abspath(path))
     seen: set[str] = set()
     while cur and cur not in seen:
@@ -611,9 +653,9 @@ def _check_safe_path(path: str, label: str = "state path") -> None:
             st_cur = None
         if st_cur is not None:
             if stat.S_ISLNK(st_cur.st_mode):
-                raise ABSlotPolicyError("io", f"{label} has symlinked ancestor: {cur}")
+                raise ABSlotPolicyError("io", f"{label} has symlinked ancestor: {_scrub_user_path(cur)}")
             if not stat.S_ISDIR(st_cur.st_mode):
-                raise ABSlotPolicyError("io", f"{label} has non-directory ancestor: {cur}")
+                raise ABSlotPolicyError("io", f"{label} has non-directory ancestor: {_scrub_user_path(cur)}")
         parent = os.path.dirname(cur)
         if parent == cur:
             break
@@ -626,11 +668,13 @@ def load_state_file(path: str) -> dict[str, Any]:
     try:
         fd = os.open(path, os.O_RDONLY | _NOFOLLOW | _CLOEXEC | _NONBLOCK | _NOCTTY)
     except OSError as e:
-        raise ABSlotPolicyError("io", f"cannot open state file {path}: {e.strerror or e}") from None
+        raise ABSlotPolicyError("io", _scrub_user_path(f"cannot open state file {path}: {e.strerror or e}")) from None
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ABSlotPolicyError("io", f"state path is not a regular file: {path}")
+            raise ABSlotPolicyError("io", f"state path is not a regular file: {_scrub_user_path(path)}")
+        if (st.st_mode & 0o444) == 0:
+            raise ABSlotPolicyError("io", f"state file is unreadable (mode 000): {_scrub_user_path(path)}")
         if st.st_size > MAX_STATE_BYTES:
             raise ABSlotPolicyError("bad_state", f"state file exceeds size cap ({st.st_size} > {MAX_STATE_BYTES})")
         chunks: list[bytes] = []
@@ -660,6 +704,7 @@ def save_state_file(path: str, state: dict[str, Any]) -> None:
     if os.path.isdir(path):
         raise ABSlotPolicyError("io", f"state destination must not be a directory: {path}")
     parent = os.path.dirname(os.path.abspath(path))
+    _assert_writable_dir(parent, "state directory")
     try:
         os.makedirs(parent, mode=0o700, exist_ok=True)
     except OSError as e:

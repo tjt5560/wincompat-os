@@ -175,33 +175,75 @@ def _reject_constant(tok: str) -> Any:
     raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
 
 
+_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+")
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"`:;,)\]]+")
+
+
+def _scrub_user_path(text: object) -> str:
+    out = _USER_PATH_RE.sub("/<user-dir>", str(text))
+    return _WIN_USER_PATH_RE.sub("/<user-dir>", out)
+
+
+def _assert_writable_dir(dir_path: Path, label: str = "store_dir") -> Path:
+    safe = _check_safe_path(dir_path, label)
+    cur = safe
+    while True:
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            parent = cur.parent
+            if parent == cur:
+                raise PermissionError(f"no existing ancestor for {label}: {_scrub_user_path(safe)}") from None
+            cur = parent
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink ancestor in {label}: {_scrub_user_path(cur)}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
+        if (st.st_mode & 0o222) == 0:
+            raise PermissionError(f"read-only {label} (0o555/no write bits): {_scrub_user_path(cur)}")
+        if hasattr(os, "statvfs"):
+            try:
+                stv = os.statvfs(cur)
+            except OSError:
+                stv = None
+            if stv is not None and isinstance(getattr(stv, "f_flag", None), int) and (stv.f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise PermissionError(f"read-only filesystem for {label}: {_scrub_user_path(cur)}")
+        if not os.access(str(cur), os.W_OK | os.X_OK):
+            raise PermissionError(f"{label} is not writable: {_scrub_user_path(cur)}")
+        return safe
+
+
 def _check_safe_path(path: Path | str, label: str = "path") -> Path:
     raw = os.fspath(path)
     if (
         not isinstance(raw, str)
-        or not raw
+        or not raw.strip()
         or "\x00" in raw
         or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw)
     ):
         raise ValueError(f"invalid {label}: empty, NUL, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing '..' traversal in {label}: {raw}")
+        raise ValueError(f"refusing '..' traversal in {label}: {_scrub_user_path(raw)}")
     for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise ValueError(f"refusing system path in {label}: {raw}")
+                raise ValueError(f"refusing system path in {label}: {_scrub_user_path(raw)}")
     p = Path(os.path.abspath(raw))
     cur = Path(p.anchor)
-    for part in p.parts[1:]:
+    parts = p.parts[1:]
+    for idx, part in enumerate(parts):
         cur = cur / part
         try:
             st = os.lstat(cur)
         except FileNotFoundError:
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink component in {label}: {cur}")
-        if cur == p and not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-            raise ValueError(f"refusing special file in {label}: {cur}")
+            raise ValueError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file in {label}: {_scrub_user_path(cur)}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return p
 
 
@@ -218,7 +260,9 @@ def _read_regular_no_follow(path: Path, max_bytes: int) -> bytes:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"not a regular file: {path}")
+            raise ValueError(f"not a regular file: {_scrub_user_path(path)}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(f"permissions store is unreadable (mode 000): {_scrub_user_path(path)}")
         if st.st_size > max_bytes:
             raise ValueError(f"file exceeds {max_bytes} bytes: {path}")
         chunks: list[bytes] = []
@@ -266,6 +310,7 @@ def save_store_atomic(path: Path, doc: dict[str, Any], mode: int = 0o640) -> Non
     safe = _check_safe_path(path, "store_path")
     if safe.exists() and safe.is_dir():
         raise ValueError(f"refusing to overwrite directory: {safe}")
+    _assert_writable_dir(safe.parent, "store_dir")
     safe.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _check_safe_path(safe.parent, "store_dir")
     path = safe

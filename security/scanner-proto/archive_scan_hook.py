@@ -46,8 +46,9 @@ MAX_MEMBER_BYTES = 128 * 1024 * 1024  # 128 MiB
 MAX_COMPRESSION_RATIO = 100.0
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024  # 512 MiB cap on raw archive file size
 _USER_PATH_RE = re.compile(
-    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+"
+    r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+"
 )
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"`:;,)\]]+")
 _FAT_CHMOD_ERRNOS = frozenset(
     e for e in (
         errno.EPERM,
@@ -59,7 +60,8 @@ _FAT_CHMOD_ERRNOS = frozenset(
 
 
 def _scrub_user_path(text: object) -> str:
-    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+    out = _USER_PATH_RE.sub("/<user-dir>", str(text))
+    return _WIN_USER_PATH_RE.sub("/<user-dir>", out)
 
 
 def _is_readonly_dir(path: Path) -> bool:
@@ -83,7 +85,7 @@ def _is_readonly_dir(path: Path) -> bool:
             return True
         try:
             sv = os.statvfs(cur)
-            if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+            if isinstance(getattr(sv, "f_flag", None), int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
                 return True
         except OSError:
             pass
