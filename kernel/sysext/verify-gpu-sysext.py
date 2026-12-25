@@ -45,12 +45,18 @@ MAX_HASH_BYTES = 1024 * 1024 * 1024
 
 def _assert_safe_path(path: Path, label: str = "path") -> None:
     raw = str(path)
-    if not raw.strip() or "\x00" in raw or any(ord(c) < 32 for c in raw):
+    if not raw.strip() or "\x00" in raw or any(ord(c) < 32 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: empty, NUL, or control-char path refused")
     if ".." in path.parts:
         raise ValueError(f"{label}: path traversal refused: {raw}")
     if path.is_symlink():
         raise ValueError(f"{label}: symlink refused: {raw}")
+    try:
+        lst = os.lstat(raw)
+    except OSError:
+        lst = None
+    if lst is not None and (stat.S_ISFIFO(lst.st_mode) or stat.S_ISSOCK(lst.st_mode) or stat.S_ISCHR(lst.st_mode) or stat.S_ISBLK(lst.st_mode)):
+        raise ValueError(f"{label}: special file refused: {raw}")
     for ancestor in path.parents:
         if ancestor == Path("/") or str(ancestor) in ("", "."):
             continue
@@ -385,12 +391,16 @@ def verify_artifact(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Verify an ABI-locked WCOS GPU systemd-sysext.")
-    p.add_argument("artifact", type=Path, help="Path to .raw sysext image or staged directory")
+    def _cli_path(raw: str) -> Path:
+        if not raw.strip() or "\x00" in raw or any(ord(c) < 32 or ord(c) == 0x7F for c in raw):
+            raise argparse.ArgumentTypeError("empty, whitespace, or control-char path refused")
+        return Path(raw)
+    p.add_argument("artifact", type=_cli_path, help="Path to .raw sysext image or staged directory")
     p.add_argument("--expected-kernel-release", default=None, help="Require exact WCOS_KERNEL_RELEASE match")
     p.add_argument("--expected-branch", default=None, help="Require exact WCOS_GPU_BRANCH match")
     p.add_argument("--expected-abi-sha256", default=None, help="Require exact WCOS_KERNEL_ABI_SHA256 hex match")
-    p.add_argument("--abi-file", type=Path, default=None, help="Compute expected ABI SHA-256 from this file")
-    p.add_argument("--sha256-file", type=Path, default=None, help="Verify .raw against this .sha256 file")
+    p.add_argument("--abi-file", type=_cli_path, default=None, help="Compute expected ABI SHA-256 from this file")
+    p.add_argument("--sha256-file", type=_cli_path, default=None, help="Verify .raw against this .sha256 file")
     p.add_argument("--os-id", default="wcos", help="Expected ID= (default: wcos)")
     p.add_argument("--arch", default="x86-64", help="Expected ARCHITECTURE= (default: x86-64)")
     p.add_argument("--json", action="store_true", help="Emit JSON verification report")
@@ -403,6 +413,18 @@ def main(argv: list[str] | None = None) -> int:
         _assert_safe_path(args.artifact, "artifact")
         if args.sha256_file is not None:
             _assert_safe_path(args.sha256_file, "sha256-file")
+        for _lbl, _val in (
+            ("expected-kernel-release", args.expected_kernel_release),
+            ("expected-branch", args.expected_branch),
+            ("os-id", args.os_id),
+            ("arch", args.arch),
+        ):
+            if _val is not None and (not _val.strip() or any(ord(c) < 32 or ord(c) == 0x7F for c in _val)):
+                raise ValueError(f"{_lbl}: empty or control-char value refused")
+        if args.expected_abi_sha256 is not None:
+            _h = args.expected_abi_sha256.strip()
+            if len(_h) != 64 or any(ch not in "0123456789abcdefABCDEF" for ch in _h):
+                raise ValueError("expected-abi-sha256: must be 64 hex chars")
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

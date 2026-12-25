@@ -4,11 +4,17 @@
 # Needs a QEMU slot; not part of smoke. Usage: open-hook-guest-test.sh IMAGE OUTDIR   (never writes to IMAGE)
 # Set CHILD_START_ROOT to a prepared child-start stage to run that check in the same boot.
 set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
-    echo "error: ${label} path must not be empty" >&2
+  if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]]; then
+    echo "error: ${label} path must not be empty or whitespace" >&2
+    exit 2
+  fi
+  if [[ "$p" == *[[:cntrl:]]* ]]; then
+    echo "error: refusing control character in ${label}" >&2
     exit 2
   fi
   case "$p" in
@@ -33,6 +39,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -69,11 +79,14 @@ _reject_unsafe_path "OUTDIR" "$2"
 if [ -L "$2" ] || [ -p "$2" ] || { [ -e "$2" ] && [ ! -d "$2" ]; }; then
   echo "error: OUTDIR must be a regular directory path: $2" >&2; exit 2
 fi
-if [ -n "${CHILD_START_ROOT:-}" ]; then
+if [ -n "${CHILD_START_ROOT+x}" ]; then
   _reject_unsafe_path "CHILD_START_ROOT" "$CHILD_START_ROOT"
   if [ -L "$CHILD_START_ROOT" ] || [ ! -d "$CHILD_START_ROOT" ]; then
     echo "error: CHILD_START_ROOT must be an existing regular directory: $CHILD_START_ROOT" >&2; exit 2
   fi
+fi
+if [ -n "${QEMU_TIMEOUT+x}" ] && [ -z "$QEMU_TIMEOUT" ]; then
+  echo "error: QEMU_TIMEOUT must not be empty" >&2; exit 2
 fi
 if ! [[ "${QEMU_TIMEOUT:-5400}" =~ ^[1-9][0-9]*$ ]]; then
   echo "error: QEMU_TIMEOUT must be a positive integer (got '${QEMU_TIMEOUT:-}')" >&2; exit 2

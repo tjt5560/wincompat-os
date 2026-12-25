@@ -48,6 +48,12 @@ def _assert_safe_path(path):
         raise Unreadable(f"path traversal refused: {raw}")
     if p.is_symlink():
         raise Unreadable(f"symlink refused: {raw}")
+    try:
+        lst = os.lstat(raw)
+    except OSError:
+        lst = None
+    if lst is not None and (stat.S_ISFIFO(lst.st_mode) or stat.S_ISSOCK(lst.st_mode) or stat.S_ISCHR(lst.st_mode) or stat.S_ISBLK(lst.st_mode)):
+        raise Unreadable(f"special file refused: {raw}")
     for ancestor in p.parents:
         if ancestor == pathlib.Path("/") or str(ancestor) in ("", "."):
             continue

@@ -32,12 +32,18 @@ MAX_CONFIG_BYTES = 8 * 1024 * 1024
 
 def _assert_safe_path(path: Path, label: str = "path") -> None:
     raw = str(path)
-    if not raw.strip() or "\x00" in raw or any(ord(c) < 32 for c in raw):
+    if not raw.strip() or "\x00" in raw or any(ord(c) < 32 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: empty, NUL, or control-char path refused")
     if ".." in path.parts:
         raise ValueError(f"{label}: path traversal refused: {raw}")
     if path.is_symlink():
         raise ValueError(f"{label}: symlink refused: {raw}")
+    try:
+        lst = os.lstat(raw)
+    except OSError:
+        lst = None
+    if lst is not None and (stat.S_ISFIFO(lst.st_mode) or stat.S_ISSOCK(lst.st_mode) or stat.S_ISCHR(lst.st_mode) or stat.S_ISBLK(lst.st_mode)):
+        raise ValueError(f"{label}: special file refused: {raw}")
     for ancestor in path.parents:
         if ancestor == Path("/") or str(ancestor) in ("", "."):
             continue
@@ -112,9 +118,13 @@ def check(want: dict[str, str], kconfig: str | None, got: dict[str, str] | None)
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Check that forced dm-verity signatures would take effect")
-    ap.add_argument("fragments", nargs="+", type=Path)
-    ap.add_argument("--kconfig", type=Path)
-    ap.add_argument("--resolved", type=Path)
+    def _cli_path(raw: str) -> Path:
+        if not raw.strip() or "\x00" in raw or any(ord(c) < 32 or ord(c) == 0x7F for c in raw):
+            raise argparse.ArgumentTypeError("empty, whitespace, or control-char path refused")
+        return Path(raw)
+    ap.add_argument("fragments", nargs="+", type=_cli_path)
+    ap.add_argument("--kconfig", type=_cli_path)
+    ap.add_argument("--resolved", type=_cli_path)
     a = ap.parse_args()
     try:
         want = parse(a.fragments)

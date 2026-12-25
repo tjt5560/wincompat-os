@@ -62,12 +62,18 @@ MAX_FRAGMENT_BYTES: int = 8 * 1024 * 1024
 
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
     raw = str(path)
-    if not raw.strip() or "\x00" in raw or any(ord(c) < 32 for c in raw):
+    if not raw.strip() or "\x00" in raw or any(ord(c) < 32 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: empty, NUL, or control-char path refused")
     if ".." in path.parts:
         raise ValueError(f"{label}: path traversal refused: {raw}")
     if path.is_symlink():
         raise ValueError(f"{label}: symlink refused: {raw}")
+    try:
+        lst = os.lstat(raw)
+    except OSError:
+        lst = None
+    if lst is not None and (stat.S_ISFIFO(lst.st_mode) or stat.S_ISSOCK(lst.st_mode) or stat.S_ISCHR(lst.st_mode) or stat.S_ISBLK(lst.st_mode)):
+        raise ValueError(f"{label}: special file refused: {raw}")
     for ancestor in path.parents:
         if ancestor == pathlib.Path("/") or str(ancestor) in ("", "."):
             continue
@@ -259,10 +265,14 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--list", action="store_true", help="List available hardware fragments")
     mode.add_argument("--check", action="store_true", help="Validate fragments against wcos.config")
     mode.add_argument("--merge", action="store_true", help="Validate and write merged config")
-    ap.add_argument("--base", type=pathlib.Path, default=default_base, help="Base wcos.config path")
-    ap.add_argument("--hardware-dir", type=pathlib.Path, default=default_hw_dir, help="Hardware fragments directory")
+    def _cli_path(raw: str) -> pathlib.Path:
+        if not raw.strip() or "\x00" in raw or any(ord(c) < 32 or ord(c) == 0x7F for c in raw):
+            raise argparse.ArgumentTypeError("empty, whitespace, or control-char path refused")
+        return pathlib.Path(raw)
+    ap.add_argument("--base", type=_cli_path, default=default_base, help="Base wcos.config path")
+    ap.add_argument("--hardware-dir", type=_cli_path, default=default_hw_dir, help="Hardware fragments directory")
     ap.add_argument("--fragments", nargs="+", help="Optional subset of fragment filenames/stems")
-    ap.add_argument("--out", type=pathlib.Path, help="Output file path for --merge")
+    ap.add_argument("--out", type=_cli_path, help="Output file path for --merge")
     ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
     args = ap.parse_args(argv)
 

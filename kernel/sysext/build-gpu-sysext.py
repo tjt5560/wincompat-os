@@ -61,12 +61,18 @@ MAX_HASH_BYTES = 1024 * 1024 * 1024
 
 def _assert_safe_path(path: Path, label: str = "path") -> None:
     raw = str(path)
-    if not raw.strip() or "\x00" in raw or any(ord(c) < 32 for c in raw):
+    if not raw.strip() or "\x00" in raw or any(ord(c) < 32 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: empty, NUL, or control-char path refused")
     if ".." in path.parts:
         raise ValueError(f"{label}: path traversal refused: {raw}")
     if path.is_symlink():
         raise ValueError(f"{label}: symlink refused: {raw}")
+    try:
+        lst = os.lstat(raw)
+    except OSError:
+        lst = None
+    if lst is not None and (stat.S_ISFIFO(lst.st_mode) or stat.S_ISSOCK(lst.st_mode) or stat.S_ISCHR(lst.st_mode) or stat.S_ISBLK(lst.st_mode)):
+        raise ValueError(f"{label}: special file refused: {raw}")
     for ancestor in path.parents:
         if ancestor == Path("/") or str(ancestor) in ("", "."):
             continue
@@ -397,15 +403,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--driver-version", required=True, help="Upstream driver version, e.g. 580.95.05")
     p.add_argument("--kernel-release", required=True, help="Exact target kernel release, e.g. 7.3.9-wcos")
-    p.add_argument("--modules-dir", required=True, type=Path, help="Directory with prebuilt .ko/.ko.zst modules")
-    p.add_argument("--userspace-dir", type=Path, default=None, help="Optional userspace files directory")
+    def _cli_path(raw: str) -> Path:
+        if not raw.strip() or "\x00" in raw or any(ord(c) < 32 or ord(c) == 0x7F for c in raw):
+            raise argparse.ArgumentTypeError("empty, whitespace, or control-char path refused")
+        return Path(raw)
+    p.add_argument("--modules-dir", required=True, type=_cli_path, help="Directory with prebuilt .ko/.ko.zst modules")
+    p.add_argument("--userspace-dir", type=_cli_path, default=None, help="Optional userspace files directory")
     p.add_argument(
         "--abi-file",
-        type=Path,
+        type=_cli_path,
         default=None,
         help="Optional kernel Module.symvers (or .config) to pin WCOS_KERNEL_ABI_SHA256",
     )
-    p.add_argument("--output-dir", required=True, type=Path, help="Output directory for .raw, .sha256, and manifest")
+    p.add_argument("--output-dir", required=True, type=_cli_path, help="Output directory for .raw, .sha256, and manifest")
     p.add_argument(
         "--format",
         choices=("ext4", "squashfs", "dir"),
