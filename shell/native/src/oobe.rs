@@ -1817,7 +1817,7 @@ mod tests {
     fn refuses_traversal_and_system_paths() {
         assert!(read_firstboot_flag(Path::new("/tmp/../etc/firstboot")).is_none());
         assert!(read_firstboot_flag(Path::new("/proc/self/cmdline")).is_none());
-        assert!(save_privacy(Path::new("/dev/null"), &PrivacyChoices::default()).is_err());
-        assert!(save_privacy(Path::new("/tmp/../privacy.conf"), &PrivacyChoices::default()).is_err());
+        assert!(save_privacy_atomic(Path::new("/dev/null"), &PrivacyChoices::default()).is_err());
+        assert!(save_privacy_atomic(Path::new("/tmp/../privacy.conf"), &PrivacyChoices::default()).is_err());
     }
 }
