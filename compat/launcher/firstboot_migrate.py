@@ -62,10 +62,10 @@ def _load_module(name: str, path: pathlib.Path) -> Any:
 
 
 def _check_not_system_path(path: pathlib.Path, label: str) -> None:
-    s = str(path)
-    for prefix in FORBIDDEN_SYSTEM_PREFIXES:
-        if s == prefix or s.startswith(prefix + "/"):
-            raise ValueError(f"{label}: refusing system path {path}")
+    for candidate in (str(path), str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_SYSTEM_PREFIXES:
+            if candidate == prefix or candidate.startswith(prefix + "/"):
+                raise ValueError(f"{label}: refusing system path {path}")
 
 
 def _scan_dir_readonly(
