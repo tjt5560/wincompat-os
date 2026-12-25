@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 # Boot smoke test: build initramfs, boot in QEMU, assert markers. Log in work/boot-<kernel>.log
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
+  if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
+  case "$p" in
+    *[[:cntrl:]]*)
+      echo "error: refusing control character in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
   case "$p" in
     *".."*)
       local old_ifs="$IFS" comp
@@ -31,6 +39,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -68,8 +80,9 @@ if ! [[ "$SMP_VAL" =~ ^[1-9][0-9]*$ ]] || [ "$SMP_VAL" -gt 128 ]; then
   exit 2
 fi
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
-K="${1:-}"
-if [ -n "$K" ]; then
+K=""
+if [ "$#" -eq 1 ]; then
+  K="$1"
   _reject_unsafe_path "kernel" "$K"
   if [ -L "$K" ] || [ -p "$K" ] || [ -d "$K" ] || [ ! -f "$K" ]; then
     echo "error: kernel must be an existing regular file: $K" >&2
@@ -89,7 +102,7 @@ CLEAN="$(mktemp "$WORK/boot-test.clean.XXXXXX")"
 chmod 600 "$CLEAN"
 trap 'rm -f "$CLEAN"' EXIT INT TERM
 start=$(date +%s)
-"$HERE/run-qemu.sh" "$K" > "$LOG" 2>&1 < /dev/null
+"$HERE/run-qemu.sh" "$K" > "$LOG" 2>&1 < /dev/null || true
 echo "boot finished in $(( $(date +%s) - start ))s, log: $LOG"
 head -c 16777216 "$LOG" | tr -d '\r' > "$CLEAN"
 grep -a "^initrd .* sha256 " "$CLEAN" || echo "initrd: (no initrd line in log)"   # from run-qemu.sh stderr; smoke.py records it
@@ -105,6 +118,6 @@ expect "WCOS-BOOT-OK"
 if grep -aqE 'module binfmt_misc:|section size must match' "$CLEAN"; then
   fail=$((fail+1)); echo "  FAIL console has stale-module kernel messages:"; grep -aE 'module binfmt_misc:|section size must match' "$CLEAN" | head -3 | sed 's/^/  | /'
 else echo "  ok   console free of stale-module messages"; fi
-grep "WCOS-INIT" "$CLEAN" | sed 's/^/  | /'
+(grep "WCOS-INIT" "$CLEAN" || true) | sed 's/^/  | /'
 echo "boot-test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
