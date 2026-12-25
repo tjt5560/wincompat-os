@@ -62,6 +62,8 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
             continue
         if ancestor.is_symlink():
             raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f"{label}: non-directory ancestor refused: {ancestor}")
     for candidate in (raw, str(path.resolve(strict=False))):
         for forbidden in FORBIDDEN_PREFIXES:
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
@@ -408,6 +410,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     args = parse_args(argv)
     try:
         _assert_safe_path(args.artifact, "artifact")

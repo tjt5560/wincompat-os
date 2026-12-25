@@ -60,6 +60,8 @@ def _assert_safe_host_path(path: pathlib.Path, label: str) -> None:
     while True:
         if cur.is_symlink():
             raise ManifestError(f"symlinked parent directory refused for {label}: {cur}")
+        if cur.exists() and not cur.is_dir():
+            raise ManifestError(f"non-directory ancestor refused for {label}: {cur}")
         if cur == cur.parent:
             break
         cur = cur.parent
@@ -592,6 +594,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     path_flags = {
         "--rootfs", "--output", "--verify", "--check-manifest-pins",

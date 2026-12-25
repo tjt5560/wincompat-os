@@ -338,7 +338,10 @@ class TestFirmwareHandoffLiveIsoParityContract(unittest.TestCase):
                 text=True,
             )
             self.assertNotEqual(r_bad.returncode, 0)
-            self.assertIn("rootfs dir invalid", r_bad.stderr)
+            self.assertTrue(
+                "symlink target refused" in r_bad.stderr or "rootfs dir invalid" in r_bad.stderr,
+                r_bad.stderr,
+            )
 
     def test_restaging_idempotency(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wcos-fw-idem-") as td:

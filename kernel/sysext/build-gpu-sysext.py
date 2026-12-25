@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -78,6 +79,8 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
             continue
         if ancestor.is_symlink():
             raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f"{label}: non-directory ancestor refused: {ancestor}")
     for candidate in (raw, str(path.resolve(strict=False))):
         for forbidden in FORBIDDEN_PREFIXES:
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
@@ -89,19 +92,34 @@ def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
     if dest.exists() and dest.is_dir():
         raise ValueError(f"refusing to overwrite directory: {dest}")
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-sysext-", suffix=".tmp", dir=str(dest.parent))
+    tmp_name = str(dest.parent / f".wcos-sysext-{os.getpid()}-{secrets.token_hex(6)}.tmp")
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(tmp_name, flags, mode)
     try:
         os.fchmod(fd, mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fd = -1
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
+        raw = text.encode("utf-8")
+        view = memoryview(raw)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError(f"short write to {tmp_name}")
+            written += n
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
         os.replace(tmp_name, str(dest))
     except Exception:
         if fd >= 0:
             os.close(fd)
-        if os.path.exists(tmp_name):
+        if os.path.lexists(tmp_name):
             os.unlink(tmp_name)
         raise
 
@@ -430,6 +448,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     args = parse_args(argv)
     if args.branch not in SUPPORTED_BRANCHES:
         print(

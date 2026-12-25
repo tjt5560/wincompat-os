@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import pathlib
+import secrets
 import re
 import stat
 import sys
@@ -247,21 +248,40 @@ def write_atomic(out_path: pathlib.Path, content: str) -> None:
     if out_path.exists() and out_path.is_dir():
         raise ValueError(f"refusing to overwrite directory: {out_path}")
     out_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-hwcfg-", dir=str(out_path.parent))
+    tmp_name = str(out_path.parent / f".wcos-hwcfg-{os.getpid()}-{secrets.token_hex(6)}.tmp")
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(tmp_name, flags, 0o600)
     try:
         os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
+        raw = content.encode("utf-8")
+        view = memoryview(raw)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError(f"short write to {tmp_name}")
+            written += n
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
         os.replace(tmp_name, out_path)
     except Exception:
-        if os.path.exists(tmp_name):
+        if fd >= 0:
+            os.close(fd)
+        if os.path.lexists(tmp_name):
             os.unlink(tmp_name)
         raise
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     default_base, default_hw_dir = default_paths()
     ap = argparse.ArgumentParser(
         description="Validate and merge WCOS bare-metal hardware kernel config fragments."

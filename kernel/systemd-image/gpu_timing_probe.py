@@ -89,10 +89,17 @@ def _validate_no_traversal_or_symlink(path_str: str, label: str) -> Path:
             continue
         if ancestor.is_symlink():
             raise ValueError(f"symlinked ancestor refused for {label}: {ancestor}")
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f"non-directory ancestor refused for {label}: {ancestor}")
     if os.path.lexists(path_str):
         st = os.lstat(path_str)
-        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode):
-            raise ValueError(f"FIFO/socket refused for {label}: {path_str}")
+        if (
+            stat.S_ISFIFO(st.st_mode)
+            or stat.S_ISSOCK(st.st_mode)
+            or stat.S_ISBLK(st.st_mode)
+            or stat.S_ISCHR(st.st_mode)
+        ):
+            raise ValueError(f"special file refused for {label}: {path_str}")
     return p
 
 
@@ -527,6 +534,7 @@ def detect_drm_driver(card_name: str = "card0") -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     parser = argparse.ArgumentParser(
         description="WCOS Phase 3 virtio-gpu / DRM frame-timing and vsync readiness probe"
     )
