@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 <#
 .SYNOPSIS
     Standalone, non-admin Windows QEMU/OVMF launcher for a WCOS VM preview bundle.

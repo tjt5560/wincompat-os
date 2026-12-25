@@ -37,7 +37,7 @@ MAX_START_MIB = 1 << 20  # 1 TiB upper bound on guest disk offset
 MAX_GPT_ENTRIES = 1024
 MIN_GPT_ENTRY_SIZE = 128
 MAX_GPT_ENTRY_SIZE = 4096
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|Users|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\\\s'"\,;]+""")
 _FAT_CHMOD_ERRNOS = frozenset(
     e
     for e in (
@@ -70,7 +70,7 @@ def _assert_safe_path(path):
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise Unreadable("control character in image path refused")
     p = pathlib.Path(raw)
-    if ".." in p.parts:
+    if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
         raise Unreadable(f"path traversal refused: {_scrub_path(raw)}")
     if p.is_symlink():
         raise Unreadable(f"symlink refused: {_scrub_path(raw)}")

@@ -62,7 +62,7 @@ FORBIDDEN_PREFIXES: tuple[str, ...] = ("/dev", "/proc", "/sys")
 MAX_FRAGMENT_BYTES: int = 8 * 1024 * 1024
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\\\s'"\,;]+""")
 
 
 def _redact_user_path(text: str) -> str:
@@ -73,6 +73,12 @@ def _is_readonly_fs(path: pathlib.Path) -> bool:
     probe = path
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
+    try:
+        lst = os.stat(probe)
+        if stat.S_ISDIR(lst.st_mode) and (stat.S_IMODE(lst.st_mode) & 0o222) == 0:
+            return True
+    except OSError:
+        pass
     try:
         st = os.statvfs(probe)
     except OSError:
@@ -92,7 +98,7 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(c) < 32 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: empty, NUL, or control-char path refused")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: path traversal refused: {raw}")
     if path.is_symlink():
         raise ValueError(f"{label}: symlink refused: {raw}")
@@ -123,6 +129,8 @@ def _read_bounded_text(path: pathlib.Path, label: str = "fragment", max_bytes: i
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}: must be a regular non-symlink file: {path}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise ValueError(f"{label}: unreadable file permissions: {path}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte cap: {path}")
         chunks: list[bytes] = []

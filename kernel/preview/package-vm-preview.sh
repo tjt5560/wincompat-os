@@ -37,7 +37,28 @@ IFS=$'\n\t'
 umask 077
 
 _scrub_path() {
-  printf '%s' "$1" | sed -E 's#(/(home|run/media|media)/)[^/[:space:]'\''"\\,;]+#\1[REDACTED]#g'
+  local s="${1:-}"
+  if command -v sed >/dev/null 2>&1; then
+    printf '%s' "$s" | sed -E 's#(/(home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\\[:space:]'\''",;]+#\1[REDACTED]#g' | tr '\000-\037\177' ' '
+  else
+    printf '%s' "$s" | tr '\000-\037\177' ' '
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  if [ -e "$p" ] && [ ! -d "$p" ]; then
+    local mode_oct=""
+    mode_oct="$(stat -c '%a' -- "$p" 2>/dev/null || true)"
+    if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#444) == 0 )); then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+    if [ ! -r "$p" ]; then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  fi
 }
 
 _reject_readonly_dir() {
@@ -47,6 +68,13 @@ _reject_readonly_dir() {
     probe="$(dirname -- "$probe")"
   done
   if [ -d "$probe" ]; then
+    local mode_oct=""
+    mode_oct="$(stat -c '%a' -- "$probe" 2>/dev/null || true)"
+    if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#222) == 0 )); then
+      echo "error: refusing read-only directory for ${label}: $(_scrub_path "$dir")" >&2
+      exit 2
+    fi
+    if command -v python3 >/dev/null 2>&1; then
     local ro_flag
     ro_flag="$(python3 - "$probe" <<'PYRO'
 import os, stat, sys
@@ -75,6 +103,10 @@ PYRO
       echo "error: refusing read-only directory for ${label}: $(_scrub_path "$dir")" >&2
       exit 2
     fi
+    elif [ ! -w "$probe" ]; then
+      echo "error: refusing read-only directory for ${label}: $(_scrub_path "$dir")" >&2
+      exit 2
+    fi
   fi
 }
 
@@ -90,9 +122,9 @@ _reject_unsafe_path() {
   fi
   case "$p" in
     *".."*)
-      local old_ifs="$IFS" comp
+      local old_ifs="$IFS" comp norm_p="${p//\\//}"
       IFS='/'
-      for comp in $p; do
+      for comp in $norm_p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
           echo "error: refusing '..' traversal in ${label}: $(_scrub_path "$p")" >&2
@@ -270,12 +302,15 @@ fi
 _reject_unsafe_path "--out-dir" "$OUT_DIR"
 if [ -n "$SRC_IMG" ]; then
   _reject_unsafe_path "--image" "$SRC_IMG"
+  _reject_unreadable_file "--image" "$SRC_IMG"
 fi
 if [ -n "$GPU_SYSEXT" ]; then
   _reject_unsafe_path "--gpu-sysext" "$GPU_SYSEXT"
+  _reject_unreadable_file "--gpu-sysext" "$GPU_SYSEXT"
 fi
 if [ -n "$GPU_SYSEXT_ABI_FILE" ]; then
   _reject_unsafe_path "--gpu-sysext-abi-file" "$GPU_SYSEXT_ABI_FILE"
+  _reject_unreadable_file "--gpu-sysext-abi-file" "$GPU_SYSEXT_ABI_FILE"
 fi
 if [ -n "$GPU_SYSEXT_ABI_SHA256" ] && ! [[ "$GPU_SYSEXT_ABI_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
   echo "error: --gpu-sysext-abi-sha256 must be 64 hex chars" >&2
