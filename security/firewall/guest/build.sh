@@ -13,10 +13,11 @@ if [ "$#" -ne 0 ]; then
   exit 2
 fi
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
-skip() { echo "build.sh: SKIP: $*" >&2; exit 77; }
+skip() { echo "build.sh: SKIP: $(_fw_scrub_path "$*")" >&2; exit 77; }
 for t in gcc cpio gzip python3; do command -v "$t" >/dev/null || skip "$t not found"; done
 
 STAGE=$WORK/stage
+_fw_reject_readonly_dir "$WORK" "WCOS_FW_WORK"
 _fw_reject_unsafe_path "$STAGE" "stage dir"
 _fw_reject_unsafe_path "$WORK/fwprobe" "fwprobe output"
 _fw_reject_unsafe_path "$WORK/gcc.err" "gcc.err"
@@ -24,6 +25,8 @@ _fw_reject_unsafe_path "$WORK/initramfs-fw.cpio.gz" "initramfs output"
 if [ -n "${WCOS_FW_STAGE:-}" ]; then
   _fw_reject_unsafe_path "$WCOS_FW_STAGE" "WCOS_FW_STAGE"
 fi
+_fw_reject_unreadable_file "$HERE/fwprobe.c" "fwprobe.c"
+_fw_reject_unreadable_file "$HERE/init" "init"
 
 TMP_IMG=""
 cleanup() {
@@ -32,18 +35,18 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 mkdir -p "$WORK"
-chmod 700 "$WORK"
+chmod 700 "$WORK" 2>/dev/null || true
 bash "$HERE/gen.sh" >/dev/null || { rc=$?; [ "$rc" -eq 77 ] && exit 77; echo "build.sh: gen.sh failed (rc=$rc)" >&2; exit "$rc"; }
 rm -rf -- "$STAGE"
 mkdir -p "$STAGE"/{bin,usr/sbin,lib,lib64,dev,proc,sys,tmp,sbin,fw}
-chmod 700 "$STAGE"
+chmod 700 "$STAGE" 2>/dev/null || true
 
 copy_with_libs() {   # copy_with_libs <binary> <dest-inside-stage>; also copies the ldd-resolved libraries at their own paths
   local bin=$1 dest=$2 l
-  [ -f "$bin" ] && [ ! -p "$bin" ] && [ ! -S "$bin" ] && [ ! -b "$bin" ] && [ ! -c "$bin" ] || { echo "build.sh: unsafe binary: $bin" >&2; exit 2; }
+  [ -f "$bin" ] && [ -r "$bin" ] && [ ! -p "$bin" ] && [ ! -S "$bin" ] && [ ! -b "$bin" ] && [ ! -c "$bin" ] || { echo "build.sh: unsafe binary: $(_fw_scrub_path "$bin")" >&2; exit 2; }
   cp -L -- "$bin" "$STAGE/$dest"
-  { ldd "$bin" 2>/dev/null || true; } | awk '$2 == "=>" && $3 ~ /^\// { print $3; next } $1 ~ /^\// { print $1 }' | while read -r l; do
-    [ -f "$l" ] && [ ! -p "$l" ] && cp -L --parents -- "$l" "$STAGE"
+  { ldd "$bin" 2>/dev/null || true; } | head -c 1048576 | awk '$2 == "=>" && $3 ~ /^\// { print $3; next } $1 ~ /^\// { print $1 }' | while read -r l; do
+    [ -f "$l" ] && [ -r "$l" ] && [ ! -p "$l" ] && cp -L --parents -- "$l" "$STAGE"
   done
   return 0
 }
@@ -55,11 +58,13 @@ if [ -n "${WCOS_FW_STAGE:-}" ]; then
   NFTSRC=
   for c in "$S/usr/sbin/nft" "$S/sbin/nft"; do [ -x "$c" ] && NFTSRC=$c && break; done
   [ -n "$NFTSRC" ] || skip "WCOS_FW_STAGE has no executable usr/sbin/nft"
+  _fw_reject_unreadable_file "$S/bin/busybox" "busybox"
+  _fw_reject_unreadable_file "$NFTSRC" "nft"
   cp -L -- "$S/bin/busybox" "$STAGE/bin/busybox"
   cp -L -- "$NFTSRC" "$STAGE/usr/sbin/nft"
   for d in lib lib64 usr/lib; do [ -d "$S/$d" ] && { mkdir -p "$STAGE/$d"; cp -a -- "$S/$d/." "$STAGE/$d/"; }; done
   rm -rf -- "$STAGE/lib/modules"
-  SRC="WCOS_FW_STAGE=$S"
+  SRC="WCOS_FW_STAGE=$(_fw_scrub_path "$S")"
 else
   BB=$(command -v busybox || true); [ -n "$BB" ] || for c in /usr/bin/busybox /bin/busybox; do [ -x "$c" ] && BB=$c && break; done
   [ -n "$BB" ] || skip "busybox not found on the host (install busybox-static or set WCOS_FW_STAGE)"
@@ -72,14 +77,14 @@ fi
 chmod +x "$STAGE/bin/busybox" "$STAGE/usr/sbin/nft"
 
 if ! gcc -static -std=c11 -O2 -Wall -Wextra -Werror -o "$WORK/fwprobe" "$HERE/fwprobe.c" 2>"$WORK/gcc.err"; then
-  sed 's/^/  gcc: /' "$WORK/gcc.err" | head -n 5 >&2
+  head -c 65536 -- "$WORK/gcc.err" | sed 's/^/  gcc: /' | head -n 5 >&2
   skip "gcc -static failed (static libc missing?)"
 fi
 cp -- "$WORK/fwprobe" "$STAGE/bin/fwprobe"; chmod +x "$STAGE/bin/fwprobe"
 cp -- "$WORK"/rules/*.nft "$STAGE/fw/"
 cp -- "$HERE/init" "$STAGE/init"; chmod +x "$STAGE/init"
 TMP_IMG=$(mktemp "$WORK/.initramfs-fw.XXXXXX")
-chmod 600 "$TMP_IMG"
+chmod 600 "$TMP_IMG" 2>/dev/null || true
 (cd "$STAGE" && find . -print0 | cpio --null -o -H newc -R 0:0 --quiet | gzip -9n) > "$TMP_IMG"
 mv -f -- "$TMP_IMG" "$WORK/initramfs-fw.cpio.gz"
 TMP_IMG=""

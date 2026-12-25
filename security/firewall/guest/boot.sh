@@ -28,31 +28,37 @@ if [ "${WCOS_KERNEL+x}" = "x" ]; then
 else
   _fw_reject_unsafe_path "$KERNEL" "KERNEL" 1
 fi
+_fw_reject_readonly_dir "$WORK" "WCOS_FW_WORK"
 _fw_reject_unsafe_path "$WORK/bzImage.copy" "bzImage.copy"
 _fw_reject_unsafe_path "$WORK/initramfs-fw.cpio.gz" "initramfs-fw.cpio.gz"
 _fw_reject_unsafe_path "$WORK/qemu-fw.log" "qemu-fw.log"
 
 SENDER=""
+TMP_BZ=""
 cleanup() {
   if [ -n "$SENDER" ]; then
     kill "$SENDER" 2>/dev/null || true
     wait "$SENDER" 2>/dev/null || true
     SENDER=""
   fi
+  if [ -n "$TMP_BZ" ]; then
+    rm -f -- "$TMP_BZ" || true
+    TMP_BZ=""
+  fi
 }
 trap cleanup EXIT INT TERM
 
 bash "$HERE/preflight.sh" || exit $?
 bash "$HERE/build.sh" || exit $?
-if [ ! -f "$KERNEL" ] || [ -p "$KERNEL" ] || [ -S "$KERNEL" ] || [ -b "$KERNEL" ] || [ -c "$KERNEL" ]; then
-  echo "boot.sh: kernel is not a regular file: $KERNEL" >&2
-  exit 2
-fi
+_fw_reject_unreadable_file "$KERNEL" "kernel"
 mkdir -p "$WORK"
-chmod 700 "$WORK"
-cp -L -- "$KERNEL" "$WORK/bzImage.copy"        # the kernel is copied; nothing under kernel/ is touched
-chmod 600 "$WORK/bzImage.copy"
-echo "kernel: $KERNEL"
+chmod 700 "$WORK" 2>/dev/null || true
+TMP_BZ=$(mktemp "$WORK/.bzImage.copy.XXXXXX")
+cp -L -- "$KERNEL" "$TMP_BZ"        # the kernel is copied; nothing under kernel/ is touched
+chmod 600 "$TMP_BZ" 2>/dev/null || true
+mv -f -- "$TMP_BZ" "$WORK/bzImage.copy"
+TMP_BZ=""
+echo "kernel: $(_fw_scrub_path "$KERNEL")"
 echo "kernel sha256:    $(sha256sum "$WORK/bzImage.copy" | cut -d' ' -f1)"
 echo "initramfs sha256: $(sha256sum "$WORK/initramfs-fw.cpio.gz" | cut -d' ' -f1)"
 python3 - <<'PY' &
@@ -64,7 +70,7 @@ while time.time() < end:
 PY
 SENDER=$!
 date
-echo "booting $WORK/bzImage.copy + initramfs-fw.cpio.gz (direct kernel, accel=${ACCEL}, smp=4)"
+echo "booting $(_fw_scrub_path "$WORK/bzImage.copy") + initramfs-fw.cpio.gz (direct kernel, accel=${ACCEL}, smp=4)"
 qemu_rc=0
 timeout 400 qemu-system-x86_64 -machine q35,accel="${ACCEL}" -cpu max -smp 4 -m 512M -nographic -no-reboot \
   -kernel "$WORK/bzImage.copy" -initrd "$WORK/initramfs-fw.cpio.gz" \

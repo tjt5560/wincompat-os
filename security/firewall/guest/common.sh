@@ -11,12 +11,22 @@ KERNEL=${WCOS_KERNEL:-$REPO/kernel/boot/work/bzImage-wcos}
 # number of PASS lines the guest prints when everything works (see README.md)
 EXPECTED_PASSED=53
 
+_fw_scrub_path() {
+  local s=${1:-}
+  if command -v sed >/dev/null 2>&1; then
+    printf '%s' "$s" | sed -E 's#(/home|/Users|/run/media|/media)/[^/[:space:]'\''"`:;,)]+#/<user-dir>#g'
+  else
+    printf '%s' "$s"
+  fi
+}
+
 _fw_reject_unsafe_path() {
-  local p=$1 label=${2:-path} allow_final_link=${3:-0}
+  local p=$1 label=${2:-path} allow_final_link=${3:-0} sp
   if [ -z "$p" ] || [ -z "${p//[[:space:]]/}" ]; then
     echo "firewall-guest: empty $label" >&2
     exit 2
   fi
+  sp=$(_fw_scrub_path "$p")
   case "$p" in
     *[[:cntrl:]]*)
       echo "firewall-guest: control character in $label" >&2
@@ -25,7 +35,7 @@ _fw_reject_unsafe_path() {
   esac
   case "/$p/" in
     */../*)
-      echo "firewall-guest: refusing '..' traversal in $label: $p" >&2
+      echo "firewall-guest: refusing '..' traversal in $label: $sp" >&2
       exit 2
       ;;
   esac
@@ -33,13 +43,13 @@ _fw_reject_unsafe_path() {
   for cand in "$p" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "firewall-guest: refusing system path in $label: $cand" >&2
+        echo "firewall-guest: refusing system path in $label: $(_fw_scrub_path "$cand")" >&2
         exit 2
         ;;
     esac
   done
   if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ] || { [ "$allow_final_link" != "1" ] && [ -L "$p" ]; }; then
-    echo "firewall-guest: refusing symlink or special file in $label: $p" >&2
+    echo "firewall-guest: refusing symlink or special file in $label: $sp" >&2
     exit 2
   fi
   local cur="$p"
@@ -48,11 +58,91 @@ _fw_reject_unsafe_path() {
     parent=$(dirname -- "$cur")
     [ "$parent" = "$cur" ] && break
     if [ -L "$parent" ]; then
-      echo "firewall-guest: refusing symlinked ancestor in $label: $parent" >&2
+      echo "firewall-guest: refusing symlinked ancestor in $label: $(_fw_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
   done
+}
+
+_fw_reject_readonly_dir() {
+  local p=$1 label=${2:-directory} sp
+  sp=$(_fw_scrub_path "$p")
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$p" <<'PY'
+import os, stat, sys
+cur = os.path.abspath(sys.argv[1])
+seen = set()
+while cur and cur not in seen:
+    seen.add(cur)
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            sys.exit(0)
+        cur = parent
+        continue
+    except OSError:
+        sys.exit(1)
+    if not stat.S_ISDIR(st.st_mode):
+        sys.exit(1)
+    if (st.st_mode & 0o222) == 0:
+        sys.exit(1)
+    try:
+        sv = os.statvfs(cur)
+        if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+            sys.exit(1)
+    except OSError:
+        pass
+    sys.exit(0 if os.access(cur, os.W_OK | os.X_OK) else 1)
+sys.exit(0)
+PY
+    then
+      echo "firewall-guest: refusing read-only or unwritable $label: $sp" >&2
+      exit 2
+    fi
+  else
+    local cur="$p"
+    while [ ! -e "$cur" ]; do
+      local parent
+      parent=$(dirname -- "$cur")
+      [ "$parent" = "$cur" ] && break
+      cur="$parent"
+    done
+    if [ -e "$cur" ] && { [ ! -d "$cur" ] || [ ! -w "$cur" ]; }; then
+      echo "firewall-guest: refusing read-only or unwritable $label: $sp" >&2
+      exit 2
+    fi
+  fi
+}
+
+_fw_reject_unreadable_file() {
+  local p=$1 label=${2:-file} sp
+  sp=$(_fw_scrub_path "$p")
+  if [ ! -f "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "firewall-guest: $label is not a regular file: $sp" >&2
+    exit 2
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$p" <<'PY'
+import os, stat, sys
+try:
+    st = os.stat(sys.argv[1])
+except OSError:
+    sys.exit(1)
+if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0 or not os.access(sys.argv[1], os.R_OK):
+    sys.exit(1)
+sys.exit(0)
+PY
+    then
+      echo "firewall-guest: $label is unreadable: $sp" >&2
+      exit 2
+    fi
+  elif [ ! -r "$p" ]; then
+    echo "firewall-guest: $label is unreadable: $sp" >&2
+    exit 2
+  fi
 }
 
 _fw_reject_unsafe_path "$WORK" "WCOS_FW_WORK"

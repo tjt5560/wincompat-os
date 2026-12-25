@@ -14,26 +14,27 @@ fi
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 _reject_unsafe_path() {
-  local p="$1" label="$2" cur="" part="" realp=""
+  local p="$1" label="$2" cur="" part="" realp="" sp=""
   if [ -z "$p" ] || [ -z "${p//[[:space:]]/}" ]; then
     echo "preflight: empty $label path" >&2
     return 1
   fi
+  sp=$(_fw_scrub_path "$p")
   case "$p" in
     *[[:cntrl:]]*) echo "preflight: control character in $label path" >&2; return 1 ;;
   esac
   case "/$p/" in
-    */../*) echo "preflight: refusing '..' traversal in $label: $p" >&2; return 1 ;;
+    */../*) echo "preflight: refusing '..' traversal in $label: $sp" >&2; return 1 ;;
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "preflight: refusing system path in $label: $p" >&2; return 1 ;;
+      echo "preflight: refusing system path in $label: $sp" >&2; return 1 ;;
   esac
   if [ -L "$p" ]; then
-    echo "preflight: refusing symlink in $label: $p" >&2; return 1
+    echo "preflight: refusing symlink in $label: $sp" >&2; return 1
   fi
   if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
-    echo "preflight: refusing special file in $label: $p" >&2; return 1
+    echo "preflight: refusing special file in $label: $sp" >&2; return 1
   fi
   # Check ancestor components for symlinks.
   if [[ "$p" == /* ]]; then
@@ -43,7 +44,7 @@ _reject_unsafe_path() {
       [ -z "$part" ] && continue
       cur="$cur/$part"
       if [ -L "$cur" ]; then
-        echo "preflight: refusing symlink component in $label: $cur" >&2
+        echo "preflight: refusing symlink component in $label: $(_fw_scrub_path "$cur")" >&2
         return 1
       fi
     done
@@ -51,7 +52,7 @@ _reject_unsafe_path() {
   realp=$(readlink -m -- "$p" 2>/dev/null || true)
   case "$realp" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "preflight: refusing resolved system path in $label: $realp" >&2; return 1 ;;
+      echo "preflight: refusing resolved system path in $label: $(_fw_scrub_path "$realp")" >&2; return 1 ;;
   esac
   return 0
 }
@@ -60,14 +61,19 @@ _reject_unsafe_path "$KERNEL" "kernel" || exit 2
 
 command -v pgrep >/dev/null || { echo "preflight: SKIP: pgrep not found, cannot check for a running QEMU" >&2; exit 77; }
 # decide by what pgrep prints, not by its exit code: any output means some qemu-system is running
-running=$(pgrep -a qemu-system 2>/dev/null || true)
+running=$(pgrep -a qemu-system 2>/dev/null | head -c 65536 || true)
 if [ -n "$running" ]; then
   echo "preflight: another qemu-system is running; not booting:" >&2
-  echo "$running" >&2
+  printf '%s\n' "$running" >&2
   exit 3
 fi
-[ -f "$KERNEL" ] || { echo "preflight: SKIP: kernel image not found: $KERNEL (build kernel/boot/work/bzImage-wcos or set WCOS_KERNEL)" >&2; exit 77; }
+if [ -d "$KERNEL" ]; then
+  echo "preflight: kernel path is a directory: $(_fw_scrub_path "$KERNEL")" >&2
+  exit 2
+fi
+[ -f "$KERNEL" ] || { echo "preflight: SKIP: kernel image not found: $(_fw_scrub_path "$KERNEL") (build kernel/boot/work/bzImage-wcos or set WCOS_KERNEL)" >&2; exit 77; }
+_fw_reject_unreadable_file "$KERNEL" "kernel"
 command -v qemu-system-x86_64 >/dev/null || { echo "preflight: SKIP: qemu-system-x86_64 not found" >&2; exit 77; }
 command -v python3 >/dev/null || { echo "preflight: SKIP: python3 not found (host UDP sender)" >&2; exit 77; }
-echo "preflight: ok (kernel $KERNEL)"
+echo "preflight: ok (kernel $(_fw_scrub_path "$KERNEL"))"
 exit 0
