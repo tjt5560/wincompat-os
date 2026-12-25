@@ -56,6 +56,7 @@ RO_PY
       _die_usage "$label directory is read-only or inaccessible: $dir"
     fi
   fi
+  return 0
 }
 
 _reject_unsafe_path() {
@@ -84,9 +85,12 @@ _reject_unsafe_path() {
       _die_usage "$label must not be or traverse a special file: $cur"
     fi
     local next="${cur%/*}"
-    [ "$next" = "$cur" ] && break
+    if [ "$next" = "$cur" ]; then
+      break
+    fi
     cur="${next:-/}"
   done
+  return 0
 }
 
 if [ "$#" -ne 1 ]; then

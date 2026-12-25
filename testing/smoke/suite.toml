@@ -6998,3 +6998,48 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+[[test]]
+name = "kernel.boot-cross-script-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_kernel_boot_cross_script_baremetal_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+[[test]]
+name = "security.rust-verifier-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/rust-verifier/tests/test_rust_verifier_baremetal_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+[[test]]
+name = "shell.spike-harness-and-rust-cli-entrypoints-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_spike_harness_and_rust_cli_entrypoints_baremetal_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+[[test]]
+name = "testing.ci-run-job-and-smoke-fresh-checkout-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_ci_run_job_and_smoke_fresh_checkout_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+[[test]]
+name = "compat.desktop-gate-installer-fetch-and-overlay-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_desktop_gate_installer_fetch_and_overlay_baremetal_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30

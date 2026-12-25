@@ -87,6 +87,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.apps.cli-profile-center-gen-and-gpu-tiers-boundary-contract-unit",
         "compat.apps.installer-report-crash-and-prefix-undo-boundary-contract-unit",
         "compat.phase6-exit4-feedback-demo-and-corpus-coverage-baremetal-strict-parity-contract",
+        "compat.desktop-gate-installer-fetch-and-overlay-baremetal-strict-parity-contract",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -192,6 +193,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.systemd-image.verity-hwmerge-preview-and-gpu-sysext-boundary-contract-unit",
         "security.archive-scan-and-definitions-baremetal-strict-parity-contract",
         "kernel.live-iso-and-systemd-image-cross-script-baremetal-audit-contract",
+        "kernel.boot-cross-script-baremetal-strict-parity-contract",
+        "security.rust-verifier-baremetal-strict-parity-contract",
     ),
     "3. Consistency and muscle memory": (
         "compat.launcher.runtime-blocker-preflight-unit",
@@ -239,6 +242,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.hwcheck-bus-and-spike-harness-contract-unit",
         "shell.native.ux-research-and-differentiators-docs-contract-unit",
         "shell.helpers-and-cross-module-baremetal-strict-parity-contract",
+        "shell.spike-harness-and-rust-cli-entrypoints-baremetal-strict-parity-contract",
     ),
     "4. Progressive disclosure": (
         "security.progressive-disclosure-views-unit",
@@ -600,6 +604,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.ci.appdb-preview-privacy-and-signoff-boundary-contract-unit",
         "testing.smoke-suite-lint-ship-test-and-phase7-exits-baremetal-strict-parity-contract",
         "testing.hooks-rust-hypothesis-phase5-preview-and-docs-baremetal-strict-parity-contract",
+        "testing.ci-run-job-and-smoke-fresh-checkout-parity-contract",
     ),
 }
 

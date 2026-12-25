@@ -206,7 +206,9 @@ fi | tee -a "$OUT/summary.txt"
 
 out_logs=()
 for f in machine.txt summary.txt picture.log themes-scroll-1.log themes-scroll-2.log themes-scroll-3.log window.log; do
-  [ -f "$OUT/$f" ] && [ ! -L "$OUT/$f" ] && out_logs+=("$f")
+  if [ -f "$OUT/$f" ] && [ ! -L "$OUT/$f" ]; then
+    out_logs+=("$f")
+  fi
 done
 
 if [ -L "$OUT/results.tgz" ] || [ -p "$OUT/results.tgz" ] || [ -d "$OUT/results.tgz" ]; then
