@@ -44,18 +44,20 @@ MAX_METADATA_BYTES = 16 * 1024 * 1024
 MAX_HASH_BYTES = 1024 * 1024 * 1024
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(?:(/(?:home|Users|run/media|media)/)[^/\s'"\\,;]+|([A-Za-z]:\\Users\\)[^\\\s'",;]+)"""
+)
 
 
 def _redact_user_path(text: str) -> str:
-    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
+    return USER_PATH_PII_RE.sub(lambda m: f"{m.group(1) or m.group(2)}[REDACTED]", text)
 
 
 def _assert_safe_path(path: Path, label: str = "path") -> None:
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(c) < 32 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: empty, NUL, or control-char path refused")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: path traversal refused: {raw}")
     if path.is_symlink():
         raise ValueError(f"{label}: symlink refused: {raw}")
@@ -101,6 +103,8 @@ def _read_bounded_bytes(path: Path, label: str = "file", max_bytes: int = MAX_ME
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}: not a regular file: {path}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label}: unreadable file refused: {path}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte cap: {path}")
         chunks: list[bytes] = []
@@ -126,6 +130,8 @@ def sha256_file(path: Path, max_bytes: int = MAX_HASH_BYTES) -> str:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"not a regular file: {path}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"unreadable file refused: {path}")
         if st.st_size > max_bytes:
             raise ValueError(f"file exceeds {max_bytes} byte cap: {path}")
         h = hashlib.sha256()

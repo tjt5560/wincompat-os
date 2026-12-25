@@ -13,7 +13,11 @@ umask 077
 
 _scrub_path() {
   local s="${1:-}"
-  printf '%s' "$s" | sed -E 's#(/(home|Users|run/media|media)/)[^/[:space:]",;]+#/<user-dir>#g' | tr '\000-\037\177' ' '
+  if command -v sed >/dev/null 2>&1; then
+    printf '%s' "$s" | sed -E 's#(/(home|Users|run/media|media)/)[^/[:space:]",;]+#\1[REDACTED]#g; s#([A-Za-z]:\\Users\\)[^\\[:space:]",;]+#\1[REDACTED]#g' | tr '\000-\037\177' ' '
+  else
+    printf '%s' "$s"
+  fi
 }
 
 _reject_readonly_dir() {
@@ -39,6 +43,9 @@ _reject_readonly_dir() {
         echo "make-bundle: refusing read-only filesystem for ${label}: $(_scrub_path "$cur")" >&2
         exit 2
       fi
+    elif [ ! -w "$cur" ]; then
+      echo "make-bundle: refusing non-writable ${label} directory: $(_scrub_path "$cur")" >&2
+      exit 2
     fi
   fi
 }
@@ -63,11 +70,12 @@ _reject_unsafe_path() {
     echo "error: refusing control character in ${label}" >&2
     exit 2
   fi
-  case "$p" in
+  local norm_p="${p//\\/\/}"
+  case "$norm_p" in
     *".."*)
       local old_ifs="$IFS" comp
       IFS='/'
-      for comp in $p; do
+      for comp in $norm_p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
           echo "error: refusing '..' traversal in ${label}: $(_scrub_path "$p")" >&2

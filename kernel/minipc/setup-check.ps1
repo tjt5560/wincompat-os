@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 <#
 .SYNOPSIS
   Read-only setup check for WCOS QEMU runs on the Windows mini PC.

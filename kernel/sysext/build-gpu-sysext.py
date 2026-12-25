@@ -61,11 +61,13 @@ FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_HASH_BYTES = 1024 * 1024 * 1024
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(?:(/(?:home|Users|run/media|media)/)[^/\s'"\\,;]+|([A-Za-z]:\\Users\\)[^\\\s'",;]+)"""
+)
 
 
 def _redact_user_path(text: str) -> str:
-    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
+    return USER_PATH_PII_RE.sub(lambda m: f"{m.group(1) or m.group(2)}[REDACTED]", text)
 
 
 def _is_readonly_fs(path: Path) -> bool:
@@ -77,6 +79,18 @@ def _is_readonly_fs(path: Path) -> bool:
     except OSError:
         return False
     return bool(st.f_flag & getattr(os, "ST_RDONLY", 1))
+
+
+def _assert_writable_dir(path: Path, label: str = "output-dir") -> None:
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    if probe.exists():
+        st = os.stat(probe)
+        if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+            raise PermissionError(f"{label}: read-only directory refused: {probe}")
+    if _is_readonly_fs(path):
+        raise PermissionError(f"{label}: read-only filesystem refused: {path}")
 
 
 def _best_effort_fchmod(fd: int, mode: int) -> None:
@@ -91,7 +105,7 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(c) < 32 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: empty, NUL, or control-char path refused")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: path traversal refused: {raw}")
     if path.is_symlink():
         raise ValueError(f"{label}: symlink refused: {raw}")
@@ -118,6 +132,7 @@ def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
     _assert_safe_path(dest, "output")
     if dest.exists() and dest.is_dir():
         raise ValueError(f"refusing to overwrite directory: {dest}")
+    _assert_writable_dir(dest.parent, "output")
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp_name = str(dest.parent / f".wcos-sysext-{os.getpid()}-{secrets.token_hex(6)}.tmp")
     flags = (
@@ -159,6 +174,8 @@ def sha256_file(path: Path, max_bytes: int = MAX_HASH_BYTES) -> str:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"not a regular file: {path}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"unreadable file refused: {path}")
         if st.st_size > max_bytes:
             raise ValueError(f"file exceeds {max_bytes} byte cap: {path}")
         h = hashlib.sha256()
@@ -520,8 +537,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        if _is_readonly_fs(args.output_dir):
-            raise ValueError(f"output-dir is on a read-only filesystem: {args.output_dir}")
+        _assert_writable_dir(args.output_dir, "output-dir")
         args.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         ext_name = extension_name(args.branch, drv_ver, kver)
 

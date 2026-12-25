@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 <#
 .SYNOPSIS
   Run the WCOS boot test or Wine boot test in QEMU on Windows (the test mini PC), with WHPX or TCG.

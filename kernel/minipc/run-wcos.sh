@@ -42,6 +42,59 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="${1:-}"
+  if command -v sed >/dev/null 2>&1; then
+    printf '%s' "$s" | sed -E 's#(/(home|Users|run/media|media)/)[^/[:space:]",;]+#\1[REDACTED]#g; s#([A-Za-z]:\\Users\\)[^\\[:space:]",;]+#\1[REDACTED]#g' | tr '\000-\037\177' ' '
+  else
+    printf '%s' "$s"
+  fi
+}
+
+_reject_readonly_dir() {
+  local label="$1" p="$2"
+  local cur="$p"
+  while [ ! -e "$cur" ] && [ ! -L "$cur" ]; do
+    local parent
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ]; then
+      break
+    fi
+    cur="$parent"
+  done
+  if [ -e "$cur" ]; then
+    local mode_oct=""
+    mode_oct="$(stat -c '%a' -- "$cur" 2>/dev/null || true)"
+    if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#222) == 0 )); then
+      echo "run-wcos: refusing read-only ${label} directory: $(_scrub_path "$cur")" >&2
+      exit 2
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+      if ! python3 -c 'import os, sys; st = os.statvfs(sys.argv[1]); sys.exit(1 if (st.f_flag & getattr(os, "ST_RDONLY", 1)) else 0)' "$cur" 2>/dev/null; then
+        echo "run-wcos: refusing read-only filesystem for ${label}: $(_scrub_path "$cur")" >&2
+        exit 2
+      fi
+    elif [ ! -w "$cur" ]; then
+      echo "run-wcos: refusing non-writable ${label} directory: $(_scrub_path "$cur")" >&2
+      exit 2
+    fi
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  local mode_oct=""
+  mode_oct="$(stat -c '%a' -- "$p" 2>/dev/null || true)"
+  if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#444) == 0 )); then
+    echo "run-wcos: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+  if [ -e "$p" ] && [ ! -r "$p" ]; then
+    echo "run-wcos: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
   if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]]; then
@@ -52,14 +105,15 @@ _reject_unsafe_path() {
     echo "error: refusing control character in ${label}" >&2
     exit 2
   fi
-  case "$p" in
+  local norm_p="${p//\\/\/}"
+  case "$norm_p" in
     *".."*)
       local old_ifs="$IFS" comp
       IFS='/'
-      for comp in $p; do
+      for comp in $norm_p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $(_scrub_path "$p")" >&2
           exit 2
         fi
       done
@@ -68,16 +122,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $(_scrub_path "$p")" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
   if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -87,7 +141,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -99,7 +153,7 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
@@ -128,7 +182,7 @@ while [ $# -gt 0 ]; do
     --live-log) need_val $# "$1"; [ "$2" = "none" ] || _reject_unsafe_path "--live-log" "$2"; LIVE_LOG="$2"; shift 2 ;;
     --skip-hash) SKIP_HASH=1; shift ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "run-wcos: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+    *) echo "run-wcos: unknown argument: $(_scrub_path "$1")" >&2; usage >&2; exit 2 ;;
   esac
 done
 
@@ -143,14 +197,14 @@ if [ -n "$BUNDLE" ]; then _reject_unsafe_path "--bundle" "$BUNDLE"; fi
 if [ -n "$RESULTS" ]; then
   _reject_unsafe_path "--results" "$RESULTS"
   if [ -e "$RESULTS" ] && [ ! -d "$RESULTS" ]; then
-    echo "run-wcos: --results exists and is not a directory: $RESULTS" >&2
+    echo "run-wcos: --results exists and is not a directory: $(_scrub_path "$RESULTS")" >&2
     exit 2
   fi
 fi
 if [ "$LIVE_LOG" != "none" ]; then
   _reject_unsafe_path "--live-log" "$LIVE_LOG"
   if [ -e "$LIVE_LOG" ] && { [ -L "$LIVE_LOG" ] || [ -p "$LIVE_LOG" ] || [ -d "$LIVE_LOG" ]; }; then
-    echo "run-wcos: refusing non-regular --live-log target: $LIVE_LOG" >&2
+    echo "run-wcos: refusing non-regular --live-log target: $(_scrub_path "$LIVE_LOG")" >&2
     exit 2
   fi
 fi
@@ -167,7 +221,8 @@ fi
 if [ "$TEST" = boot ]; then MEM="${MEM:-512M}"; TIMEOUT="${TIMEOUT:-300}"
 else MEM="${MEM:-3G}"; TIMEOUT="${TIMEOUT:-3000}"; fi
 
-mkdir -p "$RESULTS" || { echo "run-wcos: cannot create $RESULTS" >&2; exit 2; }
+_reject_readonly_dir "--results" "$RESULTS"
+mkdir -p "$RESULTS" || { echo "run-wcos: cannot create $(_scrub_path "$RESULTS")" >&2; exit 2; }
 RESULTS="$(cd "$RESULTS" && pwd)"                    # absolute: the script cd's into the bundle later
 [ -d "$BUNDLE" ] && BUNDLE="$(cd "$BUNDLE" && pwd)"
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -240,7 +295,11 @@ if [ "$SKIP_HASH" = 0 ]; then
   [ -f SHA256SUMS ] || fail "SHA256SUMS missing in $BUNDLE"
   echo "run-wcos: verifying SHA256SUMS in $BUNDLE"
   [ ! -L SHA256SUMS ] && [ ! -p SHA256SUMS ] || fail "SHA256SUMS must be a regular file"
-  for f in bzImage-wcos initramfs.cpio.gz; do [ ! -L "$f" ] && [ ! -p "$f" ] && [ -f "$f" ] || fail "$f missing or non-regular in bundle"; done
+  _reject_unreadable_file "SHA256SUMS" "$BUNDLE/SHA256SUMS"
+  for f in bzImage-wcos initramfs.cpio.gz; do
+    [ ! -L "$f" ] && [ ! -p "$f" ] && [ -f "$f" ] || fail "$f missing or non-regular in bundle"
+    _reject_unreadable_file "$f" "$BUNDLE/$f"
+  done
   if [ "$TEST" = wine ]; then
     if [ ! -f rootfs-wine.ext4 ]; then
       [ -f rootfs-wine.ext4.zst ] || fail "neither rootfs-wine.ext4 nor rootfs-wine.ext4.zst in bundle"
