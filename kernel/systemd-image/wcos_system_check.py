@@ -125,7 +125,7 @@ def _assert_no_traversal_or_symlink(path: Path, label: str, *, allow_virtual: bo
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise SystemCheckError(f"empty, NUL, or control-character path refused for {label}: {raw!r}")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise SystemCheckError(f"path traversal refused for {label}: {path}")
     if not allow_virtual:
         for cand in (raw, os.path.normpath(raw), str(path.resolve(strict=False))):
@@ -173,6 +173,8 @@ def _load_python_module(path: Path, mod_name: str) -> Any:
     _assert_no_traversal_or_symlink(path, f"module {mod_name}")
     if not path.is_file():
         raise SystemCheckError(f"module not found: {path}")
+    if (stat.S_IMODE(os.lstat(path).st_mode) & 0o444) == 0:
+        raise SystemCheckError(f"unreadable module refused: {path}")
     spec = importlib.util.spec_from_file_location(mod_name, path)
     if spec is None or spec.loader is None:
         raise SystemCheckError(f"cannot load module spec: {path}")
@@ -278,7 +280,7 @@ def _read_small_text(path: Path, max_bytes: int = 65536) -> str:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or (stat.S_IMODE(st.st_mode) & 0o444) == 0:
             return ""
         if st.st_size > max_bytes:
             return ""
@@ -613,6 +615,8 @@ def inspect_dmesg_errors(
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
                 raise SystemCheckError(f"dmesg file must be a regular file: {dmesg_file}")
+            if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+                raise SystemCheckError(f"dmesg file is unreadable: {dmesg_file}")
             if st.st_size > MAX_DMESG_BYTES:
                 raise SystemCheckError(f"dmesg file exceeds size cap ({MAX_DMESG_BYTES} bytes)")
             owned_fd = False

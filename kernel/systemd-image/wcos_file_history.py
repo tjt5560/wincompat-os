@@ -51,11 +51,13 @@ FORBIDDEN_SYSTEM_ROOTS: frozenset[str] = frozenset({
 })
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(?:(/(?:home|Users|run/media|media)/)[^/\s'"\\,;]+|([A-Za-z]:\\Users\\)[^\\\s'",;]+)"""
+)
 
 
 def _redact_user_path(text: str) -> str:
-    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
+    return USER_PATH_PII_RE.sub(lambda m: f"{m.group(1) or m.group(2)}[REDACTED]", text)
 
 
 def _is_readonly_fs(path: pathlib.Path) -> bool:
@@ -111,7 +113,7 @@ def _assert_safe_root(path: pathlib.Path, label: str) -> pathlib.Path:
     raw_s = str(path)
     if not raw_s.strip() or "\x00" in raw_s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_s):
         raise ValueError(f"{label} must not be empty or contain NUL/control characters")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw_s.replace("\\", "/").split("/"):
         raise ValueError(f"{label} must not contain '..' traversal: {path}")
     if _is_forbidden_virtual_path(path):
         raise ValueError(f"refusing to operate on a protected system root: {path}")
@@ -158,8 +160,11 @@ def _sha256_file(path: pathlib.Path) -> str:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(path, flags)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"not a regular file: {path}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"unreadable file refused: {path}")
         h = hashlib.sha256()
         with os.fdopen(fd, "rb") as fh:
             fd = -1
@@ -178,6 +183,8 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
     _assert_safe_root(path, "output")
     if path.exists() and path.is_dir():
         raise ValueError(f"refusing to overwrite directory: {path}")
+    if _is_readonly_fs(path.parent):
+        raise PermissionError(f"read-only directory refused: {path.parent}")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp_path = path.parent / f".wcos-fh-{secrets.token_hex(8)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)

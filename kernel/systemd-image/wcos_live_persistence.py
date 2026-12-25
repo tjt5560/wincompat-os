@@ -54,11 +54,13 @@ FORBIDDEN_SYSTEM_ROOTS: frozenset[str] = frozenset({
 
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(?:(/(?:home|Users|run/media|media)/)[^/\s'"\\,;]+|([A-Za-z]:\\Users\\)[^\\\s'",;]+)"""
+)
 
 
 def _redact_user_path(text: str) -> str:
-    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
+    return USER_PATH_PII_RE.sub(lambda m: f"{m.group(1) or m.group(2)}[REDACTED]", text)
 
 
 def _is_readonly_fs(path: pathlib.Path) -> bool:
@@ -124,6 +126,8 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
     _validate_persist_root(path)
     if path.exists() and path.is_dir():
         raise ValueError(f"refusing to overwrite directory: {path}")
+    if _is_readonly_fs(path.parent):
+        raise PermissionError(f"read-only directory refused: {path.parent}")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp_path = path.parent / f".wcos-lp-{secrets.token_hex(8)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
@@ -147,7 +151,7 @@ def _validate_persist_root(persist_root: pathlib.Path) -> pathlib.Path:
     raw_s = str(persist_root)
     if not raw_s.strip() or "\x00" in raw_s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_s):
         raise ValueError("persist_root must not be empty or contain NUL/control characters")
-    if ".." in persist_root.parts:
+    if ".." in persist_root.parts or ".." in raw_s.replace("\\", "/").split("/"):
         raise ValueError(f"persist_root must not contain '..' traversal: {persist_root}")
     if _is_forbidden_virtual_path(persist_root):
         raise ValueError(f"refusing to operate on protected system root: {persist_root}")
@@ -245,6 +249,8 @@ def get_status(persist_root: pathlib.Path) -> dict:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError("PERSISTENCE.json is not a regular file")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError("PERSISTENCE.json is unreadable")
         if st.st_size > MAX_META_BYTES:
             raise ValueError(f"PERSISTENCE.json exceeds size limit ({MAX_META_BYTES} bytes)")
         fd_owned = False
@@ -262,7 +268,7 @@ def get_status(persist_root: pathlib.Path) -> dict:
             "ok": False,
             "telemetry_enabled": False,
             "status": "corrupted",
-            "error": f"invalid PERSISTENCE.json: {exc}",
+            "error": f"invalid PERSISTENCE.json: {_redact_user_path(str(exc))}",
         }
 
     missing = []
