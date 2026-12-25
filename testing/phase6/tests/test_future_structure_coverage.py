@@ -84,6 +84,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.multi-tester-feedback-batch-contract-unit",
         "compat.apps.setup-controller-metadata-and-gate-boundary-contract-unit",
         "compat.apps.triage-bundle-and-feedback-boundary-contract-unit",
+        "compat.apps.cli-profile-center-gen-and-gpu-tiers-boundary-contract-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -183,6 +184,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.systemd-image.system-check-contract-unit",
         "security.behavioural-event-consumer-and-worker-boundary-contract-unit",
         "security.sharing-session-and-sandbox-boundary-contract-unit",
+        "security.defs-offline-bundle-license-and-leak-audit-boundary-contract-unit",
         "kernel.systemd-image.ab-rollback-hw-report-gids-and-gpu-probe-boundary-contract-unit",
     ),
     "3. Consistency and muscle memory": (
@@ -257,6 +259,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase6.installer-progressive-disclosure-errors-unit",
         "shell.native.system-check-ui-and-launcher-contract-unit",
         "shell.native.launch-install-handoff-controller-and-search-boundary-contract-unit",
+        "shell.native.fsops-local-files-oobe-and-capture-boundary-contract-unit",
     ),
     "6. Long-term maintainability": (
         "testing.phase6.exits-unit",
@@ -324,6 +327,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.launcher.core-modules-boundary-contract-unit",
         "kernel.systemd-image.sleep-firmware-manifest-and-hwcheck-boundary-contract-unit",
         "installer.answer-file-repart-and-install-plan-boundary-contract-unit",
+        "installer.recovery-usb-dualboot-and-demo-boundary-contract-unit",
         "shell.native.audio-mixer-night-light-privacy-tray-and-quick-settings-parity-contract-unit",
         "shell.native.productivity-tools-privacy-and-a11y-parity-contract-unit",
         "kernel.systemd-image.ab-slot-and-rollback-state-machine-parity-contract-unit",

@@ -4615,3 +4615,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Security definitions, offline-bundle, license-inventory, and secret-leak-audit boundary contract tests (security/scanner-proto/tests/test_defs_offline_bundle_license_and_leak_audit_boundary_contract.py).
+[[test]]
+name = "security.defs-offline-bundle-license-and-leak-audit-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_defs_offline_bundle_license_and_leak_audit_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Compat CLI, profile, compat-center generator, and GPU tiers boundary contract tests (compat/apps/tests/test_cli_profile_center_gen_and_gpu_tiers_boundary_contract.py).
+[[test]]
+name = "compat.apps.cli-profile-center-gen-and-gpu-tiers-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_cli_profile_center_gen_and_gpu_tiers_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Shell fsops, local-files, OOBE, and capture boundary contract tests (shell/native/tests/test_fsops_local_files_oobe_and_capture_boundary_contract.py).
+[[test]]
+name = "shell.native.fsops-local-files-oobe-and-capture-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_fsops_local_files_oobe_and_capture_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Installer recovery, live-USB, dual-boot, and Phase 6 demo boundary contract tests (installer/tests/test_recovery_usb_dualboot_and_demo_boundary_contract.py).
+[[test]]
+name = "installer.recovery-usb-dualboot-and-demo-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_recovery_usb_dualboot_and_demo_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
