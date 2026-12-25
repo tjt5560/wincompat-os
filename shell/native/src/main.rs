@@ -111,6 +111,8 @@ const ACTION_SHOW_CENTER: &str = "show-center";
 const ACTION_SHOW_SHORTCUTS: &str = "show-shortcuts";
 const ACTION_TOGGLE_TRAY: &str = "toggle-tray";
 const MAX_CLI_ARGS: usize = 32;
+const MAX_CLI_ARG_BYTES: usize = 64;
+const MAX_SHELL_TIME_BYTES: usize = 32;
 const KNOWN_CLI_FLAGS: &[&str] = &[
     "--toggle-start",
     "--show-security",
@@ -141,8 +143,13 @@ fn validate_cli_args(args: &[String]) -> Result<(), String> {
         return Err(format!("too many options (max {MAX_CLI_ARGS})"));
     }
     for a in args {
-        if a.is_empty() || a.chars().any(|c| c.is_control()) {
-            return Err("invalid control characters in option".to_string());
+        if a.is_empty()
+            || a.trim().is_empty()
+            || a.len() > MAX_CLI_ARG_BYTES
+            || a.contains('\0')
+            || a.chars().any(|c| c.is_control())
+        {
+            return Err("invalid, oversized, or control characters in option".to_string());
         }
         if !is_known_cli_flag(a) {
             return Err(format!("unknown option {}", text::clean(a, 64)));
@@ -371,8 +378,12 @@ impl Shell {
             .map(|s| s.to_string())
             .unwrap_or_default();
         if let Ok(fixed) = std::env::var("WCOS_SHELL_TIME") {
-            if !fixed.is_empty() && fixed.len() <= 32 {
-                return (text::clean(&fixed, 32), date);
+            if !fixed.trim().is_empty()
+                && fixed.len() <= MAX_SHELL_TIME_BYTES
+                && !fixed.contains('\0')
+                && !fixed.chars().any(|c| c.is_control())
+            {
+                return (text::clean(&fixed, MAX_SHELL_TIME_BYTES), date);
             }
         }
         let time = now
@@ -1626,6 +1637,8 @@ mod tests {
         assert!(validate_cli_args(&["--unknown-flag".to_string()]).is_err());
         assert!(validate_cli_args(&["".to_string()]).is_err());
         assert!(validate_cli_args(&["--toggle-start\x07".to_string()]).is_err());
+        assert!(validate_cli_args(&["   ".to_string()]).is_err());
+        assert!(validate_cli_args(&["a".repeat(MAX_CLI_ARG_BYTES + 1)]).is_err());
         let too_many: Vec<String> = (0..=MAX_CLI_ARGS)
             .map(|_| "--toggle-start".to_string())
             .collect();

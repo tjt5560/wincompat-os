@@ -16,6 +16,7 @@ pub const FILE_ID_PREFIX: &str = "/file:";
 pub const MAX_FILES_TOTAL: usize = 256;
 pub const MAX_DEPTH: usize = 2;
 pub const MAX_FILE_ID_BYTES: usize = 4096;
+pub const MAX_USER_PATH_BYTES: usize = 4096;
 const USER_DIRS: [&str; 3] = ["Documents", "Desktop", "Downloads"];
 
 /// Index bounded, symlink-safe regular files under `$HOME/{Documents,Desktop,Downloads}`
@@ -35,7 +36,12 @@ fn has_symlink_ancestor(p: &Path) -> bool {
 
 fn is_safe_user_path(p: &Path) -> bool {
     let s = p.to_string_lossy();
-    if s.is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
+    if s.is_empty()
+        || s.trim().is_empty()
+        || s.len() > MAX_USER_PATH_BYTES
+        || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
+    {
         return false;
     }
     if p.components()
@@ -144,7 +150,7 @@ pub fn file_path_from_id(id: &str) -> Option<PathBuf> {
         return None;
     }
     let raw = id.strip_prefix(FILE_ID_PREFIX)?;
-    if raw.is_empty() || raw.contains('\0') {
+    if raw.is_empty() || raw.trim().is_empty() || raw.contains('\0') || raw.chars().any(|c| c.is_control()) {
         return None;
     }
     let p = PathBuf::from(raw);
@@ -163,7 +169,7 @@ pub fn open_local_file(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
-    if meta.file_type().is_symlink() {
+    if meta.file_type().is_symlink() || (!meta.file_type().is_file() && !meta.file_type().is_dir()) {
         return false;
     }
     let target = if meta.file_type().is_dir() {
@@ -174,10 +180,14 @@ pub fn open_local_file(path: &Path) -> bool {
             None => return false,
         }
     };
-    if fs::symlink_metadata(target).map(|m| m.file_type().is_symlink()).unwrap_or(true) {
+    if !fs::symlink_metadata(target)
+        .map(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+        .unwrap_or(false)
+    {
         return false;
     }
     Command::new("wcos-explorer")
+        .env_remove("DISPLAY")
         .arg(target)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

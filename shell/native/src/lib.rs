@@ -99,5 +99,9 @@ mod tests {
             Err(wallpaper::WallpaperError::NotRegularFile)
         );
         assert!(system_check::parse_system_check_report_json("{\"pii_scrubbed\":false}").is_err());
+        assert!(fsops::is_forbidden_system_path(std::path::Path::new("   ")));
+        assert!(!hwcheck::is_safe_hwcheck_path(std::path::Path::new("   ")));
+        assert!(!folder_search_tags::is_safe_folder_path(std::path::Path::new("   ")));
+        assert_eq!(geometry::Edge::parse("bottom\n"), None);
     }
 }

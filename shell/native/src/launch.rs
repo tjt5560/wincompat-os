@@ -21,6 +21,8 @@ use crate::start;
 const WCOS_OPEN: &str = "/usr/bin/wcos-open";
 const MAX_LAUNCH_ARGS: usize = 64;
 const MAX_LAUNCH_ARG_BYTES: usize = 4096;
+const MAX_LAUNCH_PATH_BYTES: usize = 4096;
+const ALLOWED_REMEMBER_COMMANDS: &[&str] = &["later", "mute", "unmute"];
 
 fn has_symlink_ancestor(path: &std::path::Path) -> bool {
     let mut cur = std::path::PathBuf::new();
@@ -66,7 +68,13 @@ pub struct Launcher {
 
 fn validate_launch_binary(path: &str, label: &str) -> Result<String, String> {
     let p = std::path::Path::new(path);
-    if !p.is_absolute() || path.contains('\0') || path.chars().any(|c| c.is_control()) || path.starts_with('-') {
+    if path.trim().is_empty()
+        || path.len() > MAX_LAUNCH_PATH_BYTES
+        || !p.is_absolute()
+        || path.contains('\0')
+        || path.chars().any(|c| c.is_control())
+        || path.starts_with('-')
+    {
         return Err(format!("{label} must be a safe absolute path"));
     }
     if p.components()
@@ -80,8 +88,8 @@ fn validate_launch_binary(path: &str, label: &str) -> Result<String, String> {
         }
     }
     if let Ok(meta) = std::fs::symlink_metadata(p) {
-        if meta.file_type().is_symlink() {
-            return Err(format!("refusing symlink for {label}"));
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(format!("refusing symlink or non-regular file for {label}"));
         }
     }
     if has_symlink_ancestor(p) {
@@ -91,7 +99,13 @@ fn validate_launch_binary(path: &str, label: &str) -> Result<String, String> {
 }
 
 fn validate_windows_exe(exe: &str) -> Result<(), String> {
-    if exe.is_empty() || exe.contains('\0') || exe.chars().any(|c| c.is_control()) || exe.starts_with('-') {
+    if exe.is_empty()
+        || exe.trim().is_empty()
+        || exe.len() > MAX_LAUNCH_PATH_BYTES
+        || exe.contains('\0')
+        || exe.chars().any(|c| c.is_control())
+        || exe.starts_with('-')
+    {
         return Err("invalid Windows executable path".to_string());
     }
     let p = std::path::Path::new(exe);
@@ -106,8 +120,8 @@ fn validate_windows_exe(exe: &str) -> Result<(), String> {
         }
     }
     if let Ok(meta) = std::fs::symlink_metadata(p) {
-        if meta.file_type().is_symlink() {
-            return Err("refusing symlink executable".to_string());
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err("refusing symlink or non-regular executable".to_string());
         }
     }
     if has_symlink_ancestor(p) {
@@ -375,6 +389,9 @@ impl Launcher {
 
     /// Store an answer. If that fails, the question only comes back.
     fn remember(&self, command: &str, app: &App) {
+        if !ALLOWED_REMEMBER_COMMANDS.contains(&command) {
+            return;
+        }
         let Some((exe, _)) = &app.command else { return };
         if validate_windows_exe(exe).is_err() {
             return;
@@ -416,5 +433,9 @@ mod tests {
         assert!(validate_launch_args(&["bad\x07".to_string()]).is_err());
         let too_many: Vec<String> = (0..=MAX_LAUNCH_ARGS).map(|i| i.to_string()).collect();
         assert!(validate_launch_args(&too_many).is_err());
+        assert!(validate_launch_binary("   ", "WCOS_OPEN").is_err());
+        assert!(validate_launch_binary(&format!("/{}", "a".repeat(MAX_LAUNCH_PATH_BYTES + 1)), "WCOS_OPEN").is_err());
+        assert!(validate_windows_exe("   ").is_err());
+        assert!(validate_windows_exe(&"a".repeat(MAX_LAUNCH_PATH_BYTES + 1)).is_err());
     }
 }

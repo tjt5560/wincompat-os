@@ -29,6 +29,14 @@ pub const INSTALL_TOTAL_SCREENS: u8 = 4;
 pub const INSTALL_DEFAULT_CLICKS: u8 = 4;
 pub const MAX_ANSWER_FIELD_BYTES: usize = 128;
 pub const MAX_SEARCH_CUSTOM_URL_BYTES: usize = 512;
+pub const MAX_ANSWER_PATH_BYTES: usize = 4096;
+
+#[cfg(target_arch = "aarch64")]
+const O_NOFOLLOW: i32 = 0o100000;
+#[cfg(not(target_arch = "aarch64"))]
+const O_NOFOLLOW: i32 = 0o400000;
+const O_CLOEXEC: i32 = 0o2000000;
+const O_NOCTTY: i32 = 0o400;
 
 /// Neutral, strictly alphabetical search choices accepted by `installer/answer_file.py`.
 pub const ANSWER_SEARCH_CHOICES: &[(&str, &str)] = &[
@@ -89,6 +97,8 @@ pub fn answer_path_for(settings_path: &Path) -> PathBuf {
         let trimmed = env_path.trim();
         let candidate = Path::new(trimmed);
         if !trimmed.is_empty()
+            && trimmed.len() <= MAX_ANSWER_PATH_BYTES
+            && !trimmed.contains('\0')
             && !trimmed.chars().any(|c| c.is_control())
             && !candidate
                 .components()
@@ -267,8 +277,13 @@ fn is_forbidden_system_path(path: &Path) -> bool {
 /// `/dev`, `/proc`, `/sys` destinations.
 pub fn save_answer_atomic(path: &Path, answer: &InstallAnswer) -> Result<(), String> {
     let raw_s = path.to_string_lossy();
-    if path.as_os_str().is_empty() || raw_s.chars().any(|c| c.is_control()) {
-        return Err("refusing empty or control-character answer file path".to_string());
+    if path.as_os_str().is_empty()
+        || raw_s.trim().is_empty()
+        || raw_s.len() > MAX_ANSWER_PATH_BYTES
+        || raw_s.contains('\0')
+        || raw_s.chars().any(|c| c.is_control())
+    {
+        return Err("refusing empty, oversized, or control-character answer file path".to_string());
     }
     if path
         .components()
@@ -284,8 +299,8 @@ pub fn save_answer_atomic(path: &Path, answer: &InstallAnswer) -> Result<(), Str
             break;
         }
         if let Ok(meta) = fs::symlink_metadata(anc) {
-            if meta.file_type().is_symlink() {
-                return Err("refusing symlinked ancestor directory for answer file".to_string());
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err("refusing symlinked or non-directory ancestor for answer file".to_string());
             }
         }
     }
@@ -303,11 +318,15 @@ pub fn save_answer_atomic(path: &Path, answer: &InstallAnswer) -> Result<(), Str
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
         .mode(0o600)
         .open(&tmp)
         .map_err(|e| e.to_string())?;
-    f.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())?;
+    if let Err(e) = f.write_all(body.as_bytes()).and_then(|()| f.sync_all()) {
+        drop(f);
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
     drop(f);
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
