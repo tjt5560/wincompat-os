@@ -345,16 +345,35 @@ def main(argv: list[str] | None = None) -> int:
     stderr_text = args.stderr
     if args.stderr_file is not None:
         sf = args.stderr_file
-        if sf.is_symlink():
-            print("crash-explainer: error: refusing symlink stderr file", file=sys.stderr)
+        if ".." in sf.parts:
+            print(f"crash-explainer: error: refusing parent traversal: {sf}", file=sys.stderr)
             return 2
-        for candidate in (str(sf), str(sf.resolve(strict=False))):
+        for candidate in (str(sf), os.path.abspath(str(sf)), str(sf.resolve(strict=False))):
             for prefix in ("/dev/", "/proc/", "/sys/"):
                 if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
                     print(f"crash-explainer: error: refusing system path: {sf}", file=sys.stderr)
                     return 2
+        cur = Path(os.path.abspath(str(sf)))
+        for anc in cur.parents:
+            if anc == Path(anc.anchor):
+                break
+            try:
+                ast_st = os.lstat(str(anc))
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(ast_st.st_mode):
+                print(f"crash-explainer: error: refusing symlinked ancestor: {anc}", file=sys.stderr)
+                return 2
+        if sf.is_symlink():
+            print("crash-explainer: error: refusing symlink stderr file", file=sys.stderr)
+            return 2
         try:
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+            flags = (
+                os.O_RDONLY
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_NONBLOCK", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+            )
             fd = os.open(str(sf), flags)
             try:
                 st = os.fstat(fd)

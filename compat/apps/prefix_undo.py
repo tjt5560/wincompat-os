@@ -44,16 +44,74 @@ class UndoError(ValueError):
     """Raised when a prefix snapshot or restore fails validation."""
 
 
+MAX_MANIFEST_BYTES = 1 * 1024 * 1024
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
+def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
 def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
-    for candidate in (str(path), str(path.resolve(strict=False))):
+    if ".." in path.parts:
+        raise UndoError(f"refusing parent traversal in path: {path}")
+    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
                 raise UndoError(f"forbidden system path: {path}")
+    cur = Path(os.path.abspath(str(path)))
+    for anc in cur.parents:
+        if anc == Path(anc.anchor):
+            break
+        try:
+            st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise UndoError(f"refusing symlinked ancestor: {anc}")
     if path.is_symlink():
         raise UndoError(f"refusing symlink path: {path}")
     if not allow_missing and not path.exists():
         raise UndoError(f"path does not exist: {path}")
     return path
+
+
+def _read_manifest_json(path: Path) -> dict[str, Any]:
+    _assert_safe_path(path, allow_missing=False)
+    fd = os.open(
+        str(path),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+    )
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise UndoError(f"manifest is not a regular file: {path}")
+        if st.st_size > MAX_MANIFEST_BYTES:
+            raise UndoError(f"manifest exceeds {MAX_MANIFEST_BYTES} bytes: {path}")
+        raw = os.read(fd, MAX_MANIFEST_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > MAX_MANIFEST_BYTES:
+        raise UndoError(f"manifest exceeds {MAX_MANIFEST_BYTES} bytes: {path}")
+    try:
+        data = json.loads(
+            raw.decode("utf-8"),
+            parse_constant=_reject_json_constant,
+            object_pairs_hook=_strict_json_pairs,
+        )
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise UndoError(f"corrupt snapshot manifest JSON {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise UndoError(f"snapshot manifest is not a JSON object: {path}")
+    return data
 
 
 def _is_within(child: Path, root: Path) -> bool:
@@ -91,7 +149,10 @@ def _atomic_write_json(target: Path, data: dict[str, Any]) -> None:
 
 
 def _sha256_file(path: Path) -> str:
-    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    fd = os.open(
+        str(path),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+    )
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -159,7 +220,7 @@ def list_snapshots(app_id: str, *, state_root: Path = DEFAULT_STATE_ROOT) -> lis
         manifest = entry / "manifest.json"
         if not manifest.is_file() or manifest.is_symlink():
             continue
-        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data = _read_manifest_json(manifest)
         if data.get("schema") == SCHEMA_VERSION and data.get("app_id") == app_id:
             out.append(data)
     out.sort(key=lambda item: (item.get("created_utc", ""), item.get("snapshot_id", "")))
@@ -259,7 +320,7 @@ def verify_snapshot(
         raise UndoError(f"snapshot not found: {sid}")
     manifest_path = snap_dir / "manifest.json"
     _assert_safe_path(manifest_path)
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = _read_manifest_json(manifest_path)
     if manifest.get("schema") != SCHEMA_VERSION or manifest.get("app_id") != app_id:
         raise UndoError(f"corrupt snapshot manifest: {sid}")
 

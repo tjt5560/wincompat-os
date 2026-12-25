@@ -350,9 +350,24 @@ def load_and_verify_report_file(
     if len(raw) > MAX_REPORT_BYTES:
         return None, [f"report file exceeds {MAX_REPORT_BYTES} bytes"]
 
+    def _reject_const(tok: str) -> Any:
+        raise ValueError(f"disallowed JSON constant: {tok}")
+
+    def _strict_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
     try:
-        data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        data = json.loads(
+            raw.decode("utf-8"),
+            parse_constant=_reject_const,
+            object_pairs_hook=_strict_pairs,
+        )
+    except (UnicodeDecodeError, ValueError) as exc:
         return None, [f"invalid JSON: {exc}"]
 
     findings = verify_report_privacy(data, extra_sensitive=extra_sensitive)
