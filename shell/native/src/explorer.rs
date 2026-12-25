@@ -138,8 +138,7 @@ pub struct Explorer {
 
 fn load_shell_settings() -> settings::Settings {
     let path = glib::user_config_dir().join("wcos").join("shell.conf");
-    let text = fs::read_to_string(path).unwrap_or_default();
-    settings::parse(&text)
+    settings::load_from_path(&path).settings
 }
 
 fn human_size(bytes: u64) -> String {
@@ -156,13 +155,31 @@ fn human_size(bytes: u64) -> String {
     format!("{v:.1} {}", UNITS[i])
 }
 
+const MAX_MOUNTINFO_BYTES: u64 = 256 * 1024;
+const MAX_MOUNTED_DRIVES: usize = 64;
+
 /// Mounted file systems worth showing: real storage, not kernel bookkeeping.
 fn mounted_drives() -> Vec<(String, PathBuf)> {
-    let Ok(text) = fs::read_to_string("/proc/self/mountinfo") else {
+    use std::io::Read;
+    let Ok(file) = fs::File::open("/proc/self/mountinfo") else {
         return Vec::new();
     };
+    let mut buf = Vec::new();
+    if file.take(MAX_MOUNTINFO_BYTES).read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let Ok(text) = String::from_utf8(buf) else {
+        return Vec::new();
+    };
+    parse_mountinfo(&text)
+}
+
+fn parse_mountinfo(text: &str) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
     for line in text.lines() {
+        if out.len() >= MAX_MOUNTED_DRIVES {
+            break;
+        }
         let Some((left, right)) = line.split_once(" - ") else {
             continue;
         };
@@ -199,6 +216,12 @@ fn mounted_drives() -> Vec<(String, PathBuf)> {
                 | "overlay"
         ) && mount != "/";
         if pseudo
+            || mount.is_empty()
+            || mount.contains('\0')
+            || mount.chars().any(|c| c.is_control())
+            || Path::new(&mount)
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
             || mount.starts_with("/proc")
             || mount.starts_with("/sys")
             || mount.starts_with("/dev")
@@ -3016,5 +3039,19 @@ MimeType=text/plain;application/json;
         assert_eq!(empty_trash.2, None);
 
         assert!(empty_or_error_state(&home, "", 3, None).is_none());
+    }
+
+    #[test]
+    fn mountinfo_parser_rejects_traversal_nul_and_bounds_drives() {
+        let sample = concat!(
+            "20 1 8:1 / / rw - ext4 /dev/sda1 rw\n",
+            "21 20 8:2 / /mnt/../etc rw - ext4 /dev/sda2 rw\n",
+            "22 20 8:3 / /mnt/bad\0drive rw - ext4 /dev/sda3 rw\n",
+            "23 20 8:4 / /media/USB1 rw - vfat /dev/sdb1 rw\n",
+        );
+        let drives = parse_mountinfo(sample);
+        assert_eq!(drives.len(), 2);
+        assert_eq!(drives[0].1, PathBuf::from("/"));
+        assert_eq!(drives[1].1, PathBuf::from("/media/USB1"));
     }
 }

@@ -8,6 +8,12 @@ use crate::text::{clean_app_id, clean_title};
 
 /// Most windows tracked. Extra windows are ignored rather than growing without bound.
 pub const MAX_WINDOWS: usize = 512;
+/// Maximum bytes decoded from a Wayland foreign-toplevel state array.
+pub const MAX_STATE_BYTES: usize = 256;
+/// Maximum valid snap layout index.
+pub const MAX_SNAP_LAYOUT_INDEX: u8 = 16;
+/// Maximum valid snap zone index.
+pub const MAX_SNAP_ZONE_INDEX: u8 = 16;
 
 use crate::text;
 
@@ -70,7 +76,8 @@ const STATE_FULLSCREEN: u32 = 3;
 
 pub fn decode_state(bytes: &[u8]) -> (bool, bool, bool, bool) {
     let (mut max, mut min, mut act, mut full) = (false, false, false, false);
-    for chunk in bytes.chunks_exact(4) {
+    let bounded = &bytes[..bytes.len().min(MAX_STATE_BYTES)];
+    for chunk in bounded.chunks_exact(4) {
         let v = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         match v {
             STATE_MAXIMIZED => max = true,
@@ -97,7 +104,7 @@ impl WindowList {
             return None;
         }
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = self.next_id.saturating_add(1);
         self.entries.push(Entry {
             win: Window {
                 id,
@@ -181,6 +188,11 @@ impl WindowList {
 
     /// Record or clear a window's active Snap Layout zone (P7-01).
     pub fn set_snap_zone(&mut self, id: u64, zone: Option<(u8, u8)>) -> bool {
+        if let Some((layout, idx)) = zone {
+            if layout >= MAX_SNAP_LAYOUT_INDEX || idx >= MAX_SNAP_ZONE_INDEX {
+                return false;
+            }
+        }
         let Some(e) = self.entry(id) else {
             return false;
         };
@@ -483,5 +495,20 @@ mod tests {
         assert_eq!(l.toggle_always_on_top(w1), Some(false));
         assert!(l.always_on_top_ids().is_empty());
         assert_eq!(l.toggle_always_on_top(9999), None);
+    }
+
+    #[test]
+    fn bounds_state_decode_and_rejects_out_of_range_snap_zone() {
+        let mut oversized = vec![0u8; MAX_STATE_BYTES + 16];
+        // Put STATE_FULLSCREEN (3) past MAX_STATE_BYTES; it must be ignored.
+        oversized[MAX_STATE_BYTES..MAX_STATE_BYTES + 4].copy_from_slice(&3u32.to_ne_bytes());
+        let (_max, _min, _act, full) = decode_state(&oversized);
+        assert!(!full);
+
+        let mut list = WindowList::new();
+        let id = list.add().unwrap();
+        assert!(!list.set_snap_zone(id, Some((MAX_SNAP_LAYOUT_INDEX, 0))));
+        assert!(!list.set_snap_zone(id, Some((0, MAX_SNAP_ZONE_INDEX))));
+        assert!(list.set_snap_zone(id, Some((0, 1))));
     }
 }

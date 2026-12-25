@@ -18,13 +18,25 @@ use crate::geometry::{self, Edge, Rect};
 use crate::start::small_label;
 use crate::tray::{shift_month, CalendarDate, MonthGrid, TrayHistory, TrayStatus, WEEKDAY_HEADERS};
 
+/// Maximum characters rendered in any plain-text tray flyout label.
+pub const MAX_FLYOUT_TEXT_CHARS: usize = 240;
+
+pub(crate) fn sanitize_flyout_text(s: &str) -> String {
+    if s.contains('\0') {
+        let stripped: String = s.chars().filter(|&c| c != '\0').collect();
+        return crate::text::clean(&stripped, MAX_FLYOUT_TEXT_CHARS);
+    }
+    crate::text::clean(s, MAX_FLYOUT_TEXT_CHARS)
+}
+
 fn plain_label(class: &str, s: &str) -> gtk::Label {
     let l = small_label(class);
     l.set_use_markup(false);
     l.set_ellipsize(gtk::pango::EllipsizeMode::None);
     l.set_wrap(true);
     l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    l.set_text(s);
+    let cleaned = sanitize_flyout_text(s);
+    l.set_text(&cleaned);
     l
 }
 
@@ -473,5 +485,22 @@ impl TrayFlyout {
             card.append(&dismiss);
             self.notif_box.append(&card);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_flyout_text_strips_nul_control_and_bounds_length() {
+        assert_eq!(sanitize_flyout_text("Hello\0\nWorld"), "Hello World");
+        let huge = "x".repeat(MAX_FLYOUT_TEXT_CHARS + 50);
+        assert!(sanitize_flyout_text(&huge).chars().count() <= MAX_FLYOUT_TEXT_CHARS);
+    }
+
+    #[test]
+    fn sanitize_flyout_text_preserves_plain_text() {
+        assert_eq!(sanitize_flyout_text("Aurora — Dark"), "Aurora — Dark");
     }
 }

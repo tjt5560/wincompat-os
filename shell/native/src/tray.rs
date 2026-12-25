@@ -10,6 +10,8 @@ use crate::text;
 
 /// Maximum number of retained recent notifications in the tray history.
 pub const MAX_TRAY_ITEMS: usize = 16;
+/// Maximum raw byte length accepted for any single tray notification field.
+pub const MAX_TRAY_INPUT_BYTES: usize = 1024;
 
 /// Short two-letter weekday headers (Sunday through Saturday).
 pub const WEEKDAY_HEADERS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
@@ -84,7 +86,10 @@ pub fn weekday_sunday0(year: i32, month: u8, day: u8) -> u8 {
 
 /// Shift `(year, month)` by `delta` months (`-1` for previous, `+1` for next), clamped to 1..=9999.
 pub fn shift_month(year: i32, month: u8, delta: i32) -> (i32, u8) {
-    let total = year * 12 + (month.clamp(1, 12) as i32 - 1) + delta;
+    let total = year
+        .saturating_mul(12)
+        .saturating_add(month.clamp(1, 12) as i32 - 1)
+        .saturating_add(delta);
     let min_total = 12; // 0001-01
     let max_total = 9999 * 12 + 11; // 9999-12
     let clamped = total.clamp(min_total, max_total);
@@ -169,6 +174,15 @@ impl TrayHistory {
         time_text: &str,
         source: TraySource,
     ) -> Option<u64> {
+        if title.len() > MAX_TRAY_INPUT_BYTES
+            || detail.len() > MAX_TRAY_INPUT_BYTES
+            || time_text.len() > MAX_TRAY_INPUT_BYTES
+            || title.contains('\0')
+            || detail.contains('\0')
+            || time_text.contains('\0')
+        {
+            return None;
+        }
         let clean_title = text::clean(title, 80);
         if clean_title.is_empty() {
             return None;
@@ -316,5 +330,15 @@ mod tests {
         assert_eq!(h.len(), MAX_TRAY_ITEMS - 1);
         h.clear();
         assert!(h.is_empty());
+    }
+
+    #[test]
+    fn rejects_nul_oversized_tray_inputs_and_saturates_shift_month() {
+        let mut h = TrayHistory::new();
+        assert_eq!(h.push("Bad\0Title", "ok", "12:00", TraySource::Notice), None);
+        let huge = "a".repeat(MAX_TRAY_INPUT_BYTES + 1);
+        assert_eq!(h.push(&huge, "ok", "12:00", TraySource::Notice), None);
+        assert_eq!(shift_month(i32::MAX, 12, 100), (9999, 12));
+        assert_eq!(shift_month(i32::MIN, 1, -100), (1, 1));
     }
 }
