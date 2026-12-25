@@ -18,10 +18,16 @@ import ast
 import re
 import shlex
 import tomllib
+import sys
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from testing.ci.test_suite_lint import KNOWN_TAGS
+from testing.phase6.tests.test_fast_suite_hygiene_and_budgets import ALLOWED_FAST_TAGS
 
 REQUIRED_SECURITY_PREFLIGHT_PACKAGES = ("python3-yara", "cpio", "busybox-static", "openssl")
 VALID_OWNER_PREFIXES = (
@@ -84,9 +90,13 @@ class CIContainerAndSuiteParityContractTests(unittest.TestCase):
             tags = entry.get("tags")
             self.assertIsInstance(tags, list, f"Test {name!r} must have a tags list")
             self.assertGreater(len(tags), 0, f"Test {name!r} must have at least one tag")
+            self.assertTrue(ALLOWED_FAST_TAGS <= KNOWN_TAGS, f"ALLOWED_FAST_TAGS drift: {ALLOWED_FAST_TAGS - KNOWN_TAGS}")
             for tag in tags:
                 self.assertIsInstance(tag, str)
                 self.assertRegex(tag, r"^[a-z0-9][a-z0-9_-]*$", f"Invalid tag {tag!r} on {name!r}")
+                self.assertIn(tag, KNOWN_TAGS, f"Test {name!r} uses unknown tag {tag!r} (not in suite-lint KNOWN_TAGS)")
+                if "fast" in tags:
+                    self.assertIn(tag, ALLOWED_FAST_TAGS, f"Fast test {name!r} uses disallowed fast tag {tag!r}")
 
             if "timeout" in entry:
                 timeout = entry["timeout"]
