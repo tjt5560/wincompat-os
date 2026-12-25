@@ -43,6 +43,62 @@ MAX_CONTROL_BUF_BYTES = 1 * 1024 * 1024
 MAX_SECONDS = 3600
 
 
+
+def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path) if not isinstance(path, str) else path
+    if not isinstance(raw, str) or not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: empty, whitespace-only, or control-character path refused")
+    p_obj = shot._assert_safe_path(raw, label=label)
+    cur = p_obj if p_obj.is_absolute() else (pathlib.Path.cwd() / p_obj)
+    for anc in cur.parents:
+        try:
+            ast = os.lstat(anc)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label}: non-directory or symlinked ancestor refused ({anc})")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    if st is not None and (stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode)):
+        raise ValueError(f"{label}: special file refused ({raw!r})")
+    return p_obj
+
+
+def _read_regular_bytes_strict(path, max_bytes: int, label: str = "file") -> bytes | None:
+    p_obj = _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    try:
+        fd = os.open(str(p_obj), flags)
+    except FileNotFoundError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: non-regular file refused ({p_obj})")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
+        chunks, total = [], 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def _strict_json_loads(raw: str):
     def _no_dups(pairs):
         obj = {}
@@ -323,12 +379,13 @@ def verdict(out):
 
 
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Phase 3 exits 3 and 4 on the desktop image.")
-    ap.add_argument("--image", type=pathlib.Path, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
+    ap.add_argument("--image", type=str, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
     ap.add_argument("--reference", action="store_true", help="this is the 60 fps reference machine; needs QEMU_ACCEL=kvm")
     ap.add_argument("--seconds", type=int, default=12)
     ap.add_argument("--timeout", type=int, default=600)
-    ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
+    ap.add_argument("--verdict-only", type=str, metavar="DIR")
     args = ap.parse_args(argv)
     if not (1 <= args.seconds <= MAX_SECONDS):
         ap.error(f"--seconds must be in 1..{MAX_SECONDS}, got {args.seconds}")
@@ -336,17 +393,17 @@ def main(argv=None):
         ap.error(f"--timeout must be in 1..{shot.MAX_TIMEOUT_SEC}, got {args.timeout}")
     if args.verdict_only is not None:
         try:
-            vdir = shot._assert_safe_path(args.verdict_only, label="--verdict-only")
+            vdir = _assert_safe_path(args.verdict_only, label="--verdict-only")
             if not vdir.is_dir():
                 raise ValueError(f"--verdict-only: not a directory: {vdir}")
             return verdict(vdir)
         except ValueError as e:
             ap.error(str(e))
-    if not args.image:
+    if args.image is None:
         print("SKIP: no desktop image was given, so Phase 3 exits 3 and 4 are not shown")
         return 77
     try:
-        img = shot._assert_safe_path(args.image, label="--image")
+        img = _assert_safe_path(args.image, label="--image")
         if img.exists():
             st = os.lstat(img)
             if not stat.S_ISREG(st.st_mode):
@@ -354,8 +411,8 @@ def main(argv=None):
     except ValueError as e:
         ap.error(str(e))
     problem = None
-    if not args.image.is_file() or not shutil.which("qemu-system-x86_64"):
-        problem = f"{args.image} or qemu-system-x86_64 not found"
+    if not img.is_file() or not shutil.which("qemu-system-x86_64"):
+        problem = f"{img} or qemu-system-x86_64 not found"
     elif args.reference and (os.environ.get("QEMU_ACCEL") != "kvm" or not os.access("/dev/kvm", os.R_OK | os.W_OK)):
         problem = "--reference needs QEMU_ACCEL=kvm and /dev/kvm"
     if problem:
@@ -364,7 +421,7 @@ def main(argv=None):
     out = shot.ROOT / "testing/results/shell-live" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     out.mkdir(parents=True, mode=0o700)
     os.chmod(out, 0o700)
-    boot(args.image.resolve(), out, args.timeout, args.seconds, args.reference)
+    boot(img.resolve(), out, args.timeout, args.seconds, args.reference)
     for ppm in out.glob("*.ppm"):
         try:
             raw = shot._read_regular_bytes(ppm, shot.MAX_PPM_BYTES, label=ppm.name)

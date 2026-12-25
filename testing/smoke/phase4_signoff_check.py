@@ -36,19 +36,30 @@ def _has_control_chars(raw: str) -> bool:
 
 def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
-    if not isinstance(raw, str) or not raw or _has_control_chars(raw):
-        raise ValueError(f"{label}: empty or control-character path")
+    if not isinstance(raw, str) or not raw or not raw.strip() or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise ValueError(f"{label}: refusing parent traversal in {p}")
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {p}")
     cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
-    if cur.is_symlink():
-        raise ValueError(f"{label}: refusing symlink {p}")
     for anc in cur.parents:
-        if anc.is_symlink():
-            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+        try:
+            ast = os.lstat(anc)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label}: refusing non-directory or symlinked ancestor {anc}")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: refusing symlink {p}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"{label}: refusing special file {p}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
         raise ValueError(f"{label}: refusing resolved system path {resolved}")
@@ -265,6 +276,7 @@ def evaluate_run_dir(run_dir):
 
 
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Evaluate Phase 4 sign-off run directory (Exits 1-7).")
     ap.add_argument("--run-dir", type=str, required=True)
     ap.add_argument("--json", action="store_true", dest="as_json")

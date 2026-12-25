@@ -53,9 +53,9 @@ def _is_forbidden_sys_path(raw: str) -> bool:
 
 
 def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
-    raw = os.fspath(path)
-    if not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL path refused")
+    raw = os.fspath(path) if not isinstance(path, str) else path
+    if not isinstance(raw, str) or not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: empty, whitespace-only, or control-character path refused")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise ValueError(f"{label}: '..' traversal refused ({raw!r})")
@@ -65,11 +65,22 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
         if _is_forbidden_sys_path(cand):
             raise ValueError(f"{label}: /dev, /proc, and /sys paths are refused ({raw!r})")
     cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
-    if cur.is_symlink():
-        raise ValueError(f"{label}: symlink refused ({raw!r})")
     for anc in cur.parents:
-        if anc.is_symlink():
-            raise ValueError(f"{label}: symlinked ancestor directory refused ({anc})")
+        try:
+            ast = os.lstat(anc)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label}: non-directory or symlinked ancestor directory refused ({anc})")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: symlink refused ({raw!r})")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"{label}: special file refused ({raw!r})")
     return p
 
 
@@ -80,6 +91,7 @@ def _read_regular_bytes(path, max_bytes: int, label: str = "file") -> bytes | No
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     try:
         fd = os.open(str(p), flags)
@@ -260,17 +272,18 @@ def verdict(out):
 
 
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="No connections from the whole system while update checks are off.")
-    ap.add_argument("--image", type=pathlib.Path, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
+    ap.add_argument("--image", type=str, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
     ap.add_argument("--timeout", type=int, default=1500)
-    ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
+    ap.add_argument("--verdict-only", type=str, metavar="DIR")
     args = ap.parse_args(argv)
     try:
         if args.timeout < 1 or args.timeout > MAX_TIMEOUT_SEC:
             raise ValueError(f"--timeout must be between 1 and {MAX_TIMEOUT_SEC}")
         if args.verdict_only is not None:
             return verdict(args.verdict_only)
-        if not args.image:
+        if args.image is None:
             print("SKIP: no desktop image was given")
             return 77
         img = _assert_safe_path(args.image, label="image")

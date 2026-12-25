@@ -19,6 +19,7 @@ import argparse
 import os
 import pathlib
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,65 @@ import desktop_window as dw  # noqa: E402
 STEPS = ("desktop", "pinned_open", "pinned_closed", "shortcut_open", "shortcut_closed")
 PINNED_FILES_RE = re.compile(r"WCOS-SHELL-PINNED-FILES (\d+) (\d+) (\d+) (\d+)\s*$", re.M)
 CRASH_PATTERNS = ("wcos-explorer.*core-dump", "wcos-explorer.*SIGSEGV", "wcos-explorer.*panicked")
+
+
+
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path) if not isinstance(path, str) else path
+    if not isinstance(raw, str) or not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: empty, whitespace-only, or control-character path refused")
+    p_obj = shot._assert_safe_path(raw, label=label)
+    cur = p_obj if p_obj.is_absolute() else (pathlib.Path.cwd() / p_obj)
+    for anc in cur.parents:
+        try:
+            ast = os.lstat(anc)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label}: non-directory or symlinked ancestor refused ({anc})")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    if st is not None and (stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode)):
+        raise ValueError(f"{label}: special file refused ({raw!r})")
+    return p_obj
+
+
+def _read_regular_bytes_strict(path, max_bytes: int, label: str = "file") -> bytes | None:
+    p_obj = _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    try:
+        fd = os.open(str(p_obj), flags)
+    except FileNotFoundError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: non-regular file refused ({p_obj})")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
+        chunks, total = [], 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
 
 
 def pinned_files_point(desktop, bar, log=""):
@@ -119,14 +179,14 @@ def judge(log, raw_pics):
 
 
 def verdict(out):
-    out = shot._assert_safe_path(out, label="verdict dir")
+    out = _assert_safe_path(out, label="verdict dir")
     if not out.is_dir():
         raise ValueError(f"verdict dir: not a directory ({out})")
-    log_bytes = shot._read_regular_bytes(out / "serial.log", shot.MAX_LOG_BYTES, label="serial.log")
+    log_bytes = _read_regular_bytes_strict(out / "serial.log", shot.MAX_LOG_BYTES, label="serial.log")
     log = log_bytes.decode("utf-8", errors="replace") if log_bytes is not None else ""
     raw = {}
     for s in STEPS:
-        data = shot._read_regular_bytes(out / f"{s}.ppm", shot.MAX_PPM_BYTES, label=f"{s}.ppm")
+        data = _read_regular_bytes_strict(out / f"{s}.ppm", shot.MAX_PPM_BYTES, label=f"{s}.ppm")
         if data is not None:
             raw[s] = data
     problems = judge(log, raw)
@@ -240,20 +300,21 @@ def boot(image, out, limit):
 
 
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Live Files (wcos-explorer) guest desktop smoke test.")
-    ap.add_argument("--image", type=pathlib.Path, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
+    ap.add_argument("--image", type=str, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
     ap.add_argument("--timeout", type=int, default=180)
-    ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
+    ap.add_argument("--verdict-only", type=str, metavar="DIR")
     args = ap.parse_args(argv)
     try:
         if args.timeout < 1 or args.timeout > shot.MAX_TIMEOUT_SEC:
             raise ValueError(f"--timeout must be between 1 and {shot.MAX_TIMEOUT_SEC}")
         if args.verdict_only is not None:
             return verdict(args.verdict_only)
-        if not args.image:
+        if args.image is None:
             print("SKIP: no desktop image given (set --image or WCOS_DESKTOP_IMAGE)")
             return 77
-        img = shot._assert_safe_path(args.image, label="image")
+        img = _assert_safe_path(args.image, label="image")
         out = pathlib.Path("testing/results/explorer-desktop") / time.strftime(f"%Y%m%d-%H%M%S-{os.getpid()}")
         out.mkdir(parents=True, exist_ok=True, mode=0o700)
         boot(img, out, args.timeout)
