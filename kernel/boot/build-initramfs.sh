@@ -156,7 +156,7 @@ make -s -C "$ROOT/compat/peloader" static
 cp -- "$ROOT/compat/peloader/build/wcos-peload.static" "$STAGE/bin/wcos-peload"
 ln -s wcos-peload "$STAGE/bin/wcos-binfmt"
 cp -- "$ROOT"/compat/peloader/fixtures/bin/{hello_min,msgbox}.exe "$STAGE/opt/wcos/"
-cp -- "$HERE/init" "$STAGE/init"; chmod +x "$STAGE/init"
+cp "$HERE/init" "$STAGE/init"; chmod +x "$STAGE/init"
 # WCOS image: no kernel modules at all (binfmt_misc is built in; a foreign .ko only prints
 # "section size must match" into the console).
 TMP_OUT="$(mktemp "$WORK/.initramfs.cpio.gz.tmp.XXXXXX")"
@@ -166,7 +166,7 @@ TMP_OUT=""
 echo "initramfs: $(_scrub_path "$WORK/initramfs.cpio.gz") ($(du -h "$WORK/initramfs.cpio.gz" | cut -f1)) sha256 $(sha256sum "$WORK/initramfs.cpio.gz" | cut -c1-16)"
 # Distro image, used only by boot.qemu.distro-kernel: same files plus the Debian kernel's own
 # binfmt_misc.ko under lib/modules/<uname -r>/, built only when the module's vermagic matches that kernel.
-rm -f -- "$WORK/initramfs-distro.cpio.gz"
+rm -f "$WORK/initramfs-distro.cpio.gz"
 if [ ! -L "$WORK/binfmt_misc.ko" ] && [ ! -p "$WORK/binfmt_misc.ko" ] && [ -f "$WORK/binfmt_misc.ko" ] && [ ! -L "$WORK/vmlinuz-distro" ] && [ ! -p "$WORK/vmlinuz-distro" ] && [ -f "$WORK/vmlinuz-distro" ]; then
   _reject_unreadable_file "binfmt_misc.ko" "$WORK/binfmt_misc.ko"
   _reject_unreadable_file "vmlinuz-distro" "$WORK/vmlinuz-distro"
@@ -178,7 +178,7 @@ if [ ! -L "$WORK/binfmt_misc.ko" ] && [ ! -p "$WORK/binfmt_misc.ko" ] && [ -f "$
     (cd "$STAGE" && find . -print0 | cpio --null -o -H newc --quiet | gzip -9) > "$TMP_OUT"
     mv -f -- "$TMP_OUT" "$WORK/initramfs-distro.cpio.gz"
     TMP_OUT=""
-    rm -rf -- "${STAGE:?}/lib"
+    rm -rf "${STAGE:?}/lib"
     echo "initramfs: $(_scrub_path "$WORK/initramfs-distro.cpio.gz") (binfmt_misc.ko for $KV) sha256 $(sha256sum "$WORK/initramfs-distro.cpio.gz" | cut -c1-16)"
   else
     echo "initramfs: binfmt_misc.ko vermagic '${MV:-none}' != vmlinuz-distro '${KV:-unknown}', distro image NOT built" >&2

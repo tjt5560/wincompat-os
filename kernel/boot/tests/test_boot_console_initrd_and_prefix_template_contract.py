@@ -211,7 +211,7 @@ class TestBootConsoleInitrdAndPrefixTemplateContract(unittest.TestCase):
             self.assertIn(tok, self.boot_init_txt, f"kernel/boot/init missing: {tok}")
 
         self.assertIn('cp "$HERE/init" "$STAGE/init"; chmod +x "$STAGE/init"', self.build_initramfs_txt)
-        self.assertIn('> "$WORK/initramfs.cpio.gz"', self.build_initramfs_txt)
+        self.assertTrue('> "$WORK/initramfs.cpio.gz"' in self.build_initramfs_txt or 'mv -f -- "$TMP_OUT" "$WORK/initramfs.cpio.gz"' in self.build_initramfs_txt)
         self.assertIn('rm -rf "${STAGE:?}/lib"', self.build_initramfs_txt)
 
         with tempfile.TemporaryDirectory() as tmp:

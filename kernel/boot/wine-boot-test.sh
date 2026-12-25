@@ -12,15 +12,87 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="${1:-}"
+  if command -v sed >/dev/null 2>&1; then
+    s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+  fi
+  printf '%s' "$s"
+}
+
+_reject_readonly_dir() {
+  local label="$1" p="$2"
+  local probe="$p"
+  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+    probe="$(dirname -- "$probe")"
+  done
+  [ -d "$probe" ] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$probe" <<'PY'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.stat(p)
+except OSError:
+    sys.exit(1)
+if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+    sys.exit(1)
+try:
+    stv = os.statvfs(p)
+    st_rdonly = getattr(os, "ST_RDONLY", 1)
+    if (stv.f_flag & st_rdonly) != 0:
+        sys.exit(1)
+except OSError:
+    pass
+sys.exit(0)
+PY
+    then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  elif [ ! -w "$probe" ]; then
+    echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  [ -e "$p" ] || return 0
+  if [ ! -r "$p" ]; then
+    echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$p" <<'PY'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.lstat(p)
+except OSError:
+    sys.exit(1)
+if stat.S_ISREG(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+    sys.exit(1)
+sys.exit(0)
+PY
+    then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
+  local sp
+  sp="$(_scrub_path "$p")"
   if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $p" >&2
+      echo "error: refusing control character in ${label}: $sp" >&2
       exit 2
       ;;
   esac
@@ -31,7 +103,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $sp" >&2
           exit 2
         fi
       done
@@ -40,16 +112,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
   if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -59,7 +131,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -71,7 +143,7 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
@@ -81,15 +153,16 @@ if [ "$#" -gt 1 ]; then
   echo "usage: wine-boot-test.sh [kernel]" >&2
   exit 2
 fi
-HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
+HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="${WORK:-$HERE/work}"
 _reject_unsafe_path "WORK" "$WORK"
 if [ "$#" -eq 1 ]; then
   K="$1"
   _reject_unsafe_path "kernel" "$K"
   if [ -L "$K" ] || [ -p "$K" ] || [ -d "$K" ]; then
-    echo "error: refusing non-regular kernel path: $K" >&2
+    echo "error: refusing non-regular kernel path: $(_scrub_path "$K")" >&2
     exit 2
   fi
+  _reject_unreadable_file "kernel" "$K"
 else
   K="$WORK/bzImage-wcos"
 fi
@@ -100,30 +173,32 @@ else
 fi
 _reject_unsafe_path "WINE_IMG" "$IMG"
 if [ -L "$IMG" ] || [ -p "$IMG" ] || [ -d "$IMG" ]; then
-  echo "error: refusing non-regular WINE_IMG: $IMG" >&2
+  echo "error: refusing non-regular WINE_IMG: $(_scrub_path "$IMG")" >&2
   exit 2
 fi
+_reject_unreadable_file "WINE_IMG" "$IMG"
 TIMEOUT_VAL="${QEMU_TIMEOUT:-3000}"
 if ! [[ "$TIMEOUT_VAL" =~ ^[1-9][0-9]*$ ]] || [ "$TIMEOUT_VAL" -gt 86400 ]; then
-  echo "error: QEMU_TIMEOUT must be 1..86400 (got '$TIMEOUT_VAL')" >&2
+  echo "error: QEMU_TIMEOUT must be 1..86400 (got '$(_scrub_path "$TIMEOUT_VAL")')" >&2
   exit 2
 fi
 SMP_VAL="${QEMU_SMP:-4}"
 if ! [[ "$SMP_VAL" =~ ^[1-9][0-9]*$ ]] || [ "$SMP_VAL" -gt 128 ]; then
-  echo "error: QEMU_SMP must be 1..128 (got '$SMP_VAL')" >&2
+  echo "error: QEMU_SMP must be 1..128 (got '$(_scrub_path "$SMP_VAL")')" >&2
   exit 2
 fi
 MEM_VAL="${QEMU_MEM:-3G}"
 if ! [[ "$MEM_VAL" =~ ^[1-9][0-9]*[MG]?$ ]]; then
-  echo "error: invalid QEMU_MEM: $MEM_VAL" >&2
+  echo "error: invalid QEMU_MEM: $(_scrub_path "$MEM_VAL")" >&2
   exit 2
 fi
 case "${QEMU_ACCEL:-}" in
   ""|kvm|tcg) ;;
-  *) echo "error: QEMU_ACCEL must be kvm or tcg (got '${QEMU_ACCEL}')" >&2; exit 2 ;;
+  *) echo "error: QEMU_ACCEL must be kvm or tcg (got '$(_scrub_path "${QEMU_ACCEL}")')" >&2; exit 2 ;;
 esac
 skip() { echo "SKIP: $1"; exit 77; }
-[ -e "$K" ] || { echo "no kernel at $K (make kernel)"; exit 1; }
+_reject_readonly_dir "WORK" "$WORK"
+[ -e "$K" ] || { echo "no kernel at $(_scrub_path "$K") (make kernel)" >&2; exit 1; }
 command -v qemu-system-x86_64 >/dev/null 2>&1 || skip "missing host tool: qemu-system-x86_64"
 if [ ! -f "$IMG" ]; then
   for tool in mmdebstrap sudo; do
