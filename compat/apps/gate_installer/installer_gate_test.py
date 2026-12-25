@@ -124,7 +124,7 @@ def stage_payload(
     unit_dir = stage_dir / "etc/systemd/system"
     wants_dir = unit_dir / "multi-user.target.wants"
     for d in (sbin_dir, share_dir, unit_dir, wants_dir):
-        d.mkdir(parents=True, exist_ok=True)
+        d.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     guest_dst = sbin_dir / "wcos-installer-gate"
     shutil.copy2(HERE / "guest_installer_gate.py", guest_dst)
@@ -168,7 +168,7 @@ def stage_payload(
     link.symlink_to("/etc/systemd/system/wcos-installer-gate.service")
 
     selftest_d = unit_dir / "wcos-selftest.service.d"
-    selftest_d.mkdir(parents=True, exist_ok=True)
+    selftest_d.mkdir(mode=0o700, parents=True, exist_ok=True)
     dropin = selftest_d / "10-after-installer-gate.conf"
     _atomic_write_text(dropin, "[Unit]\nAfter=wcos-installer-gate.service\n", mode=0o644)
 
@@ -316,7 +316,7 @@ def run_guest(
             print(f"error: {detail}", file=sys.stderr)
             return 1
 
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     serial_log = out_dir / "serial.log"
     with tempfile.TemporaryDirectory(prefix="wcos-dn0005-inst-") as tmp:
         stage_dir = pathlib.Path(tmp) / "extra-units"

@@ -103,8 +103,8 @@ _MAX_TEXT_BYTES = 4 * 1024 * 1024
 
 def _assert_safe_host_path(path: Path, label: str = "path") -> Path:
     raw = str(path)
-    if not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL path")
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: empty or control-character path")
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal {path}")
     for candidate in (raw, os.path.abspath(raw), str(path.resolve(strict=False))):
@@ -127,7 +127,7 @@ def _read_regular_bytes_bounded(path: Path, label: str, max_bytes: int = _MAX_TE
     _assert_safe_host_path(path, label)
     if path.is_symlink():
         raise ValueError(f"{label}: refusing symlink {path}")
-    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -144,7 +144,7 @@ def _read_regular_bytes_bounded(path: Path, label: str, max_bytes: int = _MAX_TE
 
 def _check_ext4_magic(path: Path) -> None:
     """Fail closed unless path is a regular file carrying an ext2/3/4 superblock magic."""
-    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -387,7 +387,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"wayland-readiness: {exc}", file=sys.stderr)
         return 2
     if args.json:
-        print(json.dumps(report, indent=2, sort_keys=True))
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     else:
         print(format_text(report))
     if args.require_wayland_ready and not report["ready_for_wayland_p0"]:

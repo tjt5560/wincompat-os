@@ -59,8 +59,8 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
     raw = str(path)
-    if not raw or "\x00" in raw:
-        raise ShaderCacheError("empty or NUL path refused")
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ShaderCacheError("empty or control-character path refused")
     if ".." in path.parts:
         raise ShaderCacheError(f"refusing parent traversal path: {path}")
     for candidate in (raw, os.path.abspath(raw), str(path.resolve(strict=False))):
@@ -158,7 +158,7 @@ def _read_driver_stamp(app_dir: Path) -> str | None:
     _assert_safe_path(stamp_file)
     fd = os.open(
         str(stamp_file),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
     )
     try:
         st = os.fstat(fd)
@@ -198,7 +198,7 @@ def export_cache_env(
     mesa_dir = app_dir / "mesa"
     if ensure_dirs:
         for d in (app_dir, dxvk_dir, vkd3d_dir, mesa_dir):
-            d.mkdir(parents=True, exist_ok=True)
+            d.mkdir(mode=0o700, parents=True, exist_ok=True)
             os.chmod(d, 0o700)
     cap_mib = max(1, cap_bytes // (1024 * 1024))
     return {
@@ -337,7 +337,7 @@ def clear_app_cache(
             freed_bytes += sz
 
     if mark_rebuild:
-        app_dir.mkdir(parents=True, exist_ok=True)
+        app_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(app_dir, 0o700)
         _atomic_write_json(
             app_dir / ".rebuild-requested",
@@ -380,7 +380,7 @@ def check_driver_invalidation(
         )
         invalidated = True
 
-    app_dir.mkdir(parents=True, exist_ok=True)
+    app_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(app_dir, 0o700)
     _atomic_write_json(
         app_dir / "driver_stamp.json",
@@ -433,7 +433,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.cmd == "inspect":
-            print(json.dumps(inspect_app_cache(args.app_id, cache_root=args.cache_root, cap_bytes=args.cap_bytes), indent=2, sort_keys=True))
+            print(json.dumps(inspect_app_cache(args.app_id, cache_root=args.cache_root, cap_bytes=args.cap_bytes), indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "list":
             print(
@@ -445,14 +445,15 @@ def main(argv: list[str] | None = None) -> int:
                     ),
                     indent=2,
                     sort_keys=True,
+                    allow_nan=False,
                 )
             )
             return 0
         if args.cmd == "env":
-            print(json.dumps(export_cache_env(args.app_id, cache_root=args.cache_root, cap_bytes=args.cap_bytes), indent=2, sort_keys=True))
+            print(json.dumps(export_cache_env(args.app_id, cache_root=args.cache_root, cap_bytes=args.cap_bytes), indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "prune":
-            print(json.dumps(enforce_budget(args.app_id, cache_root=args.cache_root, cap_bytes=args.cap_bytes), indent=2, sort_keys=True))
+            print(json.dumps(enforce_budget(args.app_id, cache_root=args.cache_root, cap_bytes=args.cap_bytes), indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "clear":
             print(
@@ -465,11 +466,12 @@ def main(argv: list[str] | None = None) -> int:
                     ),
                     indent=2,
                     sort_keys=True,
+                    allow_nan=False,
                 )
             )
             return 0
         if args.cmd == "check-driver":
-            print(json.dumps(check_driver_invalidation(args.app_id, args.driver_stamp, cache_root=args.cache_root), indent=2, sort_keys=True))
+            print(json.dumps(check_driver_invalidation(args.app_id, args.driver_stamp, cache_root=args.cache_root), indent=2, sort_keys=True, allow_nan=False))
             return 0
     except ShaderCacheError as exc:
         print(f"shader-cache: error: {exc}", file=sys.stderr)

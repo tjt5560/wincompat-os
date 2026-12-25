@@ -43,8 +43,8 @@ _MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 
 def _assert_safe_path(path, label="path"):
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL path")
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: empty or control-character path")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise ValueError(f"{label}: refusing parent traversal {path}")
@@ -68,7 +68,7 @@ def _assert_safe_path(path, label="path"):
 
 def _read_regular_bytes(path, label, max_bytes=_MAX_ARTIFACT_BYTES):
     p = _assert_safe_path(path, label)
-    fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
+    fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -87,7 +87,7 @@ def _atomic_write_bytes(path, data, mode=0o600):
     p = _assert_safe_path(path, "output")
     if p.exists() and p.is_dir():
         raise ValueError(f"output: path is a directory {path}")
-    p.parent.mkdir(parents=True, exist_ok=True)
+    p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=str(p.parent))
     try:
         os.fchmod(fd, mode)
@@ -278,7 +278,7 @@ def main(argv=None):
         print(f"  problem: missing {', '.join(missing) or 'qemu-system-x86_64'}\nNPP-DESKTOP: FAIL")
         return 1
     out = ROOT / "testing/results/npp-desktop" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    out.mkdir(parents=True)
+    out.mkdir(mode=0o700, parents=True)
     boot(args.image.resolve(), out, args.timeout)
     for ppm in out.glob("*.ppm"):
         try:
