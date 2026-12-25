@@ -236,7 +236,7 @@ def ed25519_verify(pub: bytes, sig: bytes, msg: bytes, backend: str | None = Non
                                  paths["pub.der"], "-rawin", "-in", paths["msg"], "-sigfile", paths["sig"]],
                                 capture_output=True, timeout=30, env={"PATH": "/usr/bin:/bin"})
         except (OSError, subprocess.TimeoutExpired) as e:
-            raise DefinitionsError("io", f"openssl not usable: {e}") from None
+            raise DefinitionsError("io", f"openssl not usable: {_scrub_user_path(e)}") from None
         return cp.returncode == 0
 
 
@@ -291,11 +291,11 @@ def _check_safe_path(path: str, label: str = "path") -> str:
     if not isinstance(path, str) or not path or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
         raise DefinitionsError("io", f"invalid {label}: empty or control character")
     if ".." in path.replace("\\", "/").split("/"):
-        raise DefinitionsError("io", f"refusing '..' traversal in {label}: {path}")
+        raise DefinitionsError("io", f"refusing '..' traversal in {label}: {_scrub_user_path(path)}")
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise DefinitionsError("io", f"refusing system path in {label}: {path}")
+                raise DefinitionsError("io", f"refusing system path in {label}: {_scrub_user_path(path)}")
     abs_p = os.path.abspath(path)
     parts = [p for p in abs_p.split(os.sep) if p]
     cur = os.sep if abs_p.startswith(os.sep) else ""
@@ -306,7 +306,7 @@ def _check_safe_path(path: str, label: str = "path") -> str:
         except FileNotFoundError:
             break
         if stat.S_ISLNK(st.st_mode):
-            raise DefinitionsError("io", f"refusing symlink component in {label}: {cur}")
+            raise DefinitionsError("io", f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
     return abs_p
 
 
@@ -343,8 +343,11 @@ def load_keys(keys_dir: str) -> dict:
             except OSError as e:
                 raise DefinitionsError("corrupt", f"bad key file {n!r}: {e.strerror or e}") from None
             with os.fdopen(kfd, "rb") as f:
-                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                kst = os.fstat(f.fileno())
+                if not stat.S_ISREG(kst.st_mode):
                     raise DefinitionsError("corrupt", f"bad key file {n!r}: not a regular file")
+                if (kst.st_mode & 0o444) == 0:
+                    raise DefinitionsError("io", f"key file {n!r} is not readable")
                 raw = parse_key_file(f.read(MAX_KEYFILE + 1))
             if key_id_of(raw) != kid:
                 raise DefinitionsError("corrupt", f"key file {n} does not match its id")
@@ -353,7 +356,7 @@ def load_keys(keys_dir: str) -> dict:
     finally:
         os.close(dfd)
     if not keys:
-        raise DefinitionsError("unknown_key", f"no usable trusted keys in {keys_dir}")
+        raise DefinitionsError("unknown_key", f"no usable trusted keys in {_scrub_user_path(keys_dir)}")
     return keys
 
 
@@ -717,7 +720,7 @@ class DefinitionStore:
         except DefinitionsError as e:
             if not os.path.lexists(self._state_path()):
                 return {"v": 1, "active": None, "previous": None, "highest_sequence": 0, "last_time": 0, "slots": {}}
-            raise DefinitionsError("corrupt", f"state unreadable: {e}") from None
+            raise DefinitionsError("corrupt", f"state unreadable: {_scrub_user_path(e)}") from None
         try:
             s = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dups, parse_float=_reject, parse_constant=_reject)
             if not isinstance(s, dict) or set(s) != {"v", "active", "previous", "highest_sequence", "last_time", "slots"}:
@@ -927,7 +930,7 @@ class DefinitionStore:
                     raise DefinitionsError("health_check_failed", f"health check crashed ({type(e).__name__}); rolled back") from None
             return result
         except OSError as e:
-            raise DefinitionsError("io", f"{e.strerror or e}") from None
+            raise DefinitionsError("io", f"{_scrub_user_path(e.strerror or e)}") from None
         finally:
             if staging is not None:
                 shutil.rmtree(staging, ignore_errors=True)

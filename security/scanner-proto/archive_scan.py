@@ -30,7 +30,9 @@ from __future__ import annotations
 import bz2
 import io
 import lzma
+import os
 import re
+import stat
 import struct
 import time
 import zipfile
@@ -44,6 +46,15 @@ ZIP_SPLIT_MARKERS = (b"PK\x07\x08", b"PK00")   # may precede the first entry (AP
 SEVENZ_MAGIC = b"7z\xbc\xaf\x27\x1c"
 CAB_MAGIC = b"MSCF"
 CHUNK = 64 * 1024
+MAX_ARCHIVE_FILE_BYTES = 256 * 1024 * 1024
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+_USER_PATH_RE = re.compile(
+    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+|(?:[A-Za-z]:\\Users\\)[^\\\s'\"`:;,)\]]+"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
 UNLISTED = "(unlisted data)"          # member name for data that no file entry points to
 
 
@@ -118,9 +129,9 @@ class Ctx:
             raise ArchiveProblem("limit_members", f"more than {self.limits.max_members} members", True)
 
     def problem(self, code, reason, member=None):
-        p = {"code": code, "reason": reason}
+        p = {"code": code, "reason": _scrub_user_path(reason)}
         if member:
-            p["member"] = member
+            p["member"] = _scrub_user_path(member)
         self.problems.append(p)
 
 
@@ -367,6 +378,60 @@ def scan_archive(data: bytes, scan_blob, limits: Limits | None = None) -> dict |
     return {"format": fmt, "embedded": embedded, "members": ctx.members, "expanded_bytes": ctx.expanded,
             "max_depth": ctx.deepest, "detections": ctx.detections, "problems": ctx.problems,
             "not_inspected": ctx.not_inspected}
+
+
+def _check_safe_archive_path(path: str) -> str:
+    if not isinstance(path, str) or not path or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+        raise ValueError("invalid archive path: empty or control character")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in archive path: {_scrub_user_path(path)}")
+    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path: {_scrub_user_path(path)}")
+    abs_p = os.path.abspath(path)
+    parts = [p for p in abs_p.split(os.sep) if p]
+    cur = os.sep if abs_p.startswith(os.sep) else ""
+    for part in parts:
+        cur = os.path.join(cur, part)
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component: {_scrub_user_path(cur)}")
+    return abs_p
+
+
+def scan_archive_file(path: str, scan_blob, limits: Limits | None = None,
+                      max_file_bytes: int = MAX_ARCHIVE_FILE_BYTES) -> dict | None:
+    """TOCTOU-safe, bounded, fail-closed file reader + archive scanner (writes zero files)."""
+    if isinstance(max_file_bytes, bool) or not isinstance(max_file_bytes, int) or max_file_bytes < 1:
+        raise ValueError("max_file_bytes must be an int >= 1")
+    safe_path = _check_safe_archive_path(path)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    try:
+        fd = os.open(safe_path, flags)
+    except OSError as e:
+        raise OSError(e.errno, _scrub_user_path(e.strerror or str(e))) from None
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"archive target is not a regular file: {_scrub_user_path(safe_path)}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(f"archive target is not readable: {_scrub_user_path(safe_path)}")
+        if st.st_size > max_file_bytes:
+            raise ValueError(f"archive target exceeds {max_file_bytes}-byte cap: {_scrub_user_path(safe_path)}")
+        raw = fh.read(max_file_bytes + 1)
+    if len(raw) > max_file_bytes:
+        raise ValueError(f"archive target exceeds {max_file_bytes}-byte cap: {_scrub_user_path(safe_path)}")
+    return scan_archive(raw, scan_blob, limits=limits)
 
 
 def _walk(ctx: Ctx, data: bytes, prefix: str, depth: int, fmt: str | None = None):
