@@ -23,7 +23,7 @@ import os
 import re
 
 _USER_PATH_RE = re.compile(
-    r"(?:/home/[^/\s'\"]+|/Users/[^/\s'\"]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s'\"]+)"
+    r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s\x27\x22)]+)"
 )
 
 

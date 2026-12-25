@@ -616,7 +616,7 @@ def main(argv: list[str] | None = None) -> int:
             if actual != expected:
                 raise ValueError(f"{check_cl} is out of sync with {cc_path}")
     except (OSError, ValueError) as exc:
-        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+        msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s\x27\x22)]+)", "<user-path>", str(exc))
         print(f"demo-smoke-plan: error: {msg}", file=sys.stderr)
         return 2
 

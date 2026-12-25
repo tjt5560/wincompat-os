@@ -19,6 +19,14 @@ exits 1 with a unified diff if stale (returns 77 SKIP if no corpus binaries are 
 """
 import errno
 import re
+
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s\x27\x22)]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("<user-path>", str(text))
 import argparse, difflib, hashlib, json, os, subprocess, sys
 import pathlib
 import secrets
@@ -398,7 +406,7 @@ def main():
         _assert_safe_path(a.out, "output")
 
     if not os.access(a.peload, os.X_OK):
-        print("SKIP: %s not built (run make -C compat/peloader)" % a.peload, file=sys.stderr)
+        print("SKIP: %s not built (run make -C compat/peloader)" % _scrub_user_path(a.peload), file=sys.stderr)
         return 77
 
     all_images = a.all_images or a.write or a.check
@@ -406,21 +414,21 @@ def main():
 
     if a.check:
         if summary["parsed"] == 0:
-            print("SKIP: no fetched corpus binaries found under %s" % a.work, file=sys.stderr)
+            print("SKIP: no fetched corpus binaries found under %s" % _scrub_user_path(a.work), file=sys.stderr)
             return 77
         target = a.out or DEFAULT_REPORT
         want = render_report(rows, summary)
         if not os.path.isfile(target):
-            print("corpus_coverage: missing report %s" % target, file=sys.stderr)
+            print("corpus_coverage: missing report %s" % _scrub_user_path(target), file=sys.stderr)
             return 1
         got = _read_regular_bytes(target, "report").decode("utf-8")
         if got != want:
             diff = "".join(difflib.unified_diff(
                 got.splitlines(True), want.splitlines(True),
-                fromfile=target, tofile="generated",
+                fromfile=_scrub_user_path(target), tofile="generated",
             ))
             sys.stderr.write(diff)
-            print("corpus_coverage: %s is stale (run python3 compat/peloader/tools/corpus_coverage.py --write)" % target, file=sys.stderr)
+            print("corpus_coverage: %s is stale (run python3 compat/peloader/tools/corpus_coverage.py --write)" % _scrub_user_path(target), file=sys.stderr)
             return 1
         print("corpus_coverage: %s is up to date (%d/%d binaries, %d unique DLLs, %d unique APIs)" % (
             target, summary["parsed"], summary["total_entries"], summary["unique_dlls"], summary["unique_apis"]))
@@ -457,6 +465,6 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+        msg = _scrub_user_path(exc)
         print(f"corpus_coverage: error: {msg}", file=sys.stderr)
         sys.exit(2)
