@@ -57,15 +57,14 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
             if cand == root or cand.startswith(root + os.sep):
                 raise ValueError(f"refusing system path in {label}: {cand}")
     parts = [p for p in absp.split(os.sep) if p]
-    check_parts = parts if check_final_symlink else parts[:-1]
     cur = os.sep if absp.startswith(os.sep) else ""
-    for idx, part in enumerate(check_parts):
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part) if cur else part
         try:
             st = os.lstat(cur)
         except (FileNotFoundError, NotADirectoryError):
             break
-        if stat.S_ISLNK(st.st_mode):
+        if stat.S_ISLNK(st.st_mode) and (check_final_symlink or idx < len(parts) - 1):
             raise ValueError(f"refusing symlink component in {label}: {cur}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
             raise ValueError(f"refusing special file component in {label}: {cur}")
@@ -903,18 +902,24 @@ def main(argv: list[str] | None = None) -> int:
         ):
             if val is not None:
                 _check_safe_path(val, flag, check_final_symlink=final_sym)
-    except ValueError as exc:
-        sys.stderr.write(f"error: {exc}\n")
+    except (ValueError, OSError) as exc:
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        sys.stderr.write(f"error: {msg}\n")
         return 2
-    doc = build_status(
-        broker_status_path=args.broker_status,
-        defs_dir=args.defs_dir,
-        keys_dir=args.keys_dir,
-        quarantine_dir=args.quarantine_dir,
-        alerts_log_path=args.alerts_log,
-        exclusions_path=args.exclusions_file,
-        recent_limit=args.recent_limit,
-    )
+    try:
+        doc = build_status(
+            broker_status_path=args.broker_status,
+            defs_dir=args.defs_dir,
+            keys_dir=args.keys_dir,
+            quarantine_dir=args.quarantine_dir,
+            alerts_log_path=args.alerts_log,
+            exclusions_path=args.exclusions_file,
+            recent_limit=args.recent_limit,
+        )
+    except (ValueError, OSError) as exc:
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        sys.stderr.write(f"error: {msg}\n")
+        return 2
     indent = 2 if args.pretty else None
     sys.stdout.write(json.dumps(doc, indent=indent, sort_keys=True, allow_nan=False) + "\n")
     return 0

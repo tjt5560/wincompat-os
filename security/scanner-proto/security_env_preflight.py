@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import errno
 import json
 import os
+import re
 import shutil
 import secrets
 import stat
@@ -115,7 +117,16 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     except OSError as exc:
         raise EnvPreflightError("io", f"cannot create output file in {parent} (read-only or unwritable): {exc}") from None
     try:
-        os.fchmod(fd, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError as chmod_err:
+            if chmod_err.errno not in (
+                errno.EPERM,
+                errno.EOPNOTSUPP,
+                getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+                errno.EINVAL,
+            ):
+                raise
         view = memoryview(payload)
         written = 0
         while written < len(view):
@@ -486,8 +497,9 @@ def main(argv: list[str] | None = None) -> int:
         report = run_security_env_preflight(_parse_cli_path(args.repo_root, "repo_root"))
         if args.out is not None:
             _atomic_write_0600_json(_parse_cli_path(args.out, "output_path"), report)
-    except EnvPreflightError as exc:
-        print(f"security-env-preflight: {exc}", file=sys.stderr)
+    except (EnvPreflightError, OSError, ValueError) as exc:
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        print(f"security-env-preflight: {msg}", file=sys.stderr)
         return 2
 
     if args.json:

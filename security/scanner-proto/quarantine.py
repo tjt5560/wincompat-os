@@ -19,6 +19,7 @@ Everything read back from the store (metadata, ids) is treated as untrusted inpu
 from __future__ import annotations
 
 import datetime
+import errno
 import hashlib
 import json
 import os
@@ -107,6 +108,8 @@ def ensure_store(store: str) -> None:
         os.makedirs(store, mode=0o700, exist_ok=True)
         if os.path.islink(store) or not os.path.isdir(store):
             raise QuarantineError(f"quarantine store {store} is not a directory")
+        if not os.access(store, os.W_OK):
+            raise QuarantineError(f"quarantine store {store} is read-only or not writable")
         os.chmod(store, 0o700)
     except OSError as e:
         raise QuarantineError(f"cannot use quarantine store {store}: {e}") from None
@@ -452,7 +455,16 @@ def restore_file(store: str, qid: str, dest: str | None = None, overwrite: bool 
         with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
-            os.fchmod(f.fileno(), meta["mode"] & 0o777)
+            try:
+                os.fchmod(f.fileno(), meta["mode"] & 0o777)
+            except OSError as chmod_err:
+                if chmod_err.errno not in (
+                    errno.EPERM,
+                    errno.EOPNOTSUPP,
+                    getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+                    errno.EINVAL,
+                ):
+                    raise
             try:
                 os.fchown(f.fileno(), meta["uid"], meta["gid"])
             except PermissionError:

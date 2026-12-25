@@ -22,6 +22,7 @@ import argparse
 import errno
 import json
 import os
+import re
 import stat
 import sys
 import tomllib
@@ -432,7 +433,7 @@ def _read_efivar_flag(efivars_root: Path, name: str) -> tuple[str, int | None]:
         return "unreadable", None
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
         return "invalid", None
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
     try:
         fd = os.open(var_path, flags)
     except OSError:
@@ -728,16 +729,21 @@ def main(argv: list[str] | None = None) -> int:
         if val is not None and (not isinstance(val, str) or not val.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in val)):
             print(f"security-system-check: invalid {flag}: empty, whitespace-only, or control character", file=sys.stderr)
             return 2
-    report = run_security_system_check(
-        rules_path=args.rules,
-        state_dir=args.state_dir,
-        quarantine_dir=args.quarantine_dir,
-        firewall_policy_path=args.firewall_policy,
-        privacy_config_path=args.privacy_config,
-        bundle_dir=args.verify_bundle,
-        efivars_dir=args.efivars_dir,
-        tpm_dir=args.tpm_dir,
-    )
+    try:
+        report = run_security_system_check(
+            rules_path=args.rules,
+            state_dir=args.state_dir,
+            quarantine_dir=args.quarantine_dir,
+            firewall_policy_path=args.firewall_policy,
+            privacy_config_path=args.privacy_config,
+            bundle_dir=args.verify_bundle,
+            efivars_dir=args.efivars_dir,
+            tpm_dir=args.tpm_dir,
+        )
+    except (OSError, ValueError) as exc:
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        print(f"security-system-check: {msg}", file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     else:
