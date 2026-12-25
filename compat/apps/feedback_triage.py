@@ -20,6 +20,16 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
+
+_USER_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\"]+|/Users/[^/\s'\"]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s'\"]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    """Redact personal home-directory prefixes before printing diagnostics."""
+    return _USER_PATH_RE.sub("<user-path>", str(text))
 import pathlib
 import secrets
 import stat
@@ -333,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.out_md is not None:
             _atomic_write_text(args.out_md, md_text, mode=0o600)
     except (OSError, ValueError) as exc:
-        print(f"feedback-triage: error: {exc}", file=sys.stderr)
+        print(f"feedback-triage: error: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
 
     if args.json:

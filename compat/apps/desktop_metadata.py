@@ -20,6 +20,15 @@ import importlib.util
 import json
 import os
 import re
+
+_USER_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\"]+|/Users/[^/\s'\"]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s'\"]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    """Redact personal home-directory prefixes before printing diagnostics."""
+    return _USER_PATH_RE.sub("<user-path>", str(text))
 import secrets
 import shlex
 import stat
@@ -471,7 +480,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         rep = audit_corpus_metadata(ns.compat_center)
     except (ValueError, OSError) as exc:
-        print(f"desktop-metadata: error: {exc}", file=sys.stderr)
+        print(f"desktop-metadata: error: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
     if ns.json:
         print(json.dumps(rep, indent=2, allow_nan=False))
@@ -482,7 +491,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{len(rep['problems'])} problems)"
         )
         for p in rep["problems"]:
-            print(f"  - {p}", file=sys.stderr)
+            print(f"  - {_scrub_user_path(p)}", file=sys.stderr)
     return 0 if rep["ok"] else 1
 
 

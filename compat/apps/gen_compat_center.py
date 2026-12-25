@@ -28,6 +28,15 @@ Status mapping (honest: an app is only "Works" if its recorded status says it pa
 """
 import argparse, errno, difflib, importlib.util, json, os, pathlib, re, secrets, stat, sys, tempfile, tomllib
 
+_USER_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\"]+|/Users/[^/\s'\"]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s'\"]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    """Redact personal home-directory prefixes before printing diagnostics."""
+    return _USER_PATH_RE.sub("<user-path>", str(text))
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "compat/apps/corpus.toml"
 OUT = ROOT / "docs/compat/COMPATIBILITY_STATUS.md"
@@ -419,7 +428,7 @@ def stale(path, text):
     try:
         have = _read_safe_text(pathlib.Path(path), "check-target")
     except FileNotFoundError:
-        print(f"compat-center: STALE: {path} does not exist; run gen_compat_center.py --write", file=sys.stderr)
+        print(f"compat-center: STALE: {_scrub_user_path(path)} does not exist; run gen_compat_center.py --write", file=sys.stderr)
         return True
     if have == text:
         print(f"compat-center: {path} is up to date")
@@ -444,7 +453,7 @@ def main(argv=None):
     try:
         corpus = tomllib.loads(_read_safe_text(pathlib.Path(a.corpus), "corpus.toml"))
     except (OSError, ValueError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        print(f"compat-center: ERROR: invalid corpus: {exc}", file=sys.stderr)
+        print(f"compat-center: ERROR: invalid corpus: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
     both = not (a.out or a.data)
     files = []
@@ -455,20 +464,20 @@ def main(argv=None):
         if both or a.data:
             files.append((pathlib.Path(a.data or DATA), desktop_data(corpus)))
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        print(f"compat-center: ERROR: invalid corpus structure: {exc}", file=sys.stderr)
+        print(f"compat-center: ERROR: invalid corpus structure: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
     if a.check:
         try:
             return 1 if any([stale(p, text) for p, text in files]) else 0
         except (OSError, ValueError) as exc:
-            print(f"compat-center: ERROR: {exc}", file=sys.stderr)
+            print(f"compat-center: ERROR: {_scrub_user_path(exc)}", file=sys.stderr)
             return 2
     for p, text in files:
         if a.write:
             try:
                 _atomic_write_text(p, text, mode=0o644)
             except (OSError, ValueError) as exc:
-                print(f"compat-center: ERROR: {exc}", file=sys.stderr)
+                print(f"compat-center: ERROR: {_scrub_user_path(exc)}", file=sys.stderr)
                 return 2
             print(f"compat-center: wrote {p}")
         elif p != DATA:

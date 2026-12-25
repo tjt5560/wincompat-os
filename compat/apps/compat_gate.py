@@ -31,6 +31,15 @@ import os
 import pathlib
 import stat
 import re
+
+_USER_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\"]+|/Users/[^/\s'\"]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s'\"]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    """Redact personal home-directory prefixes before printing diagnostics."""
+    return _USER_PATH_RE.sub("<user-path>", str(text))
 import sys
 import tomllib
 from typing import Any
@@ -487,7 +496,7 @@ def main(argv: list[str] | None = None) -> int:
             f"unstable={result['unstable_count']}, errors={len(result['errors'])})"
         )
         for err in result["errors"]:
-            print(f"  - {err}", file=sys.stderr)
+            print(f"  - {_scrub_user_path(err)}", file=sys.stderr)
     return 0 if result["ok"] else 1
 
 

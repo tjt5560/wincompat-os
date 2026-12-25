@@ -20,6 +20,16 @@ staged compat_cli.py offline (search, check, report) against the bundled compat_
 from __future__ import annotations
 
 import argparse
+import re
+
+_USER_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\"]+|/Users/[^/\s'\"]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s'\"]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    """Redact personal home-directory prefixes before printing diagnostics."""
+    return _USER_PATH_RE.sub("<user-path>", str(text))
 import hashlib
 import importlib.util
 import json
@@ -432,7 +442,7 @@ def verify_tester_bundle(bundle_dir: pathlib.Path) -> dict[str, Any]:
             "ok": False,
             "verified_files": [],
             "cli_verified": False,
-            "errors": [f"bundle directory not found: {bundle_dir}"],
+            "errors": [f"bundle directory not found: {_scrub_user_path(bundle_dir)}"],
         }
 
     try:
@@ -526,7 +536,7 @@ def main(argv: list[str] | None = None) -> int:
             _check_safe_path_boundary(args.bundle_dir, "bundle_dir")
             res = verify_tester_bundle(args.bundle_dir)
     except (OSError, ValueError) as exc:
-        print(f"tester-bundle: error: {exc}", file=sys.stderr)
+        print(f"tester-bundle: error: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
 
     if args.json:
@@ -535,7 +545,7 @@ def main(argv: list[str] | None = None) -> int:
         verdict = "PASS" if res["ok"] else "FAIL"
         print(f"TESTER-BUNDLE ({args.cmd}): {verdict} (errors={len(res['errors'])})")
         for err in res["errors"]:
-            print(f"  - {err}", file=sys.stderr)
+            print(f"  - {_scrub_user_path(err)}", file=sys.stderr)
     return 0 if res["ok"] else 1
 
 
