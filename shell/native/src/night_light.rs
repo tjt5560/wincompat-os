@@ -19,6 +19,8 @@ pub const DEFAULT_SUNSET_MINUTE: u16 = 20 * 60;
 pub const DEFAULT_SUNRISE_MINUTE: u16 = 6 * 60 + 30;
 /// Gentle transition ramp at schedule boundaries, in minutes.
 pub const TRANSITION_RAMP_MINUTES: u16 = 30;
+/// Maximum accepted byte length for a schedule setting value.
+pub const MAX_SCHEDULE_SETTING_BYTES: usize = 32;
 
 /// Clamp a color temperature into `MIN_KELVIN..=MAX_KELVIN`.
 pub fn clamp_kelvin(k: u16) -> u16 {
@@ -48,7 +50,19 @@ fn format_hhmm(mins: u16) -> String {
 }
 
 fn parse_hhmm(s: &str) -> Option<u16> {
-    let (h_str, m_str) = s.trim().split_once(':')?;
+    let trimmed = s.trim();
+    if trimmed.len() > 5 || trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let (h_str, m_str) = trimmed.split_once(':')?;
+    if h_str.is_empty()
+        || h_str.len() > 2
+        || m_str.len() != 2
+        || !h_str.bytes().all(|b| b.is_ascii_digit())
+        || !m_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
     let h: u16 = h_str.parse().ok()?;
     let m: u16 = m_str.parse().ok()?;
     if h >= 24 || m >= 60 {
@@ -70,6 +84,12 @@ impl ScheduleMode {
     }
 
     pub fn from_setting_value(raw: &str) -> Option<Self> {
+        if raw.len() > MAX_SCHEDULE_SETTING_BYTES
+            || raw.contains('\0')
+            || raw.chars().any(|c| c.is_control())
+        {
+            return None;
+        }
         let trimmed = raw.trim();
         match trimmed.to_ascii_lowercase().as_str() {
             "off" | "manual" => Some(Self::Off),
@@ -302,5 +322,14 @@ mod tests {
         assert!(eval.active);
         assert_eq!(eval.target_kelvin, MIN_KELVIN);
         assert_eq!(eval.effective_theme, Theme::Aurora);
+    }
+
+    #[test]
+    fn rejects_nul_control_signed_and_oversized_schedules() {
+        assert_eq!(ScheduleMode::from_setting_value("sunset\0"), None);
+        assert_eq!(ScheduleMode::from_setting_value("20:00-06:30\n"), None);
+        assert_eq!(ScheduleMode::from_setting_value("+20:00-06:30"), None);
+        let huge = "a".repeat(MAX_SCHEDULE_SETTING_BYTES + 1);
+        assert_eq!(ScheduleMode::from_setting_value(&huge), None);
     }
 }

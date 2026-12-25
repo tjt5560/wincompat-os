@@ -13,6 +13,8 @@ pub const MAX_TILED_WINDOWS_PER_DESKTOP: usize = 32;
 pub const MAX_STACK_TABS: usize = 12;
 /// Default outer/inner gap between tiles in logical pixels.
 pub const DEFAULT_TILE_GAP_PX: i32 = 8;
+/// Maximum allowed gap between tiles in logical pixels.
+pub const MAX_TILE_GAP_PX: i32 = 32;
 /// Height of the stack tab strip when a tile holds 2 or more windows.
 pub const STACK_TAB_BAR_HEIGHT_PX: i32 = 32;
 /// Default master column width in basis points (55%).
@@ -101,10 +103,18 @@ impl WindowStack {
         if !self.is_stacked() {
             return outer;
         }
+        if outer.width <= 0 || outer.height <= 0 {
+            return WorkArea {
+                x: outer.x,
+                y: outer.y,
+                width: 0,
+                height: 0,
+            };
+        }
         let bar_h = STACK_TAB_BAR_HEIGHT_PX.min((outer.height - 1).max(0));
         WorkArea {
             x: outer.x,
-            y: outer.y + bar_h,
+            y: outer.y.saturating_add(bar_h),
             width: outer.width,
             height: (outer.height - bar_h).max(1),
         }
@@ -174,7 +184,7 @@ impl DesktopTilingState {
             return false;
         }
         let sid = self.next_stack_id;
-        self.next_stack_id += 1;
+        self.next_stack_id = self.next_stack_id.saturating_add(1);
         self.stacks.push(WindowStack::single(sid, window_id));
         true
     }
@@ -238,7 +248,7 @@ impl DesktopTilingState {
         };
         self.stacks[stack_idx].remove_window(window_id);
         let sid = self.next_stack_id;
-        self.next_stack_id += 1;
+        self.next_stack_id = self.next_stack_id.saturating_add(1);
         self.stacks
             .insert(stack_idx + 1, WindowStack::single(sid, window_id));
         true
@@ -255,7 +265,7 @@ impl DesktopTilingState {
             return Vec::new();
         }
 
-        let gap = self.gap_px.clamp(0, 32).min((area.width - 2).max(0) / 4).min((area.height - 2).max(0) / 4);
+        let gap = self.gap_px.clamp(0, MAX_TILE_GAP_PX).min((area.width - 2).max(0) / 4).min((area.height - 2).max(0) / 4);
         let inner_x = area.x + gap;
         let inner_y = area.y + gap;
         let inner_w = (area.width - gap * 2).max(1);
@@ -451,5 +461,18 @@ mod tests {
         assert_eq!(desk.stacks[0].cycle_next(), Some(10));
         assert!(desk.unstack_window(20));
         assert_eq!(desk.layout(area).len(), 3);
+    }
+
+    #[test]
+    fn content_rect_and_layout_fail_closed_on_zero_area() {
+        let mut s = WindowStack::single(1, 10);
+        s.push_window(20).unwrap();
+        let zero = WorkArea { x: 0, y: 0, width: 0, height: 0 };
+        assert_eq!(s.content_rect(zero), zero);
+
+        let mut dt = DesktopTilingState::new(1);
+        dt.toggle_mode();
+        dt.add_window(10);
+        assert!(dt.layout(zero).is_empty());
     }
 }

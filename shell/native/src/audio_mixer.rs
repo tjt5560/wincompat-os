@@ -16,6 +16,8 @@ pub const MAX_AUDIO_STREAMS: usize = 32;
 pub const MAX_AUDIO_JSON_BYTES: usize = 256 * 1024;
 /// Standard maximum volume percentage (0..=100).
 pub const MAX_VOLUME_PCT: u8 = 100;
+/// Maximum accepted byte length for client name/binary classification.
+pub const MAX_CLIENT_FIELD_BYTES: usize = 256;
 
 /// Clamp a volume percentage into `0..=MAX_VOLUME_PCT`.
 pub fn clamp_volume(pct: u8) -> u8 {
@@ -24,6 +26,13 @@ pub fn clamp_volume(pct: u8) -> u8 {
 
 /// Returns `true` when an audio stream belongs to a Windows app running via Wine.
 pub fn is_windows_audio_client(app_name: &str, binary: &str) -> bool {
+    if app_name.len() > MAX_CLIENT_FIELD_BYTES
+        || binary.len() > MAX_CLIENT_FIELD_BYTES
+        || app_name.contains('\0')
+        || binary.contains('\0')
+    {
+        return false;
+    }
     let b = binary.trim().to_ascii_lowercase();
     let n = app_name.trim().to_ascii_lowercase();
     b.contains("wine")
@@ -94,14 +103,14 @@ impl AudioMixer {
     /// Parse a bounded local PipeWire / WCOS audio snapshot JSON array into stream entries.
     /// Malformed or oversized input fails closed with an empty stream list.
     pub fn parse_streams_json(raw: &str) -> Vec<AppAudioStream> {
-        if raw.is_empty() || raw.len() > MAX_AUDIO_JSON_BYTES {
+        if raw.is_empty() || raw.len() > MAX_AUDIO_JSON_BYTES || raw.contains('\0') {
             return Vec::new();
         }
         let Ok(Value::Arr(nodes)) = json::parse(raw) else {
             return Vec::new();
         };
 
-        let mut streams = Vec::new();
+        let mut streams: Vec<AppAudioStream> = Vec::new();
         for node in nodes {
             if streams.len() >= MAX_AUDIO_STREAMS {
                 break;
@@ -112,6 +121,9 @@ impl AudioMixer {
             let Some(id) = obj_get(&fields, "id").and_then(value_u32) else {
                 continue;
             };
+            if streams.iter().any(|s| s.id == id) {
+                continue;
+            }
             let Some(Value::Obj(info)) = obj_get(&fields, "info") else {
                 continue;
             };
@@ -560,5 +572,20 @@ mod tests {
         let layout = AudioMixerLayoutMetrics::for_scale(150, None);
         assert_eq!(layout.theme, Theme::Aurora);
         assert_eq!(layout.slider_height_px, 54);
+    }
+
+    #[test]
+    fn rejects_nul_oversized_and_duplicate_audio_streams() {
+        assert!(AudioMixer::parse_streams_json("[\0]").is_empty());
+        assert!(!is_windows_audio_client("wine\0app", "wine64"));
+        let huge = "a".repeat(MAX_CLIENT_FIELD_BYTES + 1);
+        assert!(!is_windows_audio_client(&huge, "wine64"));
+        let dup = r#"[
+            {"id":7,"info":{"props":{"media.class":"Stream/Output/Audio","application.name":"A"},"volume_pct":80,"muted":false,"state":"running"}},
+            {"id":7,"info":{"props":{"media.class":"Stream/Output/Audio","application.name":"B"},"volume_pct":40,"muted":false,"state":"running"}}
+        ]"#;
+        let parsed = AudioMixer::parse_streams_json(dup);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].app_name, "A");
     }
 }

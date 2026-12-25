@@ -19,6 +19,8 @@ pub const BP_FULL: u16 = 10_000;
 pub const MIN_ZONE_BP: u16 = 500;
 /// Maximum gap between zones in logical pixels.
 pub const MAX_ZONE_GAP_PX: u16 = 48;
+/// Maximum accepted byte length for a modifier name.
+pub const MAX_MODIFIER_LEN: usize = 32;
 
 /// Modifier key held while dragging a window to activate custom snap zones.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,6 +34,12 @@ pub enum ZoneModifier {
 
 impl ZoneModifier {
     pub fn parse(s: &str) -> Option<Self> {
+        if s.len() > MAX_MODIFIER_LEN
+            || s.contains('\0')
+            || s.chars().any(|c| c.is_control())
+        {
+            return None;
+        }
         match s.trim().to_ascii_lowercase().as_str() {
             "shift" => Some(Self::Shift),
             "ctrl" | "control" => Some(Self::Ctrl),
@@ -71,6 +79,14 @@ impl ZoneCell {
 
     /// Resolve this zone cell to logical pixel coordinates inside `area`, respecting `gap_px`.
     pub fn to_work_area(&self, area: WorkArea, gap_px: u16) -> WorkArea {
+        if area.width <= 0 || area.height <= 0 {
+            return WorkArea {
+                x: area.x,
+                y: area.y,
+                width: 0,
+                height: 0,
+            };
+        }
         let gap = i32::from(gap_px.min(MAX_ZONE_GAP_PX));
         let half_gap = gap / 2;
         let x0 = area.x + ((i64::from(area.width) * i64::from(self.x_bp)) / i64::from(BP_FULL)) as i32;
@@ -123,6 +139,9 @@ pub struct CustomZoneTemplate {
 impl CustomZoneTemplate {
     /// Build an exact `cols x rows` grid template (`1..=4` each, `cols * rows <= 16`).
     pub fn grid(id: &str, name: &str, cols: u8, rows: u8, gap_px: u16) -> Result<Self, String> {
+        if id.contains('\0') || name.contains('\0') {
+            return Err("template id or name contains NUL".into());
+        }
         if cols == 0 || rows == 0 {
             return Err("grid must have at least 1 column and 1 row".into());
         }
@@ -516,5 +535,18 @@ mod tests {
         let mut tpl = CustomZoneTemplate::grid("g", "G", 2, 2, 0).unwrap();
         // Zone 0 (top-left) and Zone 3 (bottom-right) are diagonal, not adjacent.
         assert!(tpl.merge_zones(0, 3).is_err());
+    }
+
+    #[test]
+    fn rejects_nul_modifier_grid_and_zero_work_area() {
+        assert_eq!(ZoneModifier::parse("shift\0"), None);
+        assert_eq!(ZoneModifier::parse("shift\n"), None);
+        let huge = "a".repeat(MAX_MODIFIER_LEN + 1);
+        assert_eq!(ZoneModifier::parse(&huge), None);
+        assert!(CustomZoneTemplate::grid("id\0", "Name", 2, 2, 8).is_err());
+
+        let cell = ZoneCell { x_bp: 0, y_bp: 0, w_bp: BP_FULL, h_bp: BP_FULL, label: "All".into() };
+        let zero = WorkArea { x: 10, y: 20, width: 0, height: 0 };
+        assert_eq!(cell.to_work_area(zero, 8), zero);
     }
 }
