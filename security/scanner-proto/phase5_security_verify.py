@@ -80,8 +80,12 @@ class Phase5SecurityVerifyError(RuntimeError):
         self.message = message
 
 
+def _reject_constant(tok: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
+
+
 def _canonical_json_bytes(obj: dict[str, Any]) -> bytes:
-    return (json.dumps(obj, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    return (json.dumps(obj, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
 
 
 def _verify_policy_opt_out_gates(policy: dict[str, Any]) -> dict[str, bool]:
@@ -373,14 +377,23 @@ def verify_phase5_security_chain(
 def _reject_unsafe_path(path: str, stage: str) -> str:
     if not isinstance(path, str) or not path or "\x00" in path:
         raise Phase5SecurityVerifyError(stage, "invalid empty or NUL path")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise Phase5SecurityVerifyError(stage, f"refusing '..' traversal: {path}")
     abs_p = os.path.abspath(path)
-    for root in _FORBIDDEN_ROOTS:
-        if abs_p == root or abs_p.startswith(root + os.sep):
-            raise Phase5SecurityVerifyError(stage, f"forbidden system path: {abs_p}")
-    real_parent = os.path.realpath(os.path.dirname(abs_p))
-    for root in _FORBIDDEN_ROOTS:
-        if real_parent == root or real_parent.startswith(root + os.sep):
-            raise Phase5SecurityVerifyError(stage, f"forbidden resolved parent path: {real_parent}")
+    for cand in (os.path.normpath(abs_p), os.path.realpath(abs_p), os.path.realpath(os.path.dirname(abs_p))):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise Phase5SecurityVerifyError(stage, f"forbidden system path: {cand}")
+    parts = [p for p in abs_p.split(os.sep) if p]
+    cur = os.sep if abs_p.startswith(os.sep) else ""
+    for part in parts[:-1]:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise Phase5SecurityVerifyError(stage, f"refusing symlink component: {cur}")
     return abs_p
 
 
@@ -907,7 +920,7 @@ def verify_live_iso_artifact(
         manifest_text = manifest_raw.decode("utf-8", "strict")
         _audit_text_no_secrets("live/WCOS_LIVE_MANIFEST.json", manifest_text)
         try:
-            manifest = json.loads(manifest_text, object_pairs_hook=defs._no_dups)
+            manifest = json.loads(manifest_text, object_pairs_hook=defs._no_dups, parse_constant=_reject_constant)
         except (ValueError, json.JSONDecodeError) as exc:
             raise Phase5SecurityVerifyError("iso_manifest", f"invalid manifest JSON: {exc}") from exc
         if not isinstance(manifest, dict):
@@ -1162,7 +1175,7 @@ def verify_live_iso_artifact(
             )
             _audit_text_no_secrets("iso_signature", sig_raw)
             try:
-                sig_doc = json.loads(sig_raw, object_pairs_hook=defs._no_dups)
+                sig_doc = json.loads(sig_raw, object_pairs_hook=defs._no_dups, parse_constant=_reject_constant)
             except (ValueError, json.JSONDecodeError) as exc:
                 raise Phase5SecurityVerifyError("iso_signature", f"invalid signature JSON: {exc}") from exc
             if (
@@ -1387,7 +1400,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         out_receipt_path=args.out_receipt,
     )
     if args.json:
-        print(json.dumps(receipt, indent=2, sort_keys=True))
+        print(json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False))
     else:
         ab = receipt["ab_chain"]
         print(
@@ -1451,7 +1464,7 @@ def _cmd_sign_iso(args: argparse.Namespace) -> int:
         require_authenticode=args.require_authenticode,
     )
     if args.json:
-        print(json.dumps(sig_doc, indent=2, sort_keys=True))
+        print(json.dumps(sig_doc, indent=2, sort_keys=True, allow_nan=False))
     else:
         pl = sig_doc["payload"]
         print(
@@ -1474,7 +1487,7 @@ def _cmd_verify_iso(args: argparse.Namespace) -> int:
         out_receipt_path=args.out_receipt,
     )
     if args.json:
-        print(json.dumps(receipt, indent=2, sort_keys=True))
+        print(json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False))
     else:
         print(
             f"PHASE5-LIVE-ISO-SECURITY: PASS "
@@ -1490,7 +1503,7 @@ def _cmd_verify_iso(args: argparse.Namespace) -> int:
 def _cmd_self_check(args: argparse.Namespace) -> int:
     receipt = run_self_check(out_receipt_path=args.out_receipt)
     if args.json:
-        print(json.dumps(receipt, indent=2, sort_keys=True))
+        print(json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False))
     else:
         ab = receipt["ab_chain"]
         print(

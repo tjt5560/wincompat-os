@@ -86,17 +86,37 @@ def _eicar_bytes() -> bytes:
 
 
 def _check_safe_path(path: Path, label: str) -> None:
-    resolved_str = os.path.abspath(str(path))
-    for bad in ("/dev", "/proc", "/sys"):
-        if resolved_str == bad or resolved_str.startswith(bad + "/"):
-            raise ReleaseAuditError(label, f"refusing system path: {resolved_str}")
-    if path.is_symlink():
-        raise ReleaseAuditError(label, f"refusing symlink: {path}")
+    raw = str(path)
+    if not raw or "\x00" in raw:
+        raise ReleaseAuditError(label, "empty or NUL path")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise ReleaseAuditError(label, f"refusing '..' traversal: {raw}")
+    absp = os.path.abspath(raw)
+    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        for bad in ("/dev", "/proc", "/sys"):
+            if cand == bad or cand.startswith(bad + os.sep):
+                raise ReleaseAuditError(label, f"refusing system path: {cand}")
+    parts = [p for p in absp.split(os.sep) if p]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for part in parts:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ReleaseAuditError(label, f"refusing symlink component: {cur}")
 
 
 def _read_regular_bytes(path: Path, label: str, max_bytes: int = MAX_TEXT_BYTES) -> bytes:
     _check_safe_path(path, label)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     try:
         fd = os.open(str(path), flags)
     except OSError as exc:
@@ -107,22 +127,27 @@ def _read_regular_bytes(path: Path, label: str, max_bytes: int = MAX_TEXT_BYTES)
             raise ReleaseAuditError(label, f"not a regular file: {path}")
         if st.st_size > max_bytes:
             raise ReleaseAuditError(label, f"file exceeds size cap ({st.st_size} > {max_bytes}): {path}")
-        with os.fdopen(fd, "rb") as f:
-            return f.read()
     except Exception:
         try:
             os.close(fd)
         except OSError:
             pass
         raise
+    with os.fdopen(fd, "rb") as f:
+        data = f.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ReleaseAuditError(label, f"file exceeds size cap ({len(data)} > {max_bytes}): {path}")
+    return data
 
 
 def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     _check_safe_path(out_path, "out_path")
+    if out_path.exists() and out_path.is_dir():
+        raise ReleaseAuditError("out_path", f"refusing directory target: {out_path}")
     parent = out_path.parent
     _check_safe_path(parent, "out_dir")
-    parent.mkdir(parents=True, exist_ok=True)
-    payload = (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    payload = (json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-release-audit-", dir=str(parent))
     try:
         os.fchmod(fd, 0o600)
@@ -765,7 +790,7 @@ def run_release_security_audit(
         "passed": all_passed,
         "checks": checks,
     }
-    canonical = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    canonical = json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     doc["audit_sha256"] = hashlib.sha256(canonical).hexdigest()
 
     if out_path is not None:
@@ -815,7 +840,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.json:
-        print(json.dumps(doc, indent=2, sort_keys=True))
+        print(json.dumps(doc, indent=2, sort_keys=True, allow_nan=False))
     else:
         status = "PASS" if doc["passed"] else "FAIL"
         iso_note = ""
