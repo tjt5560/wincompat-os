@@ -25,8 +25,8 @@ MAX_FILE_BYTES = 1 * 1024 * 1024
 
 def _assert_safe_path(path: Path, label: str = "path") -> None:
     raw = str(path)
-    if not raw.strip() or "\x00" in raw:
-        raise ValueError(f"{label} is empty or contains NUL")
+    if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError(f"{label} is empty or contains NUL/control characters")
     if ".." in path.parts:
         raise ValueError(f"path traversal refused for {label}: {raw}")
     if path.is_symlink():
@@ -40,11 +40,21 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
         for prefix in FORBIDDEN_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
                 raise ValueError(f"forbidden system path refused for {label}: {raw}")
+    if os.path.lexists(raw):
+        st = os.lstat(raw)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise ValueError(f"special file refused for {label}: {raw}")
 
 
 def _read_regular_text(path: Path, label: str, max_bytes: int = MAX_FILE_BYTES) -> str:
     _assert_safe_path(path, label)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
@@ -131,6 +141,9 @@ def main(argv):
     if len(argv) != 1:
         print(__doc__, file=sys.stderr)
         return 2
+    if not argv[0].strip():
+        print("error: can't set status_gids: rootfs path is empty", file=sys.stderr)
+        return 1
     root = Path(argv[0])
     broker_path = root / "etc" / "wcos" / "security" / "broker.json"
     group_path = root / "etc" / "group"
@@ -145,7 +158,7 @@ def main(argv):
         if not isinstance(config, dict):
             raise ValueError("broker.json isn't a JSON object")
         config["status_gids"] = [gid]
-        _write_atomic_text(broker_path, json.dumps(config, indent=2) + "\n", mode=0o644)
+        _write_atomic_text(broker_path, json.dumps(config, indent=2, allow_nan=False) + "\n", mode=0o644)
     except (OSError, ValueError, UnicodeDecodeError) as e:
         print(f"error: can't set status_gids: {e}", file=sys.stderr)
         return 1

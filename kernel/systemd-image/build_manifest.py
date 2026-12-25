@@ -46,8 +46,8 @@ class ManifestError(RuntimeError):
 
 def _assert_safe_host_path(path: pathlib.Path, label: str) -> None:
     raw = str(path)
-    if "\x00" in raw:
-        raise ManifestError(f"null byte in {label}: {raw!r}")
+    if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ManifestError(f"empty, NUL, or control-character path refused for {label}: {raw!r}")
     if ".." in path.parts:
         raise ManifestError(f"path traversal refused for {label}: {path}")
     for cand in (raw, os.path.normpath(raw), str(path.resolve(strict=False))):
@@ -63,6 +63,10 @@ def _assert_safe_host_path(path: pathlib.Path, label: str) -> None:
         if cur == cur.parent:
             break
         cur = cur.parent
+    if os.path.lexists(raw):
+        st = os.lstat(raw)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise ManifestError(f"special file refused for {label}: {path}")
 
 
 def _strict_json_loads(raw: str, label: str) -> Any:
@@ -83,7 +87,12 @@ def _strict_json_loads(raw: str, label: str) -> Any:
 def _validate_source_name(name: str, label: str) -> str:
     if not name:
         return ""
-    if "/" in name or "\\" in name or name in (".", ".."):
+    if (
+        "/" in name
+        or "\\" in name
+        or name in (".", "..")
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name)
+    ):
         raise ManifestError(f"unsafe {label} source name: {name!r}")
     return name
 
@@ -96,7 +105,13 @@ def _validate_sha256(value: str, label: str) -> str:
 
 
 def _open_regular_nofollow(path: pathlib.Path) -> tuple[int, os.stat_result]:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     try:
         fd = os.open(path, flags)
     except OSError as exc:
@@ -415,7 +430,7 @@ def build_manifest(
 
 
 def serialize_manifest(manifest: dict[str, Any]) -> str:
-    return json.dumps(manifest, sort_keys=True, indent=2) + "\n"
+    return json.dumps(manifest, sort_keys=True, indent=2, allow_nan=False) + "\n"
 
 
 def write_manifest_atomic(output: pathlib.Path, manifest: dict[str, Any]) -> None:
@@ -577,6 +592,20 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    path_flags = {
+        "--rootfs", "--output", "--verify", "--check-manifest-pins",
+        "--pins", "--shell-bin", "--explorer-bin", "--image", "--kernel",
+    }
+    for idx, tok in enumerate(raw_argv):
+        if tok in path_flags and idx + 1 < len(raw_argv) and not raw_argv[idx + 1].strip():
+            print(f"build-manifest: empty path argument refused for {tok}", file=sys.stderr)
+            return 2
+        if "=" in tok:
+            flag, val = tok.split("=", 1)
+            if flag in path_flags and not val.strip():
+                print(f"build-manifest: empty path argument refused for {flag}", file=sys.stderr)
+                return 2
     args = _build_parser().parse_args(argv)
     modes = sum(bool(x) for x in (args.output, args.verify, args.check_inputs, args.check_manifest_pins))
     if modes != 1:

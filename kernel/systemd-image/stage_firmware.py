@@ -30,6 +30,7 @@ REQUIRED_CATEGORIES = ("gpu", "wifi", "bluetooth", "sof_audio")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 UNSAFE_ROOT_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+MAX_BLOB_BYTES = 256 * 1024 * 1024
 
 
 class FirmwareContractError(ValueError):
@@ -38,8 +39,8 @@ class FirmwareContractError(ValueError):
 
 def _check_safe_root(path: Path, label: str) -> Path:
     raw = str(path)
-    if "\x00" in raw:
-        raise FirmwareContractError(f"null byte in {label}: {raw!r}")
+    if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise FirmwareContractError(f"empty, NUL, or control-character path in {label}: {raw!r}")
     if ".." in path.parts:
         raise FirmwareContractError(f"path traversal in {label} refused: {raw}")
     for cand in (raw, os.path.normpath(raw), str(path.resolve(strict=False))):
@@ -75,20 +76,52 @@ def _strict_json_loads(raw: str) -> Any:
     return json.loads(raw, parse_constant=_reject_const, object_pairs_hook=_no_dups)
 
 
+def _open_regular_ro(path: Path, label: str) -> int:
+    ro_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    try:
+        fd = os.open(path, ro_flags)
+    except OSError as exc:
+        raise FirmwareContractError(f"cannot open {label}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise FirmwareContractError(f"{label} must be a regular file: {path}")
+        if st.st_size > MAX_BLOB_BYTES:
+            raise FirmwareContractError(f"{label} exceeds size limit ({MAX_BLOB_BYTES} bytes): {path}")
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+
+
 def _copy_file_atomic(src: Path, dst: Path, mode: int = 0o644) -> None:
     if dst.is_symlink():
         raise FirmwareContractError(f"refusing to overwrite symlink: {dst}")
+    in_fd = _open_regular_ro(src, str(src.name))
     tmp_path = dst.parent / f".wcos-fw-{secrets.token_hex(8)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-    fd = os.open(tmp_path, flags, mode)
     try:
-        with os.fdopen(fd, "wb") as out_fh, src.open("rb") as in_fh:
+        fd = os.open(tmp_path, flags, mode)
+    except Exception:
+        os.close(in_fd)
+        raise
+    try:
+        with os.fdopen(fd, "wb") as out_fh, os.fdopen(in_fd, "rb") as in_fh:
+            in_fd = -1
             shutil.copyfileobj(in_fh, out_fh, length=65536)
             out_fh.flush()
             os.fchmod(out_fh.fileno(), mode)
             os.fsync(out_fh.fileno())
         os.replace(tmp_path, dst)
     except Exception:
+        if in_fd >= 0:
+            os.close(in_fd)
         try:
             os.unlink(tmp_path)
         except OSError:
@@ -99,7 +132,7 @@ def _copy_file_atomic(src: Path, dst: Path, mode: int = 0o644) -> None:
 def _validate_relpath(raw: Any, field: str) -> Path:
     if not isinstance(raw, str) or not raw.strip():
         raise FirmwareContractError(f"{field} must be a non-empty relative path")
-    if "\x00" in raw or "\\" in raw:
+    if "\x00" in raw or "\\" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise FirmwareContractError(f"{field} contains forbidden characters: {raw!r}")
     if raw.startswith("/"):
         raise FirmwareContractError(f"{field} must be relative, not absolute: {raw!r}")
@@ -125,11 +158,16 @@ def _ensure_within(root_resolved: Path, rel: Path, label: str) -> Path:
 
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
-    with path.open("rb") as fh:
+    fd = _open_regular_ro(path, str(path.name))
+    total = 0
+    with os.fdopen(fd, "rb") as fh:
         while True:
             chunk = fh.read(65536)
             if not chunk:
                 break
+            total += len(chunk)
+            if total > MAX_BLOB_BYTES:
+                raise FirmwareContractError(f"blob exceeds size limit while reading: {path}")
             h.update(chunk)
     return h.hexdigest()
 
@@ -171,7 +209,14 @@ def verify_firmware_bundle(fw_dir: Path) -> dict[str, Any]:
         raise FirmwareContractError(f"missing {MANIFEST_NAME} under {fw_root}")
 
     try:
-        fd = os.open(manifest_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(
+            manifest_path,
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOCTTY", 0),
+        )
     except OSError as exc:
         raise FirmwareContractError(f"cannot open {MANIFEST_NAME}: {exc}") from exc
     fd_owned = True
@@ -183,7 +228,10 @@ def verify_firmware_bundle(fw_dir: Path) -> dict[str, Any]:
             raise FirmwareContractError(f"{MANIFEST_NAME} exceeds size limit ({MAX_MANIFEST_BYTES} bytes)")
         fd_owned = False
         with os.fdopen(fd, "r", encoding="utf-8") as fh:
-            manifest = _strict_json_loads(fh.read())
+            raw_manifest = fh.read(MAX_MANIFEST_BYTES + 1)
+            if len(raw_manifest.encode("utf-8")) > MAX_MANIFEST_BYTES:
+                raise FirmwareContractError(f"{MANIFEST_NAME} exceeds size limit ({MAX_MANIFEST_BYTES} bytes)")
+            manifest = _strict_json_loads(raw_manifest)
     except FirmwareContractError:
         if fd_owned:
             try:
@@ -347,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "verify":
             summary = verify_firmware_bundle(args.firmware_dir)
             if args.json:
-                print(json.dumps(summary, indent=2, sort_keys=True))
+                print(json.dumps(summary, indent=2, sort_keys=True, allow_nan=False))
             else:
                 cc = summary["category_counts"]
                 print(
@@ -359,7 +407,7 @@ def main(argv: list[str] | None = None) -> int:
 
         summary = stage_firmware_bundle(args.firmware_dir, args.rootfs)
         if args.json:
-            print(json.dumps(summary, indent=2, sort_keys=True))
+            print(json.dumps(summary, indent=2, sort_keys=True, allow_nan=False))
         else:
             cc = summary["category_counts"]
             print(
@@ -368,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"licenses={summary['license_count']}"
             )
         return 0
-    except FirmwareContractError as exc:
+    except (FirmwareContractError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

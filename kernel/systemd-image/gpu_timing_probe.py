@@ -23,6 +23,7 @@ import gzip
 import json
 import math
 import os
+import stat
 import statistics
 import struct
 import sys
@@ -71,15 +72,27 @@ MAX_CONFIG_GZ_LINES = 50_000
 
 
 def _validate_no_traversal_or_symlink(path_str: str, label: str) -> Path:
-    if not isinstance(path_str, str) or not path_str.strip() or "\x00" in path_str:
-        raise ValueError(f"{label} is empty or contains NUL")
+    if (
+        not isinstance(path_str, str)
+        or not path_str.strip()
+        or "\x00" in path_str
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path_str)
+    ):
+        raise ValueError(f"{label} is empty or contains NUL/control characters")
     p = Path(path_str)
     if ".." in p.parts:
         raise ValueError(f"path traversal refused for {label}: {path_str}")
     if p.is_symlink():
         raise ValueError(f"symlink refused for {label}: {path_str}")
-    if p.parent.is_symlink():
-        raise ValueError(f"symlinked parent refused for {label}: {p.parent}")
+    for ancestor in p.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise ValueError(f"symlinked ancestor refused for {label}: {ancestor}")
+    if os.path.lexists(path_str):
+        st = os.lstat(path_str)
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode):
+            raise ValueError(f"FIFO/socket refused for {label}: {path_str}")
     return p
 
 
@@ -109,7 +122,7 @@ def probe_drm_caps(
     _validate_no_traversal_or_symlink(card_path, "card_path")
     fd: int | None = None
     try:
-        fd = open_fn(card_path, os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0))
+        fd = open_fn(card_path, os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0))
         caps = {
             "timestamp_monotonic": DRM_CAP_TIMESTAMP_MONOTONIC,
             "dumb_buffer": DRM_CAP_DUMB_BUFFER,
@@ -174,7 +187,7 @@ def probe_vsync(
     _validate_no_traversal_or_symlink(card_path, "card_path")
     fd: int | None = None
     try:
-        fd = open_fn(card_path, os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0))
+        fd = open_fn(card_path, os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0))
         timestamps_ns: list[int] = []
         for _ in range(samples):
             buf = bytearray(struct.pack("=IIqq", DRM_VBLANK_RELATIVE, 1, 0, 0))
@@ -262,9 +275,25 @@ def probe_timer_readiness(
     except OSError as exc:
         reasons.append(f"clock_getres_err={exc.errno}")
 
+    ro_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     try:
-        with open(cs_file, "rb") as fh:
-            cs = fh.read(MAX_CLOCKSOURCE_BYTES).decode("utf-8", errors="replace").strip()
+        cs_fd = os.open(str(cs_file), ro_flags)
+        try:
+            st = os.fstat(cs_fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError(errno.EINVAL, "clocksource is not a regular file")
+            with os.fdopen(cs_fd, "rb") as fh:
+                cs_fd = -1
+                cs = fh.read(MAX_CLOCKSOURCE_BYTES).decode("utf-8", errors="replace").strip()
+        finally:
+            if cs_fd >= 0:
+                os.close(cs_fd)
         result["clocksource"] = cs or "empty"
         if not cs or cs == "jiffies":
             reasons.append(f"clocksource={result['clocksource']}")
@@ -274,14 +303,24 @@ def probe_timer_readiness(
 
     if cfg_file.is_file():
         try:
-            with gzip.open(cfg_file, "rt", encoding="utf-8", errors="replace") as fh:
-                found = False
-                for idx, line in enumerate(fh):
-                    if idx >= MAX_CONFIG_GZ_LINES:
-                        break
-                    if line.strip() == "CONFIG_HIGH_RES_TIMERS=y":
-                        found = True
-                        break
+            cfg_fd = os.open(str(cfg_file), ro_flags)
+            try:
+                st = os.fstat(cfg_fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise OSError(errno.EINVAL, "config.gz is not a regular file")
+                with os.fdopen(cfg_fd, "rb") as raw_fh:
+                    cfg_fd = -1
+                    with gzip.open(raw_fh, "rt", encoding="utf-8", errors="replace") as fh:
+                        found = False
+                        for idx, line in enumerate(fh):
+                            if idx >= MAX_CONFIG_GZ_LINES:
+                                break
+                            if line.strip() == "CONFIG_HIGH_RES_TIMERS=y":
+                                found = True
+                                break
+            finally:
+                if cfg_fd >= 0:
+                    os.close(cfg_fd)
             result["hrtimer"] = "y" if found else "n"
             if not found:
                 reasons.append("hrtimer=n")
@@ -510,6 +549,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         _validate_no_traversal_or_symlink(args.card, "card_path")
+        if args.driver and any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in args.driver):
+            raise ValueError("driver name contains control characters")
         driver = args.driver or detect_drm_driver(Path(args.card).name)
         report = run_probe(
             card_path=args.card,
@@ -523,7 +564,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     if args.json:
-        print(json.dumps(report, indent=2, sort_keys=True))
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     else:
         for line in format_graphics_lines(report):
             print(line, flush=True)
