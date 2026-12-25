@@ -472,6 +472,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
     "testing.shell-scripts-strict-parity-inventory-contract",
     "compat.apps-feedback-gen-gpu-undo-setup-strict-parity-contract",
     "security.center-env-sys-broker-dbus-strict-parity-contract",
+    "testing.strict-parity-suite-registration-contract",
     "compat.notready-broker-peloader-compat-list-strict-parity-contract",
     "kernel.hardware-driver-matrix-firmware-drift-audit-contract",
     "security.installer-license-live-usb-nearby-strict-parity-contract",
