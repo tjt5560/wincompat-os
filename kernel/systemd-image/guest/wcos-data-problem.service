@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=WCOS app-data partition problem message on tty1 (DN-0006)
 After=systemd-user-sessions.service
@@ -12,3 +13,10 @@ StandardError=journal
 TTYReset=yes
 TTYVHangup=yes
 ExecStart=/usr/libexec/wcos/wcos-data-problem
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+CapabilityBoundingSet=
+UMask=0077

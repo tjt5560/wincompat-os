@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=WCOS heartbeat (supervised-service restart test, ADR-0004)
 
@@ -6,6 +7,13 @@ ExecStart=/bin/sh -c 'echo "WCOS-HEARTBEAT: start pid=$$$$"; while :; do sleep 1
 Restart=always
 RestartSec=1
 StandardOutput=journal+console
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+CapabilityBoundingSet=
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Gates boot-complete.target (systemd automatic boot assessment). systemd-bless-boot.service
 # (pulled in by systemd-bless-boot-generator when systemd-boot booted a counting entry) runs
 # after boot-complete.target and marks the entry good; if this check fails it never does.
@@ -13,6 +14,10 @@ RemainAfterExit=yes
 ExecStart=/usr/libexec/wcos/wcos-boot-check
 StandardOutput=journal+console
 TimeoutStartSec=900
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+UMask=0077
 
 [Install]
 RequiredBy=boot-complete.target

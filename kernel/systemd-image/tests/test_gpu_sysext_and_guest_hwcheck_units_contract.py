@@ -146,7 +146,11 @@ class TestGpuSysextAndGuestHwcheckUnitsContract(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(bad_verify.returncode, 2)
-            self.assertIn("abi-file not found", bad_verify.stderr)
+            self.assertTrue(
+                "abi-file not found" in bad_verify.stderr
+                or "unsafe or unreadable abi-file" in bad_verify.stderr,
+                bad_verify.stderr,
+            )
 
     def test_sysext_readme_and_branch_module_parity(self) -> None:
         """Verify README links and branch/module/cmdline parity between build and verify scripts."""

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Non-blocking boot-time hardware preflight & GPU-tier classifier.
 # Writes /run/wcos/hwcheck.json for the Driver Manager, diagnostics, and tests.
 [Unit]
@@ -13,6 +14,7 @@ StandardOutput=journal+console
 StandardError=journal+console
 TimeoutStartSec=30
 NoNewPrivileges=yes
+UMask=0077
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=disconnected

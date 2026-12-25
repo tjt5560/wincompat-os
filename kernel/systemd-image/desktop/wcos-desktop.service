@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Testing-only desktop session: signs wcos-user in without a password (DN-0002).
 [Unit]
 Description=WCOS desktop (testing only)

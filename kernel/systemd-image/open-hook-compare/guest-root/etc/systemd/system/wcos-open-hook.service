@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=WCOS cost of a blocking open check (test-only, injected with --extra-units)
 After=dbus.service multi-user.target wcos-firewall.service wcos-boot-check.service boot-complete.target systemd-bless-boot.service wcos-child-start.service

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=WCOS systemd guest self-test (prints markers, then powers off)
 Wants=wcos-heartbeat.service

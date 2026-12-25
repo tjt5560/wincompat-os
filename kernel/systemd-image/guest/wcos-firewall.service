@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # WCOS firewall at boot (Phase 1 exit 3): load the per-app firewall (deny inbound, allow
 # outbound, per-app rules; Security's wcos_fw and policy) before any network is configured.
 # Fail closed: wcos-firewall-boot falls back to Security's built-in inbound-deny baseline, then
@@ -24,6 +25,7 @@ TimeoutStartSec=90
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
 RestrictAddressFamilies=AF_NETLINK AF_UNIX
 NoNewPrivileges=yes
+UMask=0077
 ProtectSystem=strict
 # ProtectSystem=strict makes /var and /run read-only too: Security's wcos_fw writes its snapshots
 # (previous.nft, current.nft) under /var/lib/wcos/fw and wcos-firewall-boot writes

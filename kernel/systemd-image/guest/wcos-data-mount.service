@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=WCOS mount app-data partition (DN-0006)
 DefaultDependencies=no

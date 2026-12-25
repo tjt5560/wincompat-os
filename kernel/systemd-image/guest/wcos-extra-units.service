@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=WCOS test-only guest-unit injection (no-op unless a virtio disk with serial wcosextra is attached)
 # The start job is queued early; the helper only waits (After=) for local filesystems, so the extra
