@@ -273,6 +273,17 @@ fn is_forbidden_system_path(path: &Path) -> bool {
         || s.starts_with("/sys/")
 }
 
+fn friendly_io_error(e: &io::Error) -> String {
+    if e.raw_os_error() == Some(30) {
+        "Destination drive is read-only; choose a writable folder to save your install settings."
+            .to_string()
+    } else if e.kind() == io::ErrorKind::PermissionDenied {
+        "Permission denied while saving install settings; choose a writable folder.".to_string()
+    } else {
+        "Could not save install settings to that folder.".to_string()
+    }
+}
+
 /// Atomically write `install_answer.json` with mode `0600`, refusing symlinks and
 /// `/dev`, `/proc`, `/sys` destinations.
 pub fn save_answer_atomic(path: &Path, answer: &InstallAnswer) -> Result<(), String> {
@@ -311,7 +322,7 @@ pub fn save_answer_atomic(path: &Path, answer: &InstallAnswer) -> Result<(), Str
     }
     let body = answer.to_json().map_err(|e| e.to_string())?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    fs::create_dir_all(parent).map_err(|e| friendly_io_error(&e))?;
     let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
     let tmp = parent.join(format!(".install_answer.json.tmp.{}", std::process::id()));
     let _ = fs::remove_file(&tmp);
@@ -321,16 +332,16 @@ pub fn save_answer_atomic(path: &Path, answer: &InstallAnswer) -> Result<(), Str
         .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
         .mode(0o600)
         .open(&tmp)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| friendly_io_error(&e))?;
     if let Err(e) = f.write_all(body.as_bytes()).and_then(|()| f.sync_all()) {
         drop(f);
         let _ = fs::remove_file(&tmp);
-        return Err(e.to_string());
+        return Err(friendly_io_error(&e));
     }
     drop(f);
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        e.to_string()
+        friendly_io_error(&e)
     })?;
     Ok(())
 }
@@ -912,5 +923,15 @@ mod tests {
             ..Default::default()
         };
         assert!(long_tz.validate().is_err());
+    }
+
+    #[test]
+    fn friendly_io_error_hides_raw_paths_and_handles_readonly_usb() {
+        let ro = friendly_io_error(&io::Error::from_raw_os_error(30));
+        assert!(ro.contains("read-only"));
+        assert!(!ro.contains("os error"));
+        let pd = friendly_io_error(&io::Error::from(io::ErrorKind::PermissionDenied));
+        assert!(pd.contains("Permission denied"));
+        assert!(!pd.contains("/"));
     }
 }

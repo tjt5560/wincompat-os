@@ -136,7 +136,7 @@ fn redact_emails(s: &str) -> String {
 }
 
 fn redact_unix_paths(s: &str) -> String {
-    const PREFIXES: &[&str] = &["/home/", "/Users/", "/root/", "/workspace/"];
+    const PREFIXES: &[&str] = &["/home/", "/Users/", "/root/", "/workspace/", "/run/media/", "/media/"];
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < s.len() {
@@ -933,5 +933,16 @@ mod tests {
         assert!(preview.contains("chkok"));
         assert!(!preview.contains(r"\u0007"));
         assert_eq!(preview.matches("chkok").count(), MAX_FAILED_CHECKS);
+    }
+
+    #[test]
+    fn redacts_removable_usb_media_paths_and_clamps_comment() {
+        let raw = "Crashed launching /run/media/alice/WCOS-USB/app.exe and /media/bob/drive/log.txt";
+        let out = redact_comment(raw);
+        assert!(!out.contains("alice"));
+        assert!(!out.contains("bob"));
+        assert!(!out.contains("/run/media/"));
+        assert!(!out.contains("/media/"));
+        assert!(out.contains("[REDACTED-PATH]"));
     }
 }

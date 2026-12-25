@@ -313,6 +313,56 @@ pub fn tesseract_ocr_argv(image_path: &Path, lang: &str) -> Option<Vec<String>> 
     ])
 }
 
+/// Preflight a screenshot or recording destination for read-only USB / unwritable folders.
+/// Returns plain-English offline copy with zero raw paths or PII on failure.
+pub fn check_capture_output_writable(out_path: &Path) -> Result<(), &'static str> {
+    if is_safe_local_path(out_path).is_none() {
+        return Err("Choose a valid local folder to save your capture.");
+    }
+    let Some(parent) = out_path.parent() else {
+        return Err("Choose a valid local folder to save your capture.");
+    };
+    let mut anc = parent;
+    while std::fs::symlink_metadata(anc).is_err() {
+        let Some(p) = anc.parent() else {
+            return Err("That folder is not accessible. Choose a writable folder such as Desktop or Pictures.");
+        };
+        anc = p;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(anc) else {
+        return Err("That folder is not accessible. Choose a writable folder such as Desktop or Pictures.");
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err("Choose a real local folder to save your capture.");
+    }
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(target_arch = "aarch64")]
+    const O_NOFOLLOW_LOCAL: i32 = 0o100000;
+    #[cfg(not(target_arch = "aarch64"))]
+    const O_NOFOLLOW_LOCAL: i32 = 0o400000;
+    let probe = anc.join(format!(".wcos-capture-probe.{}", std::process::id()));
+    let _ = std::fs::remove_file(&probe);
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW_LOCAL | 0o2000000)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) if e.raw_os_error() == Some(30) => {
+            Err("That drive is read-only. Choose a writable folder such as Desktop or Pictures to save your capture.")
+        }
+        Err(_) => {
+            Err("That folder is not writable. Choose a writable folder such as Desktop or Pictures to save your capture.")
+        }
+    }
+}
+
 /// Normalize offline OCR output for clipboard copy (strips control chars, caps at 64 KiB).
 pub fn clean_ocr_text(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(MAX_OCR_BYTES));
@@ -459,5 +509,26 @@ mod tests {
         assert!(grim_screenshot_argv(&CaptureMode::FullScreen { width: 0, height: 720 }, Path::new("/tmp/s.png")).is_none());
         let mut stack = AnnotationStack::default();
         assert!(!stack.push(Annotation::Crop { x: 0, y: 0, width: 0, height: 10 }));
+    }
+
+    #[test]
+    fn capture_writable_check_and_oversized_window_title_clamping() {
+        let long_title = format!("Display {}", "X".repeat(400));
+        let cleaned = clean_window_title(&long_title);
+        assert!(cleaned.chars().count() <= 96);
+        assert!(!cleaned.contains(' '));
+
+        let tmp = std::env::temp_dir().join(format!("wcos-cap-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        assert!(check_capture_output_writable(&tmp.join("shot.png")).is_ok());
+
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = check_capture_output_writable(&tmp.join("shot.png")).unwrap_err();
+        assert!(err.contains("writable folder"));
+        assert!(!err.contains("wcos-cap-ro"));
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

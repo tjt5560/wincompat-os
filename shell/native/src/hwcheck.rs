@@ -161,10 +161,19 @@ pub fn parse_report(text: &str) -> Result<HwcheckReport, &'static str> {
         for dev in devices {
             if let Some(Value::Str(t)) = field(dev, "tier") {
                 if t == tier.as_str() {
-                    active_driver = string(dev, "driver_active", 64)
+                    let drv = string(dev, "driver_active", 64)
                         .or_else(|| string(dev, "driver_default", 64));
-                    optional_package = string(dev, "optional_package", 64);
-                    break;
+                    let pkg = string(dev, "optional_package", 64);
+                    let is_nouveau = drv
+                        .as_deref()
+                        .is_some_and(|d| d.eq_ignore_ascii_case("nouveau"));
+                    if active_driver.is_none() || (tier == GpuTier::Full && !is_nouveau) {
+                        active_driver = drv;
+                        optional_package = pkg;
+                        if tier != GpuTier::Full || !is_nouveau {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -627,5 +636,35 @@ mod tests {
         assert!(!is_safe_hwcheck_path(Path::new("/tmp/bad\x07.json")));
         assert!(!is_safe_hwcheck_path(Path::new(&format!("/{}", "a".repeat(MAX_HWCHECK_PATH_BYTES + 1)))));
         assert!(parse_report("{\"gpus\":{\"best_tier\":\"Full\"}}\x07").is_err());
+    }
+
+    #[test]
+    fn baremetal_hybrid_gpu_empty_json_and_oversized_driver_strings() {
+        assert!(parse_report("").is_err());
+        assert!(parse_report("   
+	  ").is_err());
+
+        // Hybrid laptop where nouveau dGPU precedes amdgpu iGPU: Full DXVK must win.
+        let hybrid = r#"{
+            "gpus": {
+                "best_tier": "Full",
+                "devices": [
+                    {"tier": "Full", "driver_active": "nouveau", "optional_package": "nvidia-open"},
+                    {"tier": "Full", "driver_active": "amdgpu"}
+                ]
+            }
+        }"#;
+        let rep = parse_report(hybrid).expect("hybrid report");
+        assert_eq!(rep.tier, GpuTier::Full);
+        assert_eq!(rep.effective_backend, D3dBackend::Dxvk);
+        assert_eq!(rep.active_driver.as_deref(), Some("amdgpu"));
+
+        // Oversized driver/package strings are clamped cleanly (<= 64 chars) without panicking.
+        let huge = "a".repeat(512);
+        let over = format!(
+            r#"{{"gpus":{{"best_tier":"Full","devices":[{{"tier":"Full","driver_active":"nouveau","optional_package":"{huge}"}}]}}}}"#
+        );
+        let orep = parse_report(&over).expect("oversized optional_package");
+        assert!(orep.optional_package.as_deref().unwrap_or("").len() <= 64);
     }
 }
