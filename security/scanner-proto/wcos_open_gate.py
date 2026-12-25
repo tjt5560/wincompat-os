@@ -33,6 +33,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import selectors
 import signal
 import socket
@@ -127,6 +128,11 @@ def _libc():
 
 # ----------------------------------------------------------------------------- config
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media)/[^/\s\'\"\):,]+")
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
 def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: bool = False) -> str:
@@ -484,13 +490,27 @@ class PendingStore:
             self._owns_fd = False
         elif path and not defer_open:
             try:
-                self._fd = os.open(
+                _check_safe_path(path, "pending_file", check_final_symlink=True)
+                pfd = os.open(
                     path,
-                    os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW,
+                    os.O_RDWR
+                    | os.O_CREAT
+                    | os.O_CLOEXEC
+                    | os.O_NOFOLLOW
+                    | getattr(os, "O_NONBLOCK", 0)
+                    | getattr(os, "O_NOCTTY", 0),
                     0o600,
                 )
-                self._owns_fd = True
-            except OSError:
+                try:
+                    if not stat.S_ISREG(os.fstat(pfd).st_mode):
+                        os.close(pfd)
+                        pfd = -1
+                except OSError:
+                    os.close(pfd)
+                    pfd = -1
+                self._fd = pfd
+                self._owns_fd = pfd >= 0
+            except (OSError, ValueError):
                 self._fd = -1
 
     def fileno(self) -> int:
@@ -506,7 +526,7 @@ class PendingStore:
             raw = json.loads(data.decode("utf-8"))
             if isinstance(raw, list):
                 return [int(x) for x in raw if isinstance(x, int) and x >= 0]
-        except (OSError, ValueError, UnicodeDecodeError):
+        except (OSError, ValueError, UnicodeDecodeError, RecursionError):
             pass
         return []
 
@@ -667,13 +687,28 @@ class OpenGate:
             self._owns_deny_log_fd = False
         elif cfg.deny_log and not defer_deny_log_open:
             try:
-                self._deny_log_fd = os.open(
+                _check_safe_path(cfg.deny_log, "deny_log", check_final_symlink=True)
+                dfd = os.open(
                     cfg.deny_log,
-                    os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC | os.O_NOFOLLOW,
+                    os.O_WRONLY
+                    | os.O_CREAT
+                    | os.O_APPEND
+                    | os.O_CLOEXEC
+                    | os.O_NOFOLLOW
+                    | getattr(os, "O_NONBLOCK", 0)
+                    | getattr(os, "O_NOCTTY", 0),
                     0o600,
                 )
-                self._owns_deny_log_fd = True
-            except OSError:
+                try:
+                    if not stat.S_ISREG(os.fstat(dfd).st_mode):
+                        os.close(dfd)
+                        dfd = -1
+                except OSError:
+                    os.close(dfd)
+                    dfd = -1
+                self._deny_log_fd = dfd
+                self._owns_deny_log_fd = dfd >= 0
+            except (OSError, ValueError):
                 self._deny_log_fd = -1
         self.defs_version = ""
         self.sel = selectors.DefaultSelector()
@@ -1103,8 +1138,8 @@ def main(argv=None) -> int:
     args = build_arg_parser().parse_args(argv)
     try:
         cfg = GateConfig.load(_check_safe_path(args.config, "--config", check_final_symlink=True)) if args.config is not None else GateConfig()
-    except (OSError, ValueError) as exc:
-        print(f"WCOS-GATE error: bad config: {exc}", file=sys.stderr)
+    except (OSError, ValueError, RecursionError) as exc:
+        print(f"WCOS-GATE error: bad config: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
     if args.enable:
         cfg.enabled = True
@@ -1138,7 +1173,11 @@ def main(argv=None) -> int:
             defer_deny_log = True
 
     if fan_fd is None:
-        fan_fd = fanotify_init(report_pidfd=True)
+        try:
+            fan_fd = fanotify_init(report_pidfd=True)
+        except OSError as exc:
+            print(f"WCOS-GATE error: fanotify_init failed: {_scrub_user_path(exc)}", file=sys.stderr)
+            return 2
 
     # Open pending_file and deny_log BEFORE refresh_marks() places FAN_OPEN_PERM marks.
     gate = OpenGate(
@@ -1156,7 +1195,14 @@ def main(argv=None) -> int:
             sd_notify("FDSTORE=1\nFDNAME=pending", fds=[gate.pending_store.fileno()])
         if gate._deny_log_fd >= 0:
             sd_notify("FDSTORE=1\nFDNAME=deny_log", fds=[gate._deny_log_fd])
-    gate.refresh_marks()
+    try:
+        gate.refresh_marks()
+    except OSError as exc:
+        print(f"WCOS-GATE error: initial refresh_marks failed: {_scrub_user_path(exc)}", file=sys.stderr)
+        gate.close()
+        if not inherited:
+            _close_quiet(fan_fd)
+        return 2
     if inherited:
         gate.deny_leftover_pending()
 
@@ -1168,7 +1214,7 @@ def main(argv=None) -> int:
         try:
             gate.refresh_marks()
         except OSError as exc:
-            print(f"WCOS-GATE warning: SIGHUP refresh_marks failed: {exc}", file=sys.stderr)
+            print(f"WCOS-GATE warning: SIGHUP refresh_marks failed: {_scrub_user_path(exc)}", file=sys.stderr)
 
     signal.signal(signal.SIGTERM, _on_term)
     signal.signal(signal.SIGINT, _on_term)
@@ -1184,7 +1230,7 @@ def main(argv=None) -> int:
                 try:
                     gate.refresh_marks()
                 except OSError as exc:
-                    print(f"WCOS-GATE warning: late-mount refresh_marks failed: {exc}", file=sys.stderr)
+                    print(f"WCOS-GATE warning: late-mount refresh_marks failed: {_scrub_user_path(exc)}", file=sys.stderr)
     finally:
         gate.close()
         if not inherited:

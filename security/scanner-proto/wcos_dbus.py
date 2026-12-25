@@ -34,6 +34,7 @@ import fcntl
 import hashlib
 import importlib
 import re
+import errno
 import json
 import math
 import os
@@ -267,6 +268,40 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 _DEFS_HASH_FILE_CAP = 32 << 20
 
 
+_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media)/[^/\s\'\"\):,]+")
+_CHMOD_IGNORES = frozenset({errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL})
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _is_readonly_dir(path: str) -> bool:
+    try:
+        st_vfs = os.statvfs(path)
+        if st_vfs.f_flag & getattr(os, "ST_RDONLY", 0):
+            return True
+    except OSError:
+        pass
+    return not os.access(path, os.W_OK | os.X_OK)
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as e:
+        if e.errno not in _CHMOD_IGNORES:
+            raise
+
+
+def _best_effort_chmod(path: str, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError as e:
+        if e.errno not in _CHMOD_IGNORES:
+            raise
+
+
 def _check_safe_path(
     path: str, label: str = "path", *, check_final_symlink: bool = False, check_symlinks: bool = True
 ) -> str:
@@ -317,7 +352,7 @@ def read_config(path: str) -> "Config":
     regular file only (a FIFO or device is refused, never waited on), at most CONFIG_MAX bytes, UTF-8,
     no duplicate keys. Any problem raises; the caller then keeps the running config."""
     safe = _check_safe_path(path, "config", check_final_symlink=True)
-    fd = os.open(safe, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC | os.O_NONBLOCK)
+    fd = os.open(safe, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0))
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -429,9 +464,17 @@ class DetectionRecord:
         try:
             if not stat.S_ISREG(st.st_mode) or st.st_size > RECORD_MAX:
                 raise ValueError("not a regular file, or too large")
-            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+            fd = os.open(
+                self.path,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0),
+            )
             try:
+                fst = os.fstat(fd)
+                if not stat.S_ISREG(fst.st_mode) or fst.st_size > RECORD_MAX:
+                    raise ValueError("not a regular file, or too large")
                 data = os.read(fd, RECORD_MAX + 1)
+                if len(data) > RECORD_MAX:
+                    raise ValueError("record exceeds maximum size")
             finally:
                 os.close(fd)
             doc = json.loads(data.decode("utf-8"))
@@ -523,9 +566,19 @@ class DetectionRecord:
         data = json.dumps(doc, separators=(",", ":")).encode()
         tmp = os.path.join(self.dir, f".{RECORD_NAME}.{os.getpid()}.tmp")
         ok = False
+        if not os.path.isdir(self.dir) or _is_readonly_dir(self.dir):
+            wb.log("STATUS record not saved: read-only or unavailable status directory")
+            if self.ok:
+                self.ok = False
+            return
         try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            fd = os.open(
+                tmp,
+                os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
+                0o600,
+            )
             try:
+                _best_effort_fchmod(fd, 0o600)
                 os.write(fd, data)
                 os.fsync(fd)
             finally:
@@ -1195,6 +1248,8 @@ class SecurityService:
         # Refuse symlinked parent directory (fail closed, matching wcos_broker.serve).
         pfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         os.close(pfd)
+        if _is_readonly_dir(parent):
+            raise OSError(errno.EROFS, f"gate_socket parent directory is read-only: {parent}")
         try:
             st = os.lstat(path)
         except FileNotFoundError:
@@ -1206,7 +1261,7 @@ class SecurityService:
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             srv.bind(path)
-            os.chmod(path, 0o600)
+            _best_effort_chmod(path, 0o600)
             srv.listen(64)
             srv.setblocking(False)
         except BaseException:
@@ -1224,7 +1279,25 @@ class SecurityService:
         wb.log(f"GATE-SOCKET listening path={wb.printable(path, 160)}")
 
     async def _close_gate_socket(self) -> None:
-        await self._close_gate_socket()
+        if self._gate_task is not None:
+            self._gate_task.cancel()
+            try:
+                await self._gate_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._gate_task = None
+        if self._gate_server is not None:
+            try:
+                self._gate_server.close()
+            except OSError:
+                pass
+            self._gate_server = None
+        if self._gate_sock_path:
+            try:
+                os.unlink(self._gate_sock_path)
+            except OSError:
+                pass
+            self._gate_sock_path = ""
 
     def _start_gate_engine(self) -> None:
         if self.gate_engine is None:
@@ -2102,15 +2175,25 @@ class SecurityService:
                     parent = os.path.dirname(os.path.abspath(self.alerts_log_path))
                     if parent:
                         os.makedirs(parent, mode=0o750, exist_ok=True)
-                    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+                    flags = (
+                        os.O_WRONLY
+                        | os.O_CREAT
+                        | os.O_APPEND
+                        | os.O_NOFOLLOW
+                        | getattr(os, "O_NONBLOCK", 0)
+                        | getattr(os, "O_CLOEXEC", 0)
+                        | getattr(os, "O_NOCTTY", 0)
+                    )
                     afd = os.open(self.alerts_log_path, flags, 0o640)
                     try:
+                        if not stat.S_ISREG(os.fstat(afd).st_mode):
+                            raise OSError(errno.EINVAL, "alerts_log_path is not a regular file")
                         os.write(afd, (line + "\n").encode("utf-8"))
                     finally:
                         os.close(afd)
                 except OSError as e:
                     self.stats["behavioural_log_error"] += 1
-                    wb.log(f"BEHAVIOURAL log_error={type(e).__name__}: {wb.printable(e, 160)}")
+                    wb.log(f"BEHAVIOURAL log_error={type(e).__name__}: {wb.printable(_scrub_user_path(e), 160)}")
             self._on_loop(self._signal, "BehaviouralAlert", "s", [line])
         return out
 
@@ -2431,13 +2514,13 @@ def main(argv=None) -> int:
     try:
         cfg = Config.load(_check_safe_path(a.config, "--config", check_final_symlink=True)) if a.config is not None else Config()
         apply_serve_cli_overrides(cfg, a)
-    except (OSError, ValueError) as e:
-        print(f"wcos-dbus: bad config: {e}", file=sys.stderr)
+    except (OSError, ValueError, RecursionError) as e:
+        print(f"wcos-dbus: bad config: {_scrub_user_path(e)}", file=sys.stderr)
         return 2
     try:
         return asyncio.run(_serve(cfg, a.address, not a.address, a.allow_unsandboxed, a.config))
-    except (RuntimeError, OSError, ValueError, defs_mod.DefinitionsError) as e:
-        print(f"wcos-dbus: {e}", file=sys.stderr)
+    except (RuntimeError, OSError, ValueError, RecursionError, defs_mod.DefinitionsError) as e:
+        print(f"wcos-dbus: {_scrub_user_path(e)}", file=sys.stderr)
         return 2
 
 

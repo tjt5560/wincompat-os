@@ -48,6 +48,21 @@ REQUIRED_SANDBOX = ("rlimits", "no_new_privs", "seccomp")
 STDERR_LINES_LOGGED = 50        # per engine process: a worker that spews cannot flood the journal
 STDERR_LINE_MAX = 300
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media)/[^/\s\'\"\):,]+")
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _is_readonly_dir(path: str) -> bool:
+    try:
+        st_vfs = os.statvfs(path)
+        if st_vfs.f_flag & getattr(os, "ST_RDONLY", 0):
+            return True
+    except OSError:
+        pass
+    return not os.access(path, os.W_OK | os.X_OK)
 
 
 def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: bool = False, allow_socket: bool = False) -> str:
@@ -82,7 +97,7 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
 def log(msg: str) -> None:
     """One line on the broker's stderr (the journal when run as the systemd unit)."""
     try:
-        print(f"wcos-broker: {msg}", file=sys.stderr, flush=True)
+        print(f"wcos-broker: {_scrub_user_path(msg)}", file=sys.stderr, flush=True)
     except (OSError, ValueError):
         pass
 
@@ -512,25 +527,41 @@ def handle_client(broker: Broker, conn: socket.socket, uid: int) -> None:
 
 
 def serve(broker: Broker, sock_path: str, allowed_uids, stop=None, accept_timeout: float = 0.5) -> None:
-    d = os.path.dirname(os.path.abspath(sock_path))
+    sock_path = _check_safe_path(sock_path, "--socket", check_final_symlink=True, allow_socket=True)
+    d = os.path.dirname(sock_path)
     if os.path.islink(d):
         raise BrokerError(f"socket directory must not be a symlink: {d}")
-    os.makedirs(d, mode=0o700, exist_ok=True)
+    if not os.path.exists(d):
+        parent = os.path.dirname(d) or "/"
+        if os.path.exists(parent) and _is_readonly_dir(parent):
+            raise BrokerError(f"socket parent directory is read-only: {parent}")
+        try:
+            os.makedirs(d, mode=0o700, exist_ok=True)
+        except OSError as e:
+            raise BrokerError(f"cannot create socket directory {d}: {e.strerror or e}") from None
     try:
         dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC)
     except OSError as e:
         raise BrokerError(f"cannot open socket directory {d}: {e.strerror or e}") from None
     os.close(dfd)
+    if _is_readonly_dir(d):
+        raise BrokerError(f"socket directory is read-only: {d}")
     if os.path.lexists(sock_path):
-        st = os.lstat(sock_path)
-        if not stat.S_ISSOCK(st.st_mode):
-            raise BrokerError(f"{sock_path} exists and is not a socket")
-        os.unlink(sock_path)
+        try:
+            st = os.lstat(sock_path)
+            if not stat.S_ISSOCK(st.st_mode):
+                raise BrokerError(f"{sock_path} exists and is not a socket")
+            os.unlink(sock_path)
+        except OSError as e:
+            raise BrokerError(f"cannot replace stale socket {sock_path}: {e.strerror or e}") from None
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     old = os.umask(0o177)
     try:
         srv.bind(sock_path)
         srv.listen(8)
+    except OSError as e:
+        srv.close()
+        raise BrokerError(f"cannot bind socket {sock_path}: {e.strerror or e}") from None
     except BaseException:
         srv.close()
         raise
@@ -562,7 +593,7 @@ def serve(broker: Broker, sock_path: str, allowed_uids, stop=None, accept_timeou
 
 def client_request(sock_path: str, op: str, fd=None, timeout=30, **fields) -> dict:
     """Tiny client used by tests and by the future UI."""
-    sock_path = _check_safe_path(sock_path, "socket", check_final_symlink=True)
+    sock_path = _check_safe_path(sock_path, "socket", check_final_symlink=True, allow_socket=True)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
         raise BrokerError(f"invalid client timeout: {timeout!r}")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -631,8 +662,8 @@ def main(argv=None) -> int:
             _check_safe_path(a.socket, "--socket", check_final_symlink=True, allow_socket=True)
             if any(u < 0 for u in a.allow_uid):
                 raise BrokerError("--allow-uid must be non-negative")
-    except BrokerError as e:
-        print(f"wcos-broker: {e}", file=sys.stderr)
+    except (BrokerError, OSError, ValueError) as e:
+        print(f"wcos-broker: {_scrub_user_path(e)}", file=sys.stderr)
         return 2
     eng = Engine(rules=a.rules, hashes=a.hashes, strict=not a.allow_unsandboxed)
     broker = Broker(eng, a.store)
@@ -669,8 +700,8 @@ def main(argv=None) -> int:
                     print(f"{r['verdict'].upper():9}", r["path"] + ":", r.get("reason_code", ""), r.get("reason", ""))
             print(f"scanned {len(results)} files, {det} detected, {uns} unscannable (sandboxed engine)")
         return exit_code(results)
-    except BrokerError as e:
-        print(f"wcos-broker: {e}", file=sys.stderr)
+    except (BrokerError, OSError, ValueError) as e:
+        print(f"wcos-broker: {_scrub_user_path(e)}", file=sys.stderr)
         return 2
     finally:
         eng.close()

@@ -23,6 +23,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import stat
 import struct
 import sys
@@ -59,6 +60,12 @@ HEX64 = set("0123456789abcdef")
 # offline_bundle.py unpacks. A larger list is refused, never cut short.
 MAX_HASH_LIST_BYTES = 24 * 1024 * 1024
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+_MAX_RULE_FILE_BYTES = 16 * 1024 * 1024
+_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media)/[^/\s\'\"\):,]+")
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
 def _no_dup_keys(pairs: list) -> dict:
@@ -162,18 +169,46 @@ def compile_rules(paths: list, explicit: bool = False):
     """Compile YARA rules. Fails closed (RuleError) instead of silently scanning with less than was
     asked for: a missing path, a directory without rule files, or explicit --rules without YARA."""
     files = {}
+    _rflags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+
+    def _verify_rule_regular(fp: str) -> None:
+        try:
+            rfd = os.open(fp, _rflags)
+        except OSError as e:
+            raise RuleError(f"cannot open rule file {fp}: {e.strerror or e}") from None
+        try:
+            st = os.fstat(rfd)
+            if not stat.S_ISREG(st.st_mode):
+                raise RuleError(f"rule entry is not a regular file: {fp}")
+            if st.st_size > _MAX_RULE_FILE_BYTES:
+                raise RuleError(f"rule file too large: {fp} (limit {_MAX_RULE_FILE_BYTES >> 20} MiB)")
+        except OSError as e:
+            raise RuleError(f"cannot stat rule file {fp}: {e.strerror or e}") from None
+        finally:
+            os.close(rfd)
+
     for p in paths:
         safe = _check_safe_path(p, "rules", check_final_symlink=True)
         if os.path.isdir(safe):
-            found = [n for n in sorted(os.listdir(safe)) if n.endswith((".yar", ".yara"))]
+            try:
+                entries = sorted(os.listdir(safe))
+            except OSError as e:
+                raise RuleError(f"cannot list rules directory {p}: {e.strerror or e}") from None
+            found = [n for n in entries if n.endswith((".yar", ".yara"))]
             if not found:
                 raise RuleError(f"no .yar/.yara rule files in {p}")
             for n in found:
                 fp = _check_safe_path(os.path.join(safe, n), "rule file", check_final_symlink=True)
-                if not os.path.isfile(fp):
-                    raise RuleError(f"rule entry is not a regular file: {fp}")
+                _verify_rule_regular(fp)
                 files[n] = fp
         elif os.path.isfile(safe):
+            _verify_rule_regular(safe)
             files[os.path.basename(safe)] = safe
         else:
             raise RuleError(f"rule file or directory not found: {p}")
@@ -395,7 +430,7 @@ def cmd_scan(a) -> int:
         try:
             act = defs.DefinitionStore(a.definitions, defs.load_keys(a.keys)).active()
         except defs.DefinitionsError as e:
-            print(f"wcos-scan: definitions: {e.code}: {e}", file=sys.stderr)
+            print(f"wcos-scan: definitions: {e.code}: {_scrub_user_path(e)}", file=sys.stderr)
             return 2
         if act["fell_back"]:
             print("wcos-scan: warning: the active definition set failed verification; using the previous one",
@@ -409,10 +444,10 @@ def cmd_scan(a) -> int:
         if a.quarantine:
             qmod.ensure_store(a.store)   # an unusable store is a setup error (exit 2), found before any scanning
     except RuleError as e:
-        print(f"wcos-scan: {e}", file=sys.stderr)
+        print(f"wcos-scan: {_scrub_user_path(e)}", file=sys.stderr)
         return 2
-    except qmod.QuarantineError as e:
-        print(f"wcos-scan: {e}", file=sys.stderr)
+    except (qmod.QuarantineError, OSError, ValueError) as e:
+        print(f"wcos-scan: {_scrub_user_path(e)}", file=sys.stderr)
         return 2
     engines = (["yara"] if rules is not None else []) + (["sha256"] if hashes else [])
     if not engines:
@@ -434,7 +469,10 @@ def cmd_scan(a) -> int:
     try:
         files = list(iter_files(a.paths, a.store))
     except FileNotFoundError as e:
-        print(f"wcos-scan: no such file or directory: {e}", file=sys.stderr)
+        print(f"wcos-scan: no such file or directory: {_scrub_user_path(e)}", file=sys.stderr)
+        return 2
+    except OSError as e:
+        print(f"wcos-scan: cannot access target path: {_scrub_user_path(e)}", file=sys.stderr)
         return 2
     for fp in files:
         r = scan_file(fp, rules, hashes, limits)
@@ -508,7 +546,7 @@ def cmd_quarantine(a) -> int:
             qmod.delete_file(a.store, a.id)
             print("deleted", a.id)
     except (qmod.QuarantineError, OSError, ValueError, RecursionError) as e:
-        print(f"quarantine: {e}", file=sys.stderr)
+        print(f"quarantine: {_scrub_user_path(e)}", file=sys.stderr)
         return 2
     return 0
 
