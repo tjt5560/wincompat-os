@@ -7,6 +7,7 @@ deliberately false property must be reported as a failure (so a broken install c
 Exit: 0 pass | 1 failure | 2 invalid args | 77 hypothesis not installed
 """
 import argparse
+import os
 import sys
 
 MIN_EXAMPLES = 1
@@ -20,7 +21,7 @@ def _has_control_chars(raw: str) -> bool:
 
 def _validate_max_examples(value: int | str) -> int:
     if isinstance(value, str):
-        if not value or _has_control_chars(value) or not value.isascii() or not value.isdigit():
+        if not value or not value.strip() or _has_control_chars(value) or not value.isascii() or not value.isdigit():
             raise ValueError(f"max-examples must be an ASCII integer ({MIN_EXAMPLES}..{MAX_EXAMPLES}), got {value!r}")
         value = int(value, 10)
     if isinstance(value, bool) or not isinstance(value, int):
@@ -31,6 +32,7 @@ def _validate_max_examples(value: int | str) -> int:
 
 
 def main(argv=None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Verify Hypothesis engine availability and failure detection.")
     ap.add_argument(
         "--max-examples",

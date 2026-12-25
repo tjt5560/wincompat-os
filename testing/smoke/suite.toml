@@ -5908,3 +5908,48 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["shell", "fast"]
 timeout = 30
+
+[[test]]
+name = "testing.appdb-and-ci-gates-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_appdb_and_ci_gates_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+[[test]]
+name = "compat.notready-broker-peloader-compat-list-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_notready_broker_peloader_and_compat_list_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+[[test]]
+name = "kernel.hardware-driver-matrix-firmware-drift-audit-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_hardware_driver_matrix_and_firmware_drift_audit_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+[[test]]
+name = "security.installer-license-live-usb-nearby-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_installer_license_live_usb_nearby_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+[[test]]
+name = "shell.native-pinned-privacy-tray-quick-look-ready-registry-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_native_pinned_privacy_tray_quick_look_ready_registry_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30

@@ -157,7 +157,7 @@ def _has_control_chars(raw: str) -> bool:
 def _validate_root(root: str | None) -> str | None:
     if root is None:
         return None
-    if not root or "\x00" in root or _has_control_chars(root):
+    if not isinstance(root, str) or not root or not root.strip() or "\x00" in root or _has_control_chars(root):
         raise RuntimeError(f"invalid repo root: {root!r}")
     parts = root.replace("\\", "/").split("/")
     if ".." in parts:
@@ -176,8 +176,10 @@ def _validate_root(root: str | None) -> str | None:
         if st is not None:
             if stat.S_ISLNK(st.st_mode):
                 raise RuntimeError(f"invalid repo root (symlink refused): {cur!r}")
-            if not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+            if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
                 raise RuntimeError(f"invalid repo root (special file refused): {cur!r}")
+            if cur != abs_norm and not stat.S_ISDIR(st.st_mode):
+                raise RuntimeError(f"invalid repo root (non-directory ancestor refused): {cur!r}")
         parent = os.path.dirname(cur)
         if parent == cur:
             break
@@ -200,6 +202,7 @@ def resolve_base(base: str | None, head: str, root: str | None) -> str:
 
 
 def main(argv: list[str] | None = None, root: str | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1], formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--base", help="base ref/sha (default: merge-base with origin/main, else HEAD~1; "
                                    "an all-zero sha, as GitHub gives for a new branch, means the same)")

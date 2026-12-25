@@ -79,23 +79,30 @@ def _has_control_chars(raw: str) -> bool:
 
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
-    if not isinstance(raw, str) or not raw or "\x00" in raw or _has_control_chars(raw):
-        raise ValueError(f"{label}: empty, NUL, or control-character path")
+    if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty, whitespace-only, NUL, or control-character path")
     path = Path(raw) if "Path" in globals() else pathlib.Path(raw)
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal in {path}")
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
-    for node in (cur, *cur.parents):
+    for anc in cur.parents:
         try:
-            st = os.lstat(node)
+            ast = os.lstat(anc)
         except FileNotFoundError:
             continue
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label}: refusing non-directory or symlinked ancestor {anc}")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: refusing symlink {node}")
-        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-            raise ValueError(f"{label}: refusing special file {node}")
+            raise ValueError(f"{label}: refusing symlink {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"{label}: refusing special file {cur}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
         raise ValueError(f"{label}: refusing resolved system path {resolved}")
@@ -593,6 +600,7 @@ def libfuzzer_run(root, fuzz_dirs, triple, seconds):
 
 
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Rust fmt/clippy/test/license/fuzz gates (ADR-0004).")
     ap.add_argument("--smoke", action="store_true", help="SKIP (exit 77) when no crates exist")
     ap.add_argument("--root", default=None, help="tree to scan (default: repository root)")

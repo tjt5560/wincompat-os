@@ -46,29 +46,36 @@ def _has_control_chars(value: str) -> bool:
 
 
 def _assert_safe_raw_path(raw: str, label: str = "path") -> pathlib.Path:
-    if not isinstance(raw, str) or not raw or "\x00" in raw or _has_control_chars(raw):
-        raise ValueError(f"{label}: empty, NUL, or control-character path")
+    if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty, whitespace-only, NUL, or control-character path")
     return _assert_safe_path(pathlib.Path(raw), label=label)
 
 
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
-    raw = str(path)
-    if not raw or "\x00" in raw or _has_control_chars(raw):
-        raise ValueError(f"{label}: empty, NUL, or control-character path")
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty, whitespace-only, NUL, or control-character path")
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal in {path}")
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
-    for node in (cur, *cur.parents):
+    for anc in cur.parents:
         try:
-            st = os.lstat(node)
+            ast = os.lstat(anc)
         except FileNotFoundError:
             continue
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label}: refusing non-directory or symlinked ancestor {anc}")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: refusing symlink {node}")
-        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-            raise ValueError(f"{label}: refusing special file {node}")
+            raise ValueError(f"{label}: refusing symlink {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"{label}: refusing special file {cur}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
         raise ValueError(f"{label}: refusing resolved system path {resolved}")
@@ -311,6 +318,7 @@ def to_markdown(doc):
 
 
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--corpus", default=str(ROOT / "compat/apps/corpus.toml"))
     ap.add_argument("--map", default=str(ROOT / "testing/appdb/checks.toml"))
@@ -326,7 +334,7 @@ def main(argv=None):
         corpus = tomllib.loads(_read_regular_text(corpus_path, MAX_TOML_BYTES, label="--corpus"))
         mapping = tomllib.loads(_read_regular_text(map_path, MAX_TOML_BYTES, label="--map")).get("map", {})
         run = a.run
-        if run is not None and (not run or _has_control_chars(run)):
+        if run is not None and (not run or not run.strip() or _has_control_chars(run)):
             raise ValueError(f"--run: unsafe run id {run!r}")
         check_text = None
         if a.check is not None:

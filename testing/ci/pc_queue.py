@@ -50,8 +50,8 @@ def _has_control_chars(raw: str) -> bool:
 
 def _assert_safe_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw or _has_control_chars(raw):
-        raise ValueError(f"invalid {label}: empty, NUL, or control-character path")
+    if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
+        raise ValueError(f"invalid {label}: empty, whitespace-only, NUL, or control-character path")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise ValueError(f"invalid {label}: '..' traversal refused ({raw!r})")
@@ -64,15 +64,22 @@ def _assert_safe_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
     ):
         raise ValueError(f"invalid {label}: /dev, /proc, and /sys paths are refused ({raw!r})")
     cur = pathlib.Path(abs_norm)
-    for node in (cur, *cur.parents):
+    for anc in cur.parents:
         try:
-            st = os.lstat(node)
+            ast = os.lstat(anc)
         except FileNotFoundError:
             continue
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"invalid {label}: non-directory or symlinked ancestor refused ({anc})")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"invalid {label}: symlink refused ({node})")
-        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-            raise ValueError(f"invalid {label}: special file refused ({node})")
+            raise ValueError(f"invalid {label}: symlink refused ({cur})")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"invalid {label}: special file refused ({cur})")
     return p
 
 
@@ -488,6 +495,7 @@ def cmd_prune_cmd(args):
 
 
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Test mini PC job queue helper (docs/pc-runner/QUEUE.md)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
