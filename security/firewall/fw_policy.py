@@ -334,16 +334,30 @@ def parse_policy(data: bytes) -> Policy:
 
 
 def _check_safe_path(path: str) -> None:
-    if not isinstance(path, str) or not path or "\x00" in path:
+    if (
+        not isinstance(path, str)
+        or not path
+        or "\x00" in path
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path)
+    ):
         raise PolicyError("unreadable", "invalid policy path")
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if ".." in parts:
         raise PolicyError("unreadable", f"policy path must not contain '..': {path}")
-    for candidate in (path, os.path.realpath(path)):
+    for candidate in (path, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
             raise PolicyError("unreadable", f"policy path must not point into /dev, /proc, or /sys: {path}")
-    if os.path.islink(path):
-        raise PolicyError("unreadable", f"policy {path} must not be a symlink")
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        st = None
+    except OSError as e:
+        raise PolicyError("unreadable", f"cannot stat policy {path}: {e.strerror}") from None
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode):
+            raise PolicyError("unreadable", f"policy {path} must not be a symlink")
+        if not stat.S_ISREG(st.st_mode):
+            raise PolicyError("unreadable", f"policy {path} is not a regular file")
     cur = os.path.dirname(os.path.abspath(path))
     seen: set[str] = set()
     while cur and cur not in seen:
@@ -363,6 +377,7 @@ def load_policy(path: str) -> Policy:
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     try:
         fd = os.open(path, flags)

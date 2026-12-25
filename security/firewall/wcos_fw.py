@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -280,7 +281,7 @@ class Nft:
         if r.returncode != 0:
             raise FirewallError(f"nft -j list ruleset failed: {(r.stderr or '').strip()[:300]}")
         try:
-            doc = json.loads(r.stdout, parse_constant=_reject_constant)
+            doc = json.loads(r.stdout, object_pairs_hook=_no_duplicate_keys, parse_constant=_reject_constant)
         except ValueError:
             raise FirewallError("nft -j list ruleset returned invalid JSON") from None
         if type(doc) is not dict or type(doc.get("nftables")) is not list:
@@ -322,21 +323,43 @@ def restore_script(previous_text) -> str:
 MAX_SNAPSHOT_BYTES = 1024 * 1024
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    out: dict = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
 def _reject_constant(token: str):
     raise ValueError(f"disallowed JSON constant: {token!r}")
 
 
+def _has_control_chars(s: str) -> bool:
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in s)
+
+
 def _check_safe_path(path: str, label: str = "state path") -> None:
-    if not isinstance(path, str) or not path or "\x00" in path:
+    if not isinstance(path, str) or not path or "\x00" in path or _has_control_chars(path):
         raise FirewallError(f"invalid {label}")
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if ".." in parts:
         raise FirewallError(f"{label} must not contain '..': {path}")
-    for candidate in (path, os.path.realpath(path)):
+    for candidate in (path, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
             raise FirewallError(f"{label} must not point into /dev, /proc, or /sys: {path}")
-    if os.path.islink(path):
-        raise FirewallError(f"{label} is a symlink; refusing")
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        st = None
+    except OSError as e:
+        raise FirewallError(f"cannot inspect {label} {path}: {e.strerror or e}") from None
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode):
+            raise FirewallError(f"{label} is a symlink; refusing")
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise FirewallError(f"{label} is a special file; refusing")
     cur = os.path.dirname(os.path.abspath(path))
     seen: set[str] = set()
     while cur and cur not in seen:
@@ -354,9 +377,18 @@ def _atomic_write(path: str, data: str, mode: int = 0o600) -> None:
     if os.path.isdir(path):
         raise FirewallError(f"state file destination is a directory: {path}")
     d = os.path.dirname(os.path.abspath(path))
+    tmp = os.path.join(d, f".tmp-{os.getpid()}-{secrets.token_hex(6)}")
+    wflags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     try:
         os.makedirs(d, mode=0o700, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=d)
+        fd = os.open(tmp, wflags, mode)
     except OSError as e:
         raise FirewallError(f"cannot write state file {path}: {e.strerror or e}") from None
     try:
@@ -445,6 +477,7 @@ def rollback(nft: Nft, state_dir: str):
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = -1
     try:
@@ -568,7 +601,7 @@ def _apply_fallback(args, nft, reason):
     print(f"wcos_fw: WARNING: FALLBACK firewall loaded ({reason}); inet wcos_fw now has the built-in "
           "inbound-deny-only baseline (inbound default deny, loopback + established/related allowed, outbound allow, "
           "no per-app rules). Fix the policy and run 'wcos_fw apply' again.", file=sys.stderr)
-    print(json.dumps(res) if args.json else f"fallback applied: {res['rules']} rules to {TABLE}")
+    print(json.dumps(res, allow_nan=False) if args.json else f"fallback applied: {res['rules']} rules to {TABLE}")
 
 
 def _app_id(args):
@@ -582,7 +615,7 @@ def _app_id(args):
     doc = {"path": args.path, "id": aid, "unit": fp.APP_UNIT_PREFIX + aid, "scope_unit": fp.APP_UNIT_PREFIX + aid + fp.APP_SCOPE_SUFFIX,
            "cgroup_base": base, "cgroup": cg, "level": len(cg.split("/"))}
     if args.json:
-        print(json.dumps(doc, ensure_ascii=False))
+        print(json.dumps(doc, ensure_ascii=False, allow_nan=False))
     else:
         for k in ("id", "unit", "scope_unit", "cgroup", "level"):
             print(f"{k}={doc[k]}")
@@ -612,6 +645,12 @@ def main(argv=None) -> int:
     s.add_argument("path")
     s.add_argument("--cgroup-base", default=fp.DEFAULT_CGROUP_BASE, help="slice holding the app scopes (default: wcos.slice)")
     args = ap.parse_args(argv)
+    if args.nft is not None and (not args.nft or "\x00" in args.nft or _has_control_chars(args.nft)):
+        print("wcos_fw: invalid --nft binary path", file=sys.stderr)
+        return 2
+    if not args.cgroup_root or "\x00" in args.cgroup_root or _has_control_chars(args.cgroup_root) or ".." in args.cgroup_root.replace("\\", "/").split("/"):
+        print("wcos_fw: invalid --cgroup-root path", file=sys.stderr)
+        return 2
     nft = Nft(args.nft)
     try:
         if args.cmd == "app-id":
@@ -624,7 +663,7 @@ def main(argv=None) -> int:
             return 0
         if args.cmd == "validate":
             pol = _load(args)
-            print(json.dumps({"valid": True, "apps": len(pol.apps)}) if args.json else f"policy OK: {len(pol.apps)} app rule(s), outbound default {pol.outbound_default}")
+            print(json.dumps({"valid": True, "apps": len(pol.apps)}, allow_nan=False) if args.json else f"policy OK: {len(pol.apps)} app rule(s), outbound default {pol.outbound_default}")
             return 0
         if args.cmd in ("generate", "check", "apply"):
             if args.cmd == "apply" and args.fallback_on_error:
@@ -649,7 +688,7 @@ def main(argv=None) -> int:
                 script, skipped, _scopes, _slice = generate_for_root(pol, args.cgroup_root)
             if args.cmd == "apply":
                 res, skipped = _apply_generated(args, nft, pol)
-                print(json.dumps(res) if args.json else f"applied {res['rules']} rules to {TABLE}" + (f"; skipped {len(skipped)} app(s) with no cgroup" if skipped else ""))
+                print(json.dumps(res, allow_nan=False) if args.json else f"applied {res['rules']} rules to {TABLE}" + (f"; skipped {len(skipped)} app(s) with no cgroup" if skipped else ""))
                 return 0
             if skipped and args.strict_cgroups:
                 raise FirewallError("cgroup missing for: " + ", ".join(f"{i} ({c})" for i, c in skipped))
@@ -677,7 +716,7 @@ def main(argv=None) -> int:
                     for r in res["rules"]:
                         print(f"{r['chain']:8} {r['packets'] if r['packets'] is not None else '-':>10} {r['bytes'] if r['bytes'] is not None else '-':>12}  {r['tag']}")
                 return 0
-        print(json.dumps(res) if args.json or args.cmd in ("rollback", "remove") else res)
+        print(json.dumps(res, allow_nan=False) if args.json or args.cmd in ("rollback", "remove") else res)
         return 0
     except FirewallError as e:
         print(f"wcos_fw: {e}", file=sys.stderr)

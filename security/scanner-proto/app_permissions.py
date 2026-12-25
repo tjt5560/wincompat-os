@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import stat
 import sys
 import tempfile
@@ -96,13 +97,21 @@ def normalize_app_id(raw: str) -> str:
     return app_id
 
 
+def _coerce_timestamp(timestamp_unix: int | None) -> int:
+    if timestamp_unix is None:
+        return int(time.time())
+    if isinstance(timestamp_unix, bool) or not isinstance(timestamp_unix, int) or timestamp_unix < 0:
+        raise ValueError("timestamp_unix must be a non-negative integer")
+    return timestamp_unix
+
+
 def empty_store(timestamp_unix: int | None = None) -> dict[str, Any]:
     return {
         "schema": SCHEMA_ID,
         "schema_version": SCHEMA_VERSION,
         "telemetry_enabled": False,
         "default_policy": "deny",
-        "updated_unix": int(time.time()) if timestamp_unix is None else int(timestamp_unix),
+        "updated_unix": _coerce_timestamp(timestamp_unix),
         "apps": {},
     }
 
@@ -167,8 +176,13 @@ def _reject_constant(tok: str) -> Any:
 
 def _check_safe_path(path: Path | str, label: str = "path") -> Path:
     raw = os.fspath(path)
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if (
+        not isinstance(raw, str)
+        or not raw
+        or "\x00" in raw
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw)
+    ):
+        raise ValueError(f"invalid {label}: empty, NUL, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {raw}")
     for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
@@ -185,6 +199,8 @@ def _check_safe_path(path: Path | str, label: str = "path") -> Path:
             break
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink component in {label}: {cur}")
+        if cur == p and not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise ValueError(f"refusing special file in {label}: {cur}")
     return p
 
 
@@ -195,6 +211,7 @@ def _read_regular_no_follow(path: Path, max_bytes: int) -> bytes:
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(safe), flags)
     try:
@@ -254,11 +271,25 @@ def save_store_atomic(path: Path, doc: dict[str, Any], mode: int = 0o640) -> Non
     payload = (json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     if len(payload) > MAX_STORE_BYTES:
         raise ValueError("serialized permissions store exceeds size cap")
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-perms-", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
+    tmp_path = path.parent / f".wcos-perms-{os.getpid()}-{secrets.token_hex(6)}.tmp"
+    wflags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(str(tmp_path), wflags, mode)
     try:
         os.fchmod(fd, mode)
-        os.write(fd, payload)
+        view = memoryview(payload)
+        written = 0
+        while written < len(payload):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write while saving permissions store")
+            written += n
         os.fsync(fd)
         os.close(fd)
         fd = -1
@@ -281,7 +312,7 @@ def register_app(
     aid = normalize_app_id(app_id)
     if origin not in VALID_ORIGINS:
         raise ValueError(f"invalid origin: {origin!r}")
-    now = int(time.time()) if timestamp_unix is None else int(timestamp_unix)
+    now = _coerce_timestamp(timestamp_unix)
     existing = doc["apps"].get(aid)
     if existing is None:
         if len(doc["apps"]) >= MAX_APPS:
@@ -316,7 +347,7 @@ def set_capability(
         raise ValueError(f"invalid state: {state!r}")
     if aid not in doc["apps"]:
         raise KeyError(f"app not registered: {aid}")
-    now = int(time.time()) if timestamp_unix is None else int(timestamp_unix)
+    now = _coerce_timestamp(timestamp_unix)
     doc["apps"][aid]["capabilities"][capability] = state
     doc["apps"][aid]["updated_unix"] = now
     doc["updated_unix"] = now
@@ -402,7 +433,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="app_permissions.py",
         description="WCOS P7-24 clean-room per-app permissions store & CLI (offline, deny-by-default).",
     )
-    parser.add_argument("--store", type=Path, default=DEFAULT_STORE_PATH, help="Permissions JSON store path.")
+    parser.add_argument("--store", type=str, default=str(DEFAULT_STORE_PATH), help="Permissions JSON store path.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_reg = sub.add_parser("register", help="Register an app with deny-by-default capabilities.")
@@ -427,45 +458,45 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     try:
-        _check_safe_path(args.store, "store_path")
-    except ValueError as exc:
+        store_path = _check_safe_path(args.store, "store_path")
+        if args.cmd == "register":
+            doc = load_store(store_path)
+            rec = register_app(doc, args.app_id, display_name=args.name, origin=args.origin)
+            save_store_atomic(store_path, doc)
+            print(json.dumps(rec, indent=2, sort_keys=True, allow_nan=False))
+            return 0
+        if args.cmd == "set":
+            doc = load_store(store_path)
+            rec = set_capability(doc, args.app_id, args.capability, args.state)
+            save_store_atomic(store_path, doc)
+            print(json.dumps(rec, indent=2, sort_keys=True, allow_nan=False))
+            return 0
+        if args.cmd == "check":
+            doc = load_store(store_path)
+            verdict = check_capability(doc, args.app_id, args.capability)
+            print(json.dumps(verdict, indent=2, sort_keys=True, allow_nan=False))
+            return 0 if verdict["allowed"] else 3
+        if args.cmd == "render-hooks":
+            doc = load_store(store_path)
+            print(json.dumps(render_enforcement_hooks(doc, args.app_id), indent=2, sort_keys=True, allow_nan=False))
+            return 0
+        if args.cmd == "export":
+            doc = load_store(store_path)
+            print(json.dumps(export_shell_summary(doc), indent=2, sort_keys=True, allow_nan=False))
+            return 0
+        if args.cmd == "validate":
+            doc = load_store(store_path)
+            errs = validate_store(doc)
+            if errs:
+                for e in errs:
+                    print(f"ERROR: {e}", file=sys.stderr)
+                return 1
+            print("OK")
+            return 0
+        return 2
+    except (ValueError, KeyError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    if args.cmd == "register":
-        doc = load_store(args.store)
-        rec = register_app(doc, args.app_id, display_name=args.name, origin=args.origin)
-        save_store_atomic(args.store, doc)
-        print(json.dumps(rec, indent=2, sort_keys=True))
-        return 0
-    if args.cmd == "set":
-        doc = load_store(args.store)
-        rec = set_capability(doc, args.app_id, args.capability, args.state)
-        save_store_atomic(args.store, doc)
-        print(json.dumps(rec, indent=2, sort_keys=True))
-        return 0
-    if args.cmd == "check":
-        doc = load_store(args.store)
-        verdict = check_capability(doc, args.app_id, args.capability)
-        print(json.dumps(verdict, indent=2, sort_keys=True))
-        return 0 if verdict["allowed"] else 3
-    if args.cmd == "render-hooks":
-        doc = load_store(args.store)
-        print(json.dumps(render_enforcement_hooks(doc, args.app_id), indent=2, sort_keys=True))
-        return 0
-    if args.cmd == "export":
-        doc = load_store(args.store)
-        print(json.dumps(export_shell_summary(doc), indent=2, sort_keys=True))
-        return 0
-    if args.cmd == "validate":
-        doc = load_store(args.store)
-        errs = validate_store(doc)
-        if errs:
-            for e in errs:
-                print(f"ERROR: {e}", file=sys.stderr)
-            return 1
-        print("OK")
-        return 0
-    return 2
 
 
 if __name__ == "__main__":

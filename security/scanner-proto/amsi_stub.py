@@ -27,6 +27,9 @@ AMSI_RESULT_BLOCKED_BY_ADMIN_END = 20479    # 0x4FFF
 AMSI_RESULT_DETECTED = 32768                # 0x8000
 
 MAX_AMSI_BUFFER_BYTES = 4 * 1024 * 1024     # 4 MiB default cap
+MAX_CONFIGURABLE_BUFFER_BYTES = 64 * 1024 * 1024  # 64 MiB hard ceiling
+MAX_AMSI_DETECTIONS = 256
+MAX_SHA256_LEN = 128
 MAX_LABEL_LEN = 256
 
 # Linux memfd sealing constants (fallback-safe if kernel/stdlib lacks them).
@@ -100,6 +103,10 @@ def _create_sealed_memfd(data: bytes) -> tuple[int, bool]:
         os.lseek(tf.fileno(), 0, os.SEEK_SET)
         dup_fd = os.dup(tf.fileno())
         os.set_inheritable(dup_fd, False)
+        try:
+            os.fchmod(dup_fd, 0o600)
+        except OSError:
+            pass
         return dup_fd, False
     finally:
         tf.close()
@@ -144,8 +151,13 @@ class AmsiBrokerStub:
         scan_fn: Callable[[int, str], dict] | None = None,
         max_buffer_bytes: int = MAX_AMSI_BUFFER_BYTES,
     ):
-        if isinstance(max_buffer_bytes, bool) or not isinstance(max_buffer_bytes, int) or max_buffer_bytes < 1:
-            raise ValueError("max_buffer_bytes must be an int >= 1")
+        if (
+            isinstance(max_buffer_bytes, bool)
+            or not isinstance(max_buffer_bytes, int)
+            or max_buffer_bytes < 1
+            or max_buffer_bytes > MAX_CONFIGURABLE_BUFFER_BYTES
+        ):
+            raise ValueError(f"max_buffer_bytes must be an int in 1..{MAX_CONFIGURABLE_BUFFER_BYTES}")
         self._scan_fn = scan_fn
         self.max_buffer_bytes = max_buffer_bytes
         self.degraded = False
@@ -198,7 +210,7 @@ class AmsiBrokerStub:
                 "protocol_error", app_name, content_name, session_id, sealed_memfd=sealed_memfd
             )
         raw_dets = reply.get("detections", [])
-        if not isinstance(raw_dets, list):
+        if not isinstance(raw_dets, list) or len(raw_dets) > MAX_AMSI_DETECTIONS:
             return self._fail_closed(
                 "protocol_error", app_name, content_name, session_id, sealed_memfd=sealed_memfd
             )
@@ -218,7 +230,7 @@ class AmsiBrokerStub:
                     "protocol_error", app_name, content_name, session_id, sealed_memfd=sealed_memfd
                 )
         raw_sha = reply.get("sha256")
-        sha256 = raw_sha if isinstance(raw_sha, str) else ""
+        sha256 = _sanitize_label(raw_sha, "")[:MAX_SHA256_LEN] if isinstance(raw_sha, str) else ""
 
         if verdict == "clean":
             if norm_dets:
@@ -354,9 +366,19 @@ class AmsiBrokerStub:
             return self._fail_closed(
                 "not_regular_file", s_app, s_content, s_sess, mark_degraded=False
             )
-        if st.st_size > self.max_buffer_bytes:
+        if st.st_size < 0 or st.st_size > self.max_buffer_bytes:
             return self._fail_closed(
                 "buffer_too_large", s_app, s_content, s_sess, mark_degraded=False
+            )
+        try:
+            accmode = fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE
+            if accmode == os.O_WRONLY:
+                return self._fail_closed(
+                    "invalid_fd", s_app, s_content, s_sess, mark_degraded=False
+                )
+        except OSError:
+            return self._fail_closed(
+                "invalid_fd", s_app, s_content, s_sess, mark_degraded=False
             )
         try:
             os.lseek(fd, 0, os.SEEK_SET)
