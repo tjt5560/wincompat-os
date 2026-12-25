@@ -128,7 +128,7 @@ def main(argv):
         sys.stderr.write("usage: wcos-run [--dry-run] [--json] EXE [ARGS...]\n")
         return 2
     exe_arg, args = argv[0], argv[1:]
-    if not exe_arg or any(ord(c) < 0x20 or ord(c) == 0x7F for c in exe_arg):
+    if not exe_arg or not exe_arg.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in exe_arg):
         sys.stderr.write("wcos-run: invalid executable path\n")
         return 2
     # --dry-run never executes, so these test hooks are harmless there.
@@ -160,7 +160,11 @@ def main(argv):
     for k, v in os.environ.items():
         if k in ALLOW or re.fullmatch(r"LC_[A-Z_]{1,30}", k):
             env += ["--env", "%s=%s" % (k, v)]
-    common = ["--exec", exe, "--cwd", os.getcwd()] + env + ["--"] + args
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = os.path.dirname(exe) or "/"
+    common = ["--exec", exe, "--cwd", cwd] + env + ["--"] + args
     if dry:
         helper = os.environ.get("WCOS_RUN_HELPER") or os.path.join(os.path.dirname(os.path.realpath(__file__)), "wcos-run-helper")
         pre = [sys.executable, helper, "--plan"] + (["--json"] if js else [])

@@ -30,6 +30,8 @@ MAX_EXCERPT_CHARS = 512
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 UNIX_HOME_RE = re.compile(r"/(?:home|Users)/[^/\s:\"']+")
+RUN_MEDIA_USER_RE = re.compile(r"/run/media/[^/\s:\"']+")
+MEDIA_USER_RE = re.compile(r"/media/[^/\s:\"']+")
 WIN_USER_RE = re.compile(r"[A-Za-z]:\\+Users\\+[^\\\s:\"']+", re.IGNORECASE)
 TOKEN_RE = re.compile(r"\b(?:ghp_|gho_|ghu_|ghs_|sk-|pk_live_|sk_live_|Bearer\s+)[A-Za-z0-9._-]{6,}\b")
 MISSING_DLL_RE = re.compile(
@@ -41,6 +43,8 @@ MISSING_DLL_RE = re.compile(
 def scrub_pii(text: str, *, max_chars: int = MAX_EXCERPT_CHARS) -> str:
     """Scrub user paths, emails, IPv4 addresses, and token-like strings."""
     cleaned = UNIX_HOME_RE.sub("/home/<user>", text)
+    cleaned = RUN_MEDIA_USER_RE.sub("/run/media/<user>", cleaned)
+    cleaned = MEDIA_USER_RE.sub("/media/<user>", cleaned)
     cleaned = WIN_USER_RE.sub(r"C:\\Users\\<user>", cleaned)
     cleaned = EMAIL_RE.sub("<email>", cleaned)
     cleaned = IPV4_RE.sub("<ip>", cleaned)
@@ -319,6 +323,34 @@ def explain_crash(
                         "label": "Review app permissions",
                         "action": "navigate",
                         "target": "/settings-section/privacy-updates",
+                    }
+                ],
+            }
+        )
+        return base
+
+    # 9b) Read-only Live USB media or uninitialized Wine prefix.
+    if (
+        "read-only file system" in lower
+        or "erofs" in lower
+        or "is not owned by you" in lower
+        or ("wineprefix" in lower and ("cannot" in lower or "missing" in lower or "not found" in lower or "failed" in lower))
+    ):
+        base.update(
+            {
+                "category": "prefix-uninitialized-or-readonly",
+                "headline": "App could not write to its folder or Wine prefix.",
+                "plain_explanation": (
+                    "The app or its Wine prefix tried to write to a read-only Live USB folder or an "
+                    "uninitialized prefix. Install or copy the app into your writable session prefix "
+                    "and try launching it again."
+                ),
+                "suggested_fixes": [
+                    {
+                        "id": "reinstall-clean-prefix",
+                        "label": "Install into a writable session prefix",
+                        "action": "app_installer_reinstall",
+                        "args": {"app_id": app_id},
                     }
                 ],
             }

@@ -296,7 +296,7 @@ def install_app(
         _atomic_write_text(prefix_dir / ".wcos-offline", "offline=1\n", 0o600)
 
         installed_exe = app_dir / source_exe.name
-        shutil.copy2(source_exe, installed_exe)
+        shutil.copyfile(source_exe, installed_exe)
         os.chmod(installed_exe, 0o755)
 
         # Register clean XDG .desktop shortcut.
@@ -553,6 +553,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
     except InstallError as exc:
         print(f"wcos-app-installer: {exc.code}: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"wcos-app-installer: io-error: {exc.strerror or exc}", file=sys.stderr)
         return 2
     return 2
 
