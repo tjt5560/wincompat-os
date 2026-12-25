@@ -16,6 +16,8 @@ pub const MAX_LINES_PER_PUSH: usize = 256;
 pub const MAX_CARD_TITLE_BYTES: usize = 200;
 /// Maximum byte length of an `app_id` passed to `match_window`.
 pub const MAX_APP_ID_BYTES: usize = 256;
+/// Maximum candidate executables scanned by `match_window`.
+pub const MAX_EVENT_EXES: usize = 4096;
 
 fn sanitize_card_text(s: &str, max_bytes: usize, fallback: &str) -> String {
     let mut out = String::new();
@@ -232,11 +234,16 @@ fn facts(event: &Value) -> Option<AppFacts> {
 
 /// None for a report we don't know or can't read; the desktop then says nothing about it.
 pub fn parse(line: &str) -> Option<Event> {
-    if line.len() > MAX_LINE_BYTES || line.contains('\0') {
+    if line.len() > MAX_LINE_BYTES
+        || line.contains('\0')
+        || line
+            .bytes()
+            .any(|b| (b < 0x20 && !matches!(b, b'\t' | b'\r' | b'\n')) || b == 0x7f)
+    {
         return None;
     }
     let v = json::parse(line).ok()?;
-    let file = || compat::string(&v, "file", 100).unwrap_or_else(|| "This app".into());
+    let file = || sanitize_card_text(&compat::string(&v, "file", 100).unwrap_or_else(|| "This app".into()), MAX_CARD_TITLE_BYTES, "This app");
     match compat::field(&v, "event")? {
         Value::Str(e) => match e.as_str() {
             "ask" => Some(Event::Ask(facts(&v)?)),
@@ -288,12 +295,16 @@ pub fn card(event: Event) -> Option<Card> {
     };
     Some(match event {
         Event::Ask(app) => {
-            let title = format!("{}: {}", app.name, app.label);
+            let title = sanitize_card_text(
+                &format!("{}: {}", app.name, app.label),
+                MAX_CARD_TITLE_BYTES,
+                "This app",
+            );
             let first = vec![app.summary.clone()];
             about(app, title, first, vec![Action::TryAnyway], vec![Action::Mute, Action::NotNow])
         }
         Event::Ended(app, Some(text)) => {
-            let title = app.name.clone();
+            let title = sanitize_card_text(&app.name, MAX_CARD_TITLE_BYTES, "This app");
             about(app, title, vec![text], vec![Action::TryAnyway], vec![Action::Mute, Action::Dismiss])
         }
         // The window's own title is needed for "isn't responding"; see `still_open`.
@@ -333,14 +344,19 @@ pub fn still_open(title: &str, stuck: bool) -> Card {
 /// or more than one fits, because ending the wrong app would lose someone's work.
 pub fn match_window<'a>(app_id: &str, exes: impl Iterator<Item = &'a str>) -> Option<usize> {
     if app_id.is_empty()
+        || app_id.trim().is_empty()
         || app_id.len() > MAX_APP_ID_BYTES
         || app_id.contains('\0')
+        || app_id.contains('/')
+        || app_id.contains('\\')
+        || app_id.contains("..")
         || app_id.chars().any(|c| c.is_control())
     {
         return None;
     }
     let wanted = app_id.to_lowercase();
     let mut hits = exes
+        .take(MAX_EVENT_EXES)
         .enumerate()
         .filter(|(_, e)| e.rsplit(['/', '\\']).next().unwrap_or(e).to_lowercase() == wanted);
     let first = hits.next()?.0;
@@ -529,5 +545,8 @@ mod tests {
             match_window(&"a".repeat(MAX_APP_ID_BYTES + 1), exes.into_iter()),
             None
         );
+        assert_eq!(parse("{\"event\":\"not-started\"}\x07"), None);
+        assert_eq!(match_window("../app.exe", exes.into_iter()), None);
+        assert_eq!(match_window("   ", exes.into_iter()), None);
     }
 }

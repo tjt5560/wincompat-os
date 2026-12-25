@@ -22,6 +22,46 @@ pub const MAX_ARCHIVE_HOOK_JSON_BYTES: usize = 4 * 1024 * 1024;
 pub const ARCHIVE_HOOK_SCHEMA: &str = "wcos-archive-hook-v1";
 /// Default installed path of the Security archive inspection/scan hook.
 pub const ARCHIVE_HOOK_SCRIPT: &str = "/usr/libexec/wcos/archive_scan_hook.py";
+/// Maximum accepted byte length for archive and hook paths.
+pub const MAX_ARCHIVE_PATH_BYTES: usize = 4096;
+
+fn validate_safe_absolute_file_path(p: &Path) -> Result<String, String> {
+    if !p.is_absolute() {
+        return Err("path must be absolute".into());
+    }
+    let s = p
+        .to_str()
+        .ok_or_else(|| "path must be valid UTF-8".to_string())?;
+    if s.trim().is_empty()
+        || s.len() > MAX_ARCHIVE_PATH_BYTES
+        || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
+        || s.starts_with('-')
+        || p.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("path traversal, control char, oversized, or NUL rejected".into());
+    }
+    for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+            return Err("system path rejected".into());
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(p) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err("symlink or non-regular path rejected".into());
+        }
+    }
+    let mut cur = PathBuf::new();
+    for comp in p.components() {
+        cur.push(comp);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return Err("symlink path rejected".into());
+            }
+        }
+    }
+    Ok(s.to_string())
+}
 
 /// One open tab in Files (either a regular folder or an archive opened as a folder).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +95,7 @@ impl FilesTab {
     }
 
     pub fn enter_archive(&mut self, archive: PathBuf) -> Result<(), String> {
+        let _ = validate_safe_absolute_file_path(&archive)?;
         if !is_supported_archive(&archive) {
             return Err("unsupported archive extension".into());
         }
@@ -273,55 +314,16 @@ pub fn archive_inspect_argv(
     hook_script: &Path,
     archive_path: &Path,
 ) -> Result<Vec<String>, String> {
-    if !hook_script.is_absolute() || !archive_path.is_absolute() {
-        return Err("hook script and archive path must be absolute".into());
-    }
-    let hook_s = hook_script
-        .to_str()
-        .ok_or_else(|| "hook script path must be valid UTF-8".to_string())?;
-    let arc_s = archive_path
-        .to_str()
-        .ok_or_else(|| "archive path must be valid UTF-8".to_string())?;
-    if hook_s.contains('\0')
-        || arc_s.contains('\0')
-        || hook_s.chars().any(|c| c.is_control())
-        || arc_s.chars().any(|c| c.is_control())
-        || hook_s.starts_with('-')
-        || arc_s.starts_with('-')
-        || hook_script.components().any(|c| matches!(c, Component::ParentDir))
-        || archive_path.components().any(|c| matches!(c, Component::ParentDir))
-    {
-        return Err("path traversal, control char, or NUL rejected".into());
-    }
-    for (p, s) in [(hook_script, hook_s), (archive_path, arc_s)] {
-        for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-            if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
-                return Err("system path rejected".into());
-            }
-        }
-        if let Ok(meta) = std::fs::symlink_metadata(p) {
-            if meta.file_type().is_symlink() {
-                return Err("symlink path rejected".into());
-            }
-        }
-        let mut cur = PathBuf::new();
-        for comp in p.components() {
-            cur.push(comp);
-            if let Ok(meta) = std::fs::symlink_metadata(&cur) {
-                if meta.file_type().is_symlink() {
-                    return Err("symlink path rejected".into());
-                }
-            }
-        }
-    }
+    let hook_s = validate_safe_absolute_file_path(hook_script)?;
+    let arc_s = validate_safe_absolute_file_path(archive_path)?;
     if !is_supported_archive(archive_path) {
         return Err("unsupported archive format".into());
     }
     Ok(vec![
         "python3".into(),
-        hook_s.into(),
+        hook_s,
         "inspect".into(),
-        arc_s.into(),
+        arc_s,
     ])
 }
 
@@ -427,14 +429,13 @@ pub fn evaluate_pre_extract_verdict(
     sha256: &str,
 ) -> ArchiveExtractGate {
     if verdict != "clean" {
+        let safe_verdict = clean_title(verdict);
         return ArchiveExtractGate::Blocked {
-            reason: format!("blocked by scanner verdict: {verdict}"),
+            reason: format!("blocked by scanner verdict: {safe_verdict}"),
         };
     }
-    if !extracted_path.is_absolute() {
-        return ArchiveExtractGate::Blocked {
-            reason: "extracted path must be absolute".into(),
-        };
+    if let Err(reason) = validate_safe_absolute_file_path(extracted_path) {
+        return ArchiveExtractGate::Blocked { reason };
     }
     if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return ArchiveExtractGate::Blocked {
@@ -533,5 +534,18 @@ mod tests {
         )
         .is_err());
         assert!(parse_archive_hook_json("{\"schema\":\"wcos-archive-hook-v1\"}\0").is_err());
+        let valid_hash = "b".repeat(64);
+        assert!(matches!(
+            evaluate_pre_extract_verdict("clean", Path::new("/tmp/../etc/passwd"), &valid_hash),
+            ArchiveExtractGate::Blocked { .. }
+        ));
+        assert!(matches!(
+            evaluate_pre_extract_verdict("clean", Path::new("/proc/self/mem"), &valid_hash),
+            ArchiveExtractGate::Blocked { .. }
+        ));
+        assert!(matches!(
+            evaluate_pre_extract_verdict("clean", Path::new("/tmp"), &valid_hash),
+            ArchiveExtractGate::Blocked { .. }
+        ));
     }
 }

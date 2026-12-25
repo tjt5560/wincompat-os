@@ -42,6 +42,8 @@ pub const MAX_CATALOG_ITEMS: usize = 256;
 pub const MAX_DETECTED_CONTROLLERS: usize = 32;
 pub const MAX_LAUNCH_ARGV: usize = 32;
 pub const MAX_LAUNCH_ARG_BYTES: usize = 1024;
+pub const MAX_CLI_PATH_BYTES: usize = 4096;
+pub const MAX_LAUNCHER_COLUMNS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControllerAppTile {
@@ -90,7 +92,7 @@ impl FullScreenLauncherState {
     pub fn new(catalog: ControllerCatalog, columns: usize) -> Self {
         Self {
             active: false,
-            columns: columns.max(1),
+            columns: columns.clamp(1, MAX_LAUNCHER_COLUMNS),
             selected_index: 0,
             catalog,
         }
@@ -118,24 +120,31 @@ impl FullScreenLauncherState {
                 None
             }
             ControllerNavInput::Left => {
-                if self.selected_index > 0 {
-                    self.selected_index -= 1;
+                if n > 0 {
+                    if self.selected_index >= n {
+                        self.selected_index = n - 1;
+                    } else if self.selected_index > 0 {
+                        self.selected_index -= 1;
+                    }
                 }
                 None
             }
             ControllerNavInput::Right => {
-                if self.selected_index + 1 < n {
-                    self.selected_index += 1;
+                if self.selected_index.saturating_add(1) < n {
+                    self.selected_index = self.selected_index.saturating_add(1);
                 }
                 None
             }
             ControllerNavInput::Up => {
-                self.selected_index = self.selected_index.saturating_sub(self.columns);
+                if n > 0 {
+                    let cur = self.selected_index.min(n - 1);
+                    self.selected_index = cur.saturating_sub(self.columns);
+                }
                 None
             }
             ControllerNavInput::Down => {
                 if n > 0 {
-                    self.selected_index = (self.selected_index + self.columns).min(n - 1);
+                    self.selected_index = self.selected_index.saturating_add(self.columns).min(n - 1);
                 }
                 None
             }
@@ -162,6 +171,8 @@ impl FullScreenLauncherState {
 pub fn controller_catalog_argv(cli_path: &str, only_visible: bool) -> Result<Vec<String>, String> {
     let p = std::path::Path::new(cli_path);
     if !p.is_absolute()
+        || cli_path.trim().is_empty()
+        || cli_path.len() > MAX_CLI_PATH_BYTES
         || cli_path.contains('\0')
         || cli_path.chars().any(|c| c.is_control())
         || cli_path.starts_with('-')
@@ -179,8 +190,8 @@ pub fn controller_catalog_argv(cli_path: &str, only_visible: bool) -> Result<Vec
         }
     }
     if let Ok(meta) = std::fs::symlink_metadata(p) {
-        if meta.file_type().is_symlink() {
-            return Err("refusing symlink compat_cli.py path".to_string());
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err("refusing symlink or non-regular compat_cli.py path".to_string());
         }
     }
     let mut cur = std::path::PathBuf::new();
@@ -289,11 +300,12 @@ pub fn parse_controller_catalog_json(raw: &str) -> Result<ControllerCatalog, Str
             return Err("launch_argv must start with /usr/bin/wcos-open".to_string());
         }
         if launch_argv.iter().any(|a| {
-            a.len() > MAX_LAUNCH_ARG_BYTES
+            a.is_empty()
+                || a.trim().is_empty()
+                || a.len() > MAX_LAUNCH_ARG_BYTES
                 || a.contains('\0')
                 || a.chars().any(|c| c.is_control())
-                || a == "sh"
-                || a == "-c"
+                || matches!(a.as_str(), "sh" | "bash" | "dash" | "zsh" | "env" | "-c")
         }) {
             return Err("launch_argv contains forbidden shell, oversized, or control argument".to_string());
         }
@@ -481,5 +493,9 @@ mod tests {
         assert!(parse_controller_catalog_json("{\"schema\":\"wcos-controller-launch-v1\"}\0").is_err());
         let bad_ctrl = r#"{"schema":"wcos-controller-launch-v1","offline_only":true,"telemetry_enabled":false,"items":[{"launch_via":"/usr/bin/wcos-open","scanner_enforced":true,"launch_argv":["/usr/bin/wcos-open","app.exe"]}]}"#;
         assert!(parse_controller_catalog_json(bad_ctrl).is_err());
+        assert!(controller_catalog_argv("/tmp", true).is_err());
+        assert!(controller_catalog_argv(&format!("/{}", "a".repeat(MAX_CLI_PATH_BYTES + 1)), true).is_err());
+        let bad_empty_arg = r#"{"schema":"wcos-controller-launch-v1","offline_only":true,"telemetry_enabled":false,"items":[{"launch_via":"/usr/bin/wcos-open","scanner_enforced":true,"launch_argv":["/usr/bin/wcos-open","   "]}]}"#;
+        assert!(parse_controller_catalog_json(bad_empty_arg).is_err());
     }
 }

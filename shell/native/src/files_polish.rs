@@ -11,6 +11,8 @@ use std::path::{Component, Path, PathBuf};
 pub const MAX_CLIPBOARD_URI_BYTES: usize = 256 * 1024;
 /// Maximum number of URIs decoded from a single clipboard payload.
 pub const MAX_CLIPBOARD_URIS: usize = 1000;
+/// Maximum byte length accepted for thumbnailer paths and file URIs.
+pub const MAX_THUMB_PATH_BYTES: usize = 4096;
 
 fn has_symlink_ancestor(path: &Path) -> bool {
     let mut cur = PathBuf::new();
@@ -54,7 +56,11 @@ pub fn sandboxed_thumbnailer_argv(
     }
     let src_s = src.to_str()?;
     let dst_s = dst.to_str()?;
-    if src_s.contains('\0')
+    if src_s.trim().is_empty()
+        || dst_s.trim().is_empty()
+        || src_s.len() > MAX_THUMB_PATH_BYTES
+        || dst_s.len() > MAX_THUMB_PATH_BYTES
+        || src_s.contains('\0')
         || dst_s.contains('\0')
         || src_s.chars().any(|c| c.is_control())
         || dst_s.chars().any(|c| c.is_control())
@@ -73,7 +79,7 @@ pub fn sandboxed_thumbnailer_argv(
             }
         }
         if let Ok(meta) = std::fs::symlink_metadata(p) {
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                 return None;
             }
         }
@@ -174,11 +180,19 @@ pub enum FileClipboardOp {
 }
 
 fn percent_encode_path(path: &Path) -> Option<String> {
-    if !path.is_absolute() {
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
         return None;
     }
     let s = path.to_str()?;
-    if s.contains('\0') {
+    if s.trim().is_empty()
+        || s.len() > MAX_THUMB_PATH_BYTES
+        || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
+        || matches!(s, "/dev" | "/proc" | "/sys")
+        || s.starts_with("/dev/")
+        || s.starts_with("/proc/")
+        || s.starts_with("/sys/")
+    {
         return None;
     }
     let mut out = String::from("file://");
@@ -196,6 +210,9 @@ fn percent_encode_path(path: &Path) -> Option<String> {
 }
 
 fn percent_decode_file_uri(uri: &str) -> Option<PathBuf> {
+    if uri.len() > MAX_THUMB_PATH_BYTES {
+        return None;
+    }
     let rest = uri.trim().strip_prefix("file://")?;
     // Reject non-local hosts in file://host/path (only empty host or localhost allowed).
     let path_part = if rest.starts_with('/') {
@@ -248,7 +265,7 @@ fn percent_decode_file_uri(uri: &str) -> Option<PathBuf> {
 
 /// Encode paths for `x-special/gnome-copied-files` (`copy\nfile://...` or `cut\nfile://...`).
 pub fn encode_gnome_copied_files(op: FileClipboardOp, paths: &[PathBuf]) -> Option<String> {
-    if paths.is_empty() {
+    if paths.is_empty() || paths.len() > MAX_CLIPBOARD_URIS {
         return None;
     }
     let mut lines = Vec::with_capacity(paths.len() + 1);
@@ -288,7 +305,7 @@ pub fn decode_gnome_copied_files(payload: &str) -> Option<(FileClipboardOp, Vec<
 
 /// Encode paths for standard `text/uri-list` (`\r\n` separated).
 pub fn encode_uri_list(paths: &[PathBuf]) -> Option<String> {
-    if paths.is_empty() {
+    if paths.is_empty() || paths.len() > MAX_CLIPBOARD_URIS {
         return None;
     }
     let mut out = String::new();
@@ -400,5 +417,13 @@ mod tests {
             ThumbnailSize::Normal
         )
         .is_none());
+        assert!(sandboxed_thumbnailer_argv(
+            Path::new("/tmp/pic.png"),
+            Path::new("/tmp"),
+            ThumbnailSize::Normal
+        )
+        .is_none());
+        assert!(encode_uri_list(&[PathBuf::from("/proc/self/environ")]).is_none());
+        assert!(encode_gnome_copied_files(FileClipboardOp::Copy, &[PathBuf::from("/tmp/../etc/passwd")]).is_none());
     }
 }

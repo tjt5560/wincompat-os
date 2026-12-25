@@ -21,6 +21,10 @@ pub const MIN_ZONE_BP: u16 = 500;
 pub const MAX_ZONE_GAP_PX: u16 = 48;
 /// Maximum accepted byte length for a modifier name.
 pub const MAX_MODIFIER_LEN: usize = 32;
+/// Maximum accepted byte length for a template ID.
+pub const MAX_TEMPLATE_ID_BYTES: usize = 64;
+/// Maximum accepted byte length for a template display name.
+pub const MAX_TEMPLATE_NAME_BYTES: usize = 128;
 
 /// Modifier key held while dragging a window to activate custom snap zones.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -79,7 +83,10 @@ impl ZoneCell {
 
     /// Resolve this zone cell to logical pixel coordinates inside `area`, respecting `gap_px`.
     pub fn to_work_area(&self, area: WorkArea, gap_px: u16) -> WorkArea {
-        if area.width <= 0 || area.height <= 0 {
+        if area.width <= 0 || area.height <= 0
+            || area.x.checked_add(area.width).is_none()
+            || area.y.checked_add(area.height).is_none()
+        {
             return WorkArea {
                 x: area.x,
                 y: area.y,
@@ -111,12 +118,12 @@ impl ZoneCell {
             half_gap
         };
 
-        let rx = (x0 + left_inset).clamp(area.x, area.x + area.width - 1);
-        let ry = (y0 + top_inset).clamp(area.y, area.y + area.height - 1);
+        let rx = x0.saturating_add(left_inset).clamp(area.x, area.x + area.width - 1);
+        let ry = y0.saturating_add(top_inset).clamp(area.y, area.y + area.height - 1);
         let max_w = (area.x + area.width - rx).max(1);
         let max_h = (area.y + area.height - ry).max(1);
-        let rw = (x1 - right_inset - rx).clamp(1, max_w);
-        let rh = (y1 - bottom_inset - ry).clamp(1, max_h);
+        let rw = x1.saturating_sub(right_inset).saturating_sub(rx).clamp(1, max_w);
+        let rh = y1.saturating_sub(bottom_inset).saturating_sub(ry).clamp(1, max_h);
 
         WorkArea {
             x: rx,
@@ -139,8 +146,18 @@ pub struct CustomZoneTemplate {
 impl CustomZoneTemplate {
     /// Build an exact `cols x rows` grid template (`1..=4` each, `cols * rows <= 16`).
     pub fn grid(id: &str, name: &str, cols: u8, rows: u8, gap_px: u16) -> Result<Self, String> {
-        if id.contains('\0') || name.contains('\0') {
-            return Err("template id or name contains NUL".into());
+        if id.len() > MAX_TEMPLATE_ID_BYTES
+            || name.len() > MAX_TEMPLATE_NAME_BYTES
+            || id.contains('\0')
+            || name.contains('\0')
+            || id.chars().any(|c| c.is_control())
+            || name.chars().any(|c| c.is_control())
+        {
+            return Err("template id or name contains control char, NUL, or exceeds limit".into());
+        }
+        let clean_id = clean_app_id(id);
+        if clean_id.is_empty() {
+            return Err("template id must not be empty".into());
         }
         if cols == 0 || rows == 0 {
             return Err("grid must have at least 1 column and 1 row".into());
@@ -167,7 +184,7 @@ impl CustomZoneTemplate {
             }
         }
         Ok(Self {
-            id: clean_app_id(id),
+            id: clean_id,
             name: clean_title(name),
             gap_px: gap_px.min(MAX_ZONE_GAP_PX),
             zones,
@@ -314,7 +331,10 @@ impl CustomZoneTemplate {
     pub fn hit_test(&self, area: WorkArea, px: i32, py: i32) -> Option<usize> {
         let resolved = self.resolve_zones(area);
         resolved.iter().position(|r| {
-            px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height
+            px >= r.x
+                && px < r.x.saturating_add(r.width)
+                && py >= r.y
+                && py < r.y.saturating_add(r.height)
         })
     }
 }
@@ -404,8 +424,15 @@ impl Default for CustomZoneManager {
 
 impl CustomZoneManager {
     pub fn add_template(&mut self, template: CustomZoneTemplate) -> Result<(), String> {
-        if template.id.is_empty() || template.zones.is_empty() {
-            return Err("template must have an id and at least one zone".into());
+        if template.id.is_empty()
+            || template.id.len() > MAX_TEMPLATE_ID_BYTES
+            || template.id.contains('\0')
+            || template.id.chars().any(|c| c.is_control())
+            || template.zones.is_empty()
+            || template.zones.len() > MAX_ZONES_PER_TEMPLATE
+            || !template.zones.iter().all(ZoneCell::is_valid)
+        {
+            return Err("template must have a valid id and bounded valid zones".into());
         }
         if let Some(existing) = self.templates.iter_mut().find(|t| t.id == template.id) {
             *existing = template;
@@ -434,7 +461,11 @@ impl CustomZoneManager {
         py: i32,
         modifier_held: bool,
     ) -> Option<(usize, WorkArea)> {
-        if !modifier_held {
+        if !modifier_held
+            || app_id.len() > 256
+            || app_id.contains('\0')
+            || app_id.chars().any(|c| c.is_control())
+        {
             return None;
         }
         let tpl = self.active_template()?.clone();
@@ -465,7 +496,11 @@ impl CustomZoneManager {
 
     /// If `reopen_in_last_zone` is enabled, return the resolved rect for `app_id`'s saved zone.
     pub fn reopen_rect_for_app(&self, app_id: &str, area: WorkArea) -> Option<WorkArea> {
-        if !self.reopen_in_last_zone {
+        if !self.reopen_in_last_zone
+            || app_id.len() > 256
+            || app_id.contains('\0')
+            || app_id.chars().any(|c| c.is_control())
+        {
             return None;
         }
         let clean_id = clean_app_id(app_id);
@@ -548,5 +583,9 @@ mod tests {
         let cell = ZoneCell { x_bp: 0, y_bp: 0, w_bp: BP_FULL, h_bp: BP_FULL, label: "All".into() };
         let zero = WorkArea { x: 10, y: 20, width: 0, height: 0 };
         assert_eq!(cell.to_work_area(zero, 8), zero);
+        assert!(CustomZoneTemplate::grid("bad\x07id", "Name", 2, 2, 8).is_err());
+        assert!(CustomZoneTemplate::grid("   ", "Name", 2, 2, 8).is_err());
+        let mut mgr = CustomZoneManager::default();
+        assert!(mgr.drop_window("app\x07id", WorkArea { x: 0, y: 0, width: 1000, height: 800 }, 500, 400, true).is_none());
     }
 }
