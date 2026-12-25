@@ -73,9 +73,94 @@ pub struct VerifyError {
 /// Hard upper bound on a single [`VerifyError`] message in UTF-8 bytes.
 pub const MAX_MESSAGE_BYTES: usize = 512;
 
+const POSIX_USER_PREFIXES: [&str; 5] = ["/home/", "/Users/", "/run/media/", "/media/", "/mnt/"];
+
+fn is_path_sep_or_delim(b: u8, sep: u8) -> bool {
+    b == sep || b.is_ascii_whitespace() || matches!(b, b'\'' | b'"' | b')' | b':' | b',' | b';')
+}
+
+/// Scrub POSIX (`/home/<u`, `/Users/<u`, `/run/media/<u`, `/media/<u`, `/mnt/<u`)
+/// and Windows (`C:\Users\<u`, `C:\\Users\\<u`) user-path PII segments.
+pub fn scrub_user_paths(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    while let Some(rest) = raw.get(i..) {
+        if rest.is_empty() {
+            break;
+        }
+        let mut matched_posix: Option<&str> = None;
+        for prefix in POSIX_USER_PREFIXES {
+            if rest.starts_with(prefix) {
+                matched_posix = Some(prefix);
+                break;
+            }
+        }
+        if let Some(prefix) = matched_posix {
+            out.push_str(prefix);
+            i = i.saturating_add(prefix.len());
+            let start = i;
+            while let Some(&b) = bytes.get(i) {
+                if is_path_sep_or_delim(b, b'/') {
+                    break;
+                }
+                i = i.saturating_add(1);
+            }
+            if i > start {
+                out.push_str("<user>");
+            }
+            continue;
+        }
+        // Windows drive-letter Users path (single or escaped double backslashes).
+        if let (Some(&drive), Some(b':'), Some(b'\\')) = (
+            bytes.get(i),
+            bytes.get(i.saturating_add(1)),
+            bytes.get(i.saturating_add(2)),
+        ) {
+            if drive.is_ascii_alphabetic() {
+                let (after_first, sep_str) = if bytes.get(i.saturating_add(3)) == Some(&b'\\') {
+                    (i.saturating_add(4), "\\\\")
+                } else {
+                    (i.saturating_add(3), "\\")
+                };
+                let users_end = after_first.saturating_add(5);
+                if raw
+                    .get(after_first..users_end)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("Users"))
+                    && raw.get(users_end..).is_some_and(|s| s.starts_with(sep_str))
+                {
+                    let user_start = users_end.saturating_add(sep_str.len());
+                    if let Some(prefix) = raw.get(i..user_start) {
+                        out.push_str(prefix);
+                    }
+                    i = user_start;
+                    while let Some(&b) = bytes.get(i) {
+                        if is_path_sep_or_delim(b, b'\\') {
+                            break;
+                        }
+                        i = i.saturating_add(1);
+                    }
+                    if i > user_start {
+                        out.push_str("<user>");
+                    }
+                    continue;
+                }
+            }
+        }
+        if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            i = i.saturating_add(ch.len_utf8());
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 fn sanitize_message(raw: String) -> String {
-    let mut out = String::with_capacity(raw.len().min(MAX_MESSAGE_BYTES));
-    for ch in raw.chars() {
+    let scrubbed = scrub_user_paths(&raw);
+    let mut out = String::with_capacity(scrubbed.len().min(MAX_MESSAGE_BYTES));
+    for ch in scrubbed.chars() {
         let safe = if ch.is_ascii_control() { '?' } else { ch };
         if out.len().saturating_add(safe.len_utf8()) > MAX_MESSAGE_BYTES {
             break;
@@ -132,5 +217,24 @@ mod tests {
         assert!(bounded_utf8.message().len() <= MAX_MESSAGE_BYTES);
         assert!(Code::Io.is_operational());
         assert!(!Code::BadSignature.is_operational());
+    }
+
+    #[test]
+    fn scrubs_posix_and_windows_user_paths() {
+        let msg = VerifyError::new(
+            Code::Io,
+            "failed /home/alice/bundle /Users/bob/key /run/media/carol/usb /media/dave/iso /mnt/erin/disk C:\\Users\\frank\\defs c:\\Users\\grace\\m",
+        );
+        let text = msg.message();
+        for tok in ["alice", "bob", "carol", "dave", "erin", "frank", "grace"] {
+            assert!(!text.contains(tok), "leaked {tok} in {text:?}");
+        }
+        assert!(text.contains("/home/<user>/bundle"));
+        assert!(text.contains("/Users/<user>/key"));
+        assert!(text.contains("/run/media/<user>/usb"));
+        assert!(text.contains("/media/<user>/iso"));
+        assert!(text.contains("/mnt/<user>/disk"));
+        assert!(text.contains("C:\\Users\\<user>\\defs"));
+        assert!(text.contains("c:\\Users\\<user>\\m"));
     }
 }

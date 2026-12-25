@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import pathlib
 import shutil
 import signal
@@ -54,27 +55,77 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 MAX_PROC_STATUS_BYTES = 1 * 1024 * 1024
 
 
+_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)([^/\s'\"\):,]+)")
+_WIN_USER_PATH_RE = re.compile(r"([A-Za-z]:\\{1,2}Users\\{1,2})([^\\\s'\"\):,]+)")
+
+
+def _scrub_user_path(text: str) -> str:
+    """Scrub POSIX and Windows user-home/removable-media path PII from diagnostics."""
+    out = _USER_PATH_RE.sub(r"\1<user>", str(text))
+    return _WIN_USER_PATH_RE.sub(r"\1<user>", out)
+
+
+def _assert_writable_dir(path: pathlib.Path | str, label: str = "directory") -> pathlib.Path:
+    """Fail-closed bare-metal Live USB precheck on deepest existing ancestor before writes."""
+    safe = _check_safe_path(path, label)
+    cur = safe
+    while True:
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            parent = cur.parent
+            if parent == cur:
+                raise PermissionError(f"no existing ancestor for {label}: {_scrub_user_path(str(safe))}") from None
+            cur = parent
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink ancestor in {label}: {_scrub_user_path(str(cur))}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(str(cur))}")
+        if (st.st_mode & 0o222) == 0:
+            raise PermissionError(f"read-only {label} (0o555/no write bits): {_scrub_user_path(str(cur))}")
+        if hasattr(os, "statvfs"):
+            try:
+                stv = os.statvfs(cur)
+            except OSError:
+                stv = None
+            if stv is not None and isinstance(getattr(stv, "f_flag", None), int) and (stv.f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise PermissionError(f"read-only filesystem for {label}: {_scrub_user_path(str(cur))}")
+        if not os.access(str(cur), os.W_OK | os.X_OK):
+            raise PermissionError(f"{label} is not writable: {_scrub_user_path(str(cur))}")
+        return safe
+
+
 def _check_safe_path(path: pathlib.Path | str, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path)
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if (
+        not isinstance(raw, str)
+        or not raw.strip()
+        or "\x00" in raw
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw)
+    ):
+        raise ValueError(f"invalid {label}: empty, NUL, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing '..' traversal in {label}: {raw}")
+        raise ValueError(f"refusing '..' traversal in {label}: {_scrub_user_path(raw)}")
     absp = os.path.abspath(raw)
     for cand in (os.path.normpath(absp), os.path.realpath(absp)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise ValueError(f"refusing system path in {label}: {cand}")
+                raise ValueError(f"refusing system path in {label}: {_scrub_user_path(cand)}")
     parts = [p for p in absp.split(os.sep) if p]
     cur = os.sep if absp.startswith(os.sep) else ""
-    for part in parts:
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part) if cur else part
         try:
             st = os.lstat(cur)
         except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink component in {label}: {cur}")
+            raise ValueError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file component in {label}: {_scrub_user_path(cur)}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return pathlib.Path(absp)
 
 
@@ -230,7 +281,7 @@ async def main():
     bus = MessageBus(bus_type=BusType.SYSTEM, negotiate_unix_fd=True)
     await bus.connect()
     try:
-        fd = os.open(p, os.O_RDONLY)
+        fd = os.open(p, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_CLOEXEC', 0) | getattr(os, 'O_NOCTTY', 0))
         try:
             ctx = {
                 k: Variant("s", v)

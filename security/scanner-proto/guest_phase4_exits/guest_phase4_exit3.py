@@ -18,6 +18,7 @@ import glob
 import importlib.util
 import json
 import os
+import re
 import pathlib
 import shutil
 import stat
@@ -66,27 +67,77 @@ def _loads_strict(raw: str) -> Any:
     return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_reject_constant)
 
 
+_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)([^/\s'\"\):,]+)")
+_WIN_USER_PATH_RE = re.compile(r"([A-Za-z]:\\{1,2}Users\\{1,2})([^\\\s'\"\):,]+)")
+
+
+def _scrub_user_path(text: str) -> str:
+    """Scrub POSIX and Windows user-home/removable-media path PII from diagnostics."""
+    out = _USER_PATH_RE.sub(r"\1<user>", str(text))
+    return _WIN_USER_PATH_RE.sub(r"\1<user>", out)
+
+
+def _assert_writable_dir(path: pathlib.Path | str, label: str = "directory") -> pathlib.Path:
+    """Fail-closed bare-metal Live USB precheck on deepest existing ancestor before writes."""
+    safe = _check_safe_path(path, label)
+    cur = safe
+    while True:
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            parent = cur.parent
+            if parent == cur:
+                raise PermissionError(f"no existing ancestor for {label}: {_scrub_user_path(str(safe))}") from None
+            cur = parent
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink ancestor in {label}: {_scrub_user_path(str(cur))}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(str(cur))}")
+        if (st.st_mode & 0o222) == 0:
+            raise PermissionError(f"read-only {label} (0o555/no write bits): {_scrub_user_path(str(cur))}")
+        if hasattr(os, "statvfs"):
+            try:
+                stv = os.statvfs(cur)
+            except OSError:
+                stv = None
+            if stv is not None and isinstance(getattr(stv, "f_flag", None), int) and (stv.f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise PermissionError(f"read-only filesystem for {label}: {_scrub_user_path(str(cur))}")
+        if not os.access(str(cur), os.W_OK | os.X_OK):
+            raise PermissionError(f"{label} is not writable: {_scrub_user_path(str(cur))}")
+        return safe
+
+
 def _check_safe_path(path: pathlib.Path | str, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path)
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if (
+        not isinstance(raw, str)
+        or not raw.strip()
+        or "\x00" in raw
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw)
+    ):
+        raise ValueError(f"invalid {label}: empty, NUL, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing '..' traversal in {label}: {raw}")
+        raise ValueError(f"refusing '..' traversal in {label}: {_scrub_user_path(raw)}")
     absp = os.path.abspath(raw)
     for cand in (os.path.normpath(absp), os.path.realpath(absp)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise ValueError(f"refusing system path in {label}: {cand}")
+                raise ValueError(f"refusing system path in {label}: {_scrub_user_path(cand)}")
     parts = [p for p in absp.split(os.sep) if p]
     cur = os.sep if absp.startswith(os.sep) else ""
-    for part in parts:
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part) if cur else part
         try:
             st = os.lstat(cur)
         except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink component in {label}: {cur}")
+            raise ValueError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file component in {label}: {_scrub_user_path(cur)}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return pathlib.Path(absp)
 
 
@@ -103,11 +154,16 @@ def load_archive_fixtures(fixtures_path: pathlib.Path | None = None):
         )
         try:
             fd = os.open(str(safe), flags)
+        except PermissionError as exc:
+            raise PermissionError(_scrub_user_path(f"cannot open fixtures {safe}: {exc}")) from None
         except OSError as exc:
-            raise ValueError(f"cannot open fixtures {safe}: {exc}") from None
+            raise ValueError(_scrub_user_path(f"cannot open fixtures {safe}: {exc}")) from None
         try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise ValueError(f"fixtures path is not a regular file: {safe}")
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError(f"fixtures path is not a regular file: {_scrub_user_path(str(safe))}")
+            if (st.st_mode & 0o444) == 0:
+                raise PermissionError(f"fixtures file is unreadable (mode 000): {_scrub_user_path(str(safe))}")
         finally:
             os.close(fd)
         candidates.append(safe)
@@ -125,6 +181,7 @@ def load_archive_fixtures(fixtures_path: pathlib.Path | None = None):
 
 def build_eicar_samples(dest: pathlib.Path, af) -> list[tuple[str, pathlib.Path]]:
     """Generate EICAR plain and inside zip/7z/cab at runtime (never committed raw)."""
+    dest = _assert_writable_dir(dest, "eicar_samples_dir")
     eicar = af.eicar()
     items = [
         ("eicar_plain.com", eicar),

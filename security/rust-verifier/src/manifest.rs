@@ -538,13 +538,30 @@ mod tests {
 
     #[test]
     fn control_chars_rejected_in_manifest_fields() {
-        assert!(!is_version("1.0"));
-        assert!(!is_version("1.0"));
-        assert!(!is_license("MPL-2.0"));
-        assert!(!is_source("ok source"));
-        assert!(!is_source("oksource"));
-        assert!(!is_allowed_path("rules/a.yar"));
-        assert!(!is_key_id(b"0123456789abcde"));
-        assert!(parse_ts("2026-12-25T00:00:00").is_none());
+        assert!(!is_version("1.0\x07"));
+        assert!(!is_version("1.0\x7f"));
+        assert!(!is_license("MPL-2.0\x1b"));
+        assert!(!is_source("ok\x00source"));
+        assert!(!is_source("ok\x7fsource"));
+        assert!(!is_allowed_path("rules/a\x07.yar"));
+        assert!(!is_key_id(b"0123456789abcde\x07"));
+        assert!(parse_ts("2026-12-25T00:00:00\x07").is_none());
+    }
+
+    #[test]
+    fn baremetal_traversal_and_backslash_paths_rejected() {
+        for bad in [
+            "../hashes.json",
+            "..\\hashes.json",
+            "rules/../a.yar",
+            "rules\\..\\a.yar",
+            "rules\\a.yar",
+            "rules/.hidden.yar",
+            "/home/alice/rules/a.yar",
+            "C:\\Users\\alice\\hashes.json",
+            "hashes.json\x00",
+        ] {
+            assert!(!is_allowed_path(bad), "expected reject for {bad:?}");
+        }
     }
 }

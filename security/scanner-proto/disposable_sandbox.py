@@ -31,6 +31,7 @@ Design invariants:
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -69,6 +70,70 @@ FORBIDDEN_ENV_KEYS = frozenset(
 SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)([^/\s'\"\):,]+)")
+_WIN_USER_PATH_RE = re.compile(r"([A-Za-z]:\\{1,2}Users\\{1,2})([^\\\s'\"\):,]+)")
+_FAT32_CHMOD_ERRNOS = frozenset(
+    e
+    for e in (
+        errno.EPERM,
+        errno.EINVAL,
+        getattr(errno, "EOPNOTSUPP", errno.EPERM),
+        getattr(errno, "ENOTSUP", errno.EPERM),
+    )
+)
+
+
+def _scrub_user_path(text: str) -> str:
+    """Scrub POSIX and Windows user-home/removable-media path PII from diagnostics."""
+    out = _USER_PATH_RE.sub(r"\1<user>", str(text))
+    return _WIN_USER_PATH_RE.sub(r"\1<user>", out)
+
+
+def _best_effort_chmod(path: Path | str, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT32_CHMOD_ERRNOS:
+            raise
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT32_CHMOD_ERRNOS:
+            raise
+
+
+def _assert_writable_dir(path: Path, *, label: str = "directory") -> Path:
+    """Fail-closed bare-metal Live USB precheck on deepest existing ancestor before mkdir."""
+    safe = _assert_safe_path(path, label=label)
+    cur = safe
+    while True:
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            parent = cur.parent
+            if parent == cur:
+                raise PermissionError(f"no existing ancestor for {label}: {_scrub_user_path(str(safe))}") from None
+            cur = parent
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink ancestor in {label}: {_scrub_user_path(str(cur))}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(str(cur))}")
+        if (st.st_mode & 0o222) == 0:
+            raise PermissionError(f"read-only {label} (0o555/no write bits): {_scrub_user_path(str(cur))}")
+        if hasattr(os, "statvfs"):
+            try:
+                stv = os.statvfs(cur)
+            except OSError:
+                stv = None
+            if stv is not None and isinstance(getattr(stv, "f_flag", None), int) and (stv.f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise PermissionError(f"read-only filesystem for {label}: {_scrub_user_path(str(cur))}")
+        if not os.access(str(cur), os.W_OK | os.X_OK):
+            raise PermissionError(f"{label} is not writable: {_scrub_user_path(str(cur))}")
+        return safe
 
 
 def _parse_cli_path(raw: str | Path, *, label: str = "path") -> Path:
@@ -88,11 +153,11 @@ def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
     ):
         raise ValueError(f"invalid {label}: empty, NUL, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing '..' traversal in {label}: {raw}")
+        raise ValueError(f"refusing '..' traversal in {label}: {_scrub_user_path(raw)}")
     for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise ValueError(f"refusing system path in {label}: {raw}")
+                raise ValueError(f"refusing system path in {label}: {_scrub_user_path(raw)}")
     p = Path(os.path.abspath(raw))
     cur = Path(p.anchor)
     parts = p.parts[1:]
@@ -103,11 +168,11 @@ def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
         except FileNotFoundError:
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink component in {label}: {cur}")
+            raise ValueError(f"refusing symlink component in {label}: {_scrub_user_path(str(cur))}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"refusing special file component in {label}: {cur}")
+            raise ValueError(f"refusing special file component in {label}: {_scrub_user_path(str(cur))}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"refusing non-directory ancestor in {label}: {cur}")
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(str(cur))}")
     return p
 
 
@@ -183,7 +248,9 @@ def validate_target_file(target: Path, max_bytes: int = MAX_TARGET_BYTES) -> tup
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"target must be a regular file: {target}")
+            raise ValueError(f"target must be a regular file: {_scrub_user_path(str(target))}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(f"target file is unreadable (mode 000): {_scrub_user_path(str(target))}")
         if st.st_size <= 0:
             raise ValueError(f"target file is empty: {target}")
         if st.st_size > max_bytes:
@@ -237,6 +304,9 @@ def _read_sysctl_int(path: Path) -> int | None:
     except OSError:
         return None
     try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0:
+            return None
         raw = os.read(fd, 64).decode("ascii", errors="replace").strip()
     except OSError:
         return None
@@ -316,7 +386,7 @@ def stage_disposable_sandbox(
     enforce_prelaunch_scan_verdict(scan_verdict)
     size, sha256 = validate_target_file(target)
 
-    _assert_safe_path(stage_root, label="stage_root")
+    _assert_writable_dir(stage_root, label="stage_root")
     stage_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     session_id = f"sbx-{uuid.uuid4().hex[:12]}"
     stage_dir = stage_root / session_id
@@ -370,7 +440,7 @@ def _stage_disposable_sandbox_body(
         raise ValueError("timestamp_unix must not be a bool")
 
     # Temporarily allow owner write during bounded O_NOFOLLOW copy, then lock to 0400/0500 read-only.
-    os.chmod(in_dir, 0o700)
+    _best_effort_chmod(in_dir, 0o700)
     try:
         rflags = (
             os.O_RDONLY
@@ -391,7 +461,9 @@ def _stage_disposable_sandbox_body(
         try:
             rst = os.fstat(rfd)
             if not stat.S_ISREG(rst.st_mode) or rst.st_size > MAX_TARGET_BYTES:
-                raise ValueError(f"target changed or exceeds sandbox cap during stage: {target}")
+                raise ValueError(f"target changed or exceeds sandbox cap during stage: {_scrub_user_path(str(target))}")
+            if (rst.st_mode & 0o444) == 0:
+                raise PermissionError(f"target file is unreadable (mode 000): {_scrub_user_path(str(target))}")
             wfd = os.open(str(staged_target), wflags, 0o600)
             try:
                 copied = 0
@@ -409,14 +481,14 @@ def _stage_disposable_sandbox_body(
                         if n <= 0:
                             raise OSError("short write while staging target")
                         written += n
-                os.fchmod(wfd, 0o400)
+                _best_effort_fchmod(wfd, 0o400)
                 os.fsync(wfd)
             finally:
                 os.close(wfd)
         finally:
             os.close(rfd)
     finally:
-        os.chmod(in_dir, 0o500)
+        _best_effort_chmod(in_dir, 0o500)
 
     verified_shares: list[str] = []
     for share in readonly_shares or []:
@@ -509,7 +581,7 @@ def _stage_disposable_sandbox_body(
         0o600,
     )
     try:
-        os.fchmod(fd, 0o600)
+        _best_effort_fchmod(fd, 0o600)
         view = memoryview(payload)
         written = 0
         while written < len(payload):
@@ -541,15 +613,15 @@ def teardown_disposable_sandbox(stage_dir: Path, *, stage_root: Path) -> dict[st
     if stage_dir.exists():
         # Restore owner rwx on read-only staged dirs/files so rmtree succeeds cleanly.
         for cur, dirs, files in os.walk(str(stage_dir), topdown=True):
-            os.chmod(cur, 0o700)
+            _best_effort_chmod(cur, 0o700)
             for d in dirs:
                 dp = os.path.join(cur, d)
                 if not os.path.islink(dp):
-                    os.chmod(dp, 0o700)
+                    _best_effort_chmod(dp, 0o700)
             for f in files:
                 p = os.path.join(cur, f)
                 if not os.path.islink(p):
-                    os.chmod(p, 0o600)
+                    _best_effort_chmod(p, 0o600)
         shutil.rmtree(str(stage_dir))
     residual = [str(stage_dir)] if stage_dir.exists() else []
     return {
@@ -607,7 +679,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
             return 0 if res["available"] else 2
     except (OSError, ValueError, PermissionError) as exc:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        msg = _scrub_user_path(str(exc))
         print(f"ERROR: {msg}", file=sys.stderr)
         return 2
     return 2
