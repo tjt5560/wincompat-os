@@ -42,20 +42,20 @@ class BridgeError(ValueError):
 
 
 def _assert_safe_path(path: Path) -> Path:
-    raw = str(path)
-    for prefix in FORBIDDEN_PATH_PREFIXES:
-        if raw == prefix.rstrip("/") or raw.startswith(prefix):
-            raise BridgeError(f"forbidden system path: {path}")
     if path.is_symlink():
         raise BridgeError(f"refusing symlink path: {path}")
+    for candidate in (str(path), str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_PATH_PREFIXES:
+            if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
+                raise BridgeError(f"forbidden system path: {path}")
     return path
 
 
 def read_hwcheck_tier(hwcheck_path: Path = DEFAULT_HWCHECK_PATH, fallback: str = "Full") -> str:
     """Safely read the detected GPU tier from /run/wcos-hwcheck.json if present."""
+    _assert_safe_path(hwcheck_path)
     if not hwcheck_path.exists():
         return fallback
-    _assert_safe_path(hwcheck_path)
     fd = os.open(str(hwcheck_path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
     try:
         st = os.fstat(fd)

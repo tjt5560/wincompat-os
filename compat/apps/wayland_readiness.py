@@ -120,6 +120,10 @@ class RootfsInspector:
 
     def __init__(self, target: Path, debugfs_bin: str | None = None) -> None:
         self.target = target
+        for candidate in (str(target), str(target.resolve(strict=False))):
+            for pref in ("/dev", "/proc", "/sys"):
+                if candidate == pref or candidate.startswith(pref + "/"):
+                    raise ValueError(f"refusing system path target: {target}")
         try:
             lst = os.lstat(target)
         except OSError as exc:

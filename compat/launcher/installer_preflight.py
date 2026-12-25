@@ -580,9 +580,11 @@ def inspect_pe_known_gaps(path: str) -> dict[str, Any]:
 
     if not path or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         return _fail("unsafe-path", "Target path contains invalid control characters.")
-    for pref in FORBIDDEN_GAP_PREFIXES:
-        if path == pref or path.startswith(pref + "/"):
-            return _fail("unsafe-path", "Refusing system device path for PE import inspection.")
+    resolved_path = os.path.normpath(os.path.abspath(path))
+    for candidate in (path, resolved_path):
+        for pref in FORBIDDEN_GAP_PREFIXES:
+            if candidate == pref or candidate.startswith(pref + "/"):
+                return _fail("unsafe-path", "Refusing system device path for PE import inspection.")
 
     try:
         st = os.lstat(path)

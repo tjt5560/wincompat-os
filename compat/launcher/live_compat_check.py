@@ -47,6 +47,10 @@ def _load_module(name: str, path: pathlib.Path) -> Any:
 
 
 def _read_regular_text(path: pathlib.Path, label: str) -> str:
+    for candidate in (str(path), str(path.resolve(strict=False))):
+        for pref in ("/dev", "/proc", "/sys"):
+            if candidate == pref or candidate.startswith(pref + "/"):
+                raise ValueError(f"{label}: refusing system path {path}")
     st = os.lstat(str(path))
     if stat.S_ISLNK(st.st_mode):
         raise ValueError(f"{label}: refusing symlink {path}")
