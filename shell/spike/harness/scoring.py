@@ -66,13 +66,18 @@ def _has_symlink_component(path: str) -> bool:
     if norm in ("", "."):
         return False
     cur = "/" if norm.startswith("/") else ""
-    for part in [seg for seg in norm.split("/") if seg]:
+    parts = [seg for seg in norm.split("/") if seg]
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part) if cur else part
         try:
             st = os.lstat(cur)
+        except NotADirectoryError:
+            return True
         except OSError:
             return False
         if stat.S_ISLNK(st.st_mode):
+            return True
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
             return True
     return False
 
@@ -284,6 +289,7 @@ def rank(results: list) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Score a candidate metrics JSON file using the ADR-0003 rubric.")
     ap.add_argument("--score-json", required=True, type=str, help="path to a JSON object with candidate, metrics, gates")
     args = ap.parse_args(argv)
