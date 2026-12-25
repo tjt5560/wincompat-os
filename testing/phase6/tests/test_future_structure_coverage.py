@@ -482,6 +482,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
     "kernel.c-sources-and-config-fragments-strict-parity-inventory-contract",
     "kernel.udev-conf-and-pins-strict-parity-inventory-contract",
     "shell.assets-session-and-cargo-strict-parity-inventory-contract",
+    "compat.strict-parity-inventory-contract",
+    "security.strict-parity-inventory-contract",
     "compat.notready-broker-peloader-compat-list-strict-parity-contract",
     "kernel.hardware-driver-matrix-firmware-drift-audit-contract",
     "security.installer-license-live-usb-nearby-strict-parity-contract",
