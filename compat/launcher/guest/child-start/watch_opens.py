@@ -7,8 +7,10 @@
 Uses the notify-only events FAN_OPEN and FAN_OPEN_EXEC, so it never blocks anything. They fire at the same
 points as the permission events FAN_OPEN_PERM and FAN_OPEN_EXEC_PERM."""
 import ctypes
+import errno
 import os
 import pathlib
+import re
 import select
 import stat
 import struct
@@ -21,6 +23,13 @@ FAN_OPEN, FAN_OPEN_EXEC = 0x20, 0x1000
 AT_FDCWD = -100
 META = struct.Struct("=IBBHQii")
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+_MAX_WATCH_FILES = 256
+_MAX_DRAIN_READS = 4096
+_USER_PATH_RE = re.compile(r"""(/(?:home|Users|run/media|media)/[^/\s:'"\)\]]+)""")
+
+
+def _scrub_user_paths(text) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
 def _assert_safe_watch_path(raw: str) -> str:
@@ -41,8 +50,8 @@ def _assert_safe_watch_path(raw: str) -> str:
             anc_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
-        except NotADirectoryError as exc:
-            raise ValueError(f"watch path: refusing non-directory ancestor {anc}") from exc
+        except OSError as exc:
+            raise ValueError(f"watch path: refusing inaccessible ancestor {anc}") from exc
         if stat.S_ISLNK(anc_st.st_mode):
             raise ValueError(f"watch path: refusing symlinked ancestor {anc}")
         if not stat.S_ISDIR(anc_st.st_mode):
@@ -63,6 +72,10 @@ def _assert_safe_watch_path(raw: str) -> str:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"watch path: refusing non-regular file {raw}")
+        if st.st_dev != t_st.st_dev or st.st_ino != t_st.st_ino:
+            raise ValueError(f"watch path: TOCTOU path swap detected for {raw}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(f"watch path: file is unreadable {raw}")
     finally:
         os.close(fd)
     return os.path.realpath(raw)
@@ -78,44 +91,81 @@ def main(argv=None):
     if not raw_files or not cmd or any((not a or any(ord(c) < 0x20 or ord(c) == 0x7F for c in a)) for a in cmd):
         print("watch_opens: error: require safe FILE and COMMAND arguments", file=sys.stderr)
         return 2
+    if len(raw_files) > _MAX_WATCH_FILES:
+        print(f"watch_opens: error: too many watch files (max {_MAX_WATCH_FILES})", file=sys.stderr)
+        return 2
     try:
         files = [_assert_safe_watch_path(f) for f in raw_files]
     except (OSError, ValueError) as exc:
-        print(f"watch_opens: error: {exc}", file=sys.stderr)
+        print(f"watch_opens: error: {_scrub_user_paths(exc)}", file=sys.stderr)
         return 2
     libc = ctypes.CDLL(None, use_errno=True)
+    libc.fanotify_init.argtypes = [ctypes.c_uint, ctypes.c_uint]
+    libc.fanotify_init.restype = ctypes.c_int
     libc.fanotify_mark.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_uint64, ctypes.c_int, ctypes.c_char_p]
+    libc.fanotify_mark.restype = ctypes.c_int
     fan = libc.fanotify_init(FAN_CLOEXEC | FAN_NONBLOCK, os.O_RDONLY | os.O_CLOEXEC)
     if fan < 0:
-        sys.exit("fanotify_init: " + os.strerror(ctypes.get_errno()))
+        print("fanotify_init: " + os.strerror(ctypes.get_errno()), file=sys.stderr)
+        return 1
     try:
         for f in files:
             if libc.fanotify_mark(fan, FAN_MARK_ADD, FAN_OPEN | FAN_OPEN_EXEC, AT_FDCWD, os.fsencode(f)) < 0:
-                sys.exit("fanotify_mark %s: %s" % (f, os.strerror(ctypes.get_errno())))
+                print(
+                    "fanotify_mark %s: %s" % (_scrub_user_paths(f), os.strerror(ctypes.get_errno())),
+                    file=sys.stderr,
+                )
+                return 1
         seen = {f: [0, 0] for f in files}
 
         def drain(timeout):
-            while select.select([fan], [], [], timeout)[0]:
-                buf, off = os.read(fan, 65536), 0
+            reads = 0
+            while reads < _MAX_DRAIN_READS and select.select([fan], [], [], timeout)[0]:
+                reads += 1
+                try:
+                    buf = os.read(fan, 65536)
+                except OSError as exc:
+                    if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
+                        break
+                    raise
+                if not buf:
+                    break
+                off = 0
                 while off + META.size <= len(buf):
                     size, _, _, _, mask, fd, _ = META.unpack_from(buf, off)
                     if size < META.size or off + size > len(buf):
                         break
                     off += size
                     if fd < 0:
-                        sys.exit("fanotify: event queue overflow")
+                        raise RuntimeError("fanotify: event queue overflow")
                     try:
                         path = os.readlink("/proc/self/fd/%d" % fd)
+                    except OSError:
+                        path = ""
                     finally:
                         os.close(fd)
                     if path in seen:
                         seen[path][0] += bool(mask & FAN_OPEN)
                         seen[path][1] += bool(mask & FAN_OPEN_EXEC)
 
-        proc = subprocess.Popen(cmd)
-        while proc.poll() is None:
-            drain(0.1)
-        drain(0.2)
+        try:
+            proc = subprocess.Popen(cmd)
+        except OSError as exc:
+            print(f"watch_opens: error: {_scrub_user_paths(exc)}", file=sys.stderr)
+            return 127 if exc.errno == errno.ENOENT else 126
+        try:
+            while proc.poll() is None:
+                drain(0.1)
+            drain(0.2)
+        except (OSError, RuntimeError) as exc:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+            except Exception:
+                pass
+            print(f"watch_opens: error: {_scrub_user_paths(exc)}", file=sys.stderr)
+            return 1
         for f in files:
             print("WATCH %s open=%d open_exec=%d" % (os.path.basename(f), *seen[f]))
         return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode

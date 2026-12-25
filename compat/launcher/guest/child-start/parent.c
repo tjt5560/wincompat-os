@@ -7,17 +7,38 @@
 #include <wchar.h>
 
 #define CHILDSTART_WAIT_MS 120000U
+#define CHILDSTART_MAX_WAIT_MS 300000U
 #define CHILDSTART_EXPECTED_DLL_VAL 42
 #define CHILDSTART_EXPECTED_EXIT 7U
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(CHILDSTART_WAIT_MS > 0U && CHILDSTART_WAIT_MS <= CHILDSTART_MAX_WAIT_MS,
+               "CHILDSTART_WAIT_MS out of bounds");
+_Static_assert(CHILDSTART_EXPECTED_DLL_VAL == 42, "CHILDSTART_EXPECTED_DLL_VAL must stay 42");
+_Static_assert(CHILDSTART_EXPECTED_EXIT == 7U, "CHILDSTART_EXPECTED_EXIT must stay 7");
+#endif
 
 static int valid_sibling_name(const wchar_t *name)
 {
     if (!name || !name[0]) return 0;
-    for (size_t i = 0; name[i]; i++) {
+    size_t i = 0;
+    for (; name[i]; i++) {
+        if (i >= MAX_PATH) return 0;
         wchar_t ch = name[i];
-        if (ch < 0x20 || ch == 0x7f || ch == L'\\' || ch == L'/') return 0;
+        if (ch < 0x20 || ch == 0x7f || ch == L'\\' || ch == L'/' || ch == L':') return 0;
     }
     if (wcscmp(name, L".") == 0 || wcscmp(name, L"..") == 0) return 0;
+    return 1;
+}
+
+static int is_safe_regular_win_file(const wchar_t *path)
+{
+    if (!path || !path[0]) return 0;
+#ifdef INVALID_FILE_ATTRIBUTES
+    DWORD attrs = GetFileAttributesW(path);
+    if (attrs == INVALID_FILE_ATTRIBUTES) return 0;
+    if ((attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0U) return 0;
+#endif
     return 1;
 }
 
@@ -48,13 +69,21 @@ int main(int argc, char **argv)
     DWORD code = 0;
     int value;
 
-    (void)argv;
     if (argc != 1 || !argv || !argv[0]) return 2;
+    if (!argv[0][0]) return 2;
+    for (size_t i = 0; argv[0][i] != '\0'; i++) {
+        unsigned char ch = (unsigned char)argv[0][i];
+        if (ch < 0x20U || ch == 0x7fU) return 2;
+    }
 
     printf("CHILDSTART parent pid=%lu\n", (unsigned long)GetCurrentProcessId());
     fflush(stdout);
     if (!sibling(dll, MAX_PATH, L"childstart.dll") || !sibling(exe, MAX_PATH, L"child.exe")) {
         printf("CHILDSTART FAIL path\n");
+        return 1;
+    }
+    if (!is_safe_regular_win_file(dll) || !is_safe_regular_win_file(exe)) {
+        printf("CHILDSTART FAIL unsafe-sibling\n");
         return 1;
     }
     mod = LoadLibraryW(dll);

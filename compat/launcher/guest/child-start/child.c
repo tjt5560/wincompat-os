@@ -5,14 +5,25 @@
 #include <stdio.h>
 
 #define CHILDSTART_SLEEP_MS 3000U
+#define CHILDSTART_MAX_SLEEP_MS 60000U
 #define CHILDSTART_EXIT_CODE 7
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(CHILDSTART_SLEEP_MS > 0U && CHILDSTART_SLEEP_MS <= CHILDSTART_MAX_SLEEP_MS,
+               "CHILDSTART_SLEEP_MS out of bounds");
+_Static_assert(CHILDSTART_EXIT_CODE == 7, "CHILDSTART_EXIT_CODE must stay 7");
+#endif
 
 int main(int argc, char **argv)
 {
-    (void)argv;
     if (argc != 1 || !argv || !argv[0]) return 2;
-    printf("CHILDSTART child pid=%lu\n", (unsigned long)GetCurrentProcessId());
-    fflush(stdout);
+    if (!argv[0][0]) return 2;
+    for (size_t i = 0; argv[0][i] != '\0'; i++) {
+        unsigned char ch = (unsigned char)argv[0][i];
+        if (ch < 0x20U || ch == 0x7fU) return 2;
+    }
+    if (printf("CHILDSTART child pid=%lu\n", (unsigned long)GetCurrentProcessId()) < 0) return 1;
+    if (fflush(stdout) != 0) return 1;
     Sleep(CHILDSTART_SLEEP_MS);
     return CHILDSTART_EXIT_CODE;
 }
