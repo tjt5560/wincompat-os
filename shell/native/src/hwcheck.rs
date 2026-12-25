@@ -17,10 +17,12 @@ use crate::json::{self, Value};
 pub const DEFAULT_HWCHECK_PATH: &str = "/run/wcos-hwcheck.json";
 pub const ENV_HWCHECK_PATH: &str = "WCOS_HWCHECK_PATH";
 pub const MAX_HWCHECK_BYTES: u64 = 1024 * 1024;
+pub const MAX_HWCHECK_PATH_BYTES: usize = 4096;
 
 // Linux open(2) flags (safe Rust via OpenOptionsExt::custom_flags).
 const O_NONBLOCK: i32 = 0o4000;
 const O_CLOEXEC: i32 = 0o2000000;
+const O_NOCTTY: i32 = 0o400;
 #[cfg(target_arch = "aarch64")]
 const O_NOFOLLOW: i32 = 0o100000;
 #[cfg(not(target_arch = "aarch64"))]
@@ -136,8 +138,13 @@ impl HwcheckReport {
 }
 
 pub fn parse_report(text: &str) -> Result<HwcheckReport, &'static str> {
-    if text.len() as u64 > MAX_HWCHECK_BYTES || text.contains('\0') {
-        return Err("hwcheck report oversized or contains NUL");
+    if text.len() as u64 > MAX_HWCHECK_BYTES
+        || text.contains('\0')
+        || text
+            .bytes()
+            .any(|b| (b < 0x20 && !matches!(b, b'\t' | b'\r' | b'\n')) || b == 0x7f)
+    {
+        return Err("hwcheck report oversized or contains control characters");
     }
     let doc = json::parse(text)?;
     let Some(gpus @ Value::Obj(_)) = field(&doc, "gpus") else {
@@ -189,7 +196,10 @@ pub fn is_safe_hwcheck_path(path: &Path) -> bool {
         return false;
     };
     if s.is_empty()
+        || s.trim().is_empty()
+        || s.len() > MAX_HWCHECK_PATH_BYTES
         || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
     {
         return false;
@@ -209,7 +219,7 @@ pub fn read_report_from_path(path: &Path) -> Result<HwcheckReport, io::Error> {
     }
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
         .open(path)?;
     let meta = file.metadata()?;
     if !meta.file_type().is_file() {
@@ -277,8 +287,20 @@ pub fn evaluate_app_gpu(
     fallback_note: Option<&str>,
 ) -> Option<AppGpuFit> {
     let report = report?;
-    let tier_req = min_gpu_tier.filter(|t| !t.is_empty() && *t != "none");
-    let backend_req = d3d_backend.filter(|b| !b.is_empty() && *b != "none");
+    let tier_req = min_gpu_tier.filter(|t| {
+        !t.is_empty()
+            && *t != "none"
+            && t.len() <= 64
+            && !t.contains('\0')
+            && !t.chars().any(|c| c.is_control())
+    });
+    let backend_req = d3d_backend.filter(|b| {
+        !b.is_empty()
+            && *b != "none"
+            && b.len() <= 64
+            && !b.contains('\0')
+            && !b.chars().any(|c| c.is_control())
+    });
     if tier_req.is_none() && backend_req.is_none() {
         return None;
     }
@@ -289,7 +311,9 @@ pub fn evaluate_app_gpu(
         Some(_) => return None,
     };
     let wants_dxvk = wants_dxvk || backend_req == Some("dxvk");
-    let extra = fallback_note.map(str::trim).filter(|s| !s.is_empty());
+    let extra = fallback_note
+        .map(|s| crate::text::clean(s, 240))
+        .filter(|s| !s.is_empty());
 
     let (badge, mut hint) = match (wants_dxvk, report.tier, report.effective_backend) {
         (true, GpuTier::Full, D3dBackend::Dxvk) => (
@@ -330,8 +354,8 @@ pub fn evaluate_app_gpu(
     };
 
     if wants_dxvk && report.effective_backend != D3dBackend::Dxvk {
-        if let Some(note) = extra {
-            if !hint.contains(note) {
+        if let Some(ref note) = extra {
+            if !hint.contains(note.as_str()) {
                 hint.push(' ');
                 hint.push_str(note);
             }
@@ -599,5 +623,9 @@ mod tests {
         assert!(!is_safe_hwcheck_path(Path::new("/dev/null")));
         assert!(read_report_from_path(Path::new("/dev/null")).is_err());
         assert!(parse_report("{\"gpus\":{\"best_tier\":\"Full\"}}\0").is_err());
+        assert!(!is_safe_hwcheck_path(Path::new("   ")));
+        assert!(!is_safe_hwcheck_path(Path::new("/tmp/bad\x07.json")));
+        assert!(!is_safe_hwcheck_path(Path::new(&format!("/{}", "a".repeat(MAX_HWCHECK_PATH_BYTES + 1)))));
+        assert!(parse_report("{\"gpus\":{\"best_tier\":\"Full\"}}\x07").is_err());
     }
 }

@@ -16,6 +16,8 @@ pub const DEFAULT_CORNER_MARGIN_PX: i32 = 4;
 pub const MAX_CORNER_MARGIN_PX: i32 = 24;
 /// Default libinput swipe distance threshold in logical pixels.
 pub const DEFAULT_SWIPE_THRESHOLD_PX: i32 = 48;
+pub const MIN_SWIPE_THRESHOLD_PX: i32 = 16;
+pub const MAX_SWIPE_THRESHOLD_PX: i32 = 256;
 /// Maximum accepted byte length for a corner action name.
 pub const MAX_CORNER_ACTION_LEN: usize = 32;
 
@@ -122,6 +124,9 @@ pub fn detect_corner(area: WorkArea, px: i32, py: i32, margin_px: i32) -> Option
     if area.width <= 0 || area.height <= 0 {
         return None;
     }
+    if area.x.checked_add(area.width).is_none() || area.y.checked_add(area.height).is_none() {
+        return None;
+    }
     let m = margin_px.clamp(1, MAX_CORNER_MARGIN_PX);
     let right_edge = area.x.saturating_add(area.width);
     let bottom_edge = area.y.saturating_add(area.height);
@@ -168,6 +173,8 @@ impl HotCornerTracker {
                     self.active_corner = Some(corner);
                     self.entered_at_ms = now_ms;
                     self.fired = false;
+                } else if now_ms < self.entered_at_ms {
+                    self.entered_at_ms = now_ms;
                 }
                 let action = cfg.action_for(corner);
                 if action == CornerAction::Off || self.fired {
@@ -240,7 +247,7 @@ pub fn evaluate_swipe(
     if !cfg.enabled || (fingers != 3 && fingers != 4) {
         return GestureAction::None;
     }
-    let thresh = cfg.threshold_px.clamp(16, 256);
+    let thresh = cfg.threshold_px.clamp(MIN_SWIPE_THRESHOLD_PX, MAX_SWIPE_THRESHOLD_PX);
     let abs_dx = dx.saturating_abs();
     let abs_dy = dy.saturating_abs();
     if abs_dx < thresh && abs_dy < thresh {
@@ -329,5 +336,7 @@ mod tests {
         let mut cfg = LibinputGestureConfig::default();
         cfg.natural_swipe = false;
         assert_eq!(evaluate_swipe(3, i32::MIN, 0, &cfg), GestureAction::PrevDesktop);
+        let overflow_area = WorkArea { x: i32::MAX, y: 0, width: 100, height: 100 };
+        assert_eq!(detect_corner(overflow_area, i32::MAX, 0, 4), None);
     }
 }

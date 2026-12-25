@@ -32,6 +32,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// open(2) flag: fail if the last path component is a symbolic link.
 const O_NOFOLLOW: i32 = 0o400000;
+const O_NONBLOCK: i32 = 0o4000;
+const O_CLOEXEC: i32 = 0o2000000;
+const O_NOCTTY: i32 = 0o400;
+/// Maximum accepted path byte length for system-path boundary checks.
+pub const MAX_FSOPS_PATH_BYTES: usize = 4096;
 
 /// Start of hidden temporary names.
 pub const TEMP_PREFIX: &str = ".wcos-files-tmp-";
@@ -494,7 +499,7 @@ pub fn check_name(name: &OsStr) -> Result<()> {
     if b.contains(&b'/') {
         return Err(Error::InvalidName("A name can't contain \"/\".".into()));
     }
-    if b.contains(&0) {
+    if b.contains(&0) || b.iter().any(|&c| c < 0x20 || c == 0x7f) {
         return Err(Error::InvalidName(
             "A name can't contain that character.".into(),
         ));
@@ -597,7 +602,7 @@ impl Copier<'_, '_> {
     fn copy_file(&mut self, src: &Path, dst: &Path, m: &Metadata) -> Result<()> {
         let mut input = OpenOptions::new()
             .read(true)
-            .custom_flags(O_NOFOLLOW)
+            .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
             .open(src)
             .map_err(|e| Error::io(src, &e))?;
         let opened = input.metadata().map_err(|e| Error::io(src, &e))?;
@@ -610,6 +615,7 @@ impl Copier<'_, '_> {
         let mut output = OpenOptions::new()
             .write(true)
             .create_new(true)
+            .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
             .mode(0o600)
             .open(dst)
             .map_err(|e| Error::io(dst, &e))?;
@@ -841,14 +847,19 @@ fn same_tree(a: &Path, b: &Path) -> Result<bool> {
             }
             let mut fa = OpenOptions::new()
                 .read(true)
-                .custom_flags(O_NOFOLLOW)
+                .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
                 .open(a)
                 .map_err(|e| Error::io(a, &e))?;
             let mut fb = OpenOptions::new()
                 .read(true)
-                .custom_flags(O_NOFOLLOW)
+                .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
                 .open(b)
                 .map_err(|e| Error::io(b, &e))?;
+            if !fa.metadata().map_err(|e| Error::io(a, &e))?.is_file()
+                || !fb.metadata().map_err(|e| Error::io(b, &e))?.is_file()
+            {
+                return Ok(false);
+            }
             let (mut ba, mut bb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
             loop {
                 let na = read_full(&mut fa, &mut ba).map_err(|e| Error::io(a, &e))?;
@@ -1113,6 +1124,8 @@ fn source_name(src: &Path, verb: &str) -> Result<OsString> {
 pub fn is_forbidden_system_path(p: &Path) -> bool {
     let s = p.to_string_lossy();
     if s.is_empty()
+        || s.trim().is_empty()
+        || s.len() > MAX_FSOPS_PATH_BYTES
         || s.contains('\0')
         || s.chars().any(|c| c.is_control())
         || p.components().any(|c| matches!(c, Component::ParentDir))
@@ -1144,6 +1157,7 @@ pub fn copy(sources: &[PathBuf], dest_dir: &Path, ctl: &mut Control) -> Result<O
     let mut policy = ctl.conflict;
     let mut total = (0, 0);
     for s in sources {
+        reject_system_path(s)?;
         measure(s, &ctl.cancel, &mut total)?;
     }
     let mut prog = Progress {
@@ -1618,6 +1632,7 @@ impl Trash {
             match OpenOptions::new()
                 .write(true)
                 .create_new(true)
+                .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
                 .mode(0o600)
                 .open(&info)
             {

@@ -13,10 +13,15 @@ pub enum Edge {
 
 /// Maximum byte length accepted by `Edge::parse`.
 pub const MAX_EDGE_PARSE_BYTES: usize = 32;
+/// Maximum display scale factor accepted by physical-pixel rect calculations.
+pub const MAX_SCALE_FACTOR: f64 = 8.0;
 
 impl Edge {
     pub fn parse(s: &str) -> Option<Edge> {
-        if s.len() > MAX_EDGE_PARSE_BYTES || s.chars().any(|c| c.is_control() && !c.is_ascii_whitespace()) {
+        if s.len() > MAX_EDGE_PARSE_BYTES
+            || s.contains('\0')
+            || s.chars().any(|c| c.is_control() && !matches!(c, ' ' | '\t'))
+        {
             return None;
         }
         match s.trim().to_ascii_lowercase().as_str() {
@@ -198,16 +203,16 @@ pub fn taskbar_rect(
     scale: f64,
 ) -> Rect {
     let s = if scale.is_finite() && scale > 0.0 {
-        scale
+        scale.clamp(0.25, MAX_SCALE_FACTOR)
     } else {
         1.0
     };
     let px = |v: f64| v.round() as i32;
     let (lx, ly, lw, lh) = match edge {
-        Edge::Bottom => (mon_x, mon_y + mon_h - alloc_h, mon_w, alloc_h),
+        Edge::Bottom => (mon_x, mon_y.saturating_add(mon_h).saturating_sub(alloc_h), mon_w, alloc_h),
         Edge::Top => (mon_x, mon_y, mon_w, alloc_h),
         Edge::Left => (mon_x, mon_y, alloc_w, mon_h),
-        Edge::Right => (mon_x + mon_w - alloc_w, mon_y, alloc_w, mon_h),
+        Edge::Right => (mon_x.saturating_add(mon_w).saturating_sub(alloc_w), mon_y, alloc_w, mon_h),
     };
     let (lx, ly, lw, lh) = (lx as f64, ly as f64, lw as f64, lh as f64);
     let x0 = px(lx * s);
@@ -234,7 +239,7 @@ pub fn start_rect(
     scale: f64,
 ) -> Rect {
     let s = if scale.is_finite() && scale > 0.0 {
-        scale
+        scale.clamp(0.25, MAX_SCALE_FACTOR)
     } else {
         1.0
     };
@@ -307,7 +312,7 @@ pub fn tray_rect(
     scale: f64,
 ) -> Rect {
     let s = if scale.is_finite() && scale > 0.0 {
-        scale
+        scale.clamp(0.25, MAX_SCALE_FACTOR)
     } else {
         1.0
     };
@@ -368,7 +373,7 @@ pub fn popup_item_rect(
     scale: f64,
 ) -> Rect {
     let s = if scale.is_finite() && scale > 0.0 {
-        scale
+        scale.clamp(0.25, MAX_SCALE_FACTOR)
     } else {
         1.0
     };
@@ -983,5 +988,8 @@ mod tests {
             1.0,
         );
         assert_eq!((r.w, r.h), (10, 10));
+        assert_eq!(Edge::parse("bottom\n"), None);
+        let clamped_bar = taskbar_rect(Edge::Bottom, 0, 0, 1920, 1080, 1920, 52, 1e300);
+        assert!(clamped_bar.w > 0 && clamped_bar.h > 0);
     }
 }

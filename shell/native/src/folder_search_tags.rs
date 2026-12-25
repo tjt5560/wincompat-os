@@ -19,6 +19,8 @@ pub const MAX_SEARCH_RESULTS: usize = 500;
 pub const MAX_SEARCH_DEPTH: usize = 8;
 pub const MAX_TAGGED_FILES: usize = 4096;
 pub const MAX_QUERY_LEN: usize = 256;
+pub const MAX_FOLDER_PATH_BYTES: usize = 4096;
+pub const MAX_TAG_NAME_BYTES: usize = 32;
 
 
 pub fn is_safe_folder_path(path: &Path) -> bool {
@@ -26,6 +28,8 @@ pub fn is_safe_folder_path(path: &Path) -> bool {
         return false;
     };
     if s.is_empty()
+        || s.trim().is_empty()
+        || s.len() > MAX_FOLDER_PATH_BYTES
         || s.contains('\0')
         || s.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
@@ -46,6 +50,11 @@ pub fn is_safe_folder_path(path: &Path) -> bool {
             if meta.file_type().is_symlink() {
                 return false;
             }
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if !meta.file_type().is_file() && !meta.file_type().is_dir() {
+            return false;
         }
     }
     true
@@ -85,8 +94,11 @@ impl TagStore {
         name: &str,
         color: FileTagColor,
     ) -> Result<(), String> {
-        let clean = text::clean(name, 32).trim().to_string();
-        if clean.is_empty() || clean.len() > 32 {
+        if name.contains('\0') || name.chars().any(|c| c.is_control()) {
+            return Err("tag name must not contain control characters".to_string());
+        }
+        let clean = text::clean(name, MAX_TAG_NAME_BYTES).trim().to_string();
+        if clean.is_empty() || clean.len() > MAX_TAG_NAME_BYTES {
             return Err("tag name must be 1..=32 characters".to_string());
         }
         let key = path.into();
@@ -177,6 +189,16 @@ pub fn search_folder(
     {
         return Err("invalid search query text".to_string());
     }
+    if let Some(ref ext) = query.extension {
+        if ext.len() > 64 || ext.contains('\0') || ext.chars().any(|c| c.is_control()) {
+            return Err("invalid search extension filter".to_string());
+        }
+    }
+    if let Some(ref tag) = query.tag {
+        if tag.len() > MAX_TAG_NAME_BYTES || tag.contains('\0') || tag.chars().any(|c| c.is_control()) {
+            return Err("invalid search tag filter".to_string());
+        }
+    }
     let root_meta = fs::symlink_metadata(root)
         .map_err(|e| format!("cannot inspect search root: {e}"))?;
     if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
@@ -219,7 +241,7 @@ pub fn search_folder(
                 Ok(m) => m,
                 Err(_) => continue,
             };
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink() || (!meta.is_dir() && !meta.is_file()) {
                 continue;
             }
             let is_dir = meta.is_dir();
@@ -522,5 +544,8 @@ mod tests {
             ..Default::default()
         };
         assert!(search_folder(&std::env::temp_dir(), &bad_q, &store).is_err());
+        assert!(!is_safe_folder_path(Path::new("   ")));
+        assert!(!is_safe_folder_path(Path::new(&format!("/{}", "a".repeat(MAX_FOLDER_PATH_BYTES + 1)))));
+        assert!(store.add_tag("/tmp/ok.txt", "bad\x07tag", FileTagColor::Teal).is_err());
     }
 }
