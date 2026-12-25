@@ -454,10 +454,10 @@ impl<'a> MathParser<'a> {
 /// Requires at least one operator or math function/constant so plain numbers
 /// (like typing `7` to find 7-Zip) do not crowd out app results.
 pub fn eval_math(raw: &str) -> Option<f64> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_PALETTE_QUERY_BYTES {
+    if !is_valid_palette_query(raw) {
         return None;
     }
+    let trimmed = raw.trim();
     let expr = trimmed.strip_prefix('=').unwrap_or(trimmed).trim();
     if expr.is_empty() {
         return None;
@@ -528,10 +528,10 @@ fn unit_info(raw: &str) -> Option<(UnitKind, f64, &'static str)> {
 
 /// Convert offline units for queries like `"100 km to mi"` or `"72 f in c"` (P7-03).
 pub fn eval_unit_conversion(raw: &str) -> Option<(String, String)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_PALETTE_QUERY_BYTES {
+    if !is_valid_palette_query(raw) {
         return None;
     }
+    let trimmed = raw.trim();
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
     if parts.len() != 4 {
         return None;
@@ -572,8 +572,11 @@ pub fn eval_unit_conversion(raw: &str) -> Option<(String, String)> {
 
 /// Match familiar Windows words to WCOS settings and tools (P7-06).
 pub fn match_windows_words(raw: &str) -> Vec<PaletteResult> {
+    if !is_valid_palette_query(raw) {
+        return Vec::new();
+    }
     let q = raw.trim().trim_start_matches('>').trim().to_ascii_lowercase();
-    if q.len() < 2 || q.len() > MAX_PALETTE_QUERY_BYTES {
+    if q.len() < 2 {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -847,5 +850,15 @@ mod tests {
         assert!(evaluate_palette("2+2\0").is_empty());
         assert!(evaluate_palette("2+2\n").is_empty());
         assert!(evaluate_palette("control\x07panel").is_empty());
+    }
+
+    #[test]
+    fn strict_parity_direct_helpers_reject_control_chars_and_non_finite() {
+        assert!(eval_math("2 + 2\x07").is_none());
+        assert!(eval_math("2 + 2\x7f").is_none());
+        assert!(eval_unit_conversion("10 km to mi\n").is_none());
+        assert!(match_windows_words("control panel\x00").is_empty());
+        assert_eq!(format_number(f64::NAN), "");
+        assert_eq!(format_number(f64::INFINITY), "");
     }
 }

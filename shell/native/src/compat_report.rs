@@ -16,6 +16,8 @@ use std::path::{Component, Path, PathBuf};
 pub const SCHEMA: &str = "wcos-compat-report-v1";
 pub const MAX_COMMENT_CHARS: usize = 500;
 pub const MAX_REPORT_BYTES: usize = 16 * 1024;
+pub const MAX_FAILED_CHECKS: usize = 64;
+const O_NOFOLLOW_NONBLOCK_CLOEXEC: i32 = 0x20000 | 0x800 | 0x80000;
 pub const WCOS_VERSION: &str = "wcos-live";
 pub const WINE_VERSION: &str = "wine-offline";
 
@@ -382,7 +384,19 @@ pub fn build_report_preview(req: &ReportRequest) -> String {
     let checks_json: String = if req.failed_checks.is_empty() {
         "[]".to_string()
     } else {
-        let items: Vec<String> = req.failed_checks.iter().map(|c| json_escape(c)).collect();
+        let items: Vec<String> = req
+            .failed_checks
+            .iter()
+            .take(MAX_FAILED_CHECKS)
+            .map(|c| {
+                let scrubbed: String = c
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(120)
+                    .collect();
+                json_escape(&scrubbed)
+            })
+            .collect();
         format!("[{}]", items.join(", "))
     };
 
@@ -436,7 +450,7 @@ fn config_reports_dir() -> PathBuf {
 fn has_disallowed_path_component(path: &Path) -> bool {
     let s = path.to_string_lossy();
     s.is_empty()
-        || s.contains('\0')
+        || s.bytes().any(|b| b < 0x20 || b == 0x7F)
         || path.components().any(|c| matches!(c, Component::ParentDir))
 }
 
@@ -489,7 +503,7 @@ fn dir_is_writable(dir: &Path) -> bool {
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .custom_flags(0x20000) // O_NOFOLLOW on Linux x86_64/aarch64
+        .custom_flags(O_NOFOLLOW_NONBLOCK_CLOEXEC)
         .open(&probe);
     match opened {
         Ok(f) => {
@@ -508,9 +522,19 @@ fn existing_report_is_valid(path: &Path) -> bool {
     if !meta.file_type().is_file() || meta.len() as usize > MAX_REPORT_BYTES {
         return false;
     }
-    let Ok(file) = fs::File::open(path) else {
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW_NONBLOCK_CLOEXEC)
+        .open(path)
+    else {
         return false;
     };
+    let Ok(fmeta) = file.metadata() else {
+        return false;
+    };
+    if !fmeta.file_type().is_file() || fmeta.len() as usize > MAX_REPORT_BYTES {
+        return false;
+    }
     let mut buf = Vec::new();
     if file
         .take((MAX_REPORT_BYTES as u64) + 1)
@@ -699,7 +723,7 @@ pub fn save_report_opt_in(path: &Path, json_text: &str, opt_in: bool) -> Result<
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .custom_flags(0x20000) // O_NOFOLLOW on Linux x86_64/aarch64
+        .custom_flags(0x20000) // O_NOFOLLOW (Rust OpenOptions sets O_CLOEXEC + create_new sets O_EXCL)
         .open(&tmp_path)
         .map_err(|e| format!("Could not open temporary report file: {e}"))?;
     f.write_all(json_text.as_bytes())
@@ -887,5 +911,27 @@ mod tests {
         .is_err());
         let huge = "x".repeat(MAX_REPORT_BYTES + 1);
         assert!(save_report_opt_in(Path::new("/tmp/wcos-oversized-test.json"), &huge, true).is_err());
+    }
+
+    #[test]
+    fn strict_parity_rejects_control_char_paths_and_bounds_failed_checks() {
+        assert!(matches!(
+            inspect_report_path(Path::new("/tmp/bad\npath.json")),
+            ReportPathStatus::UnwritablePath(_)
+        ));
+        assert!(save_report_opt_in(Path::new("/tmp/bad\x7fpath.json"), "{}", true).is_err());
+        let req = ReportRequest {
+            app_id: "sample".into(),
+            app_version: "1.0".into(),
+            gpu_tier: "Full".into(),
+            observed_status: "works".into(),
+            failed_checks: vec!["chk\x07ok".into(); MAX_FAILED_CHECKS + 10],
+            alternative_installed: false,
+            comment: String::new(),
+        };
+        let preview = build_report_preview(&req);
+        assert!(preview.contains("chkok"));
+        assert!(!preview.contains(r"\u0007"));
+        assert_eq!(preview.matches("chkok").count(), MAX_FAILED_CHECKS);
     }
 }

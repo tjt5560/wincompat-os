@@ -13,6 +13,8 @@ pub const DATA_FILE: &str = "/usr/share/wcos/compat_center.json";
 pub const MAX_DATA_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_APP_RECORD_ID_LEN: usize = 128;
 pub const MAX_MIME_TYPES_PER_APP: usize = 64;
+pub const MAX_CATALOG_APPS: usize = 4096;
+pub const MAX_GPU_TIERS: usize = 32;
 const FORMAT: i64 = 1;
 
 /// Shown for a Windows app with no entry in the file. Never guessed from a similar name.
@@ -211,8 +213,15 @@ fn optional_bool(obj: &Value, key: &str) -> Option<bool> {
 }
 
 fn valid_wm_class(raw: &str) -> Option<String> {
+    if raw.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        return None;
+    }
     let cleaned = clean(raw, 128).trim().to_lowercase();
-    if cleaned.is_empty() || cleaned.contains('/') || cleaned.contains('\\') {
+    if cleaned.is_empty()
+        || cleaned.contains('/')
+        || cleaned.contains('\\')
+        || cleaned.contains("..")
+    {
         return None;
     }
     Some(cleaned)
@@ -301,6 +310,9 @@ fn parse_gpu_tiers(doc: &Value) -> Result<Vec<GpuTierInfo>, &'static str> {
     let Value::Arr(items) = val else {
         return Err("gpu_tiers must be an array");
     };
+    if items.len() > MAX_GPU_TIERS {
+        return Err("gpu_tiers exceeds maximum length");
+    }
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let tier = match field(item, "tier") {
@@ -423,6 +435,9 @@ pub fn parse_catalog(text: &str) -> Result<Catalog, &'static str> {
     let Some(Value::Arr(apps)) = field(&doc, "apps") else {
         return Err("no app list");
     };
+    if apps.len() > MAX_CATALOG_APPS {
+        return Err("app list exceeds maximum length");
+    }
     let mut out = Records::new();
     for app in apps {
         let (id, rec) = record(app).ok_or("an entry is incomplete")?;
@@ -637,5 +652,22 @@ mod tests {
         assert!(parse_catalog("{\0}").is_err());
         let bad_id = r#"{"format": 1, "apps": [{"id": "bad\nid", "name": "A", "arch": "x64", "status": "works", "label": "Works", "version": "1", "summary": "S", "alternative": null}]}"#;
         assert!(parse_catalog(bad_id).is_err());
+    }
+
+    #[test]
+    fn strict_parity_bounds_catalog_and_rejects_control_wm_class() {
+        assert!(valid_wm_class("notepad++.exe").is_some());
+        assert!(valid_wm_class("bad\x07.exe").is_none());
+        assert!(valid_wm_class("bad\x7f.exe").is_none());
+        assert!(valid_wm_class("..evil.exe").is_none());
+        let too_many_tiers = format!(
+            r#"{{"format": 1, "gpu_tiers": [{}], "apps": []}}"#,
+            vec![
+                r#"{"tier":"Full","rank":1,"d3d_backend":"dxvk","vulkan_dxvk":true,"label":"Full","fallback_note":"None"}"#;
+                MAX_GPU_TIERS + 1
+            ]
+            .join(",")
+        );
+        assert!(parse_catalog(&too_many_tiers).is_err());
     }
 }
