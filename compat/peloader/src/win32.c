@@ -164,6 +164,8 @@ int win32_run_exe(void *entry, const char *cmdline)
 {
     typedef DWORD(WINAPI * exe_entry)(void);
     if (!entry) return -1;
+    g_exit_code = 0;
+    g_last_error = 0;
     g_cmdline = cmdline ? cmdline : "";
     fflush(NULL);
     if (setjmp(g_exit_jmp) == 0) {

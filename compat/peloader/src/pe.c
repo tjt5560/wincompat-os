@@ -300,10 +300,12 @@ long pe_foreach_export(const pe_image *img, pe_export_cb cb, void *ctx, char *er
     if (pe_export_header(img, &info, err, errlen) != 0) return -1;
     if (!info.present || info.nfunctions == 0) return 0;
     const uint8_t *dir = pe_rva_ptr(img, img->dirs[PE_DIR_EXPORT].rva, 40);
+    if (!dir) return fail(err, errlen, "export directory unreadable");
     uint32_t fn_rva = rd32(dir + 28), nm_rva = rd32(dir + 32), ord_rva = rd32(dir + 36);
     const uint8_t *fn = pe_rva_ptr(img, fn_rva, info.nfunctions * 4);
     const uint8_t *nm = info.nnames ? pe_rva_ptr(img, nm_rva, info.nnames * 4) : NULL;
     const uint8_t *ord = info.nnames ? pe_rva_ptr(img, ord_rva, info.nnames * 2) : NULL;
+    if (!fn || (info.nnames && (!nm || !ord))) return fail(err, errlen, "export tables unreadable");
     uint32_t *name_of = calloc(info.nfunctions, sizeof *name_of); /* name RVA per table index, 0 = none */
     if (!name_of) return fail(err, errlen, "out of memory");
     long count = -1;

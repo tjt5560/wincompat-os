@@ -134,8 +134,8 @@ int pe_load(const pe_image *img, const pe_load_opts *o, pe_loaded *l, char *err,
 {
     if (!l) return lfail(err, errlen, "null output handle");
     memset(l, 0, sizeof *l);
-    if (!img || !o || !img->data || img->size == 0)
-        return lfail(err, errlen, "null or empty image or options");
+    if (!img || !o || !img->data || img->size == 0 || img->size > PE_MAX_IMAGE_SIZE)
+        return lfail(err, errlen, "null, empty, or oversized image or options");
     if (img->machine != PE_MACHINE_AMD64 || !img->is64)
         return lfail(err, errlen, "only x86-64 PE32+ images can be executed (machine %s)", pe_machine_name(img->machine));
     if (img->nsections > PE_MAX_SECTIONS)
@@ -262,4 +262,8 @@ void pe_unload(pe_loaded *l)
     l->base = NULL;
     l->size = 0;
     l->entry = NULL;
+    l->delta = 0;
+    l->relocs_applied = 0;
+    l->imports_bound = 0;
+    l->imports_unresolved = 0;
 }

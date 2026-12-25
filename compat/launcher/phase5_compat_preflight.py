@@ -17,8 +17,9 @@ import argparse
 import importlib.util
 import json
 import os
-import stat
 import pathlib
+import secrets
+import stat
 import sys
 import tempfile
 from typing import Any
@@ -42,16 +43,17 @@ def _load_module(name: str, path: pathlib.Path) -> Any:
     return mod
 
 
-def _check_safe_path_boundary(path: pathlib.Path, label: str = "path") -> None:
+def _check_safe_path_boundary(path: pathlib.Path | str, label: str = "path") -> pathlib.Path:
     raw = str(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise ValueError(f"{label}: refusing empty or control-character path")
-    if ".." in path.parts:
-        raise ValueError(f"{label}: refusing parent traversal in {path}")
-    for candidate in (raw, os.path.abspath(raw), str(path.resolve(strict=False))):
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
+    p = pathlib.Path(raw)
+    if ".." in p.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {raw}")
+    for candidate in (raw, os.path.abspath(raw), str(p.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
-                raise ValueError(f"{label}: refusing system path: {path}")
+                raise ValueError(f"{label}: refusing system path: {raw}")
     cur = pathlib.Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
@@ -62,20 +64,28 @@ def _check_safe_path_boundary(path: pathlib.Path, label: str = "path") -> None:
             continue
         if stat.S_ISLNK(ast_st.st_mode):
             raise ValueError(f"{label}: refusing symlinked ancestor: {anc}")
+        if not stat.S_ISDIR(ast_st.st_mode):
+            raise ValueError(f"{label}: refusing non-directory ancestor: {anc}")
     try:
         st = os.lstat(raw)
     except FileNotFoundError:
-        return
+        return p
     if stat.S_ISLNK(st.st_mode):
-        raise ValueError(f"{label}: refusing symlink path: {path}")
+        raise ValueError(f"{label}: refusing symlink path: {raw}")
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-        raise ValueError(f"{label}: refusing non-regular/non-dir path: {path}")
+        raise ValueError(f"{label}: refusing non-regular/non-dir path: {raw}")
+    return p
 
 
-def _check_safe_output_path(path: pathlib.Path) -> None:
-    _check_safe_path_boundary(path, "output")
-    if path.exists() and path.is_dir():
-        raise ValueError(f"output path is a directory: {path}")
+def _check_safe_output_path(path: pathlib.Path | str) -> pathlib.Path:
+    p = _check_safe_path_boundary(path, "output")
+    try:
+        st = os.lstat(str(p))
+    except FileNotFoundError:
+        return p
+    if stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"output path is a directory: {p}")
+    return p
 
 
 def _make_synthetic_readonly_windows_profile(root: pathlib.Path) -> pathlib.Path:
@@ -115,6 +125,15 @@ def run_phase5_compat_preflight(
     status_doc_path: pathlib.Path = DEFAULT_STATUS_DOC,
 ) -> dict[str, Any]:
     """Run all Phase 5 offline compat checks and return structured evidence JSON."""
+    if windows_profile_dir is not None:
+        windows_profile_dir = _check_safe_path_boundary(windows_profile_dir, "windows_profile")
+    if bundle_out_dir is not None:
+        bundle_out_dir = _check_safe_path_boundary(bundle_out_dir, "bundle_dir")
+    binfmt_path = _check_safe_path_boundary(binfmt_path, "binfmt_path")
+    compat_center_path = _check_safe_path_boundary(compat_center_path, "compat_center_path")
+    corpus_path = _check_safe_path_boundary(corpus_path, "corpus_path")
+    status_doc_path = _check_safe_path_boundary(status_doc_path, "status_doc_path")
+
     fbm = _load_module("firstboot_migrate", REPO_ROOT / "compat" / "launcher" / "firstboot_migrate.py")
     lcc = _load_module("live_compat_check", REPO_ROOT / "compat" / "launcher" / "live_compat_check.py")
     tb = _load_module("tester_bundle", REPO_ROOT / "compat" / "apps" / "tester_bundle.py")
@@ -215,40 +234,57 @@ def run_phase5_compat_preflight(
 
 def write_preflight_evidence(evidence: dict[str, Any], out_path: pathlib.Path) -> None:
     """Atomically write evidence JSON with mode 0600 and O_NOFOLLOW."""
-    _check_safe_output_path(out_path)
+    out_path = _check_safe_output_path(out_path)
     out_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = (json.dumps(evidence, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
-    tmp = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}"
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    tmp = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | os.O_NOFOLLOW
+        | os.O_CLOEXEC
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(str(tmp), flags, 0o600)
     try:
-        os.write(fd, payload)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(str(tmp), str(out_path))
+        try:
+            view = memoryview(payload)
+            while view:
+                written = os.write(fd, view)
+                if written <= 0:
+                    raise OSError("short write while writing preflight evidence")
+                view = view[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(str(tmp), str(out_path))
+    except Exception:
+        try:
+            os.unlink(str(tmp))
+        except OSError:
+            pass
+        raise
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run unified Phase 5 offline compatibility preflight checks.")
-    ap.add_argument("--windows-profile", type=pathlib.Path, default=None, help="Optional Windows profile dir")
-    ap.add_argument("--bundle-dir", type=pathlib.Path, default=None, help="Optional dir to keep staged tester bundle")
-    ap.add_argument("--out", type=pathlib.Path, default=None, help="Write 0600 evidence JSON to this path")
+    ap.add_argument("--windows-profile", type=str, default=None, help="Optional Windows profile dir")
+    ap.add_argument("--bundle-dir", type=str, default=None, help="Optional dir to keep staged tester bundle")
+    ap.add_argument("--out", type=str, default=None, help="Write 0600 evidence JSON to this path")
     ap.add_argument("--json", action="store_true", help="Print full evidence JSON to stdout")
     args = ap.parse_args(argv)
 
     try:
-        if args.windows_profile is not None:
-            _check_safe_path_boundary(args.windows_profile, "windows_profile")
-        if args.bundle_dir is not None:
-            _check_safe_path_boundary(args.bundle_dir, "bundle_dir")
-        if args.out is not None:
-            _check_safe_output_path(args.out)
+        win_prof = _check_safe_path_boundary(args.windows_profile, "windows_profile") if args.windows_profile is not None else None
+        bundle_dir = _check_safe_path_boundary(args.bundle_dir, "bundle_dir") if args.bundle_dir is not None else None
+        out_path = _check_safe_output_path(args.out) if args.out is not None else None
         ev = run_phase5_compat_preflight(
-            windows_profile_dir=args.windows_profile,
-            bundle_out_dir=args.bundle_dir,
+            windows_profile_dir=win_prof,
+            bundle_out_dir=bundle_dir,
         )
-        if args.out is not None:
-            write_preflight_evidence(ev, args.out)
+        if out_path is not None:
+            write_preflight_evidence(ev, out_path)
     except (OSError, ValueError) as exc:
         print(f"phase5-compat-preflight: error: {exc}", file=sys.stderr)
         return 2

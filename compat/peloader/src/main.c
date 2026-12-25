@@ -26,6 +26,16 @@ static int has_control_chars(const char *p)
     return 0;
 }
 
+static int is_whitespace_only(const char *p)
+{
+    if (!p || !*p) return 1;
+    for (const unsigned char *s = (const unsigned char *)p; *s; s++) {
+        if (*s != ' ' && *s != '\t' && *s != '\n' && *s != '\r' && *s != '\v' && *s != '\f')
+            return 0;
+    }
+    return 1;
+}
+
 static int is_forbidden_sys_path(const char *p)
 {
     if (!p) return 1;
@@ -66,20 +76,21 @@ static int has_symlink_ancestor(const char *path)
         *slash = '\0';
         if (buf[0] == '\0' || strcmp(buf, ".") == 0) break;
         struct stat st;
-        if (lstat(buf, &st) == 0 && S_ISLNK(st.st_mode)) return 1;
+        if (lstat(buf, &st) == 0 && (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode))) return 1;
     }
     return 0;
 }
 
 static uint8_t *slurp(const char *path, size_t *n)
 {
-    if (!path || !*path || !n || has_control_chars(path)) { errno = EINVAL; return NULL; }
+    if (!path || !*path || !n || is_whitespace_only(path) || has_control_chars(path)) { errno = EINVAL; return NULL; }
     if (has_dotdot_component(path)) { errno = EACCES; return NULL; }
     if (is_forbidden_sys_path(path)) { errno = EACCES; return NULL; }
     if (has_symlink_ancestor(path)) { errno = ELOOP; return NULL; }
     struct stat lst;
     if (lstat(path, &lst) != 0) return NULL;
     if (S_ISLNK(lst.st_mode)) { errno = ELOOP; return NULL; }
+    if (!S_ISREG(lst.st_mode)) { errno = S_ISDIR(lst.st_mode) ? EISDIR : EINVAL; return NULL; }
     char resolved[PATH_MAX];
     if (realpath(path, resolved) != NULL && is_forbidden_sys_path(resolved)) {
         errno = EACCES;
@@ -413,7 +424,7 @@ int main(int argc, char **argv)
     const char *self = strrchr(argv[0], '/');
     self = self ? self + 1 : argv[0];
     if (strcmp(self, "wcos-binfmt") == 0) do_run = 1;
-    for (; i < argc && argv[i][0] == '-' && argv[i][1] == '-'; i++) {
+    for (; i < argc && argv[i] && argv[i][0] == '-' && argv[i][1] == '-'; i++) {
         if (!strcmp(argv[i], "--report")) do_report = 1;
         else if (!strcmp(argv[i], "--coverage")) do_report = coverage = 1;
         else if (!strcmp(argv[i], "--json")) do_report = json = 1;
@@ -424,8 +435,9 @@ int main(int argc, char **argv)
     }
     if (i >= argc) { usage(); return 2; }
     if (!do_run) do_report = 1;
+    if (json && do_run) { fprintf(stderr, "wcos-peload: --json cannot be combined with --run\n"); return 2; }
     const char *path = argv[i];
-    if (!path || !*path || has_control_chars(path)) {
+    if (!path || !*path || is_whitespace_only(path) || has_control_chars(path)) {
         const char *m = "invalid file path";
         fprintf(stderr, "wcos-peload: %s\n", m);
         if (json) { printf("{\"schema\": \"wcos-peload/report-v1\", \"file\": "); json_str(path ? path : ""); printf(", \"error\": "); json_str(m); printf("}\n"); }
