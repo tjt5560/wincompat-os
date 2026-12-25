@@ -30,15 +30,87 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="${1:-}"
+  if command -v sed >/dev/null 2>&1; then
+    s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+  fi
+  printf '%s' "$s"
+}
+
+_reject_readonly_dir() {
+  local label="$1" p="$2"
+  local probe="$p"
+  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+    probe="$(dirname -- "$probe")"
+  done
+  [ -d "$probe" ] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$probe" <<'PY'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.stat(p)
+except OSError:
+    sys.exit(1)
+if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+    sys.exit(1)
+try:
+    stv = os.statvfs(p)
+    st_rdonly = getattr(os, "ST_RDONLY", 1)
+    if (stv.f_flag & st_rdonly) != 0:
+        sys.exit(1)
+except OSError:
+    pass
+sys.exit(0)
+PY
+    then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  elif [ ! -w "$probe" ]; then
+    echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  [ -e "$p" ] || return 0
+  if [ ! -r "$p" ]; then
+    echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$p" <<'PY'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.lstat(p)
+except OSError:
+    sys.exit(1)
+if stat.S_ISREG(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+    sys.exit(1)
+sys.exit(0)
+PY
+    then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
+  local sp
+  sp="$(_scrub_path "$p")"
   if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $p" >&2
+      echo "error: refusing control character in ${label}: $sp" >&2
       exit 2
       ;;
   esac
@@ -49,7 +121,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $sp" >&2
           exit 2
         fi
       done
@@ -58,16 +130,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
   if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -77,7 +149,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -89,7 +161,7 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
@@ -132,24 +204,27 @@ while [ $# -gt 0 ]; do
     --log-dir)    [ $# -ge 2 ] || { echo "virtio-gpu-test: --log-dir needs a value" >&2; exit 2; }; _reject_unsafe_path "--log-dir" "$2"; LOG_DIR="$2"; shift 2 ;;
     --check-logs) [ $# -ge 2 ] || { echo "virtio-gpu-test: --check-logs needs a value" >&2; exit 2; }; _reject_unsafe_path "--check-logs" "$2"; CHECK_LOG="$2"; shift 2 ;;
     -h|--help)    usage; exit 0 ;;
-    *)            echo "virtio-gpu-test: unknown option: $1" >&2; usage >&2; exit 2 ;;
+    *)            echo "virtio-gpu-test: unknown option: $(_scrub_path "$1")" >&2; usage >&2; exit 2 ;;
   esac
 done
 
 case "$ACCEL" in
   auto|kvm|tcg) ;;
-  *) echo "virtio-gpu-test: --accel must be auto, kvm, or tcg (got '$ACCEL')" >&2; exit 2 ;;
+  *) echo "virtio-gpu-test: --accel must be auto, kvm, or tcg (got '$(_scrub_path "$ACCEL")')" >&2; exit 2 ;;
 esac
 if ! [[ "$MEM" =~ ^[1-9][0-9]*[MmGg]?$ ]]; then
-  echo "virtio-gpu-test: --mem must be a positive integer/size (got '$MEM')" >&2; exit 2
+  echo "virtio-gpu-test: --mem must be a positive integer/size (got '$(_scrub_path "$MEM")')" >&2; exit 2
 fi
 if ! [[ "$SMP" =~ ^[1-9][0-9]*$ ]] || [ "$SMP" -gt 128 ]; then
-  echo "virtio-gpu-test: --smp must be an integer 1..128 (got '$SMP')" >&2; exit 2
+  echo "virtio-gpu-test: --smp must be an integer 1..128 (got '$(_scrub_path "$SMP")')" >&2; exit 2
 fi
-if ! [[ "$TIMEOUT_S" =~ ^[1-9][0-9]*$ ]]; then
-  echo "virtio-gpu-test: --timeout must be a positive integer (got '$TIMEOUT_S')" >&2; exit 2
+if ! [[ "$TIMEOUT_S" =~ ^[1-9][0-9]*$ ]] || [ "$TIMEOUT_S" -gt 86400 ]; then
+  echo "virtio-gpu-test: --timeout must be an integer 1..86400 (got '$(_scrub_path "$TIMEOUT_S")')" >&2; exit 2
 fi
-if [ -n "$LOG_DIR" ]; then _reject_unsafe_path "--log-dir" "$LOG_DIR"; fi
+if [ -n "$LOG_DIR" ]; then
+  _reject_unsafe_path "--log-dir" "$LOG_DIR"
+  _reject_readonly_dir "--log-dir" "$LOG_DIR"
+fi
 _reject_unsafe_path "GRAPHICS_FAIL_DIR" "$FAIL_DIR"
 MAX_LOG_BYTES=16777216
 
@@ -190,6 +265,7 @@ dump_failure_diagnostics() {
 
 check_logs() {
   local raw="$1"
+  _reject_readonly_dir "TMPDIR" "${TMPDIR:-/tmp}"
   local clean
   clean="$(mktemp "${TMPDIR:-/tmp}/wcos-virtio-gpu-clean.XXXXXX")"
   chmod 600 "$clean"
@@ -234,10 +310,11 @@ check_logs() {
 if [ -n "$CHECK_LOG" ]; then
   _reject_unsafe_path "--check-logs" "$CHECK_LOG"
   if [ -L "$CHECK_LOG" ] || [ -p "$CHECK_LOG" ] || [ -d "$CHECK_LOG" ] || [ ! -f "$CHECK_LOG" ]; then
-    echo "virtio-gpu-test: --check-logs file not found or non-regular: $CHECK_LOG" >&2; exit 2
+    echo "virtio-gpu-test: --check-logs file not found or non-regular: $(_scrub_path "$CHECK_LOG")" >&2; exit 2
   fi
+  _reject_unreadable_file "--check-logs" "$CHECK_LOG"
   if [ "$(stat -c %s "$CHECK_LOG")" -gt "$MAX_LOG_BYTES" ]; then
-    echo "virtio-gpu-test: --check-logs file exceeds ${MAX_LOG_BYTES} bytes: $CHECK_LOG" >&2; exit 2
+    echo "virtio-gpu-test: --check-logs file exceeds ${MAX_LOG_BYTES} bytes: $(_scrub_path "$CHECK_LOG")" >&2; exit 2
   fi
   check_logs "$CHECK_LOG"
   if [ "$FAIL" -ne 0 ]; then
@@ -250,8 +327,9 @@ fi
 
 _reject_unsafe_path "--image" "$IMG"
 if [ -L "$IMG" ] || [ -p "$IMG" ] || [ -d "$IMG" ]; then
-  echo "virtio-gpu-test: refusing non-regular --image: $IMG" >&2; exit 2
+  echo "virtio-gpu-test: refusing non-regular --image: $(_scrub_path "$IMG")" >&2; exit 2
 fi
+_reject_unreadable_file "--image" "$IMG"
 if [ ! -f "$IMG" ]; then
   echo "SKIP: systemd UEFI image not found at $IMG (build with kernel/systemd-image/build-image.sh)"
   exit 77
@@ -302,6 +380,7 @@ case "$IMG_ABS" in
   *.qcow2) BASE_FMT="qcow2" ;;
 esac
 
+_reject_readonly_dir "TMPDIR" "${TMPDIR:-/tmp}"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/wcos-virtio-gpu.XXXXXX")"
 chmod 700 "$TMP"
 cleanup() { rm -rf "$TMP"; }

@@ -9,15 +9,87 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="${1:-}"
+  if command -v sed >/dev/null 2>&1; then
+    s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+  fi
+  printf '%s' "$s"
+}
+
+_reject_readonly_dir() {
+  local label="$1" p="$2"
+  local probe="$p"
+  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+    probe="$(dirname -- "$probe")"
+  done
+  [ -d "$probe" ] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$probe" <<'PY'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.stat(p)
+except OSError:
+    sys.exit(1)
+if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+    sys.exit(1)
+try:
+    stv = os.statvfs(p)
+    st_rdonly = getattr(os, "ST_RDONLY", 1)
+    if (stv.f_flag & st_rdonly) != 0:
+        sys.exit(1)
+except OSError:
+    pass
+sys.exit(0)
+PY
+    then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  elif [ ! -w "$probe" ]; then
+    echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  [ -e "$p" ] || return 0
+  if [ ! -r "$p" ]; then
+    echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$p" <<'PY'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.lstat(p)
+except OSError:
+    sys.exit(1)
+if stat.S_ISREG(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+    sys.exit(1)
+sys.exit(0)
+PY
+    then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
+  local sp
+  sp="$(_scrub_path "$p")"
   if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $p" >&2
+      echo "error: refusing control character in ${label}: $sp" >&2
       exit 2
       ;;
   esac
@@ -28,7 +100,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $sp" >&2
           exit 2
         fi
       done
@@ -37,16 +109,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
   if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -56,7 +128,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -68,13 +140,13 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
   fi
 }
-HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
+HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="${WORK:-$HERE/work}"
 EXTRA=()
 if [ "${1:-}" = --extra-units ]; then
   [ $# -eq 2 ] || { echo "usage: $0 [--extra-units DIR]" >&2; exit 2; }
@@ -86,13 +158,17 @@ elif [ $# -gt 0 ]; then
 fi
 SMP_VAL="${QEMU_SMP:-4}"
 if ! [[ "$SMP_VAL" =~ ^[1-9][0-9]*$ ]] || [ "$SMP_VAL" -gt 128 ]; then
-  echo "error: QEMU_SMP must be an integer 1..128 (got '$SMP_VAL')" >&2; exit 2
+  echo "error: QEMU_SMP must be an integer 1..128 (got '$(_scrub_path "$SMP_VAL")')" >&2; exit 2
 fi
 if [ "${QEMU_LOG+set}" = "set" ]; then LOG="$QEMU_LOG"; else LOG="$WORK/systemd-boot-test.log"; fi
 _reject_unsafe_path "QEMU_LOG" "$LOG"
 if [ -d "$LOG" ] || [ -p "$LOG" ]; then
-  echo "error: refusing non-regular QEMU_LOG target: $LOG" >&2; exit 2
+  echo "error: refusing non-regular QEMU_LOG target: $(_scrub_path "$LOG")" >&2; exit 2
 fi
+_reject_unsafe_path "WORK" "$WORK"
+_reject_readonly_dir "WORK" "$WORK"
+_reject_unsafe_path "QEMU_LOG lock" "$LOG.lock"
+_reject_readonly_dir "QEMU_LOG parent" "$(dirname -- "$LOG")"
 [ -e "$WORK/wcos-systemd.img" ] || "$HERE/build-image.sh" || exit 1
 mkdir -p "$(dirname "$LOG")" "$WORK"
 if command -v flock >/dev/null 2>&1; then
@@ -105,7 +181,7 @@ trap 'rm -f "$CLEAN"' EXIT INT TERM
 start=$(date +%s)
 rc=0; WCOS_LOG_LOCKED=1 QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh" "${EXTRA[@]}" || rc=$?
 echo "boot finished in $(( $(date +%s) - start ))s (qemu exit $rc), log: $LOG"
-tr -d '\r' < "$LOG" > "$CLEAN"
+head -c 16777216 "$LOG" | tr -d '\r' > "$CLEAN"
 pass=0; fail=0
 expect() { if grep -aEq "$2" "$CLEAN"; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
 expect "systemd-boot loaded the kernel"    "WCOS-SELFTEST: loader=systemd-boot "

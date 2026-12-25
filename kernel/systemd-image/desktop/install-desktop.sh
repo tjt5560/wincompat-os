@@ -13,15 +13,87 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="${1:-}"
+  if command -v sed >/dev/null 2>&1; then
+    s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+  fi
+  printf '%s' "$s"
+}
+
+_reject_readonly_dir() {
+  local label="$1" p="$2"
+  local probe="$p"
+  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+    probe="$(dirname -- "$probe")"
+  done
+  [ -d "$probe" ] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$probe" <<'PY'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.stat(p)
+except OSError:
+    sys.exit(1)
+if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+    sys.exit(1)
+try:
+    stv = os.statvfs(p)
+    st_rdonly = getattr(os, "ST_RDONLY", 1)
+    if (stv.f_flag & st_rdonly) != 0:
+        sys.exit(1)
+except OSError:
+    pass
+sys.exit(0)
+PY
+    then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  elif [ ! -w "$probe" ]; then
+    echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  [ -e "$p" ] || return 0
+  if [ ! -r "$p" ]; then
+    echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$p" <<'PY'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.lstat(p)
+except OSError:
+    sys.exit(1)
+if stat.S_ISREG(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+    sys.exit(1)
+sys.exit(0)
+PY
+    then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
+  local sp
+  sp="$(_scrub_path "$p")"
   if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $p" >&2
+      echo "error: refusing control character in ${label}: $sp" >&2
       exit 2
       ;;
   esac
@@ -32,7 +104,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $sp" >&2
           exit 2
         fi
       done
@@ -41,16 +113,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
   if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -60,7 +132,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -72,7 +144,7 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
@@ -86,26 +158,29 @@ if [ "$#" -ne 1 ]; then
 fi
 if [ "$1" = --packages ]; then echo "$PKGS"; exit 0; fi
 DIR="$1"
-die() { echo "install-desktop: $*" >&2; exit 1; }
+die() { echo "install-desktop: $(_scrub_path "$*")" >&2; exit 1; }
 S="$ROOT/shell/session"; L="$ROOT/compat/launcher"; SHELL_BIN="${WCOS_SHELL_BIN:-$HERE/wcos-shell-placeholder}"
 EXPLORER_BIN="${WCOS_EXPLORER_BIN:-}"
 if [ -n "${WCOS_SHELL_BIN:-}" ]; then
   _reject_unsafe_path "WCOS_SHELL_BIN" "$WCOS_SHELL_BIN"
   if [ -p "$WCOS_SHELL_BIN" ] || [ -d "$WCOS_SHELL_BIN" ]; then
-    echo "install-desktop: refusing non-regular WCOS_SHELL_BIN: $WCOS_SHELL_BIN" >&2; exit 2
+    echo "install-desktop: refusing non-regular WCOS_SHELL_BIN: $(_scrub_path "$WCOS_SHELL_BIN")" >&2; exit 2
   fi
+  _reject_unreadable_file "WCOS_SHELL_BIN" "$WCOS_SHELL_BIN"
 fi
 if [ -n "$EXPLORER_BIN" ]; then
   _reject_unsafe_path "WCOS_EXPLORER_BIN" "$EXPLORER_BIN"
   if [ -p "$EXPLORER_BIN" ] || [ -d "$EXPLORER_BIN" ]; then
-    echo "install-desktop: refusing non-regular WCOS_EXPLORER_BIN: $EXPLORER_BIN" >&2; exit 2
+    echo "install-desktop: refusing non-regular WCOS_EXPLORER_BIN: $(_scrub_path "$EXPLORER_BIN")" >&2; exit 2
   fi
+  _reject_unreadable_file "WCOS_EXPLORER_BIN" "$EXPLORER_BIN"
 fi
 if [ "$DIR" != --check ]; then
   _reject_unsafe_path "ROOTFS" "$DIR"
   if [ -L "$DIR" ] || [ -p "$DIR" ] || [ ! -d "$DIR" ]; then
-    echo "install-desktop: ROOTFS must be an existing regular directory: $DIR" >&2; exit 2
+    echo "install-desktop: ROOTFS must be an existing regular directory: $(_scrub_path "$DIR")" >&2; exit 2
   fi
+  _reject_readonly_dir "ROOTFS" "$DIR"
 fi
 EXPLORER_DESKTOP="$S/applications/wcos-explorer.desktop"
 for f in "$S/wcos-desktop-session" "$S/labwc/rc.xml" "$S/labwc/menu.xml" "$EXPLORER_DESKTOP" "$SHELL_BIN" "$L/wcos-open" "$L/hung/wcos-hung.c"; do
@@ -130,6 +205,7 @@ if command -v readelf >/dev/null 2>&1 && head -c 4 "$SHELL_BIN" | grep -q $'^\x7
     die "$SHELL_BIN links libgtk4-layer-shell after libwayland-client (DT_NEEDED #$ls_line > #$wl_line); rebuild with gtk4-layer-shell linked first"
   fi
 fi
+_reject_readonly_dir "TMPDIR" "${TMPDIR:-/tmp}"
 HUNG="$(mktemp -d)"; chmod 700 "$HUNG"; trap 'rm -rf "$HUNG"' EXIT INT TERM
 make -s -C "$L/hung" OUT="$HUNG" || die "wcos-hung.exe doesn't build"
 [ -s "$HUNG/wcos-hung.exe" ] || die "wcos-hung.exe wasn't built"

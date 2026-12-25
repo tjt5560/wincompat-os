@@ -7,16 +7,90 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="${1:-}"
+  if command -v sed >/dev/null 2>&1; then
+    s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+  fi
+  printf '%s' "$s"
+}
+
+_reject_readonly_dir() {
+  local label="$1" p="$2"
+  local probe="$p"
+  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+    probe="$(dirname -- "$probe")"
+  done
+  [ -d "$probe" ] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$probe" <<'PY'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.stat(p)
+except OSError:
+    sys.exit(1)
+if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+    sys.exit(1)
+try:
+    stv = os.statvfs(p)
+    st_rdonly = getattr(os, "ST_RDONLY", 1)
+    if (stv.f_flag & st_rdonly) != 0:
+        sys.exit(1)
+except OSError:
+    pass
+sys.exit(0)
+PY
+    then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  elif [ ! -w "$probe" ]; then
+    echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  [ -e "$p" ] || return 0
+  if [ ! -r "$p" ]; then
+    echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$p" <<'PY'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.lstat(p)
+except OSError:
+    sys.exit(1)
+if stat.S_ISREG(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+    sys.exit(1)
+sys.exit(0)
+PY
+    then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]]; then
-    echo "error: ${label} path must not be empty or whitespace" >&2
+  local sp
+  sp="$(_scrub_path "$p")"
+  if [ -z "${p//[[:space:]]/}" ]; then
+    echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
-  if [[ "$p" == *[[:cntrl:]]* ]]; then
-    echo "error: refusing control character in ${label}" >&2
-    exit 2
-  fi
+  case "$p" in
+    *[[:cntrl:]]*)
+      echo "error: refusing control character in ${label}: $sp" >&2
+      exit 2
+      ;;
+  esac
   case "$p" in
     *".."*)
       local old_ifs="$IFS" comp
@@ -24,7 +98,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $sp" >&2
           exit 2
         fi
       done
@@ -33,16 +107,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
-  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+  if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
+    echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -52,7 +126,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -64,7 +138,7 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
@@ -73,26 +147,28 @@ _reject_unsafe_path() {
 [ $# -eq 2 ] || { echo "usage: $0 IMAGE OUTDIR" >&2; exit 2; }
 _reject_unsafe_path "IMAGE" "$1"
 if [ -L "$1" ] || [ -p "$1" ] || [ -d "$1" ] || [ ! -f "$1" ]; then
-  echo "error: IMAGE must be an existing regular file: $1" >&2; exit 2
+  echo "error: IMAGE must be an existing regular file: $(_scrub_path "$1")" >&2; exit 2
 fi
+_reject_unreadable_file "IMAGE" "$1"
 _reject_unsafe_path "OUTDIR" "$2"
 if [ -L "$2" ] || [ -p "$2" ] || { [ -e "$2" ] && [ ! -d "$2" ]; }; then
-  echo "error: OUTDIR must be a regular directory path: $2" >&2; exit 2
+  echo "error: OUTDIR must be a regular directory path: $(_scrub_path "$2")" >&2; exit 2
 fi
+_reject_readonly_dir "OUTDIR" "$2"
 if [ -n "${CHILD_START_ROOT+x}" ]; then
   _reject_unsafe_path "CHILD_START_ROOT" "$CHILD_START_ROOT"
   if [ -L "$CHILD_START_ROOT" ] || [ ! -d "$CHILD_START_ROOT" ]; then
-    echo "error: CHILD_START_ROOT must be an existing regular directory: $CHILD_START_ROOT" >&2; exit 2
+    echo "error: CHILD_START_ROOT must be an existing regular directory: $(_scrub_path "$CHILD_START_ROOT")" >&2; exit 2
   fi
 fi
 if [ -n "${QEMU_TIMEOUT+x}" ] && [ -z "$QEMU_TIMEOUT" ]; then
   echo "error: QEMU_TIMEOUT must not be empty" >&2; exit 2
 fi
-if ! [[ "${QEMU_TIMEOUT:-5400}" =~ ^[1-9][0-9]*$ ]]; then
-  echo "error: QEMU_TIMEOUT must be a positive integer (got '${QEMU_TIMEOUT:-}')" >&2; exit 2
+if ! [[ "${QEMU_TIMEOUT:-5400}" =~ ^[1-9][0-9]*$ ]] || [ "${QEMU_TIMEOUT:-5400}" -gt 86400 ]; then
+  echo "error: QEMU_TIMEOUT must be an integer 1..86400 (got '$(_scrub_path "${QEMU_TIMEOUT:-}")')" >&2; exit 2
 fi
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../../.." && pwd)"
-IMG="$(realpath "$1")"; mkdir -p "$2"; OUT="$(realpath "$2")"
+IMG="$(realpath "$1")"; mkdir -p "$2"; OUT="$(realpath "$2")"; _reject_unsafe_path "serial.log" "$OUT/serial.log"; _reject_unsafe_path "guest.log" "$OUT/guest.log"
 STAGE="$(mktemp -d "$OUT/stage.XXXXXX")"
 chmod 700 "$STAGE"
 trap 'rm -rf "$STAGE"' EXIT INT TERM
