@@ -138,6 +138,36 @@ fn is_known_cli_flag(flag: &str) -> bool {
     KNOWN_CLI_FLAGS.contains(&flag)
 }
 
+fn scrub_cli_user_path(raw: &str) -> String {
+    let mut out = raw.to_string();
+    for prefix in ["/home/", "/Users/", "/run/media/", "/media/", "C:\\Users\\"] {
+        while let Some(idx) = out.find(prefix) {
+            let after = idx + prefix.len();
+            let sep = if prefix.contains('\\') { '\\' } else { '/' };
+            let end = out[after..]
+                .find(|c: char| c == sep || c.is_whitespace() || c == '\'' || c == '\x22')
+                .map(|off| after + off)
+                .unwrap_or(out.len());
+            out.replace_range(idx..end, "<user-path>");
+        }
+    }
+    out
+}
+
+#[allow(dead_code)]
+fn check_shell_config_dir_writable(dir: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::symlink_metadata(dir)
+        .map_err(|_| format!("config directory unavailable: {}", scrub_cli_user_path(&dir.to_string_lossy())))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(format!("config path is not a directory: {}", scrub_cli_user_path(&dir.to_string_lossy())));
+    }
+    if (meta.permissions().mode() & 0o222) == 0 {
+        return Err(format!("config directory is read-only: {}", scrub_cli_user_path(&dir.to_string_lossy())));
+    }
+    Ok(())
+}
+
 fn validate_cli_args(args: &[String]) -> Result<(), String> {
     if args.len() > MAX_CLI_ARGS {
         return Err(format!("too many options (max {MAX_CLI_ARGS})"));
@@ -152,7 +182,10 @@ fn validate_cli_args(args: &[String]) -> Result<(), String> {
             return Err("invalid, oversized, or control characters in option".to_string());
         }
         if !is_known_cli_flag(a) {
-            return Err(format!("unknown option {}", text::clean(a, 64)));
+            return Err(format!(
+                "unknown option {}",
+                scrub_cli_user_path(&text::clean(a, 64))
+            ));
         }
     }
     Ok(())
@@ -919,7 +952,7 @@ impl Shell {
             match file.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
                 Ok(m) => m,
                 Err(e) => {
-                    eprintln!("wcos-shell: settings changes won't show until the next start: {e}");
+                    eprintln!("wcos-shell: settings changes won't show until the next start: {}", scrub_cli_user_path(&e.to_string()));
                     return;
                 }
             };
@@ -1425,6 +1458,17 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
 }
 
 fn main() -> glib::ExitCode {
+    let pre_args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    if let Err(msg) = validate_cli_args(&pre_args) {
+        eprintln!("wcos-shell: {}", scrub_cli_user_path(&msg));
+        eprintln!(
+            "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts | --snap-picker | --clipboard-history | --screenshot | --window-overview | --zone-editor | --toggle-auto-tile | --new-desktop | --color-picker | --shortcuts-cheatsheet | --big-screen]"
+        );
+        return glib::ExitCode::from(2);
+    }
     let app = gtk::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
@@ -1643,5 +1687,33 @@ mod tests {
             .map(|_| "--toggle-start".to_string())
             .collect();
         assert!(validate_cli_args(&too_many).is_err());
+        let err = validate_cli_args(&["/home/alice/secret".to_string()]).unwrap_err();
+        assert!(!err.contains("alice"), "raw username leaked: {err}");
+        assert!(err.contains("<user-path>"), "missing redaction marker: {err}");
+    }
+
+    #[test]
+    fn config_dir_writable_check_refuses_readonly_and_symlink_dirs() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let base = std::env::temp_dir().join(format!(
+            "wcos-shell-main-ro-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let rw_dir = base.join("rw");
+        let ro_dir = base.join("ro");
+        let sym_dir = base.join("sym");
+        std::fs::create_dir_all(&rw_dir).unwrap();
+        std::fs::create_dir_all(&ro_dir).unwrap();
+        symlink(&rw_dir, &sym_dir).unwrap();
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        assert!(check_shell_config_dir_writable(&rw_dir).is_ok());
+        assert!(check_shell_config_dir_writable(&ro_dir).is_err());
+        assert!(check_shell_config_dir_writable(&sym_dir).is_err());
+
+        let _ = std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

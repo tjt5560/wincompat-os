@@ -11,6 +11,7 @@ import argparse
 import json
 import math
 import os
+import re
 import stat
 import sys
 
@@ -41,6 +42,15 @@ BANDS = {
     "C6": [(50, 10), (100, 7), (250, 4)],
     "C12": [(25, 10), (60, 7), (120, 4)],
 }
+
+
+_PII_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("<user-path>", str(text))
 
 
 def _has_control_chars(value: str) -> bool:
@@ -128,9 +138,11 @@ def _read_regular_text(path: str, max_bytes: int = MAX_JSON_BYTES) -> str:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"not a regular file: {safe_path}")
+            raise ValueError(f"not a regular file: {_scrub_pii(safe_path)}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"unreadable file: {_scrub_pii(safe_path)}")
         if st.st_size > max_bytes:
-            raise ValueError(f"file exceeds {max_bytes} bytes: {safe_path}")
+            raise ValueError(f"file exceeds {max_bytes} bytes: {_scrub_pii(safe_path)}")
         chunks = []
         total = 0
         with os.fdopen(fd, "rb", closefd=False) as f:
@@ -140,7 +152,7 @@ def _read_regular_text(path: str, max_bytes: int = MAX_JSON_BYTES) -> str:
                     break
                 total += len(chunk)
                 if total > max_bytes:
-                    raise ValueError(f"file exceeds {max_bytes} bytes: {safe_path}")
+                    raise ValueError(f"file exceeds {max_bytes} bytes: {_scrub_pii(safe_path)}")
                 chunks.append(chunk)
         return b"".join(chunks).decode("utf-8")
     finally:
@@ -301,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(scored, indent=1, allow_nan=False))
         return 0
     except (OSError, ValueError, KeyError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
 
 

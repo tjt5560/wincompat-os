@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import errno
 import glob
 import json
 import math
@@ -50,6 +51,49 @@ MAX_IDLE_SECONDS = 3600.0
 MAX_SCROLL_SECONDS = 300.0
 MAX_SEARCH_SCRIPT_BYTES = 256
 _VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+_PII_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("<user-path>", str(text))
+
+
+def _assert_writable_dir(path: str, label: str = "output directory") -> None:
+    """Fail closed before creating dirs/temp files if target or nearest existing parent is read-only."""
+    probe = os.path.abspath(path)
+    while True:
+        try:
+            st = os.lstat(probe)
+            break
+        except FileNotFoundError:
+            parent = os.path.dirname(probe)
+            if parent == probe:
+                raise PermissionError(f"{label} parent does not exist: {_scrub_pii(path)}")
+            probe = parent
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label} is not a writable directory: {_scrub_pii(path)}")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+        raise PermissionError(f"{label} is read-only: {_scrub_pii(path)}")
+    if hasattr(os, "statvfs"):
+        try:
+            vfs = os.statvfs(probe)
+            st_rdonly = getattr(os, "ST_RDONLY", 1)
+            if bool(getattr(vfs, "f_flag", 0) & st_rdonly):
+                raise PermissionError(f"{label} filesystem is read-only: {_scrub_pii(path)}")
+        except OSError:
+            pass
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL):
+            raise
 
 
 def _has_control_chars(value: str) -> bool:
@@ -137,9 +181,11 @@ def _read_regular_text(path: str, max_bytes: int = MAX_JSON_BYTES) -> str:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"not a regular file: {safe_path}")
+            raise ValueError(f"not a regular file: {_scrub_pii(safe_path)}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"unreadable file: {_scrub_pii(safe_path)}")
         if st.st_size > max_bytes:
-            raise ValueError(f"file exceeds {max_bytes} bytes: {safe_path}")
+            raise ValueError(f"file exceeds {max_bytes} bytes: {_scrub_pii(safe_path)}")
         chunks = []
         total = 0
         with os.fdopen(fd, "rb", closefd=False) as f:
@@ -149,7 +195,7 @@ def _read_regular_text(path: str, max_bytes: int = MAX_JSON_BYTES) -> str:
                     break
                 total += len(chunk)
                 if total > max_bytes:
-                    raise ValueError(f"file exceeds {max_bytes} bytes: {safe_path}")
+                    raise ValueError(f"file exceeds {max_bytes} bytes: {_scrub_pii(safe_path)}")
                 chunks.append(chunk)
         return b"".join(chunks).decode("utf-8")
     finally:
@@ -160,6 +206,7 @@ def _write_json_atomic(path: str, obj) -> None:
     safe_path = _validate_safe_path(path, "output JSON path", expect_dir=False)
     parent = os.path.dirname(safe_path) or "."
     _validate_safe_path(parent, "output parent directory", expect_dir=True)
+    _assert_writable_dir(parent, "output parent directory")
     os.makedirs(parent, mode=0o700, exist_ok=True)
     payload = (json.dumps(obj, indent=1, allow_nan=False) + "\n").encode("utf-8")
     tmp = os.path.join(parent, f".{os.path.basename(safe_path)}.tmp.{os.getpid()}.{secrets.token_hex(6)}")
@@ -175,6 +222,7 @@ def _write_json_atomic(path: str, obj) -> None:
             if n <= 0:
                 raise OSError("short write")
             written += n
+        _best_effort_fchmod(fd, 0o600)
         os.fsync(fd)
     except Exception:
         os.close(fd)
@@ -678,21 +726,27 @@ def main():
     try:
         cands = _validate_cli_args(args)
     except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
     if args.score is not None:
         try:
             return score_dir(args.score, args.manual)
         except (OSError, ValueError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
+            print(f"error: {_scrub_pii(str(exc))}", file=sys.stderr)
             return 2
     run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     outdir = args.out or os.path.join(SPIKE, "results", run_id)
-    os.makedirs(outdir, mode=0o700, exist_ok=True)
+    try:
+        _validate_safe_path(outdir, "--out", expect_dir=True)
+        _assert_writable_dir(outdir, "--out")
+        os.makedirs(outdir, mode=0o700, exist_ok=True)
+    except (OSError, ValueError) as exc:
+        print(f"error: {_scrub_pii(str(exc))}", file=sys.stderr)
+        return 2
     for cand in cands:
         binary = BINARIES[cand]
         if not os.path.exists(binary):
-            print(f"{cand}: binary missing at {binary}; skipped", file=sys.stderr)
+            print(f"{cand}: binary missing at {_scrub_pii(binary)}; skipped", file=sys.stderr)
             continue
         print(f"== {cand} (load {loadavg():.2f})", flush=True)
         if args.edges:
@@ -711,7 +765,7 @@ def main():
 def score_dir(d: str, manual_path: str) -> int:
     safe_dir = _validate_safe_path(d, "results directory", expect_dir=True)
     if not os.path.isdir(safe_dir):
-        raise ValueError(f"results directory does not exist: {safe_dir}")
+        raise ValueError(f"results directory does not exist: {_scrub_pii(safe_dir)}")
     safe_manual = _validate_safe_path(manual_path, "manual scores path", expect_dir=False)
     manual = {}
     if os.path.exists(safe_manual):
@@ -726,7 +780,7 @@ def score_dir(d: str, manual_path: str) -> int:
         if cand in ("gtk", "qt", "iced"):
             raw = _strict_json_loads(_read_regular_text(path, max_bytes=MAX_JSON_BYTES))
             if not isinstance(raw, dict):
-                raise ValueError(f"candidate result JSON must be an object: {path}")
+                raise ValueError(f"candidate result JSON must be an object: {_scrub_pii(path)}")
             m = metrics_from_raw(raw, manual.get(cand, {}))
             results.append(score_candidate_wrap(cand, m, manual.get(cand, {}).get("gates", {})))
     ranking = scoring.rank(results)
