@@ -6341,3 +6341,39 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["security", "fast"]
 timeout = 30
+
+[[test]]
+name = "kernel.baremetal-peripherals-audio-rfkill-thermal-and-usb-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_baremetal_peripherals_audio_rfkill_thermal_and_usb_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["kernel", "fast"]
+timeout = 30
+
+[[test]]
+name = "testing.pc-queue-and-appdb-gen-list-fail-closed-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_pc_queue_and_appdb_gen_list_fail_closed_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["testing", "fast"]
+timeout = 30
+
+[[test]]
+name = "compat.tester-bundle-triage-and-report-baremetal-edge-cases-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_tester_bundle_triage_and_report_baremetal_edge_cases_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["compat", "fast"]
+timeout = 30
+
+[[test]]
+name = "shell.hwcheck-compat-report-handoff-and-capture-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_hwcheck_compat_report_handoff_and_capture_baremetal_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["shell", "fast"]
+timeout = 30
