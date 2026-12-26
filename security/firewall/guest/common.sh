@@ -6,8 +6,8 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../../.." && pwd)
 FWDIR=$REPO/security/firewall
 # build outputs go to a git-ignored folder (security/.gitignore); override for tests with WCOS_FW_WORK
-WORK=${WCOS_FW_WORK:-$HERE/work}
-KERNEL=${WCOS_KERNEL:-$REPO/kernel/boot/work/bzImage-wcos}
+WORK=${WCOS_FW_WORK-$HERE/work}
+KERNEL=${WCOS_KERNEL-$REPO/kernel/boot/work/bzImage-wcos}
 # number of PASS lines the guest prints when everything works (see README.md)
 EXPECTED_PASSED=53
 
@@ -55,7 +55,7 @@ _fw_reject_unsafe_path() {
   done
   for cand in "$p" "$norm_lead" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in
-      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      /|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
         echo "firewall-guest: refusing system path in $label: $(_fw_scrub_path "$cand")" >&2
         exit 2
         ;;
@@ -69,9 +69,15 @@ _fw_reject_unsafe_path() {
   while :; do
     local parent
     parent=$(dirname -- "$cur")
-    [ "$parent" = "$cur" ] && break
+    if [ "$parent" = "$cur" ]; then
+      break
+    fi
     if [ -L "$parent" ]; then
       echo "firewall-guest: refusing symlinked ancestor in $label: $(_fw_scrub_path "$parent")" >&2
+      exit 2
+    fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "firewall-guest: refusing non-directory ancestor in $label: $(_fw_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -124,7 +130,7 @@ PY
     while [ ! -e "$cur" ] && [ ! -L "$cur" ]; do
       local parent
       parent=$(dirname -- "$cur")
-      [ "$parent" = "$cur" ] && break
+      if [ "$parent" = "$cur" ]; then break; fi
       cur="$parent"
     done
     if [ -L "$cur" ]; then

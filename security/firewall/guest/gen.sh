@@ -13,39 +13,54 @@ fi
 command -v python3 >/dev/null || { echo "gen.sh: SKIP: python3 not found" >&2; exit 77; }
 
 RULES_DIR=$WORK/rules
+if [ -e "$WORK" ] && [ ! -d "$WORK" ]; then
+  echo "gen.sh: WCOS_FW_WORK is not a directory: $(_fw_scrub_path "$WORK")" >&2
+  exit 2
+fi
 _fw_reject_readonly_dir "$WORK" "WCOS_FW_WORK"
 _fw_reject_unsafe_path "$RULES_DIR" "rules dir"
+if [ -e "$RULES_DIR" ] && [ ! -d "$RULES_DIR" ]; then
+  echo "gen.sh: rules dir is not a directory: $(_fw_scrub_path "$RULES_DIR")" >&2
+  exit 2
+fi
 mkdir -p "$RULES_DIR"
 chmod 700 "$WORK" "$RULES_DIR" 2>/dev/null || true
 
 TMP_NFT=""
 cleanup() {
-  [ -n "$TMP_NFT" ] && rm -f -- "$TMP_NFT" || true
+  if [ -n "$TMP_NFT" ]; then
+    rm -f -- "$TMP_NFT" || true
+  fi
 }
 trap cleanup EXIT INT TERM
 
-write_atomic_nft() {
+gen_atomic_nft() {
   local dest=$1
+  shift
   _fw_reject_unsafe_path "$dest" "ruleset output"
   _fw_reject_readonly_dir "$RULES_DIR" "rules dir"
-  [ ! -d "$dest" ] || { echo "gen.sh: output path is a directory: $(_fw_scrub_path "$dest")" >&2; exit 2; }
-  local tmp_local=""
-  tmp_local=$(mktemp "$RULES_DIR/.tmp.XXXXXX")
-  trap 'rm -f -- "$tmp_local" 2>/dev/null || true' EXIT INT TERM
-  chmod 600 "$tmp_local" 2>/dev/null || true
-  cat > "$tmp_local"
-  mv -f -- "$tmp_local" "$dest"
-  tmp_local=""
-  trap - EXIT INT TERM
+  if [ -d "$dest" ]; then
+    echo "gen.sh: output path is a directory: $(_fw_scrub_path "$dest")" >&2
+    exit 2
+  fi
+  TMP_NFT=$(mktemp "$RULES_DIR/.tmp.XXXXXX")
+  chmod 600 "$TMP_NFT" 2>/dev/null || true
+  "$@" > "$TMP_NFT"
+  if [ ! -s "$TMP_NFT" ]; then
+    echo "gen.sh: empty ruleset generated for $(_fw_scrub_path "$dest")" >&2
+    exit 2
+  fi
+  mv -f -- "$TMP_NFT" "$dest"
+  TMP_NFT=""
 }
 
 cd "$HERE"
 for n in allow deny denyunset bad wsallow; do
   _fw_reject_unsafe_path "$HERE/policies/$n.toml" "policy"
   _fw_reject_unreadable_file "$HERE/policies/$n.toml" "policy"
-  python3 "$FWDIR/wcos_fw.py" generate "policies/$n.toml" | write_atomic_nft "$RULES_DIR/$n.nft"
+  gen_atomic_nft "$RULES_DIR/$n.nft" python3 "$FWDIR/wcos_fw.py" generate "policies/$n.toml"
 done
-python3 "$FWDIR/wcos_fw.py" generate-fallback | write_atomic_nft "$RULES_DIR/fallback.nft"
+gen_atomic_nft "$RULES_DIR/fallback.nft" python3 "$FWDIR/wcos_fw.py" generate-fallback
 
 # wstest: include the per-uid wineserver scope too (pure generation only shows the canonical wineserver.scope)
 _fw_reject_unsafe_path "$HERE/policies/wstest.toml" "policy"

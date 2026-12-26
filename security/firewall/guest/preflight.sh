@@ -32,7 +32,7 @@ _reject_unsafe_path() {
     norm_lead="${norm_lead#/}"
   done
   case "$norm_lead" in
-    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+    /|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       echo "preflight: refusing system path in $label: $sp" >&2; return 1 ;;
   esac
   if [ -L "$p" ]; then
@@ -41,22 +41,27 @@ _reject_unsafe_path() {
   if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
     echo "preflight: refusing special file in $label: $sp" >&2; return 1
   fi
-  # Check ancestor components for symlinks.
-  if [[ "$p" == /* ]]; then
-    cur=""
-    local IFS='/'
-    for part in $p; do
-      [ -z "$part" ] && continue
-      cur="$cur/$part"
-      if [ -L "$cur" ]; then
-        echo "preflight: refusing symlink component in $label: $(_fw_scrub_path "$cur")" >&2
-        return 1
-      fi
-    done
-  fi
+  # Check ancestor components (absolute or relative) for symlinks and non-directory ancestors.
+  cur="$p"
+  while :; do
+    local parent
+    parent=$(dirname -- "$cur")
+    if [ "$parent" = "$cur" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "preflight: refusing symlink component in $label: $(_fw_scrub_path "$parent")" >&2
+      return 1
+    fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "preflight: refusing non-directory ancestor in $label: $(_fw_scrub_path "$parent")" >&2
+      return 1
+    fi
+    cur="$parent"
+  done
   realp=$(readlink -m -- "$p" 2>/dev/null || true)
   case "$realp" in
-    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+    /|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       echo "preflight: refusing resolved system path in $label: $(_fw_scrub_path "$realp")" >&2; return 1 ;;
   esac
   return 0

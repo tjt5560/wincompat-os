@@ -32,7 +32,7 @@ _reject_unsafe_path() {
     norm_lead="${norm_lead#/}"
   done
   case "$norm_lead" in
-    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+    /|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       echo "parse-result: refusing system path: $sp" >&2; return 1 ;;
   esac
   if [ -L "$p" ]; then
@@ -41,21 +41,26 @@ _reject_unsafe_path() {
   if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
     echo "parse-result: refusing special file log: $sp" >&2; return 1
   fi
-  if [[ "$p" == /* ]]; then
-    cur=""
-    local IFS='/'
-    for part in $p; do
-      [ -z "$part" ] && continue
-      cur="$cur/$part"
-      if [ -L "$cur" ]; then
-        echo "parse-result: refusing symlink component: $(_fw_scrub_path "$cur")" >&2
-        return 1
-      fi
-    done
-  fi
+  cur="$p"
+  while :; do
+    local parent
+    parent=$(dirname -- "$cur")
+    if [ "$parent" = "$cur" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "parse-result: refusing symlink component: $(_fw_scrub_path "$parent")" >&2
+      return 1
+    fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "parse-result: refusing non-directory ancestor: $(_fw_scrub_path "$parent")" >&2
+      return 1
+    fi
+    cur="$parent"
+  done
   realp=$(readlink -m -- "$p" 2>/dev/null || true)
   case "$realp" in
-    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+    /|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       echo "parse-result: refusing resolved system path: $(_fw_scrub_path "$realp")" >&2; return 1 ;;
   esac
   return 0
@@ -93,7 +98,7 @@ if ! [[ "$sz" =~ ^[0-9]+$ ]] || [ "$sz" -gt "$MAX_LOG_BYTES" ]; then
   echo "parse-result: log exceeds ${MAX_LOG_BYTES}-byte cap: $(_fw_scrub_path "$log")" >&2
   exit 1
 fi
-txt=$(head -c "$((MAX_LOG_BYTES + 1))" -- "$log" | tr -d '\r')
+txt=$(head -c "$((MAX_LOG_BYTES + 1))" -- "$log" | tr -d '\r\0')
 if [ "${#txt}" -gt "$MAX_LOG_BYTES" ]; then
   echo "parse-result: log exceeds ${MAX_LOG_BYTES}-byte cap: $(_fw_scrub_path "$log")" >&2
   exit 1
@@ -101,7 +106,7 @@ fi
 if ! printf '%s\n' "$txt" | grep -aqx 'FWCHECK-DONE'; then echo "FWCHECK-DONE missing: the guest did not finish (kernel panic, timeout or crash)"; exit 1; fi
 sum=$(printf '%s\n' "$txt" | { grep -a '^FWCHECK summary: ' || true; } | tail -n 1)
 [ -n "$sum" ] || { echo "FWCHECK summary line missing"; exit 1; }
-if [[ "$sum" =~ ^FWCHECK\ summary:\ ([0-9]+)\ passed,\ ([0-9]+)\ failed ]]; then
+if [[ "$sum" =~ ^FWCHECK\ summary:\ ([0-9]+)\ passed,\ ([0-9]+)\ failed(,\ [0-9]+\ skipped)?$ ]]; then
   p=${BASH_REMATCH[1]}; f=${BASH_REMATCH[2]}
 else echo "unparsable summary: $(_fw_scrub_path "$sum")"; exit 1; fi
 echo "$sum"
