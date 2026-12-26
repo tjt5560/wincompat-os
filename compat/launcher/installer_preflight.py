@@ -125,8 +125,8 @@ def _invalid(code: str, message: str, path: str) -> dict[str, Any]:
         "can_try_anyway": False,
         "try_anyway_via": None,
         "code": code,
-        "message": message,
-        "file": os.path.basename(path),
+        "message": _scrub_user_path(message),
+        "file": _scrub_user_path(os.path.basename(path)),
         "bytes_scanned": 0,
     }
 

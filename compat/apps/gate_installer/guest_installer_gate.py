@@ -155,7 +155,10 @@ def _safe_basename(name: Any, *, label: str = "filename") -> str:
     return name
 
 
-_USER_PATH_RE = re.compile(r"""(/(?:home|Users|run/media|media)/[^/\s:'"\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:'"\)\]]+)""")
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    re.IGNORECASE,
+)
 
 
 def _scrub_user_paths(text: Any) -> str:

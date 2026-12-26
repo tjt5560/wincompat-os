@@ -381,7 +381,8 @@ def audit_rootfs(target: Path, repo_root: Path = REPO_ROOT) -> dict[str, Any]:
 
 
 _USER_PATH_PII_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media)/[^/\s'\")]+|[A-Za-z]:\\Users\\[^\\/\s'\")]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    re.IGNORECASE,
 )
 
 
