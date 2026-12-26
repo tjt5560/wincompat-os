@@ -19,7 +19,7 @@ _scrub_path() {
   if [ -n "$sed_bin" ]; then
     s="$(printf '%s' "$s" | "$sed_bin" -E \
       -e 's#([A-Za-z]:[/\\]+Users[/\\]+)[^/\\[:space:]:",;'\'']+#\1[REDACTED]#g' \
-      -e 's#(/(home|Users|run/media|media|mnt)/)[^/[:space:]:",;'\'']+#\1[REDACTED]#g' \
+      -e 's#(/(home|Users|run/media|media|mnt)/)[^/\\[:space:]:",;'\'']+#\1[REDACTED]#g' \
       -e 's#(^|[[:space:]:",;'\''])/root(/|$)#\1/root/[REDACTED]\2#g')"
   fi
   if [ -n "$tr_bin" ]; then
@@ -50,7 +50,7 @@ _reject_readonly_dir() {
   while [ ! -e "$probe" ] && [ ! -L "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
     probe="$(dirname -- "$probe")"
   done
-  if [ -d "$probe" ]; then
+  if [ ! -L "$probe" ] && [ -d "$probe" ]; then
     local mode_oct=""
     mode_oct="$(stat -c '%a' -- "$probe" 2>/dev/null || true)"
     if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#222) == 0 )); then
@@ -63,15 +63,19 @@ _reject_readonly_dir() {
 import os, stat, sys
 p = sys.argv[1]
 try:
-    sv = os.statvfs(p)
-    if bool(sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+    st = os.lstat(p)
+    if stat.S_ISLNK(st.st_mode):
+        print("rw")
+        raise SystemExit(0)
+    if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
         print("ro")
         raise SystemExit(0)
 except OSError:
     pass
 try:
-    st = os.stat(p)
-    if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+    sv = os.statvfs(p)
+    fl = getattr(sv, "f_flag", None)
+    if isinstance(fl, int) and bool(fl & getattr(os, "ST_RDONLY", 1)):
         print("ro")
         raise SystemExit(0)
 except OSError:
@@ -117,7 +121,11 @@ _reject_unsafe_path() {
       IFS="$old_ifs"
       ;;
   esac
-  case "$p" in
+  local p_slash="${p//\\//}"
+  while [[ "$p_slash" == //* ]]; do
+    p_slash="${p_slash#/}"
+  done
+  case "$p_slash" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       echo "error: refusing virtual system path in ${label}: $(_scrub_path "$p")" >&2
       exit 2

@@ -38,7 +38,8 @@ MAX_GPT_ENTRIES = 1024
 MIN_GPT_ENTRY_SIZE = 128
 MAX_GPT_ENTRY_SIZE = 4096
 USER_PATH_PII_RE = re.compile(
-    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+"""
+    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+|/root(?=/|$)""",
+    re.IGNORECASE,
 )
 _FAT_CHMOD_ERRNOS = frozenset(
     e
@@ -89,9 +90,10 @@ def _assert_safe_path(path):
             raise Unreadable(f"symlinked ancestor refused: {_scrub_path(ancestor)}")
         if ancestor.exists() and not ancestor.is_dir():
             raise Unreadable(f"non-directory ancestor refused: {_scrub_path(ancestor)}")
-    for candidate in (raw, str(p.resolve(strict=False))):
+    for candidate in (raw, raw.replace("\\", "/"), os.path.normpath(raw), str(p.resolve(strict=False))):
+        norm = "/" + candidate.lstrip("/") if candidate.startswith("/") else candidate
         for forbidden in FORBIDDEN_PREFIXES:
-            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+            if norm == forbidden or norm.startswith(forbidden + "/"):
                 raise Unreadable(f"system path refused: {_scrub_path(raw)}")
 
 
