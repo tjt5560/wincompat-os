@@ -156,10 +156,14 @@ if [ "$#" -ne 1 ]; then
 fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-D="$1"; WORK="${WORK:-$HERE/work}"
+D="$1"
+if [ "${WORK+set}" != "set" ]; then
+  WORK="$HERE/work"
+fi
 _reject_unsafe_path "ROOTFS_DIR" "$D"
 _reject_unsafe_path "WORK" "$WORK"
-if [ "$D" = "/" ] || [ -L "$D" ] || [ -p "$D" ] || [ ! -d "$D" ]; then
+D_RP="$(realpath -m -- "$D" 2>/dev/null || printf '%s' "$D")"
+if [ "$D" = "/" ] || [ "$D_RP" = "/" ] || [ -L "$D" ] || [ -p "$D" ] || [ ! -d "$D" ]; then
   echo "error: ROOTFS_DIR must be an existing non-root directory: $(_scrub_path "$D")" >&2
   exit 2
 fi

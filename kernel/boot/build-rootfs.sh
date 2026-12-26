@@ -168,6 +168,10 @@ fi
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 WORK="$HERE/work"; DIR="$WORK/rootfs-wine"; IMG="$WORK/rootfs-wine.ext4"
 _reject_unsafe_path "WORK" "$WORK"
+if [ -e "$WORK" ] && [ ! -d "$WORK" ]; then
+  echo "error: refusing non-directory WORK: $(_scrub_path "$WORK")" >&2
+  exit 2
+fi
 _reject_readonly_dir "WORK" "$WORK"
 _reject_unsafe_path "DIR" "$DIR"
 _reject_unsafe_path "IMG" "$IMG"
