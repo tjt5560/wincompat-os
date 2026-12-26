@@ -26,10 +26,10 @@ _scrub_pii() {
   fi
   if [ -n "$_sed" ]; then
     printf '%s' "$*" | "$_sed" -E \
-      -e 's#/root(/|$)#/<user-dir>\1#g' \
-      -e 's#/(home|Users|run/media|media|mnt)/[^/\\[:space:]"'"'"'):]+#/<user-dir>#g' \
-      -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#g' \
-      -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#g'
+      -e 's#/root(/|$)#/<user-dir>\1#gI' \
+      -e 's#/(home|Users|run/media|media|mnt)/[^/\\[:space:]"'"'"'):]+#/<user-dir>#gI' \
+      -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#gI' \
+      -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#gI'
   else
     printf '%s' "$*"
   fi
@@ -99,6 +99,7 @@ _reject_unsafe_path() {
     esac
   fi
   cur="$raw"
+  local _is_first=1
   while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
     if [ -L "$cur" ]; then
       _die_usage "$label must not be or traverse a symlink: $cur"
@@ -106,6 +107,10 @@ _reject_unsafe_path() {
     if [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
       _die_usage "$label must not be or traverse a special file: $cur"
     fi
+    if [ "$_is_first" -eq 0 ] && [ -e "$cur" ] && [ ! -d "$cur" ]; then
+      _die_usage "$label must not traverse a non-directory ancestor: $cur"
+    fi
+    _is_first=0
     local next="${cur%/*}"
     [ "$next" = "$cur" ] && break
     cur="${next:-/}"
@@ -114,18 +119,18 @@ _reject_unsafe_path() {
 
 PROBE_ONLY=0
 if [ "$#" -gt 1 ]; then
-  echo "tsan: usage: $0 [--probe]" >&2; exit 2
+  _die_usage "usage: $0 [--probe]"
 fi
 case "${1:-}" in
   "") ;;
   --probe) PROBE_ONLY=1 ;;
-  *) echo "tsan: usage: $0 [--probe]" >&2; exit 2 ;;
+  *) _die_usage "usage: $0 [--probe]" ;;
 esac
 
 if [ -n "${CC_TSAN:-}" ]; then
   case "$CC_TSAN" in
-    *[[:cntrl:][:space:]]*) echo "tsan: CC_TSAN contains whitespace or control characters" >&2; exit 2 ;;
-    -*|*[!A-Za-z0-9_./+-]*) echo "tsan: CC_TSAN contains unsafe characters: $CC_TSAN" >&2; exit 2 ;;
+    *[[:cntrl:][:space:]]*) _die_usage "CC_TSAN contains whitespace or control characters" ;;
+    -*|*[!A-Za-z0-9_./+-]*) _die_usage "CC_TSAN contains unsafe characters: $CC_TSAN" ;;
   esac
   if [[ "$CC_TSAN" == */* ]]; then
     _reject_unsafe_path "CC_TSAN" "$CC_TSAN"

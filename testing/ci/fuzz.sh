@@ -25,10 +25,10 @@ _scrub_pii() {
   fi
   if [ -n "$_sed" ]; then
     printf '%s' "$*" | "$_sed" -E \
-      -e 's#/root(/|$)#/<user-dir>\1#g' \
-      -e 's#/(home|Users|run/media|media|mnt)/[^/\\[:space:]"'"'"'):]+#/<user-dir>#g' \
-      -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#g' \
-      -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#g'
+      -e 's#/root(/|$)#/<user-dir>\1#gI' \
+      -e 's#/(home|Users|run/media|media|mnt)/[^/\\[:space:]"'"'"'):]+#/<user-dir>#gI' \
+      -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#gI' \
+      -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#gI'
   else
     printf '%s' "$*"
   fi
@@ -98,6 +98,7 @@ _reject_unsafe_path() {
     esac
   fi
   cur="$raw"
+  local _is_first=1
   while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
     if [ -L "$cur" ]; then
       _die_usage "$label must not be or traverse a symlink: $cur"
@@ -105,6 +106,10 @@ _reject_unsafe_path() {
     if [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
       _die_usage "$label must not be or traverse a special file: $cur"
     fi
+    if [ "$_is_first" -eq 0 ] && [ -e "$cur" ] && [ ! -d "$cur" ]; then
+      _die_usage "$label must not traverse a non-directory ancestor: $cur"
+    fi
+    _is_first=0
     local next="${cur%/*}"
     [ "$next" = "$cur" ] && break
     cur="${next:-/}"
@@ -112,12 +117,12 @@ _reject_unsafe_path() {
 }
 
 if [ "$#" -gt 1 ]; then
-  echo "fuzz.sh: usage: $0 [seconds]" >&2; exit 2
+  _die_usage "usage: $0 [seconds]"
 fi
 SECS="${1:-${FUZZ_SECONDS:-60}}"
-case "$SECS" in ''|*[!0-9]*) echo "fuzz.sh: seconds must be a non-negative integer, got '$SECS'" >&2; exit 2 ;; esac
+case "$SECS" in ''|*[!0-9]*) _die_usage "seconds must be a non-negative integer, got '$SECS'" ;; esac
 if [ "$SECS" -gt 86400 ]; then
-  echo "fuzz.sh: seconds exceeds 86400: '$SECS'" >&2; exit 2
+  _die_usage "seconds exceeds 86400: '$SECS'"
 fi
 ART="${FUZZ_ARTIFACT_DIR-$ROOT/testing/results/fuzz}"
 _reject_unsafe_path "FUZZ_ARTIFACT_DIR" "$ART"

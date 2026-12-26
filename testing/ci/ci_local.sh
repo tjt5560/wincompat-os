@@ -37,10 +37,10 @@ _scrub_pii() {
   fi
   if [ -n "$_sed" ]; then
     printf '%s' "$*" | "$_sed" -E \
-      -e 's#/root(/|$)#/<user-dir>\1#g' \
-      -e 's#/(home|Users|run/media|media|mnt)/[^/\\[:space:]"'"'"'):]+#/<user-dir>#g' \
-      -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#g' \
-      -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#g'
+      -e 's#/root(/|$)#/<user-dir>\1#gI' \
+      -e 's#/(home|Users|run/media|media|mnt)/[^/\\[:space:]"'"'"'):]+#/<user-dir>#gI' \
+      -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#gI' \
+      -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#gI'
   else
     printf '%s' "$*"
   fi
@@ -128,6 +128,9 @@ _reject_unsafe_path() {
     if [ -p "$anc" ] || [ -S "$anc" ] || [ -b "$anc" ] || [ -c "$anc" ]; then
       die "$label: special file ancestor is forbidden ($anc)"
     fi
+    if [ -e "$anc" ] && [ ! -d "$anc" ]; then
+      die "$label: non-directory ancestor is forbidden ($anc)"
+    fi
     if [ -L "$anc" ]; then
       case "$anc" in
         /bin|/sbin|/lib|/lib64) ;;
@@ -186,6 +189,10 @@ cmd_run() {
     case "/$ENGINE/" in
       */../*) die "run: --engine traversal forbidden" ;;
     esac
+    if [[ "$ENGINE" == */* ]]; then
+      _reject_unsafe_path "--engine" "$ENGINE"
+      [ ! -e "$ENGINE" ] || [ -f "$ENGINE" ] || die "run: --engine must be a regular file ($ENGINE)"
+    fi
     local eb; eb="$(basename -- "$ENGINE")"
     [ "$eb" = "podman" ] || [ "$eb" = "docker" ] || die "run: --engine must be podman or docker (got $ENGINE)"
   fi
@@ -369,6 +376,7 @@ cmd_pc_job() {
   [ -f "$BUNDLE" ] && [ -r "$BUNDLE" ] || die "pc-job: readable --bundle FILE required"
   [[ "$SHA" =~ ^[0-9a-fA-F]{7,40}$ ]] || die "pc-job: --sha must be 7..40 hex chars"
   _reject_unsafe_path "--jobs-dir" "$JOBS_DIR"
+  [ ! -e "$JOBS_DIR" ] || [ -d "$JOBS_DIR" ] || die "pc-job: --jobs-dir exists and is not a directory ($JOBS_DIR)"
   _reject_readonly_dir "--jobs-dir" "$JOBS_DIR"
   if [ -n "$STAGE" ]; then
     _reject_unsafe_path "--stage" "$STAGE"
@@ -420,6 +428,8 @@ cmd_fetch() {
   done <<< "$listing"
   while IFS= read -r member; do
     case "$member" in
+      *[[:cntrl:]]*) die "fetch: control character in archive member" ;;
+      *\\*) die "fetch: backslash in archive member ($member)" ;;
       /*) die "fetch: absolute path in archive ($member)" ;;
       *../*|*/..|..|*/../*) die "fetch: parent traversal in archive ($member)" ;;
       "ci-local-$S12"|"ci-local-$S12/"*) ;;
