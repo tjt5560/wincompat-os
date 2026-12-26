@@ -1,4 +1,5 @@
 # Contract: wcos-verify command line
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 | | |
 |---|---|

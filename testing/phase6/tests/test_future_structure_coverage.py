@@ -699,6 +699,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.apps-runtime-and-launcher-python-parity-and-hygiene-contract",
         "kernel.minipc-and-pc-runner-docs-parity-contract",
         "shell.docs-shell-ux-lessons-and-shell-tests-parity-contract",
+        "testing.regression-contracts-ci-and-hooks-docs-parity-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",

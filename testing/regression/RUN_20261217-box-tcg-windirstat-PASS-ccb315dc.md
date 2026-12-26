@@ -1,4 +1,5 @@
 # Guest Wine Run Record: WinDirStat 2.9.3 portable (x64) — Box TCG
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - **Date:** 2026-12-17 19:39–19:44 EST (293 s wall)
 - **Host / accelerator:** shared box QEMU TCG (`-snapshot`, non-root)

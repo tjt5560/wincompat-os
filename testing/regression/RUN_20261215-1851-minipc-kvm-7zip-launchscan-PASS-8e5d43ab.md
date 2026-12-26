@@ -1,4 +1,5 @@
 # 7-Zip launch-scan PASS under KVM on the test mini PC, 2026-12-15 18:51 (WINE image 8e5d43ab)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Tracked summary of Compat's `boot.qemu.launch-scan.7zip` run (`compat/launcher/tests/launch-scan-test.sh`, mode 7zip) under KVM on the test mini PC, run 3 of Compat's script `run-7zip-kvm-v3.sh`. Testing did not run QEMU or touch the test mini PC; everything below was read from the box copy `compat/launcher/work/minipc-7zip/results-v3/` (git-ignored): the PC log `20261215-1851-compat-7zip-kvm.log` and `20261215-185125/` (`host.out`, `boot-test.out`, `serial.clean.log`, `image-sha256.txt`, `qemu-cmdline.txt`, `qemu.out`, `rc.txt`). Times are America/Toronto (EST). Box TCG PASS of the same entry: [RUN_20261215-1824-box-tcg-7zip-launchscan-PASS-8e5d43ab.md](RUN_20261215-1824-box-tcg-7zip-launchscan-PASS-8e5d43ab.md).
 

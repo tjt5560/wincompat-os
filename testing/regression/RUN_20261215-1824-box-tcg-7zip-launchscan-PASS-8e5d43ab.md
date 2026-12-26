@@ -1,4 +1,5 @@
 # First guest PASS of boot.qemu.launch-scan.7zip, box TCG, 2026-12-15 18:24 (WINE image 8e5d43ab)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Tracked summary of Compat's box TCG run of `boot.qemu.launch-scan.7zip` (`compat/launcher/tests/launch-scan-test.sh --mode 7zip --user wcos-user`), run id `20261215-182452-box-f2f3`, started 18:24:52 EST, finished 18:26:36 EST. This is the first guest PASS of this entry. Testing did not run QEMU; the files were read as saved (git-ignored) in `testing/results/20261215-182452-box-f2f3/` and `testing/results/launch-scan-20261215-182452/`. Times are America/Toronto (EST). Earlier failures: [RUN_20261215-1722-minipc-kvm-7zip.md](RUN_20261215-1722-minipc-kvm-7zip.md) (KVM on the test mini PC, rc=53) and [RUN_20261215-1750-box-tcg-7zip-after-b08fff5.md](RUN_20261215-1750-box-tcg-7zip-after-b08fff5.md) (box TCG, rc=53, disk full).
 

@@ -1,4 +1,5 @@
 # DB Browser under emulation: three CPU settings on the box, 2026-12-22
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Not a sign-off run.** It used the older test disk, not the rebuilt preview image. Times are America/Toronto (EST).
 

@@ -1,4 +1,5 @@
 # Guest Wine Run Record: Syncthing 2.2.0 (x64, Go) — Box TCG
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - **Date:** 2026-12-17 20:40–20:46 EST (~335 s wall)
 - **Host / accelerator:** shared box QEMU TCG (`-snapshot`, non-root)

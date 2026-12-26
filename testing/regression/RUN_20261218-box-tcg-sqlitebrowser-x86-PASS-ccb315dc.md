@@ -1,4 +1,5 @@
 # Guest Wine Run Record: DB Browser for SQLite 3.13.1 (x86 WoW64, Qt5 GUI) — Box TCG
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - **Date:** 2026-12-18 17:10–17:16 EST (~362 s wall)
 - **Host / accelerator:** shared box QEMU TCG (`-snapshot`, non-root)

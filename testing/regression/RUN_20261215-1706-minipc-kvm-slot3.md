@@ -1,4 +1,5 @@
 # KVM slot3 repeats on the test mini PC, 2026-12-15 (Phase 1 exit 1)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Tracked summary of the three KVM runs of `boot.qemu.slot3-security.kvm` (entry added in `81490c4`), run by Kernel on the test mini PC (WSL Debian, runner label `minipc-kvm`, QEMU accel `kvm`, `-machine q35,accel=kvm -cpu max -smp 4 -m 2G`). Full results are git-ignored, archived on the shared box in `testing/evidence/20261215-minipc-kvm-slot3/` (manifest `testing/evidence/20261215-minipc-kvm-slot3.sha256`, sha256 `7c8ea0d836348a0c01349e3325f0c38ac19bd5fa14e7a8e5abf0e0ee13426baa`). Values below were read from each run's `summary.json` and log. Times are America/Toronto.
 

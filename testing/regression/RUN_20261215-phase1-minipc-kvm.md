@@ -1,4 +1,5 @@
 # Phase 1 runs on the test mini PC under KVM, 2026-12-15 17:52-18:12 (source 549386a)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Tracked summary of Kernel's Phase 1 runs on the test mini PC (runner label `minipc-kvm`, KVM). Source commit `549386a` (`SOURCE_COMMIT` in the bundle). Testing did not run QEMU or touch the test mini PC; everything below was read from the saved files on the shared box under `kernel/minipc/work/phase1/results/` (git-ignored): `kernel10-run1..10/`, `7zip3-run1..3/`, `smokeall/`, `smokeall-first-attempt-QEMU_ACCEL-kvm/` and `pc-logs/`. Times are America/Toronto (EST).
 

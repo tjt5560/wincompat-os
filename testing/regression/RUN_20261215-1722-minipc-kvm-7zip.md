@@ -1,4 +1,5 @@
 # 7-Zip launch-scan KVM run on the test mini PC, 2026-12-15 17:22 (FAIL, rc=53)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Tracked summary of Compat's KVM run of the launch-scan 7zip mode (`compat/launcher/tests/launch-scan-test.sh --mode 7zip --user wcos-user`, suite entry `boot.qemu.launch-scan.7zip`, last changed in `cec52c7`), run by Compat on the test mini PC at 17:22 EST. Testing did not run QEMU or touch the test mini PC for this record. Results are git-ignored and kept on the shared box under `<box-results>/wcos-runs/minipc-7zip/` (results dir `compat-7zip/results/20261215-172253/`: `serial.clean.log`, `boot-test.out`, `image-sha256.txt`, `qemu-cmdline.txt`, `qemu.out`, `rc.txt`). Times are America/Toronto (EST).
 

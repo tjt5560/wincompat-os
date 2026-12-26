@@ -1,4 +1,5 @@
 # Guest Wine Run Record: qView 7.1 (x64, Qt 6.8 GUI) — Box TCG
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - **Date:** 2026-12-19 09:26 EST (QEMU TCG `-snapshot` overlay via `/sbin/wcos-guest-init`)
 - **Host / accelerator:** shared box QEMU TCG (`-snapshot`, non-root `wcos-app`)

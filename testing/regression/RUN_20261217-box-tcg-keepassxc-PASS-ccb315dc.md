@@ -1,4 +1,5 @@
 # Guest Wine run — 2026-12-17, box TCG, `keepassxc-portable-2.7.12` (32 passed, 0 failed)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - **Date:** 2026-12-17 19:18 EST
 - **Host:** shared box (`qemu-system-x86_64`, `accel=tcg`, `-smp 4 -m 3G -snapshot`)

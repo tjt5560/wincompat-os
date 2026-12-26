@@ -1,4 +1,5 @@
 # Git hooks
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - `pre-commit`: runs `python3 testing/privacy/privacy_lint.py` (privacy patterns plus the secret
   scan) and stops the commit unless it prints `privacy-lint: OK`. Then runs the advisory

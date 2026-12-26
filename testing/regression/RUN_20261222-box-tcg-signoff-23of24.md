@@ -1,4 +1,5 @@
 # Box: Phase 2 sign-off runs, 2026-12-22
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **All ten listed apps passed in three corpus runs in a row on the rebuilt preview image. Each run still counts as a failed
 corpus run, because DB Browser crashed every time.** The fast run had 1 failure, outside the image. This is the box's half;

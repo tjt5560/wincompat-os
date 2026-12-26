@@ -1,4 +1,5 @@
 # Test PC: Phase 2 sign-off run, 2026-12-22
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Three corpus runs in a row passed on the rebuilt preview image. The full suite around them had 3 failures.** This is the
 test PC's half. The box's three runs are not done. Times are America/Toronto (EST).

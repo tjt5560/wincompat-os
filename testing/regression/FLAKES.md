@@ -1,4 +1,5 @@
 # WCOS flaky-test register
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Owner: Testing. One row per intermittent or unexplained failure. Times are America/Toronto (ET).
 

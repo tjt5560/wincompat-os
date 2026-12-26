@@ -1,4 +1,5 @@
 # Test mini PC Phase 1 exit 5 KVM rerun, 2026-12-16 15:54-15:57 (source 59412dc)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Tracked summary of Kernel's clean-tree A/B rollback rerun under KVM on the test mini PC, for Phase 1 exit 5. Kernel announced it in the journal (7b5c289). Testing did not run QEMU or touch the test mini PC; everything below was read from the box copy `kernel/minipc/work/exit5-kvm-59412dc/exit5-kvm-59412dc/` (git-ignored): the run logs `20261216-1553-kernel-exit5-kvm.log` (first attempt) and `20261216-1554-kernel-exit5-kvm.log` (rerun), `ab-rollback-{bootcheck,watchdog}{,.clean}.log`, `build-abtest-{bootcheck,watchdog}.log`, `exitcodes.txt`, `run-exit5.sh`, `METADATA.txt` and `SHA256SUMS`. The original run log is in the test mini PC's VM log folder. Times are America/Toronto (EST).
 

@@ -1,4 +1,5 @@
 # Test PC: first corpus sign-off trial and DB Browser under emulation, 2026-12-22
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Not a sign-off run.** Everything here used the Dec 19 images. Times are America/Toronto (EST).
 

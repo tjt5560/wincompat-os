@@ -1,4 +1,5 @@
 # Box TCG 3x consecutive PASS of boot.qemu.wine-7zip, 2026-12-17 (rootfs ccb315dc)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Durable, tracked summary of Compat's 3 consecutive box TCG runs of `boot.qemu.wine-7zip` on the rebuilt `rootfs-wine.ext4` (with the pre-baked read-only `/usr/share/wcos/wine-prefix-template`, cutting `wineboot` from ~59 s to 2 s), for Phase 2 exits 1, 2 (box half) and 3. The full logs are git-ignored and archived on the shared box under `testing/evidence/20261217-165806-box-phase2-3x-ccb315dc/` with manifest `testing/evidence/20261217-165806-box-phase2-3x-ccb315dc.sha256` (sha256 `63debcfb696c939d798c0fdd855e7494fdc66c63799aea0e61e82a15b7e7fa2f`). Generated directly from the archived logs and `summary.json` files; nothing below was retyped by hand. Times are America/Toronto (EST).
 

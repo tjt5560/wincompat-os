@@ -1,4 +1,5 @@
 # Guest Wine Run Record: FLAC 1.5.0 (x64 lossless audio codec) — Box TCG
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - **Date:** 2026-12-21 16:40 EST (QEMU TCG `-snapshot` overlay via `/sbin/wcos-guest-init`)
 - **Host / accelerator:** shared box QEMU TCG (`-M q35 -cpu max -smp 4 -m 2048 -snapshot`, non-root `wcos-app`)

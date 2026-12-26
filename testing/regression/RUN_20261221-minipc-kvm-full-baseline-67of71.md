@@ -1,4 +1,5 @@
 # Test PC full non-root KVM smoke baseline, 2026-12-21 (Dec 19 Wine image)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Baseline only, not the Phase 2 sign-off run.** The `wcos-systemd-wine.img` used here predates the security broker
 installer fix. Sign-off needs the rebuilt image. Times are America/Toronto (EST).

@@ -1,4 +1,5 @@
 # Guest Wine Run Record: FLAC 1.5.0 (x64 lossless audio codec), test PC KVM
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - **Date:** 2026-12-21, after the Testing team's full smoke baseline (`RUN_20261221-minipc-kvm-full-baseline-67of71.md`)
 - **Host / accelerator:** test PC, QEMU with KVM, 4 CPUs, 2 GB, non-root `wcos-app` in the guest; run by the Testing team

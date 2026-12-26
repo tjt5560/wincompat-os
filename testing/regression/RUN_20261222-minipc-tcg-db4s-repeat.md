@@ -1,4 +1,5 @@
 # Test PC: DB Browser under emulation, second boot of each setting, 2026-12-22
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Not a sign-off run.** Both boots gave the same result as the first ones. Times are America/Toronto (EST).
 

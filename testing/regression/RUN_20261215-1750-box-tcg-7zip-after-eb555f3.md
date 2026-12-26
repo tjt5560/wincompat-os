@@ -1,4 +1,5 @@
 # 7-Zip launch-scan box TCG runs after b08fff5, 2026-12-15 17:50 and 17:53 (still FAIL, rc=53)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Tracked summary of Compat's two box TCG runs of the launch-scan 7zip mode (`compat/launcher/tests/launch-scan-test.sh --mode 7zip --user wcos-user`, suite entry `boot.qemu.launch-scan.7zip`) after `b08fff5`. Testing did not run QEMU for this record; the files were read as saved. Results are git-ignored, kept on the shared box under `<box-results>/wcos-runs/box-tcg/` and identically under `testing/results/launch-scan-tcg-b08fff5/` and `testing/results/launch-scan-tcg-diag1/` (`cmp` confirms the serial logs, host.out and image-sha256 files are the same). Times are America/Toronto (EST). Follow-up to `RUN_20261215-1722-minipc-kvm-7zip.md`.
 

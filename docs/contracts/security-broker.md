@@ -1,4 +1,5 @@
 # Contract: security broker (`org.wcos.Security1`)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 | | |
 |---|---|

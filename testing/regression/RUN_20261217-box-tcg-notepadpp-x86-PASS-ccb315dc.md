@@ -1,4 +1,5 @@
 # Guest Run Record — `notepadpp-x86-8.9.9.1` (Box TCG, 2026-12-17)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - **Date / Time:** 2026-12-17 18:38–18:44 EST (America/Toronto)
 - **Host:** shared box (`qemu-system-x86_64`, `-machine q35,accel=tcg -cpu max -smp 4 -m 3G -snapshot`)

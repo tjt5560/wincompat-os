@@ -1,4 +1,5 @@
 # Test PC KVM 3x consecutive PASS of boot.qemu.wine-7zip, 2026-12-17 (rootfs ccb315dc)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Durable, tracked summary of Compat's 3 consecutive non-root KVM runs of `boot.qemu.wine-7zip` on the test PC using the rebuilt `rootfs-wine.ext4` (with the pre-baked read-only `/usr/share/wcos/wine-prefix-template`, cutting `wineboot` to 0-1 s under KVM), completing the test PC half of Phase 2 exits 1, 2, and 3 alongside the box TCG 3/3 record (`testing/regression/RUN_20261217-box-tcg-wine-3x-PASS-ccb315dc.md`). Full logs are git-ignored and archived on the shared box under `testing/evidence/20261217-181931-minipc-kvm-phase2-3x-ccb315dc/` with manifest `testing/evidence/20261217-181931-minipc-kvm-phase2-3x-ccb315dc.sha256` (sha256 `f55e9272860451cba7165e4c6db55831872cc50fdbfad1f85ac6695e88bb9bb4`). Generated directly from the archived logs and `summary.json` files; nothing below was retyped by hand. Times are America/Toronto (EST).
 

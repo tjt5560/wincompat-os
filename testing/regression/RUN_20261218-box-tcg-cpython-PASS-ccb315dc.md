@@ -1,4 +1,5 @@
 # Guest Wine Run Record: CPython 3.13.17 Embeddable (x64, C/ctypes/SQLite/OpenSSL) — Box TCG
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - **Date:** 2026-12-18 16:50–16:56 EST (~350 s wall)
 - **Host / accelerator:** shared box QEMU TCG (`-snapshot`, non-root)

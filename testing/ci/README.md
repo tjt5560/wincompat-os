@@ -1,4 +1,5 @@
 # testing/ci: CI helpers, the CI parity image and ci-local
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 ## CI parity: one pinned image for GitHub and local runs
 

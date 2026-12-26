@@ -1,4 +1,5 @@
 # Test mini PC smoke-all rerun 3 as root, 2026-12-15 19:31-19:39 (source e155d27)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Tracked summary of Kernel's third `make smoke-all` rerun on the test mini PC as root, run id `20261215-193140-minipc-kvm-9bab` (runner label `minipc-kvm`). Testing did not run QEMU or touch the test mini PC; everything below was read from the box copy `kernel/minipc/work/phase1-rerun3/` (git-ignored): `rerun3-pc-logs/20261215-1930-kernel-setup.log`, `rerun3-pc-logs/20261215-1931-kernel-smokeall.log`, and `smokeall/` (`summary.json`, `junit.xml`, per-entry logs). Times are America/Toronto (EST). Previous runs: [rerun 2](RUN_20261215-1858-minipc-smokeall-root-rerun2.md), [1837 rerun](RUN_20261215-1837-minipc-smokeall-root-rerun.md), [Phase 1 record](RUN_20261215-phase1-minipc-kvm.md).
 

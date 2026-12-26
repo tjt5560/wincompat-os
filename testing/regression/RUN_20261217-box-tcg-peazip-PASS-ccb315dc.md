@@ -1,4 +1,5 @@
 # Guest Wine Run Record: PeaZip 11.5.0 portable (x64, LCL) — Box TCG
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - **Date:** 2026-12-17 19:51–19:56 EST (~300 s wall)
 - **Host / accelerator:** shared box QEMU TCG (`-snapshot`, non-root)
