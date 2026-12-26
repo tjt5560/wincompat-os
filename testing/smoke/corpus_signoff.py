@@ -69,7 +69,7 @@ def _has_control_chars(raw: str) -> bool:
 
 
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    r"""(?:/root(?=/|$)|/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
     re.IGNORECASE,
 )
 
@@ -86,7 +86,7 @@ def _assert_safe_path(path: pathlib.Path | str, label: str = "path") -> pathlib.
         raise ValueError(f"{label}: refusing parent traversal in {_scrub_pii(str(path))}")
     abs_norm = os.path.normpath(os.path.abspath(raw))
     if _is_forbidden_sys_path(raw) or _is_forbidden_sys_path(abs_norm):
-        raise ValueError(f"{label}: refusing system path {path}")
+        raise ValueError(f"{label}: refusing system path {_scrub_pii(str(path))}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
     for anc in cur.parents:
         try:
@@ -94,28 +94,28 @@ def _assert_safe_path(path: pathlib.Path | str, label: str = "path") -> pathlib.
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ValueError(f"{label}: refusing non-directory ancestor {anc}") from exc
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_pii(str(anc))}") from exc
         if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
-            raise ValueError(f"{label}: refusing symlink or non-directory ancestor {anc}")
+            raise ValueError(f"{label}: refusing symlink or non-directory ancestor {_scrub_pii(str(anc))}")
     try:
         st = os.lstat(cur)
     except FileNotFoundError:
         st = None
     except NotADirectoryError as exc:
-        raise ValueError(f"{label}: refusing non-directory ancestor {cur}") from exc
+        raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_pii(str(cur))}") from exc
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: refusing symlink {cur}")
+            raise ValueError(f"{label}: refusing symlink {_scrub_pii(str(cur))}")
         if (
             stat.S_ISFIFO(st.st_mode)
             or stat.S_ISSOCK(st.st_mode)
             or stat.S_ISBLK(st.st_mode)
             or stat.S_ISCHR(st.st_mode)
         ):
-            raise ValueError(f"{label}: refusing special file {cur}")
+            raise ValueError(f"{label}: refusing special file {_scrub_pii(str(cur))}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
-        raise ValueError(f"{label}: refusing resolved system path {resolved}")
+        raise ValueError(f"{label}: refusing resolved system path {_scrub_pii(str(resolved))}")
     return path
 
 
@@ -151,7 +151,7 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
         if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
             raise PermissionError(f"{label}: unreadable file {_scrub_pii(str(path))}")
         if st.st_size > max_bytes:
-            raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+            raise ValueError(f"{label}: {_scrub_pii(str(path))} exceeds {max_bytes} bytes")
         chunks = []
         total = 0
         while True:
@@ -160,7 +160,7 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+                raise ValueError(f"{label}: {_scrub_pii(str(path))} exceeds {max_bytes} bytes")
             chunks.append(chunk)
     finally:
         os.close(fd)
@@ -199,7 +199,7 @@ def _write_json_atomic_0600(path: pathlib.Path, payload: dict) -> None:
     except FileNotFoundError:
         st = None
     if st is not None and not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"run.json: refusing non-regular target {path}")
+        raise ValueError(f"run.json: refusing non-regular target {_scrub_pii(str(path))}")
     parent = path.parent
     _assert_writable_dir(parent, label="output directory")
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -236,7 +236,7 @@ def sha256(path):
     fd = os.open(str(p), flags)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"sha256: refusing non-regular file {p}")
+            raise ValueError(f"sha256: refusing non-regular file {_scrub_pii(str(p))}")
         with os.fdopen(fd, "rb") as f:
             fd = -1
             return hashlib.file_digest(f, "sha256").hexdigest()
@@ -407,6 +407,12 @@ def main(argv=None):
             return report(*judge(corpus, log_text))
         if args.criterion2 is not None:
             c2_dirs = [_assert_safe_path(d, label="--criterion2") for d in args.criterion2]
+            for d in c2_dirs:
+                if not d.is_dir():
+                    raise ValueError(f"--criterion2: not a directory ({_scrub_pii(str(d))})")
+                dst = os.lstat(d)
+                if (stat.S_IMODE(dst.st_mode) & 0o555) == 0 or not os.access(d, os.R_OK | os.X_OK):
+                    raise PermissionError(f"--criterion2: unreadable directory ({_scrub_pii(str(d))})")
             problems = criterion2(corpus, wanted_apps(), c2_dirs)
             for p in problems:
                 print(f"  problem: {p}")
@@ -415,6 +421,8 @@ def main(argv=None):
         if args.image_sha256 is not None and (_has_control_chars(args.image_sha256) or not re.fullmatch(r"[0-9a-fA-F]{64}", args.image_sha256)):
             raise ValueError("--image-sha256 must be a 64-character hex SHA-256 digest")
         args.image = _assert_safe_path(args.image, label="--image")
+        if args.image.exists() and not args.image.is_file():
+            raise ValueError(f"--image: not a regular file ({_scrub_pii(str(args.image))})")
     except (OSError, ValueError, tomllib.TOMLDecodeError) as e:
         print(f"CORPUS-SIGNOFF: ERROR {_scrub_pii(str(e))}", file=sys.stderr)
         return 2

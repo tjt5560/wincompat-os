@@ -333,7 +333,7 @@ def main(argv=None):
     if "root_ext4" in info:
         print(f"  image: {info['image_mib']} MiB, root usable free: {info['root_ext4']['usable_free_mib']:.1f} MiB")
     for p in problems:
-        print(f"  problem: {p}")
+        print(f"  problem: {_scrub_pii(str(p))}")
     print(f"DATA-LAYOUT: {'FAIL' if problems else 'PASS'}")
     return 1 if problems else 0
 

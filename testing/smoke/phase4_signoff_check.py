@@ -36,7 +36,7 @@ def _has_control_chars(raw: str) -> bool:
 
 
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    r"""(?:/root(?=/|$)|/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
     re.IGNORECASE,
 )
 
@@ -52,7 +52,7 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: refusing parent traversal in {_scrub_pii(str(p))}")
     if _is_forbidden_sys_path(raw):
-        raise ValueError(f"{label}: refusing system path {p}")
+        raise ValueError(f"{label}: refusing system path {_scrub_pii(str(p))}")
     cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
     for anc in cur.parents:
         try:
@@ -71,12 +71,12 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
         raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_pii(str(cur))}") from exc
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: refusing symlink {p}")
+            raise ValueError(f"{label}: refusing symlink {_scrub_pii(str(p))}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"{label}: refusing special file {p}")
+            raise ValueError(f"{label}: refusing special file {_scrub_pii(str(p))}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
-        raise ValueError(f"{label}: refusing resolved system path {resolved}")
+        raise ValueError(f"{label}: refusing resolved system path {_scrub_pii(str(resolved))}")
     return p
 
 
@@ -112,7 +112,7 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int = MAX_LOG_BYTES, label
         if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
             raise PermissionError(f"{label}: unreadable file {_scrub_pii(str(path))}")
         if st.st_size > max_bytes:
-            raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+            raise ValueError(f"{label}: {_scrub_pii(str(path))} exceeds {max_bytes} bytes")
         chunks = []
         total = 0
         while True:
@@ -121,7 +121,7 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int = MAX_LOG_BYTES, label
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+                raise ValueError(f"{label}: {_scrub_pii(str(path))} exceeds {max_bytes} bytes")
             chunks.append(chunk)
     finally:
         os.close(fd)
@@ -276,8 +276,18 @@ def eval_exit7(text):
     }
 
 
+def _assert_readable_dir(path, label: str = "--run-dir") -> pathlib.Path:
+    d = _assert_safe_path(path, label=label)
+    if not d.is_dir():
+        raise ValueError(f"{label}: not a directory ({_scrub_pii(str(d))})")
+    st = os.lstat(d)
+    if (stat.S_IMODE(st.st_mode) & 0o555) == 0 or not os.access(d, os.R_OK | os.X_OK):
+        raise PermissionError(f"{label}: unreadable directory ({_scrub_pii(str(d))})")
+    return d
+
+
 def evaluate_run_dir(run_dir):
-    d = _assert_safe_path(run_dir, label="--run-dir")
+    d = _assert_readable_dir(run_dir, label="--run-dir")
 
     def read_first(*relpaths):
         for rel in relpaths:

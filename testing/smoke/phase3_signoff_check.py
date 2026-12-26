@@ -54,7 +54,7 @@ def _is_forbidden_sys_path(raw: str) -> bool:
 
 
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    r"""(?:/root(?=/|$)|/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
     re.IGNORECASE,
 )
 
@@ -73,7 +73,7 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     real_norm = os.path.normpath(os.path.realpath(abs_norm))
     for cand in (raw, abs_norm, real_norm):
         if _is_forbidden_sys_path(cand):
-            raise ValueError(f"{label}: /dev, /proc, and /sys paths are refused ({raw!r})")
+            raise ValueError(f"{label}: /dev, /proc, and /sys paths are refused ({_scrub_pii(repr(raw))})")
     cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
     for node in (cur, *cur.parents):
         try:
@@ -108,9 +108,9 @@ def _read_text(path):
         return ""
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise ValueError(f"log file: symlink refused ({p})") from exc
+            raise ValueError(f"log file: symlink refused ({_scrub_pii(str(p))})") from exc
         if exc.errno in (errno.ENXIO, errno.EAGAIN, errno.EWOULDBLOCK):
-            raise ValueError(f"log file: non-regular file or FIFO refused ({p})") from exc
+            raise ValueError(f"log file: non-regular file or FIFO refused ({_scrub_pii(str(p))})") from exc
         raise
     try:
         st = os.fstat(fd)
@@ -119,7 +119,7 @@ def _read_text(path):
         if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
             raise PermissionError(f"log file: unreadable file ({_scrub_pii(str(p))})")
         if st.st_size > MAX_LOG_BYTES:
-            raise ValueError(f"log file: exceeds {MAX_LOG_BYTES} byte limit ({p})")
+            raise ValueError(f"log file: exceeds {MAX_LOG_BYTES} byte limit ({_scrub_pii(str(p))})")
         chunks = []
         total = 0
         while True:
@@ -128,7 +128,7 @@ def _read_text(path):
                 break
             total += len(chunk)
             if total > MAX_LOG_BYTES:
-                raise ValueError(f"log file: exceeds {MAX_LOG_BYTES} byte limit ({p})")
+                raise ValueError(f"log file: exceeds {MAX_LOG_BYTES} byte limit ({_scrub_pii(str(p))})")
             chunks.append(chunk)
     finally:
         os.close(fd)
@@ -303,9 +303,19 @@ def parse_machine_info(text):
     return info
 
 
+def _assert_readable_dir(path, label: str = "dir") -> pathlib.Path:
+    d = _assert_safe_path(path, label=label)
+    if not d.is_dir():
+        raise ValueError(f"{label}: not a directory ({_scrub_pii(str(d))})")
+    st = os.lstat(d)
+    if (stat.S_IMODE(st.st_mode) & 0o555) == 0 or not os.access(d, os.R_OK | os.X_OK):
+        raise PermissionError(f"{label}: unreadable directory ({_scrub_pii(str(d))})")
+    return d
+
+
 def evaluate_ref_dir(ref_dir, network_log=None):
     """Evaluate a desktop_reference.sh run directory + optional external network_quiet.log."""
-    d = _assert_safe_path(ref_dir, label="ref-dir")
+    d = _assert_readable_dir(ref_dir, label="ref-dir")
     e1 = eval_exit1(_read_text(d / "picture.log"))
     e2 = eval_exit2(_read_text(d / "window.log"))
     scroll_logs = [(f"themes-scroll-{i}", _read_text(d / f"themes-scroll-{i}.log")) for i in (1, 2, 3)]
@@ -327,7 +337,7 @@ def evaluate_ref_dir(ref_dir, network_log=None):
 
 def evaluate_box_dir(box_dir):
     """Evaluate a box-side Phase 3 run directory (Exit 4 always fails strict sign-off)."""
-    d = _assert_safe_path(box_dir, label="box-dir")
+    d = _assert_readable_dir(box_dir, label="box-dir")
     e1 = eval_exit1(_read_text(d / "desktop_screenshot.log"))
     e2 = eval_exit2(_read_text(d / "desktop_window.log"))
     sl = [("shell_live", _read_text(d / "shell_live.log"))]

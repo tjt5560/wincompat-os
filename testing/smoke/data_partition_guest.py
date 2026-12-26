@@ -139,7 +139,7 @@ def prepare_missing_data_image(src, dst):
     shutil.copyfile(src, dst)
     _size, _first, _last, parts = dlayout.read_gpt(dst)
     if len(parts) < 3:
-        raise ValueError(f"expected >= 3 partitions in {src}, found {len(parts)}")
+        raise ValueError(f"expected >= 3 partitions in {_scrub_pii(str(src))}, found {len(parts)}")
     with open(dst, "r+b") as f:
         f.seek(dlayout.SECTOR)
         hdr = f.read(92)
@@ -156,7 +156,7 @@ def prepare_damaged_data_image(src, dst):
     shutil.copyfile(src, dst)
     _size, _first, _last, parts = dlayout.read_gpt(dst)
     if len(parts) < 3:
-        raise ValueError(f"expected >= 3 partitions in {src}, found {len(parts)}")
+        raise ValueError(f"expected >= 3 partitions in {_scrub_pii(str(src))}, found {len(parts)}")
     p3_offset = parts[2]["first_lba"] * dlayout.SECTOR
     with open(dst, "r+b") as f:
         # Zero the ext4 superblock magic (0xEF53 at offset +1024 + 0x38) so ext4 mount fails closed.
@@ -493,7 +493,7 @@ def main(argv=None):
         if args.stage_only is not None:
             stage_dir = _assert_writable_dir(args.stage_only, label="stage-only")
             stage_guest_unit(stage_dir, args.case)
-            print(f"STAGED: {args.case} -> {stage_dir}")
+            print(f"STAGED: {args.case} -> {_scrub_pii(str(stage_dir))}")
             return 0
         if args.verdict_only is not None:
             vdir = _assert_safe_cli_path(args.verdict_only, label="verdict-only")
@@ -502,6 +502,8 @@ def main(argv=None):
             print("SKIP: no WCOS_DATA=1 image given (set --image or WCOS_DATA_IMAGE)")
             return 77
         img = _assert_safe_cli_path(args.image, label="image")
+        if img.exists() and not img.is_file():
+            raise ValueError(f"image: not a regular file ({_scrub_pii(str(img))})")
         rdir = _assert_writable_dir(args.results_dir, label="results-dir")
         return run_case(img, args.case, rdir, timeout=args.timeout)
     except (ValueError, OSError) as exc:
