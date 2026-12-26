@@ -104,6 +104,8 @@ def gpu_metadata_for_app(entry: dict[str, Any]) -> dict[str, str]:
 
     Raises ValueError on an invalid explicit gpu_tier or d3d_backend in corpus.toml.
     """
+    if not isinstance(entry, dict):
+        raise ValueError("corpus entry must be a dict")
     app_id = str(entry.get("id", "<unknown>"))
     kind = str(entry.get("kind", "")).strip().lower()
     explicit_tier = entry["gpu_tier"] if "gpu_tier" in entry else entry.get("min_gpu_tier")
@@ -270,7 +272,7 @@ def classify_app_for_gpu_tier(
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -306,22 +308,22 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ValueError(f"{path}: refusing non-directory ancestor {anc}") from exc
+            raise ValueError(f"{_scrub_user_path(path)}: refusing non-directory ancestor {_scrub_user_path(anc)}") from exc
         if stat.S_ISLNK(ast_st.st_mode):
-            raise ValueError(f"{path}: refusing symlinked ancestor {anc}")
+            raise ValueError(f"{_scrub_user_path(path)}: refusing symlinked ancestor {_scrub_user_path(anc)}")
         if not stat.S_ISDIR(ast_st.st_mode):
-            raise ValueError(f"{path}: refusing non-directory ancestor {anc}")
+            raise ValueError(f"{_scrub_user_path(path)}: refusing non-directory ancestor {_scrub_user_path(anc)}")
     try:
         t_st = os.lstat(raw_p)
     except FileNotFoundError:
         t_st = None
     except NotADirectoryError as exc:
-        raise ValueError(f"{path}: refusing non-directory ancestor") from exc
+        raise ValueError(f"{_scrub_user_path(path)}: refusing non-directory ancestor") from exc
     if t_st is not None:
         if stat.S_ISLNK(t_st.st_mode):
             raise OSError(errno.ELOOP, "refusing symlink", raw_p)
         if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
-            raise ValueError(f"{path}: refusing special file")
+            raise ValueError(f"{_scrub_user_path(path)}: refusing special file")
         if (t_st.st_mode & 0o444) == 0:
             raise ValueError(f"{_scrub_user_path(path)}: unreadable file (mode 0000)")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
@@ -329,11 +331,11 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{path}: not a regular file")
+            raise ValueError(f"{_scrub_user_path(path)}: not a regular file")
         if (st.st_mode & 0o444) == 0:
             raise ValueError(f"{_scrub_user_path(path)}: unreadable file (mode 0000)")
         if st.st_size > max_bytes:
-            raise ValueError(f"{path}: exceeds {max_bytes} byte limit")
+            raise ValueError(f"{_scrub_user_path(path)}: exceeds {max_bytes} byte limit")
         chunks: list[bytes] = []
         total = 0
         while True:
@@ -342,7 +344,7 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError(f"{path}: exceeds {max_bytes} byte limit")
+                raise ValueError(f"{_scrub_user_path(path)}: exceeds {max_bytes} byte limit")
             chunks.append(chunk)
     finally:
         os.close(fd)
@@ -365,10 +367,10 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
             object_pairs_hook=_strict_pairs,
         )
     except (UnicodeDecodeError, ValueError) as exc:
-        raise ValueError(f"{path}: corrupt hwcheck JSON: {exc}") from exc
+        raise ValueError(f"{_scrub_user_path(path)}: corrupt hwcheck JSON: {exc}") from exc
 
     if not isinstance(doc, dict) or not isinstance(doc.get("gpus"), dict):
-        raise ValueError(f"{path}: missing required 'gpus' object")
+        raise ValueError(f"{_scrub_user_path(path)}: missing required 'gpus' object")
 
     gpus = doc["gpus"]
     best = tier_info(gpus.get("best_tier"))

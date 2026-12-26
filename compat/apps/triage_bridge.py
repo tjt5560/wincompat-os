@@ -59,7 +59,7 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -116,7 +116,7 @@ def _read_safe_regular_json(path: pathlib.Path, *, max_bytes: int, label: str) -
     try:
         st = os.lstat(str(path))
     except OSError as exc:
-        raise BridgeError(f"{label}: cannot stat {path}: {exc}") from exc
+        raise BridgeError(f"{label}: cannot stat {_scrub_user_path(path)}: {_scrub_user_path(exc)}") from exc
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
         raise BridgeError(f"{label}: refusing symlink or non-regular file {path.name}")
     if (st.st_mode & 0o444) == 0:
@@ -165,6 +165,8 @@ def _scan_value_for_pii(value: Any, *, path: str = "$") -> list[str]:
 
 def validate_hw_report(hw_data: dict[str, Any]) -> dict[str, Any]:
     """Validate a wcos-hw-report-v1 object fail-closed and return a bounded summary."""
+    if not isinstance(hw_data, dict):
+        raise BridgeError("hw_report: top-level JSON must be an object")
     schema = hw_data.get("schema")
     if schema != EXPECTED_HW_SCHEMA:
         raise BridgeError(
@@ -241,6 +243,7 @@ def merge_intake_reports(
             f"compat_report: failed verification ({'; '.join(verrs) or 'invalid'})"
         )
 
+    _check_not_system_path(compat_center_path, "compat_center")
     cc_index = feedback_triage._load_compat_center_index(compat_center_path)
     triage_bucket = feedback_triage.classify_report(report, cc_index)
     app_id = str(report["app_id"])

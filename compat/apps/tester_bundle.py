@@ -23,7 +23,7 @@ import argparse
 import re
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s'\")]+)",
+    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s'\")]+)",
     re.IGNORECASE,
 )
 
@@ -545,7 +545,7 @@ def verify_tester_bundle(bundle_dir: pathlib.Path) -> dict[str, Any]:
                 if not isinstance(parsed, dict) or not isinstance(parsed.get("apps"), list):
                     errors.append("compat_center.json missing apps list")
                     continue
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            except (UnicodeDecodeError, ValueError) as exc:
                 errors.append(f"compat_center.json invalid JSON: {exc}")
                 continue
         verified.append(fname)
