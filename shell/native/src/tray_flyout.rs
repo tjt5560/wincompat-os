@@ -55,7 +55,11 @@ fn plain_label(class: &str, s: &str) -> gtk::Label {
 pub fn local_today() -> CalendarDate {
     glib::DateTime::now_local()
         .ok()
-        .and_then(|dt| CalendarDate::new(dt.year(), dt.month() as u8, dt.day_of_month() as u8))
+        .and_then(|dt| {
+            let month = u8::try_from(dt.month()).ok()?;
+            let day = u8::try_from(dt.day_of_month()).ok()?;
+            CalendarDate::new(dt.year(), month, day)
+        })
         .unwrap_or(CalendarDate {
             year: 2026,
             month: 1,
@@ -419,11 +423,17 @@ impl TrayFlyout {
             l.set_use_markup(false);
             l.add_css_class("wcos-cal-head");
             l.set_halign(gtk::Align::Center);
-            self.cal_grid.attach(&l, col as i32, 0, 1, 1);
+            if let Ok(col_i32) = i32::try_from(col) {
+                self.cal_grid.attach(&l, col_i32, 0, 1, 1);
+            }
         }
         for (idx, cell) in grid.cells.iter().enumerate() {
-            let row = (idx / 7) as i32 + 1;
-            let col = (idx % 7) as i32;
+            let Ok(row) = i32::try_from(idx / 7).map(|r| r + 1) else {
+                continue;
+            };
+            let Ok(col) = i32::try_from(idx % 7) else {
+                continue;
+            };
             let text = cell.map(|d| d.to_string()).unwrap_or_default();
             let l = gtk::Label::new(Some(&text));
             l.set_use_markup(false);

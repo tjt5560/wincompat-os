@@ -898,11 +898,14 @@ impl Shell {
                 let loaded = wallpaper::validate_custom_path(&path.to_string_lossy())
                     .ok()
                     .and_then(|(valid, _)| {
-                        read_bounded_regular_file(&valid, wallpaper::MAX_WALLPAPER_BYTES as usize)
-                            .ok()
-                            .and_then(|bytes| {
-                                gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok()
-                            })
+                        read_bounded_regular_file(
+                            &valid,
+                            usize::try_from(wallpaper::MAX_WALLPAPER_BYTES).unwrap_or(usize::MAX),
+                        )
+                        .ok()
+                        .and_then(|bytes| {
+                            gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok()
+                        })
                     });
                 if let Some(tex) = loaded {
                     self.wallpaper_pic.set_paintable(Some(&tex));

@@ -152,7 +152,7 @@ fn human_size(bytes: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
-    format!("{v:.1} {}", UNITS[i])
+    format!("{v:.1} {}", UNITS.get(i).copied().unwrap_or("TB"))
 }
 
 const MAX_MOUNTINFO_BYTES: u64 = 256 * 1024;
@@ -913,7 +913,10 @@ impl Explorer {
         let bits = self.selection.selection();
         let mut out = Vec::new();
         for i in 0..bits.size() {
-            let pos = bits.nth(i as u32);
+            let Ok(idx_u32) = u32::try_from(i) else {
+                break;
+            };
+            let pos = bits.nth(idx_u32);
             if let Some(r) = self.row_at(pos) {
                 out.push(r);
             }
@@ -1296,11 +1299,10 @@ impl Explorer {
                 let Some(row) = list.selected_row() else {
                     return;
                 };
-                let idx = row.index();
-                if idx < 0 {
+                let Ok(idx) = usize::try_from(row.index()) else {
                     return;
-                }
-                let Some(app) = apps.get(idx as usize) else {
+                };
+                let Some(app) = apps.get(idx) else {
                     return;
                 };
                 match app {
@@ -2283,7 +2285,7 @@ fn ask_buttons(
     dialog.set_buttons(buttons);
     dialog.set_cancel_button(0);
     dialog.set_default_button(0);
-    let n = buttons.len() as i32;
+    let n = i32::try_from(buttons.len()).unwrap_or(i32::MAX);
     dialog.choose(Some(parent), gio::Cancellable::NONE, move |r| {
         // Closing the dialog counts as the first button, which callers make the safe choice.
         done(r.unwrap_or(0).clamp(0, n - 1));
@@ -2535,22 +2537,24 @@ fn decode_file_uri(uri: &str) -> Option<PathBuf> {
     let raw = path_part.as_bytes();
     let mut out = Vec::with_capacity(raw.len());
     let mut i = 0;
-    while i < raw.len() {
-        if raw[i] == b'%' && i + 2 < raw.len() {
-            if let (Some(hi), Some(lo)) = (hex_val(raw[i + 1]), hex_val(raw[i + 2])) {
-                let byte = (hi << 4) | lo;
-                if byte == 0 {
-                    return None;
+    while let Some(&cur) = raw.get(i) {
+        if cur == b'%' {
+            if let (Some(&b1), Some(&b2)) = (raw.get(i + 1), raw.get(i + 2)) {
+                if let (Some(hi), Some(lo)) = (hex_val(b1), hex_val(b2)) {
+                    let byte = (hi << 4) | lo;
+                    if byte == 0 {
+                        return None;
+                    }
+                    out.push(byte);
+                    i += 3;
+                    continue;
                 }
-                out.push(byte);
-                i += 3;
-                continue;
             }
         }
-        if raw[i] == 0 {
+        if cur == 0 {
             return None;
         }
-        out.push(raw[i]);
+        out.push(cur);
         i += 1;
     }
     if out.is_empty() {

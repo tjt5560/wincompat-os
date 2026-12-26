@@ -117,7 +117,7 @@ impl RgbColor {
     pub fn luma_bp(self) -> u16 {
         let num =
             2126u32 * u32::from(self.r) + 7152u32 * u32::from(self.g) + 722u32 * u32::from(self.b);
-        (num / 255) as u16
+        u16::try_from(num / 255).unwrap_or(u16::MAX)
     }
 
     pub fn format(self, fmt: ColorFormat) -> String {

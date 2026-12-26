@@ -406,27 +406,30 @@ impl AutoTilingManager {
     }
 
     pub fn desktop_mut(&mut self, desktop_id: u32) -> &mut DesktopTilingState {
-        if let Some(idx) = self
+        let idx = if let Some(idx) = self
             .desktops
             .iter()
             .position(|d| d.desktop_id == desktop_id)
         {
-            return &mut self.desktops[idx];
-        }
-        if self.desktops.len() >= MAX_TILING_DESKTOPS {
+            idx
+        } else if self.desktops.len() >= MAX_TILING_DESKTOPS {
             if let Some(evict) = self
                 .desktops
                 .iter()
                 .position(|d| d.mode == DesktopLayoutMode::Floating && d.stacks.is_empty())
             {
-                self.desktops[evict] = DesktopTilingState::new(desktop_id);
-                return &mut self.desktops[evict];
+                if let Some(slot) = self.desktops.get_mut(evict) {
+                    *slot = DesktopTilingState::new(desktop_id);
+                }
+                evict
+            } else {
+                self.desktops.len().saturating_sub(1)
             }
-            let last = self.desktops.len() - 1;
-            return &mut self.desktops[last];
-        }
-        let idx = self.desktops.len();
-        self.desktops.push(DesktopTilingState::new(desktop_id));
+        } else {
+            let idx = self.desktops.len();
+            self.desktops.push(DesktopTilingState::new(desktop_id));
+            idx
+        };
         &mut self.desktops[idx]
     }
 

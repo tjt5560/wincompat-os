@@ -34,6 +34,15 @@ pub enum ThumbnailSize {
     Large = 256,
 }
 
+impl ThumbnailSize {
+    pub const fn pixels(self) -> u16 {
+        match self {
+            Self::Normal => 128,
+            Self::Large => 256,
+        }
+    }
+}
+
 /// Returns `true` for safe local media/document types eligible for sandboxed thumbnailing.
 pub fn is_thumbnailable(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
@@ -117,7 +126,7 @@ pub fn sandboxed_thumbnailer_argv(
         "--".to_string(),
         "/usr/libexec/wcos/wcos-thumbnailer".to_string(),
         "--size".to_string(),
-        (size as u16).to_string(),
+        size.pixels().to_string(),
         "/thumb/in".to_string(),
         "/thumb/out".to_string(),
     ])
@@ -591,5 +600,11 @@ mod tests {
             percent_decode_file_uri("file:///tmp/ok%20name.txt"),
             Some(PathBuf::from("/tmp/ok name.txt"))
         );
+    }
+
+    #[test]
+    fn thumbnail_size_pixels_matches_freedesktop_dimensions() {
+        assert_eq!(ThumbnailSize::Normal.pixels(), 128);
+        assert_eq!(ThumbnailSize::Large.pixels(), 256);
     }
 }

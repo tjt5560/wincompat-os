@@ -261,31 +261,23 @@ pub fn start_rect(
         1.0
     };
     let px = |v: f64| v.round() as i32;
-    let gap = place.gap as f64 * s;
-    let side = place.side_margin as f64 * s;
+    let gap = px(place.gap as f64 * s);
+    let side = px(place.side_margin as f64 * s);
     let w = px(place.width as f64 * s);
     let h = px(place.height as f64 * s);
     let (mx, my) = (px(mon_x as f64 * s), px(mon_y as f64 * s));
     let mw = px((mon_x + mon_w) as f64 * s) - mx;
     let (x, y) = match edge {
         Edge::Bottom => {
-            let x = if rtl {
-                mx + mw - side as i32 - w
-            } else {
-                mx + side as i32
-            };
-            (x, bar.y - gap.round() as i32 - h)
+            let x = if rtl { mx + mw - side - w } else { mx + side };
+            (x, bar.y - gap - h)
         }
         Edge::Top => {
-            let x = if rtl {
-                mx + mw - side as i32 - w
-            } else {
-                mx + side as i32
-            };
-            (x, bar.y + bar.h + gap.round() as i32)
+            let x = if rtl { mx + mw - side - w } else { mx + side };
+            (x, bar.y + bar.h + gap)
         }
-        Edge::Left => (bar.x + bar.w + gap.round() as i32, my + side as i32),
-        Edge::Right => (bar.x - gap.round() as i32 - w, my + side as i32),
+        Edge::Left => (bar.x + bar.w + gap, my + side),
+        Edge::Right => (bar.x - gap - w, my + side),
     };
     Rect { x, y, w, h }
 }
@@ -340,8 +332,8 @@ pub fn tray_rect(
         1.0
     };
     let px = |v: f64| v.round() as i32;
-    let gap = (place.gap as f64 * s).round() as i32;
-    let side = (place.side_margin as f64 * s).round() as i32;
+    let gap = px(place.gap as f64 * s);
+    let side = px(place.side_margin as f64 * s);
     let w = px(place.width as f64 * s);
     let h = px(place.height as f64 * s);
     let (mx, my) = (px(mon_x as f64 * s), px(mon_y as f64 * s));
@@ -535,7 +527,7 @@ impl SnapLayout {
         match self {
             SnapLayout::Halves => vec![make(0, x, y, half_w, h), make(1, x + half_w, y, rem_w, h)],
             SnapLayout::TwoThirds => {
-                let major = ((w as i64 * 2) / 3) as i32;
+                let major = i32::try_from((i64::from(w) * 2) / 3).unwrap_or(w);
                 let minor = w - major;
                 vec![make(0, x, y, major, h), make(1, x + major, y, minor, h)]
             }
