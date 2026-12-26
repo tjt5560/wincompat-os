@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # WCOS CI parity image (testing/ci/container/). One image for every job in .github/workflows/ci.yml.
 # GitHub builds it from this file in each job (no registry, no login; buildx GHA layer cache), and
 # 'make ci-local' / testing/ci/ci_local.sh builds the same file with podman or docker.

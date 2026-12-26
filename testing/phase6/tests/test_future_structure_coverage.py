@@ -679,6 +679,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.helpers-fixtures-guest-hung-and-peloader-tools-parity-contract",
         "kernel.baseline-udev-and-open-hook-compare-parity-contract",
         "security.rust-verifier-guest-and-firewall-examples-offline-parity-contract",
+        "testing.ci-container-phase6-phase7-and-privacy-gates-parity-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
