@@ -53,6 +53,7 @@ _FAT_FCHMOD_ERRNOS = frozenset(
         errno.EPERM,
         errno.EOPNOTSUPP,
         getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+        errno.ENOSYS,
         errno.EINVAL,
     )
     if e is not None
