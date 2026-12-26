@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # WCOS last-resort firewall: used only when neither the policy nor Security's built-in
 # fallback could be loaded. Inbound: drop everything except loopback and replies.
 # Outbound: allowed (no output hook). Same table name as the normal ruleset, so a later

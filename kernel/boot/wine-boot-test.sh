@@ -203,7 +203,7 @@ if [ ! -f "$IMG" ]; then
   for tool in mmdebstrap sudo; do
     command -v "$tool" >/dev/null 2>&1 || skip "missing $(_scrub_path "$IMG") and host tool $tool (cannot build rootfs non-root)"
   done
-  sudo -n true 2>/dev/null || skip "missing $IMG and passwordless sudo unavailable (supply prebuilt rootfs-wine.ext4)"
+  sudo -n true 2>/dev/null || skip "missing $(_scrub_path "$IMG") and passwordless sudo unavailable (supply prebuilt rootfs-wine.ext4)"
   "$HERE/build-rootfs.sh" || exit 1
 fi
 OUT="$WORK/wine-results"; LOG="$WORK/boot-wine.log"
@@ -215,11 +215,11 @@ chmod 600 "$CLEAN"
 trap 'rm -f "$CLEAN"' EXIT INT TERM
 truncate -s 0 "$WORK/results.tar"; truncate -s 64M "$WORK/results.tar"
 if [ -n "${QEMU_ACCEL:-}" ]; then ACCEL="$QEMU_ACCEL"; else ACCEL="tcg"; [ -w /dev/kvm ] && ACCEL="kvm"; fi
-echo "booting $K + $IMG (accel=$ACCEL)"
+echo "booting $(_scrub_path "$K") + $(_scrub_path "$IMG") (accel=$ACCEL)"
 start=$(date +%s)
 rc=0
 timeout "${QEMU_TIMEOUT:-3000}" qemu-system-x86_64 -machine q35,accel="$ACCEL" -cpu "${QEMU_CPU:-max}" \
-  -smp "${QEMU_SMP:-4}" -m "${QEMU_MEM:-3G}" -nographic -no-reboot -snapshot \
+  -smp "${QEMU_SMP:-4}" -m "${QEMU_MEM:-3G}" -nic none -nographic -no-reboot -snapshot \
   -kernel "$K" \
   -drive file="$IMG",format=raw,if=virtio \
   -drive file="$WORK/results.tar",format=raw,if=virtio,snapshot=off \
