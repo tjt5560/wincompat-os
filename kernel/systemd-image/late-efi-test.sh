@@ -14,14 +14,21 @@ umask 077
 
 _scrub_path() {
   local s="${1:-}"
-  if command -v sed >/dev/null 2>&1; then
-    s="$(printf '%s' "$s" | sed -E \
-      -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]:",;'\'']+#/<user-dir>#g' \
+  local sed_bin="" tr_bin=""
+  sed_bin="$(command -v sed 2>/dev/null || true)"
+  if [ -z "$sed_bin" ] && [ -x /usr/bin/sed ]; then sed_bin=/usr/bin/sed; fi
+  if [ -z "$sed_bin" ] && [ -x /bin/sed ]; then sed_bin=/bin/sed; fi
+  tr_bin="$(command -v tr 2>/dev/null || true)"
+  if [ -z "$tr_bin" ] && [ -x /usr/bin/tr ]; then tr_bin=/usr/bin/tr; fi
+  if [ -z "$tr_bin" ] && [ -x /bin/tr ]; then tr_bin=/bin/tr; fi
+  if [ -n "$sed_bin" ]; then
+    s="$(printf '%s' "$s" | "$sed_bin" -E \
+      -e 's#/(home|Users|run/media|media|mnt)/[^/\\[:space:]:",;'\'']+#/<user-dir>#g' \
       -e 's#(^|[[:space:]:",;'\''])/root(/|$)#\1/<user-dir>\2#g' \
       -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#g')"
   fi
-  if command -v tr >/dev/null 2>&1; then
-    s="$(printf '%s' "$s" | tr '\000-\037\177' ' ')"
+  if [ -n "$tr_bin" ]; then
+    s="$(printf '%s' "$s" | "$tr_bin" '\000-\037\177' ' ')"
   fi
   printf '%s' "$s"
 }
@@ -37,21 +44,26 @@ _reject_readonly_dir() {
     fi
     probe="$next_p"
   done
-  [ -d "$probe" ] || return 0
+  if [ -L "$probe" ] || [ ! -d "$probe" ]; then
+    return 0
+  fi
   if command -v python3 >/dev/null 2>&1; then
     if ! python3 - "$probe" <<'PY'
 import os, stat, sys
 p = sys.argv[1]
 try:
-    st = os.stat(p)
+    st = os.lstat(p)
 except OSError:
     sys.exit(1)
+if stat.S_ISLNK(st.st_mode):
+    sys.exit(0)
 if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
     sys.exit(1)
 try:
     stv = os.statvfs(p)
+    fl = getattr(stv, "f_flag", None)
     st_rdonly = getattr(os, "ST_RDONLY", 1)
-    if (stv.f_flag & st_rdonly) != 0:
+    if isinstance(fl, int) and (fl & st_rdonly) != 0:
         sys.exit(1)
 except OSError:
     pass
@@ -130,7 +142,11 @@ _reject_unsafe_path() {
       IFS="$old_ifs"
       ;;
   esac
-  case "$p" in
+  local p_slash="$norm_p"
+  while [[ "$p_slash" == //* ]]; do
+    p_slash="${p_slash#/}"
+  done
+  case "$p_slash" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
