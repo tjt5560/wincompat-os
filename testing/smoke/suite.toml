@@ -7783,3 +7783,27 @@ timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.launcher-remaining-and-child-start-strict-v2-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_launcher_remaining_and_child_start_strict_v2_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.shell-seven-v2-batch7-modules-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_seven_v2_batch7_modules_baremetal_strict_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.firewall-guest-scripts-and-fwprobe-strict-v2-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/firewall/tests/test_firewall_guest_scripts_and_fwprobe_strict_v2_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
