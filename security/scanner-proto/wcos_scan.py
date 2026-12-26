@@ -61,8 +61,12 @@ HEX64 = set("0123456789abcdef")
 MAX_HASH_LIST_BYTES = 24 * 1024 * 1024
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 _MAX_RULE_FILE_BYTES = 16 * 1024 * 1024
-_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media|mnt)/[^/\s\'\"\):,]+")
-_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s\'\"\):,]+")
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s\'\"\):,\]]+"
+    r"|(?<![A-Za-z0-9_.-])/root(?:/[^/\s\'\"\):,\]]*)?(?=$|[\s\'\"`:;,)/\]]))",
+    re.IGNORECASE,
+)
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"\):,\]]+", re.IGNORECASE)
 
 
 def _scrub_user_path(text: object) -> str:
@@ -86,12 +90,12 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
     if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         raise RuleError(f"invalid {label}: empty, whitespace-only, or control character")
     if ".." in path.replace("\\", "/").split("/"):
-        raise RuleError(f"refusing '..' traversal in {label}: {path}")
+        raise RuleError(f"refusing '..' traversal in {label}: {_scrub_user_path(path)}")
     absp = os.path.abspath(path)
     for cand in (os.path.normpath(absp), os.path.realpath(absp)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise RuleError(f"refusing system path in {label}: {cand}")
+                raise RuleError(f"refusing system path in {label}: {_scrub_user_path(cand)}")
     parts = [p for p in absp.split(os.sep) if p]
     check_parts = parts if check_final_symlink else parts[:-1]
     cur = os.sep if absp.startswith(os.sep) else ""
@@ -102,11 +106,11 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
         except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
-            raise RuleError(f"refusing symlink component in {label}: {cur}")
+            raise RuleError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise RuleError(f"refusing special file component in {label}: {cur}")
+            raise RuleError(f"refusing special file component in {label}: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise RuleError(f"refusing non-directory ancestor in {label}: {cur}")
+            raise RuleError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return absp
 
 
@@ -128,10 +132,10 @@ def load_hashes(path: str, required: bool = False) -> dict:
         fd = os.open(safe, flags)
     except FileNotFoundError:
         if required:
-            raise RuleError(f"hash list not found: {path}") from None
+            raise RuleError(f"hash list not found: {_scrub_user_path(path)}") from None
         return {}
     except OSError as e:
-        raise RuleError(f"cannot read hash list {path}: {e}") from None
+        raise RuleError(f"cannot read hash list {_scrub_user_path(path)}: {_scrub_user_path(e)}") from None
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -148,22 +152,22 @@ def load_hashes(path: str, required: bool = False) -> dict:
     except OSError as e:
         if fd >= 0:
             os.close(fd)
-        raise RuleError(f"cannot read hash list {path}: {e}") from None
+        raise RuleError(f"cannot read hash list {_scrub_user_path(path)}: {_scrub_user_path(e)}") from None
     try:
         if len(raw) > MAX_HASH_LIST_BYTES:
-            raise RuleError(f"hash list too large: {path} (limit {MAX_HASH_LIST_BYTES >> 20} MiB)")
+            raise RuleError(f"hash list too large: {_scrub_user_path(path)} (limit {MAX_HASH_LIST_BYTES >> 20} MiB)")
         doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dup_keys, parse_constant=_reject_constant)
     except (OSError, ValueError) as e:  # ValueError covers JSONDecodeError and UnicodeDecodeError
-        raise RuleError(f"cannot read hash list {path}: {e}") from None
+        raise RuleError(f"cannot read hash list {_scrub_user_path(path)}: {_scrub_user_path(e)}") from None
     except RecursionError:
-        raise RuleError(f"hash list {path} is nested too deeply") from None
+        raise RuleError(f"hash list {_scrub_user_path(path)} is nested too deeply") from None
     if not isinstance(doc, dict) or not isinstance(doc.get("sha256", {}), dict):
-        raise RuleError(f"hash list {path}: expected an object with a 'sha256' object")
+        raise RuleError(f"hash list {_scrub_user_path(path)}: expected an object with a 'sha256' object")
     out = {}
     for k, v in doc.get("sha256", {}).items():
         key = k.lower()
         if len(key) != 64 or not set(key) <= HEX64 or not isinstance(v, str) or not v:
-            raise RuleError(f"hash list {path}: bad entry {k[:70]!r}")
+            raise RuleError(f"hash list {_scrub_user_path(path)}: bad entry {k[:70]!r}")
         out[key] = v
     return out
 
@@ -184,7 +188,7 @@ def compile_rules(paths: list, explicit: bool = False):
         try:
             rfd = os.open(fp, _rflags)
         except OSError as e:
-            raise RuleError(f"cannot open rule file {fp}: {e.strerror or e}") from None
+            raise RuleError(f"cannot open rule file {_scrub_user_path(fp)}: {_scrub_user_path(e.strerror or e)}") from None
         try:
             st = os.fstat(rfd)
             if not stat.S_ISREG(st.st_mode):
@@ -192,9 +196,9 @@ def compile_rules(paths: list, explicit: bool = False):
             if (st.st_mode & 0o444) == 0:
                 raise RuleError(f"cannot read rule file {_scrub_user_path(fp)}: permission denied")
             if st.st_size > _MAX_RULE_FILE_BYTES:
-                raise RuleError(f"rule file too large: {fp} (limit {_MAX_RULE_FILE_BYTES >> 20} MiB)")
+                raise RuleError(f"rule file too large: {_scrub_user_path(fp)} (limit {_MAX_RULE_FILE_BYTES >> 20} MiB)")
         except OSError as e:
-            raise RuleError(f"cannot stat rule file {fp}: {e.strerror or e}") from None
+            raise RuleError(f"cannot stat rule file {_scrub_user_path(fp)}: {_scrub_user_path(e.strerror or e)}") from None
         finally:
             os.close(rfd)
 
@@ -204,10 +208,10 @@ def compile_rules(paths: list, explicit: bool = False):
             try:
                 entries = sorted(os.listdir(safe))
             except OSError as e:
-                raise RuleError(f"cannot list rules directory {p}: {e.strerror or e}") from None
+                raise RuleError(f"cannot list rules directory {_scrub_user_path(p)}: {_scrub_user_path(e.strerror or e)}") from None
             found = [n for n in entries if n.endswith((".yar", ".yara"))]
             if not found:
-                raise RuleError(f"no .yar/.yara rule files in {p}")
+                raise RuleError(f"no .yar/.yara rule files in {_scrub_user_path(p)}")
             for n in found:
                 fp = _check_safe_path(os.path.join(safe, n), "rule file", check_final_symlink=True)
                 _verify_rule_regular(fp)
@@ -216,7 +220,7 @@ def compile_rules(paths: list, explicit: bool = False):
             _verify_rule_regular(safe)
             files[os.path.basename(safe)] = safe
         else:
-            raise RuleError(f"rule file or directory not found: {p}")
+            raise RuleError(f"rule file or directory not found: {_scrub_user_path(p)}")
     if yara is None:
         if explicit:
             raise RuleError("rules were requested but the yara module is not installed")
@@ -225,7 +229,7 @@ def compile_rules(paths: list, explicit: bool = False):
         # includes=False: an included file could lie outside the signed definition set
         return yara.compile(filepaths=files, includes=False) if files else None
     except (yara.Error, OSError, ValueError) as e:  # yara.SyntaxError is a subclass of yara.Error
-        raise RuleError(f"cannot compile rules: {e}") from None
+        raise RuleError(f"cannot compile rules: {_scrub_user_path(e)}") from None
 
 
 MAX_COMPILED_RULES_BYTES = 128 << 20  # 128 MiB cap per PRECOMPILED_RULES_DESIGN.md
@@ -359,7 +363,7 @@ def scan_file(path: str, rules, hashes: dict, limits=None) -> dict:
             res["reason"] = "symlink"
             return res
         res["verdict"] = "error"
-        res["reason"] = str(e)
+        res["reason"] = _scrub_user_path(e)
         return res
     try:
         st = os.fstat(fd)
@@ -381,14 +385,14 @@ def scan_file(path: str, rules, hashes: dict, limits=None) -> dict:
     except OSError as e:
         os.close(fd)
         res["verdict"] = "error"
-        res["reason"] = str(e)
+        res["reason"] = _scrub_user_path(e)
         return res
     try:
         with os.fdopen(fd, "rb") as f:
             data = f.read(MAX_FILE_SIZE + 1)
     except OSError as e:
         res["verdict"] = "error"
-        res["reason"] = str(e)
+        res["reason"] = _scrub_user_path(e)
         return res
     if len(data) > MAX_FILE_SIZE:
         res["verdict"] = "skipped"
@@ -471,8 +475,8 @@ def cmd_scan(a) -> int:
                             ("max_archive_ratio", "max_ratio", 1), ("max_archive_seconds", "max_seconds", 1)):
         val = getattr(a, opt, None)
         if val is not None:
-            if val <= 0:
-                print(f"wcos-scan: --{opt.replace('_', '-')} must be positive", file=sys.stderr)
+            if val != val or val == float("inf") or val == float("-inf") or val <= 0:
+                print(f"wcos-scan: --{opt.replace('_', '-')} must be a positive finite number", file=sys.stderr)
                 return 2
             setattr(limits, attr, val * mult)
     t0 = time.monotonic()

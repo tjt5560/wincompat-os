@@ -205,7 +205,7 @@ def _read_regular_bytes(path: pathlib.Path, label: str, max_bytes: int = MAX_FIX
     with os.fdopen(fd, "rb") as fh:
         data = fh.read(max_bytes + 1)
     if len(data) > max_bytes:
-        raise ValueError(f"{label} exceeds size cap ({len(data)} > {max_bytes}): {safe}")
+        raise ValueError(f"{label} exceeds size cap ({len(data)} > {max_bytes}): {_scrub_user_path(str(safe))}")
     return data
 
 
@@ -433,11 +433,11 @@ def load_staged_fixtures(fixtures_dir: pathlib.Path) -> tuple[str, str, dict[str
     keys_dir = _check_safe_path(fixtures_dir / "keys", "keys_dir")
     files_root = _check_safe_path(fixtures_dir / "files", "files_root")
     if not (cert.is_file() and key.is_file() and keys_dir.is_dir() and files_root.is_dir()):
-        raise FileNotFoundError(f"incomplete update-privacy fixtures in {fixtures_dir}")
+        raise FileNotFoundError(f"incomplete update-privacy fixtures in {_scrub_user_path(str(fixtures_dir))}")
     files: dict[str, bytes] = {}
     for p in sorted(files_root.rglob("*")):
         if p.is_symlink():
-            raise ValueError(f"refusing symlink fixture: {p}")
+            raise ValueError(f"refusing symlink fixture: {_scrub_user_path(str(p))}")
         if p.is_file():
             rel = p.relative_to(files_root).as_posix()
             files[rel] = _read_regular_bytes(p, f"fixture:{rel}")
@@ -620,8 +620,8 @@ def main(argv: list[str] | None = None) -> int:
     for label, raw in (("prog", prog), ("fixtures", args.fixtures)):
         if label == "fixtures" and raw == "":
             continue
-        if not raw.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw) or ".." in pathlib.PurePath(raw).parts:
-            print(f"guest-update-privacy: unsafe {label}: {raw!r}", file=sys.stderr)
+        if not raw.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw) or ".." in raw.replace("\\", "/").split("/"):
+            print(f"guest-update-privacy: unsafe {label}: {_scrub_user_path(raw)!r}", file=sys.stderr)
             return 2
     fixtures = pathlib.Path(args.fixtures) if args.fixtures else None
     try:
@@ -629,8 +629,8 @@ def main(argv: list[str] | None = None) -> int:
         if fixtures is not None:
             _check_safe_path(fixtures, "fixtures")
         return run_suite(prog, guest_mode=not args.host_selftest, fixtures_dir=fixtures)
-    except ValueError as exc:
-        print(f"UPDATE-PRIVACY: ERROR {exc}", file=sys.stderr)
+    except (ValueError, OSError) as exc:
+        print(f"UPDATE-PRIVACY: ERROR {_scrub_user_path(str(exc))}", file=sys.stderr)
         return 2
 
 

@@ -154,10 +154,14 @@ def _assert_safe_host_path(path: str | os.PathLike[str], *, label: str = "path")
         cur = cur / part
         try:
             st = os.lstat(cur)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file in {label}: {_scrub_user_path(cur)}")
+        if cur != p and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
         if cur == p and not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
             raise ValueError(f"refusing special file in {label}: {_scrub_user_path(cur)}")
     return p
@@ -176,7 +180,7 @@ def _read_regular_bytes_bounded(path: pathlib.Path, *, max_bytes: int, label: st
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label} must be a regular file: {_scrub_user_path(safe)}")
         if st.st_size > max_bytes:
-            raise ValueError(f"{label} exceeds {max_bytes} byte cap: {safe}")
+            raise ValueError(f"{label} exceeds {max_bytes} byte cap: {_scrub_user_path(safe)}")
         chunks: list[bytes] = []
         total = 0
         while True:
@@ -185,7 +189,7 @@ def _read_regular_bytes_bounded(path: pathlib.Path, *, max_bytes: int, label: st
                 break
             total += len(buf)
             if total > max_bytes:
-                raise ValueError(f"{label} exceeds {max_bytes} byte cap while reading: {safe}")
+                raise ValueError(f"{label} exceeds {max_bytes} byte cap while reading: {_scrub_user_path(safe)}")
             chunks.append(buf)
         return b"".join(chunks)
     finally:
@@ -209,7 +213,7 @@ def _write_bytes_atomic(path: pathlib.Path, data: bytes, *, mode: int = 0o600, l
         while written < len(data):
             n = os.write(fd, view[written:])
             if n <= 0:
-                raise OSError(f"short write for {safe}")
+                raise OSError(f"short write for {_scrub_user_path(safe)}")
             written += n
         os.fsync(fd)
     except Exception:
@@ -239,7 +243,7 @@ def _verify_regular_file(path: pathlib.Path, *, label: str) -> pathlib.Path:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label} must be a regular file: {safe}")
+            raise ValueError(f"{label} must be a regular file: {_scrub_user_path(safe)}")
     finally:
         os.close(fd)
     return safe
@@ -331,6 +335,10 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.verdict_only is not None:
             verdict_dir = _assert_safe_host_path(args.verdict_only, label="verdict-only")
+            if not verdict_dir.is_dir():
+                raise ValueError(f"verdict-only must be an existing directory: {_scrub_user_path(verdict_dir)}")
+            if (os.lstat(str(verdict_dir)).st_mode & 0o555) == 0:
+                raise PermissionError(f"verdict-only directory is not readable: {_scrub_user_path(verdict_dir)}")
             log_path = verdict_dir / "serial.log"
             verdict = judge_serial_log(_read_regular_text_bounded(log_path, label="serial.log"))
             _write_json_atomic(verdict_dir / "verdict.json", verdict, label="verdict.json")
@@ -346,7 +354,7 @@ def main(argv: list[str] | None = None) -> int:
         results_dir = _assert_safe_host_path(args.results_dir, label="results-dir")
         results_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     except (OSError, ValueError) as exc:
-        print(f"desktop_status_guest_test: {exc}", file=sys.stderr)
+        print(f"desktop_status_guest_test: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
 
     with tempfile.TemporaryDirectory(prefix='wcos-desktop-status-stage-') as tmp:
@@ -364,14 +372,14 @@ def main(argv: list[str] | None = None) -> int:
         try:
             text = _read_regular_text_bounded(log_path, label="serial.log") if log_path.exists() else ""
         except (OSError, ValueError) as exc:
-            print(f"desktop_status_guest_test: {exc}", file=sys.stderr)
+            print(f"desktop_status_guest_test: {_scrub_user_path(exc)}", file=sys.stderr)
             return 2
         verdict = judge_serial_log(text)
         verdict["qemu_rc"] = cp.returncode
         try:
             _write_json_atomic(results_dir / "verdict.json", verdict, label="verdict.json")
         except (OSError, ValueError) as exc:
-            print(f"desktop_status_guest_test: {exc}", file=sys.stderr)
+            print(f"desktop_status_guest_test: {_scrub_user_path(exc)}", file=sys.stderr)
             return 2
         print(json.dumps(verdict, sort_keys=True, allow_nan=False))
         return 0 if verdict["passed"] else 1
