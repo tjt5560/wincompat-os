@@ -74,12 +74,12 @@ MAX_CONFIG_GZ_LINES = 50_000
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+|(?<![A-Za-z0-9_])/root(?=/|$|[\s'"\\,;])"""
 )
 
 
 def _redact_user_path(text: str) -> str:
-    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
+    return USER_PATH_PII_RE.sub(lambda m: f"{m.group(1)}[REDACTED]" if m.group(1) else "/<user-dir>", text)
 
 
 def _validate_no_traversal_or_symlink(path_str: str, label: str) -> Path:
@@ -92,16 +92,16 @@ def _validate_no_traversal_or_symlink(path_str: str, label: str) -> Path:
         raise ValueError(f"{label} is empty or contains NUL/control characters")
     p = Path(path_str)
     if ".." in p.parts or ".." in str(p).replace("\\", "/").split("/"):
-        raise ValueError(f"path traversal refused for {label}: {path_str}")
+        raise ValueError(f"path traversal refused for {label}: {_redact_user_path(path_str)}")
     if p.is_symlink():
-        raise ValueError(f"symlink refused for {label}: {path_str}")
+        raise ValueError(f"symlink refused for {label}: {_redact_user_path(path_str)}")
     for ancestor in p.parents:
         if ancestor == Path("/") or str(ancestor) in ("", "."):
             continue
         if ancestor.is_symlink():
-            raise ValueError(f"symlinked ancestor refused for {label}: {ancestor}")
+            raise ValueError(f"symlinked ancestor refused for {label}: {_redact_user_path(str(ancestor))}")
         if ancestor.exists() and not ancestor.is_dir():
-            raise ValueError(f"non-directory ancestor refused for {label}: {ancestor}")
+            raise ValueError(f"non-directory ancestor refused for {label}: {_redact_user_path(str(ancestor))}")
     if os.path.lexists(path_str):
         st = os.lstat(path_str)
         if (
@@ -110,7 +110,7 @@ def _validate_no_traversal_or_symlink(path_str: str, label: str) -> Path:
             or stat.S_ISBLK(st.st_mode)
             or stat.S_ISCHR(st.st_mode)
         ):
-            raise ValueError(f"special file refused for {label}: {path_str}")
+            raise ValueError(f"special file refused for {label}: {_redact_user_path(path_str)}")
     return p
 
 
@@ -199,6 +199,8 @@ def probe_vsync(
         "ok": False,
         "error": None,
     }
+    if isinstance(samples, bool) or not isinstance(samples, int) or samples < 0 or samples > MAX_FRAMES:
+        raise ValueError(f"samples out of bounds (0..{MAX_FRAMES}): {samples!r}")
     if samples < 2:
         samples = 2
 

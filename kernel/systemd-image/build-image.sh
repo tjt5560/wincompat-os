@@ -175,6 +175,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -318,6 +322,12 @@ done
 if [ -n "$GPU_SYSEXT_ABI_SHA256" ] && ! [[ "$GPU_SYSEXT_ABI_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
   echo "error: --gpu-sysext-abi-sha256 must be 64 hex chars" >&2
   exit 2
+fi
+if [ -n "$GPU_SYSEXT_KRELEASE" ]; then
+  if [ -z "${GPU_SYSEXT_KRELEASE//[[:space:]]/}" ] || [[ "$GPU_SYSEXT_KRELEASE" == *[[:cntrl:]]* ]] || [[ "$GPU_SYSEXT_KRELEASE" == */* ]] || [[ "$GPU_SYSEXT_KRELEASE" == *\* ]] || [[ "$GPU_SYSEXT_KRELEASE" == *".."* ]]; then
+    echo "error: --gpu-sysext-krelease contains unsafe characters" >&2
+    exit 2
+  fi
 fi
 for _pair in   "--with-gpu-sysext:$GPU_SYSEXT"   "--gpu-sysext-abi-file:$GPU_SYSEXT_ABI_FILE"   "--stage-sysext-only:$STAGE_SYSEXT_ONLY"   "--with-hardware-modules-dir:$HARDWARE_MODULES_DIR"   "--stage-hardware-modules-only:$STAGE_HARDWARE_MODULES_ONLY"   "--with-firmware-dir:$FIRMWARE_DIR"   "--stage-firmware-only:$STAGE_FIRMWARE_ONLY"   "--stage-hw-report-only:$STAGE_HW_REPORT_ONLY"   "--stage-system-check-only:$STAGE_SYSTEM_CHECK_ONLY"   "IMG_OUT:${IMG_OUT:-}"; do
   _lbl="${_pair%%:*}"

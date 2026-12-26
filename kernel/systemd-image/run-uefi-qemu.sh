@@ -167,6 +167,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -188,6 +192,14 @@ if [ "${1:-}" = --extra-units ]; then
   [ $# -ge 2 ] || { echo "--extra-units needs a directory"; exit 2; }
   _reject_unsafe_path "--extra-units" "$2"
   EXTRA_UNITS="$2"; shift 2
+fi
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "usage: run-uefi-qemu.sh [--extra-units DIR] [image]"
+  exit 0
+fi
+if [ "$#" -eq 1 ] && [[ "$1" == -* ]]; then
+  echo "error: unknown option: $(_scrub_path "$1")" >&2
+  exit 2
 fi
 if [ "$#" -gt 1 ]; then
   echo "usage: run-uefi-qemu.sh [--extra-units DIR] [image]" >&2
@@ -225,12 +237,12 @@ case "$REBOOT_VAL" in
 esac
 if [ -n "$EXTRA_UNITS" ]; then
   _reject_unsafe_path "--extra-units" "$EXTRA_UNITS"
-  [ ! -L "$EXTRA_UNITS" ] && [ -d "$EXTRA_UNITS" ] || { echo "--extra-units: not a regular directory: $EXTRA_UNITS" >&2; exit 2; }
+  [ ! -L "$EXTRA_UNITS" ] && [ -d "$EXTRA_UNITS" ] || { echo "--extra-units: not a regular directory: $(_scrub_path "$EXTRA_UNITS")" >&2; exit 2; }
 fi
 if [ "$#" -eq 1 ]; then RAW_IMG="$1"; else RAW_IMG="$WORK/wcos-systemd.img"; fi
 _reject_unsafe_path "image" "$RAW_IMG"
 if [ -L "$RAW_IMG" ] || [ -p "$RAW_IMG" ] || [ -d "$RAW_IMG" ]; then
-  echo "error: refusing non-regular image: $RAW_IMG" >&2; exit 2
+  echo "error: refusing non-regular image: $(_scrub_path "$RAW_IMG")" >&2; exit 2
 fi
 [ -f "$RAW_IMG" ] || { echo "no image at $(_scrub_path "$RAW_IMG") (run build-image.sh)" >&2; exit 1; }
 _reject_unreadable_file "image" "$RAW_IMG"
@@ -238,7 +250,7 @@ IMG="$(realpath "$RAW_IMG")"
 if [ "${QEMU_LOG+set}" = "set" ]; then LOG="$QEMU_LOG"; else LOG="$WORK/serial.log"; fi
 _reject_unsafe_path "QEMU_LOG" "$LOG"
 if [ -d "$LOG" ] || [ -p "$LOG" ]; then
-  echo "error: refusing non-regular QEMU_LOG target: $LOG" >&2; exit 2
+  echo "error: refusing non-regular QEMU_LOG target: $(_scrub_path "$LOG")" >&2; exit 2
 fi
 _reject_unsafe_path "QEMU_LOG.lock" "$LOG.lock"
 _reject_unsafe_path "QEMU_LOG.stall" "$LOG.stall"
