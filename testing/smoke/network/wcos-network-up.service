@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=WCOS network test: connect the test card (test-only, injected with --extra-units)
 DefaultDependencies=no

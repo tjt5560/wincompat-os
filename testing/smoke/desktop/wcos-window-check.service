@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=Notepad++ worked from the WCOS taskbar (test-only, injected with --extra-units)
 After=multi-user.target wcos-boot-check.service boot-complete.target systemd-bless-boot.service

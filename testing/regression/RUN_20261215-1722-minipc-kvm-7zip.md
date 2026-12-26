@@ -9,7 +9,7 @@ Tracked summary of Compat's KVM run of the launch-scan 7zip mode (`compat/launch
 - Image: `kernel/systemd-image/work/wcos-systemd-wine.img` sha256 `3be4c3d02de8d4ec5f5b6316f647f107e7cce6951aab2810a73aa965a6fe64fc`, the same before and after (`image-sha256.txt`, mode 7zip, block-defs yara).
 - Exit: `rc.txt` is `rc=1`. Boot test: `systemd-boot-test: 5 passed, 0 failed`, `WCOS-BOOTCHECK: OK firewall=policy live=ok wcos.slice=active`.
 - Boot time 12 s: from Compat's handoff. No saved file on the box records it (the host's "boot finished in" line was not saved).
-- PC log copy `C:\WCOS-VM\logs\20261215-1722-compat-7zip-kvm.log` (box copy at `<box-results>/wcos-runs/minipc-7zip/logs/`) is **POST-HOC**: its first line says it was written at 17:37 EST from the saved results because the live tee did not take effect. It holds the boot-test output, the image hashes and `rc=1`, but no host `LAUNCHSCAN:` verdict lines. The host-side stdout of the run is not saved anywhere on the box.
+- PC log copy `<vm-logs>/20261215-1722-compat-7zip-kvm.log` (box copy at `<box-results>/wcos-runs/minipc-7zip/logs/`) is **POST-HOC**: its first line says it was written at 17:37 EST from the saved results because the live tee did not take effect. It holds the boot-test output, the image hashes and `rc=1`, but no host `LAUNCHSCAN:` verdict lines. The host-side stdout of the run is not saved anywhere on the box.
 
 ## Key serial lines (`serial.clean.log`, lines 149-200; journal prefixes omitted)
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=WCOS network checks (test-only, injected with --extra-units)
 After=multi-user.target wcos-network-up.service wcos-boot-check.service boot-complete.target systemd-bless-boot.service

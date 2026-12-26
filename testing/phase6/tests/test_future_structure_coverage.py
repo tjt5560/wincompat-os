@@ -674,6 +674,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.minipc-and-sysext-launcher-bundle-parity-contract",
         "shell.shell-session-and-docs-shell-parity-contract",
         "security.dbus-systemd-and-rules-policy-hardening-integrity-contract",
+        "testing.regression-rust-docs-and-smoke-subdirs-parity-contract",
+        "shell.cargo-mockup-and-spike-offline-parity-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
