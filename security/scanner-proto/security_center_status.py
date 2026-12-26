@@ -75,7 +75,8 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -212,12 +213,24 @@ def summarize_definitions(
         base["status"] = "corrupt"
         base["error"] = "definitions_dir_symlink"
         return base
+    try:
+        _check_safe_path(defs_dir, "defs_dir", check_final_symlink=True)
+    except ValueError as exc:
+        base["status"] = "corrupt"
+        base["error"] = f"definitions_dir_unsafe: {_scrub_user_path(exc)}"
+        return base
     if not os.path.isdir(defs_dir):
         base["error"] = "definitions_dir_missing"
         return base
     if os.path.islink(keys_dir):
         base["status"] = "corrupt"
         base["error"] = "keys_dir_symlink"
+        return base
+    try:
+        _check_safe_path(keys_dir, "keys_dir", check_final_symlink=True)
+    except ValueError as exc:
+        base["status"] = "corrupt"
+        base["error"] = f"keys_dir_unsafe: {_scrub_user_path(exc)}"
         return base
     if not os.path.isdir(keys_dir):
         base["status"] = "corrupt"
@@ -228,7 +241,7 @@ def summarize_definitions(
         keys = defs.load_keys(keys_dir)
     except (defs.DefinitionsError, OSError) as exc:
         base["status"] = "corrupt"
-        base["error"] = f"keys_error: {exc}"
+        base["error"] = f"keys_error: {_scrub_user_path(exc)}"
         return base
 
     store = defs.DefinitionStore(defs_dir, keys, now=now_fn, backend=backend)
@@ -236,7 +249,7 @@ def summarize_definitions(
         st = store.load_state()
     except (defs.DefinitionsError, OSError) as exc:
         base["status"] = "corrupt"
-        base["error"] = f"state_error: {exc}"
+        base["error"] = f"state_error: {_scrub_user_path(exc)}"
         return base
 
     active_slot = st.get("active")
@@ -251,7 +264,7 @@ def summarize_definitions(
     except (defs.DefinitionsError, OSError) as exc:
         base["status"] = "corrupt"
         base["slot"] = active_slot
-        base["error"] = f"verification_failed: {exc}"
+        base["error"] = f"verification_failed: {_scrub_user_path(exc)}"
         return base
 
     now_epoch = int(now_fn())
@@ -286,7 +299,21 @@ def summarize_quarantine(
     recent_limit: int = DEFAULT_RECENT_LIMIT,
 ) -> dict[str, Any]:
     """Summarize local quarantine store without ever exposing quarantined file payloads."""
-    limit = max(0, min(int(recent_limit), MAX_RECENT_LIMIT))
+    if isinstance(recent_limit, bool) or not isinstance(recent_limit, int):
+        raise ValueError("recent_limit must be an integer")
+    limit = max(0, min(recent_limit, MAX_RECENT_LIMIT))
+    if quarantine_dir:
+        try:
+            _check_safe_path(quarantine_dir, "quarantine_dir", check_final_symlink=True)
+        except ValueError:
+            return {
+                "status": "corrupt",
+                "count": 0,
+                "valid_count": 0,
+                "corrupt_count": 1,
+                "total_bytes": 0,
+                "recent": [],
+            }
     if quarantine_dir and os.path.islink(quarantine_dir):
         return {
             "status": "corrupt",

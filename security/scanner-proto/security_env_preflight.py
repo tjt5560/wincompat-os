@@ -100,7 +100,7 @@ def _check_safe_path(path: Path | str, label: str) -> Path:
         cur = cur / part
         try:
             st = os.lstat(cur)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
             raise EnvPreflightError(label, f"refusing symlink component: {_scrub_user_path(cur)}")
@@ -159,7 +159,7 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     try:
         fd = os.open(tmp_name, wflags, 0o600)
     except OSError as exc:
-        raise EnvPreflightError("io", f"cannot create output file in {parent} (read-only or unwritable): {exc}") from None
+        raise EnvPreflightError("io", f"cannot create output file in {_scrub_user_path(parent)} (read-only or unwritable): {_scrub_user_path(exc)}") from None
     try:
         try:
             os.fchmod(fd, 0o600)
@@ -189,7 +189,7 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
             os.unlink(tmp_name)
         except OSError:
             pass
-        raise EnvPreflightError("io", f"cannot write output file {out_path}: {exc}") from None
+        raise EnvPreflightError("io", f"cannot write output file {_scrub_user_path(out_path)}: {_scrub_user_path(exc)}") from None
     except Exception:
         if fd >= 0:
             os.close(fd)
@@ -489,7 +489,7 @@ def run_security_env_preflight(
     """Run all required host-only security-environment preflight checks."""
     root = _check_safe_path(repo_root, "repo_root")
     if not root.is_dir():
-        raise EnvPreflightError("repo_root", f"repo root is not a directory: {root}")
+        raise EnvPreflightError("repo_root", f"repo root is not a directory: {_scrub_user_path(root)}")
     checks = {
         "yara_runtime": check_yara_runtime(yara_mod=yara_mod),
         "cpio_tool": check_binary_tool("cpio_tool", "cpio", ["--version"], which_fn=which_fn, run_fn=run_fn),

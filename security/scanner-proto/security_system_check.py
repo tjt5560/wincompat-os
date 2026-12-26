@@ -88,7 +88,7 @@ def _validate_safe_path(path: str | Path, *, label: str = "path") -> Path:
         cur = cur / part
         try:
             st = os.lstat(cur)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
             raise SecuritySystemCheckError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
@@ -231,12 +231,12 @@ def _inspect_private_dir(path: Path, *, label: str) -> tuple[list[str], int]:
     try:
         st = os.lstat(safe)
     except FileNotFoundError:
-        return [f"{label} directory missing: {safe}"], 0
+        return [f"{label} directory missing: {_scrub_user_path(safe)}"], 0
     except OSError as exc:
         return [f"cannot stat {label}: {exc.strerror or exc}"], 0
 
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-        return [f"{label} is not a real directory: {safe}"], 0
+        return [f"{label} is not a real directory: {_scrub_user_path(safe)}"], 0
 
     dir_mode = stat.S_IMODE(st.st_mode)
     if dir_mode & 0o077:
