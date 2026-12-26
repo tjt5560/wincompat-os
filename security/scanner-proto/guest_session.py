@@ -141,11 +141,11 @@ def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
         except FileNotFoundError:
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink component in {label}: {cur}")
+            raise ValueError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"refusing special file component in {label}: {cur}")
+            raise ValueError(f"refusing special file component in {label}: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"refusing non-directory ancestor in {label}: {cur}")
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return p
 
 
@@ -181,7 +181,8 @@ def validate_guest_profile(doc: Any) -> list[str]:
         return ["profile must be a JSON object"]
     if doc.get("schema") != SCHEMA_ID:
         errs.append(f"schema must be {SCHEMA_ID!r}")
-    if doc.get("schema_version") != SCHEMA_VERSION:
+    sv = doc.get("schema_version")
+    if isinstance(sv, bool) or sv != SCHEMA_VERSION:
         errs.append(f"schema_version must be {SCHEMA_VERSION}")
     if doc.get("telemetry_enabled") is not False:
         errs.append("telemetry_enabled must be false")
@@ -192,6 +193,8 @@ def validate_guest_profile(doc: Any) -> list[str]:
     groups = doc.get("groups")
     if not isinstance(groups, list) or not groups:
         errs.append("groups must be a non-empty list")
+    elif not all(isinstance(g, str) and g.strip() for g in groups):
+        errs.append("groups must contain only non-empty strings")
     else:
         bad = sorted(set(groups) & FORBIDDEN_GROUPS)
         if bad:
@@ -312,7 +315,7 @@ def reset_guest_session(home_dir: Path, *, sessions_root: Path) -> dict[str, Any
     root_res = sessions_root.resolve()
     target_res = home_dir.resolve()
     if root_res == target_res or root_res not in target_res.parents:
-        raise ValueError(f"refusing guest reset outside sessions_root: {home_dir}")
+        raise ValueError(f"refusing guest reset outside sessions_root: {_scrub_user_path(home_dir)}")
     if home_dir.exists():
         for cur, dirs, files in os.walk(str(home_dir), topdown=True):
             _best_effort_chmod(cur, 0o700)
