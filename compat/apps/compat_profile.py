@@ -104,11 +104,11 @@ def _check_safe_path_common(path: Path, kind: str) -> Path:
     if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ProfileError(f"empty, whitespace-only, or control-character path refused in {kind}: {path!r}")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ProfileError(f"refusing parent traversal in {kind}: {path}")
-    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        raise ProfileError(f"refusing parent traversal in {kind}: {_scrub_user_path(path)}")
+    for candidate in (str(path), re.sub(r"/+", "/", raw), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
-                raise ProfileError(f"forbidden system path: {path}")
+                raise ProfileError(f"forbidden system path: {_scrub_user_path(path)}")
     cur = Path(os.path.abspath(str(path)))
     for anc in cur.parents:
         if anc == Path(anc.anchor):
@@ -303,13 +303,16 @@ def save_profile(profiles_dir: Path, profile: dict[str, Any]) -> Path:
             break
     if existing_anc is not None:
         try:
-            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise ProfileError(f"profiles directory is on a read-only filesystem: {existing_anc}")
+            sv = os.statvfs(str(existing_anc))
         except OSError:
-            pass
+            sv = None
+        if sv is not None and isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+            raise ProfileError(f"profiles directory is on a read-only filesystem: {_scrub_user_path(existing_anc)}")
         st_dir = os.lstat(str(existing_anc))
+        if stat.S_ISLNK(st_dir.st_mode):
+            raise ProfileError(f"profiles directory ancestor is a symlink: {_scrub_user_path(existing_anc)}")
         if (st_dir.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
-            raise ProfileError(f"profiles directory is not writable: {existing_anc}")
+            raise ProfileError(f"profiles directory is not writable: {_scrub_user_path(existing_anc)}")
     if not profiles_dir.exists():
         profiles_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:

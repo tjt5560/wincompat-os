@@ -72,6 +72,32 @@ def _scrub_user_path(text: object) -> str:
     return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
+def _safe_chmod(path: Path | str, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
+            raise
+
+
+def _reject_readonly_dir(target_dir: Path, label: str = "output directory") -> None:
+    anc = target_dir
+    while not anc.exists() and anc != anc.parent:
+        anc = anc.parent
+    if anc.exists():
+        try:
+            sv = os.statvfs(str(anc))
+        except OSError:
+            sv = None
+        if sv is not None and isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+            raise UndoError(f"{label} is on a read-only filesystem: {_scrub_user_path(anc)}")
+        st_anc = os.lstat(str(anc))
+        if stat.S_ISLNK(st_anc.st_mode):
+            raise UndoError(f"{label} ancestor is a symlink: {_scrub_user_path(anc)}")
+        if (st_anc.st_mode & 0o222) == 0 or not os.access(str(anc), os.W_OK | os.X_OK):
+            raise UndoError(f"{label} is not writable: {_scrub_user_path(anc)}")
+
+
 def _has_control_chars(raw: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
 
@@ -87,11 +113,11 @@ def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
     if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise UndoError(f"empty, whitespace-only, or control-character path refused: {path!r}")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise UndoError(f"refusing parent traversal in path: {path}")
-    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        raise UndoError(f"refusing parent traversal in path: {_scrub_user_path(path)}")
+    for candidate in (str(path), re.sub(r"/+", "/", raw), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
-                raise UndoError(f"forbidden system path: {path}")
+                raise UndoError(f"forbidden system path: {_scrub_user_path(path)}")
     cur = Path(os.path.abspath(str(path)))
     for anc in cur.parents:
         if anc == Path(anc.anchor):
@@ -185,14 +211,7 @@ def _atomic_write_json(target: Path, data: dict[str, Any]) -> None:
             existing_anc = cand
             break
     if existing_anc is not None:
-        try:
-            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise UndoError(f"output directory is on a read-only filesystem: {_scrub_user_path(existing_anc)}")
-        except OSError:
-            pass
-        st_anc = os.lstat(str(existing_anc))
-        if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
-            raise UndoError(f"output directory is not writable: {_scrub_user_path(existing_anc)}")
+        _reject_readonly_dir(existing_anc, "output directory")
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = (json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     tmp_name = str(target.parent / f".{target.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}")
@@ -354,8 +373,9 @@ def create_snapshot(
     if total_bytes > max_bytes:
         raise UndoError(f"prefix size {total_bytes} exceeds snapshot cap {max_bytes} bytes")
 
+    _reject_readonly_dir(snaps_dir, "snapshots directory")
     snaps_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(snaps_dir, 0o700)
+    _safe_chmod(snaps_dir, 0o700)
     snap_dir = snaps_dir / sid
     if snap_dir.exists():
         raise UndoError(f"snapshot already exists: {sid}")
@@ -363,13 +383,13 @@ def create_snapshot(
     payload_dir = snap_dir / "payload"
     try:
         payload_dir.mkdir(parents=True, mode=0o700)
-        os.chmod(snap_dir, 0o700)
+        _safe_chmod(snap_dir, 0o700)
         file_hashes: dict[str, str] = {}
         for rel, src, _sz in files:
             dst = payload_dir / rel
             dst.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
-            os.chmod(dst, 0o600)
+            _safe_chmod(dst, 0o600)
             file_hashes[rel] = _sha256_file(dst)
 
         manifest: dict[str, Any] = {
@@ -441,6 +461,7 @@ def restore_snapshot(
     payload_dir = snaps_dir / sid / "payload"
 
     prefixes_root = prefix_dir.parent
+    _reject_readonly_dir(prefixes_root, "prefixes root")
     prefixes_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".restore-{app_id}-", dir=str(prefixes_root)))
     backup = Path(tempfile.mkdtemp(prefix=f".backup-{app_id}-", dir=str(prefixes_root)))
@@ -448,8 +469,22 @@ def restore_snapshot(
     backup.rmdir()
     try:
         shutil.rmtree(staging)
-        shutil.copytree(payload_dir, staging, symlinks=False)
-        os.chmod(staging, 0o700)
+        def _fat32_safe_copy(src: str, dst: str) -> str:
+            shutil.copyfile(src, dst)
+            try:
+                shutil.copystat(src, dst)
+            except OSError as exc:
+                if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
+                    raise
+            return dst
+
+        for dirpath, dirnames, filenames in os.walk(payload_dir, followlinks=False):
+            rel = Path(dirpath).relative_to(payload_dir)
+            out_dir = staging / rel
+            out_dir.mkdir(parents=True, exist_ok=True)
+            for fname in filenames:
+                _fat32_safe_copy(os.path.join(dirpath, fname), str(out_dir / fname))
+        _safe_chmod(staging, 0o700)
 
         had_existing = prefix_dir.exists()
         if had_existing:

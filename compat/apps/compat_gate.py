@@ -167,11 +167,11 @@ def run_gate(
         if not raw_path or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_path):
             raise ValueError(f"{label}: refusing empty or control-char path")
         if ".." in path.parts or ".." in raw_path.replace("\\", "/").split("/"):
-            raise ValueError(f"{label}: refusing parent traversal in {path}")
-        for cand in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+            raise ValueError(f"{label}: refusing parent traversal in {_scrub_user_path(path)}")
+        for cand in (str(path), re.sub(r"/+", "/", str(path)), os.path.abspath(str(path)), str(path.resolve(strict=False))):
             for pref in ("/dev", "/proc", "/sys"):
                 if cand == pref or cand.startswith(pref + "/"):
-                    raise ValueError(f"{label}: refusing system path {path}")
+                    raise ValueError(f"{label}: refusing system path {_scrub_user_path(path)}")
         cur = pathlib.Path(os.path.abspath(str(path)))
         for anc in cur.parents:
             if anc == pathlib.Path(anc.anchor):
@@ -181,14 +181,14 @@ def run_gate(
             except FileNotFoundError:
                 continue
             if stat.S_ISLNK(ast_st.st_mode):
-                raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+                raise ValueError(f"{label}: refusing symlinked ancestor {_scrub_user_path(anc)}")
         st = os.lstat(str(path))
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: refusing symlink {path}")
+            raise ValueError(f"{label}: refusing symlink {_scrub_user_path(path)}")
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: refusing non-regular file {path}")
+            raise ValueError(f"{label}: refusing non-regular file {_scrub_user_path(path)}")
         if (st.st_mode & 0o444) == 0:
-            raise ValueError(f"{label}: refusing unreadable file {path}")
+            raise ValueError(f"{label}: refusing unreadable file {_scrub_user_path(path)}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
         fd = os.open(
@@ -196,6 +196,9 @@ def run_gate(
             os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
         )
         try:
+            fst = os.fstat(fd)
+            if not stat.S_ISREG(fst.st_mode) or (fst.st_mode & 0o444) == 0:
+                raise ValueError(f"{label}: refusing non-regular or unreadable file {_scrub_user_path(path)}")
             raw = os.read(fd, max_bytes + 1)
         finally:
             os.close(fd)
@@ -208,7 +211,7 @@ def run_gate(
         cc_text = _read_safe_gate_text(compat_center_path, "compat_center.json")
         status_text = _read_safe_gate_text(status_doc_path, "COMPATIBILITY_STATUS.md")
     except (OSError, ValueError, UnicodeDecodeError) as exc:
-        return {"ok": False, "entry_count": 0, "unstable_count": 0, "errors": [f"unsafe or missing input: {exc}"]}
+        return {"ok": False, "entry_count": 0, "unstable_count": 0, "errors": [f"unsafe or missing input: {_scrub_user_path(exc)}"]}
 
     try:
         corpus_data = tomllib.loads(corpus_text)

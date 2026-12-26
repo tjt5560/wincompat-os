@@ -123,7 +123,7 @@ def _assert_safe_path(
     p = pathlib.Path(raw)
     if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
         raise UnsafePathError(f"{label}: parent traversal '..' refused")
-    if _is_forbidden_sys_path(raw, allow_binfmt_proc=allow_binfmt_proc):
+    if _is_forbidden_sys_path(raw, allow_binfmt_proc=allow_binfmt_proc) or _is_forbidden_sys_path(re.sub(r"/+", "/", raw), allow_binfmt_proc=allow_binfmt_proc):
         raise UnsafePathError(f"{label}: system path refused")
     abs_raw = os.path.abspath(raw)
     if _is_forbidden_sys_path(abs_raw, allow_binfmt_proc=allow_binfmt_proc):
@@ -721,7 +721,11 @@ def _check_peloader_sanity(
         }
 
     with tempfile.TemporaryDirectory(prefix="wcos-pechk-") as td:
-        os.chmod(td, 0o700)
+        try:
+            os.chmod(td, 0o700)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
+                raise
         valid_path = safe_sample
         if valid_path is None:
             valid_path = pathlib.Path(td) / "sanity-pe64.exe"
@@ -863,14 +867,16 @@ def write_report_atomic(path: str | os.PathLike[str], report: dict[str, Any]) ->
             break
     if existing_anc is not None:
         try:
-            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(errno.EROFS, "output directory is read-only", str(existing_anc))
-        except OSError as exc:
-            if exc.errno == errno.EROFS:
-                raise
+            sv = os.statvfs(str(existing_anc))
+        except OSError:
+            sv = None
+        if sv is not None and isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+            raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(existing_anc))
         st_par = os.lstat(str(existing_anc))
+        if stat.S_ISLNK(st_par.st_mode):
+            raise UnsafePathError(f"out: symlinked ancestor refused: {_scrub_user_path(existing_anc)}")
         if (st_par.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
-            raise PermissionError(errno.EACCES, "output directory is not writable", str(existing_anc))
+            raise PermissionError(errno.EACCES, "output directory is not writable", _scrub_user_path(existing_anc))
     if not parent.exists():
         parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         try:

@@ -292,11 +292,11 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
         raise ValueError(f"{path!r}: refusing empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw_p)
     if ".." in p.parts or ".." in raw_p.replace("\\", "/").split("/"):
-        raise ValueError(f"{path}: refusing parent traversal")
-    for cand in (str(p), os.path.abspath(str(p)), str(p.resolve(strict=False))):
+        raise ValueError(f"{_scrub_user_path(path)}: refusing parent traversal")
+    for cand in (str(p), re.sub(r"/+", "/", raw_p), os.path.abspath(str(p)), str(p.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
             if cand == pref or cand.startswith(pref + "/"):
-                raise ValueError(f"{path}: refusing system path")
+                raise ValueError(f"{_scrub_user_path(path)}: refusing system path")
     cur = pathlib.Path(os.path.abspath(str(p)))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
