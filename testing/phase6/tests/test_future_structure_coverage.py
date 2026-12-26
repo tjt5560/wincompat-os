@@ -759,6 +759,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.compat-gate-and-prefix-undo-fail-closed-contract",
         "kernel.ab-rollback-and-verity-sig-fail-closed-negative-contract",
         "security.definitions-and-ab-slot-policy-fail-closed-negative-contract",
+        "compat.app-installer-and-setup-manifest-fail-closed-contract",
+        "testing.privacy-lint-and-commit-guard-fail-closed-negative-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
