@@ -174,16 +174,19 @@ def group_id(group_text, passwd_text):
     if len(found) != 1:
         raise ValueError(f"expected one {GROUP} group, found {len(found)}")
     number, members = found[0][2], found[0][3].split(",")
-    if not (number.isascii() and number.isdigit()) or int(number) == 0:
+    if not (number.isascii() and number.isdigit()):
         raise ValueError(f"{GROUP} has a bad number: {number!r}")
-    if [r[0] for r in rows if r[2] == number] != [GROUP]:
+    gid = int(number)
+    if gid <= 0 or gid >= 4294967295:
+        raise ValueError(f"{GROUP} has a bad number: {number!r}")
+    if [r[0] for r in rows if r[2].isascii() and r[2].isdigit() and int(r[2]) == gid] != [GROUP]:
         raise ValueError(f"another group shares number {number}")
     app = [x.split(":") for x in passwd_text.splitlines() if x.startswith(APP + ":")]
     if any(len(r) < 4 for r in app):
         raise ValueError(f"etc/passwd has a malformed {APP} line")
-    if APP in members or any(r[3] == number for r in app):
+    if APP in members or any(r[3].isascii() and r[3].isdigit() and int(r[3]) == gid for r in app):
         raise ValueError(f"{APP} is in {GROUP}")
-    return int(number)
+    return gid
 
 
 def main(argv):

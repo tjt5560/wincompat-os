@@ -122,9 +122,14 @@ def _assert_safe_path(raw_path, label="path"):
                 raise ValueError(f"{label}: system path refused: {_scrub_path(s)}")
     if os.path.lexists(s):
         st = os.lstat(s)
-        allowed = stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode) or (label == "sock" and stat.S_ISSOCK(st.st_mode))
+        if label in ("out", "log"):
+            allowed = stat.S_ISREG(st.st_mode)
+        elif label == "sock":
+            allowed = stat.S_ISSOCK(st.st_mode)
+        else:
+            allowed = stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)
         if not allowed:
-            raise ValueError(f"{label}: special file refused: {_scrub_path(s)}")
+            raise ValueError(f"{label}: invalid file type refused: {_scrub_path(s)}")
     return p
 
 
