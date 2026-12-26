@@ -24,7 +24,7 @@ import os
 import re
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -51,7 +51,7 @@ BUCKETS = ("confirmed_works", "known_unstable", "new_regression", "unknown_app")
 def _load_module(name: str, path: pathlib.Path) -> Any:
     spec = importlib.util.spec_from_file_location(name, str(path))
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load module {name} from {path}")
+        raise RuntimeError(f"cannot load module {name} from {_scrub_user_path(path)}")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -95,22 +95,22 @@ def _check_not_system_path(path: pathlib.Path, label: str) -> None:
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ValueError(f"{label}: refusing non-directory ancestor {anc}") from exc
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}") from exc
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+            raise ValueError(f"{label}: refusing symlinked ancestor {_scrub_user_path(anc)}")
         if not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"{label}: refusing non-directory ancestor {anc}")
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}")
     try:
         t_st = os.lstat(str(path))
     except FileNotFoundError:
         t_st = None
     except NotADirectoryError as exc:
-        raise ValueError(f"{label}: refusing non-directory ancestor in {path}") from exc
+        raise ValueError(f"{label}: refusing non-directory ancestor in {_scrub_user_path(path)}") from exc
     if t_st is not None:
         if stat.S_ISLNK(t_st.st_mode):
-            raise ValueError(f"{label}: refusing symlink {path}")
+            raise ValueError(f"{label}: refusing symlink {_scrub_user_path(path)}")
         if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
-            raise ValueError(f"{label}: refusing special file {path}")
+            raise ValueError(f"{label}: refusing special file {_scrub_user_path(path)}")
 
 
 def _check_safe_report_file(path: pathlib.Path) -> None:
@@ -138,17 +138,19 @@ def _load_compat_center_index(cc_path: pathlib.Path) -> dict[str, dict[str, Any]
     _check_not_system_path(cc_path, "compat_center")
     st = os.lstat(str(cc_path))
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"compat_center: refusing unsafe path {cc_path}")
+        raise ValueError(f"compat_center: refusing unsafe path {_scrub_user_path(cc_path)}")
     if (st.st_mode & 0o444) == 0:
-        raise ValueError(f"compat_center: refusing unreadable path (mode 0000) {cc_path}")
+        raise ValueError(f"compat_center: refusing unreadable path (mode 0000) {_scrub_user_path(cc_path)}")
     fd = os.open(str(cc_path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         raw = os.read(fd, 4 * 1024 * 1024)
     finally:
         os.close(fd)
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=_strict_json_pairs, parse_constant=_reject_json_constant)
+    if not isinstance(data, dict):
+        raise ValueError("compat_center.json: root must be a JSON object")
     apps = data.get("apps", [])
-    if not isinstance(apps, list):
+    if not isinstance(apps, list) or not all(isinstance(a, dict) for a in apps):
         raise ValueError("compat_center.json missing apps list")
     return {a["id"]: a for a in apps if isinstance(a, dict) and isinstance(a.get("id"), str)}
 
@@ -293,9 +295,9 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
     try:
         st_dst = os.lstat(str(dest))
         if stat.S_ISLNK(st_dst.st_mode):
-            raise ValueError(f"output: refusing symlink {dest}")
+            raise ValueError(f"output: refusing symlink {_scrub_user_path(dest)}")
         if not stat.S_ISREG(st_dst.st_mode):
-            raise ValueError(f"output: refusing non-regular target {dest}")
+            raise ValueError(f"output: refusing non-regular target {_scrub_user_path(dest)}")
     except FileNotFoundError:
         pass
     existing_anc = None

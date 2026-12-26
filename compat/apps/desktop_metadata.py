@@ -22,7 +22,7 @@ import os
 import re
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -370,22 +370,22 @@ def _assert_safe_fs_path(path: Path, label: str = "path") -> Path:
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ValueError(f"refusing non-directory ancestor in {label}: {anc}") from exc
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(anc)}") from exc
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlinked ancestor in {label}: {anc}")
+            raise ValueError(f"refusing symlinked ancestor in {label}: {_scrub_user_path(anc)}")
         if not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"refusing non-directory ancestor in {label}: {anc}")
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(anc)}")
     try:
         t_st = os.lstat(str(path))
     except FileNotFoundError:
         t_st = None
     except NotADirectoryError as exc:
-        raise ValueError(f"refusing non-directory ancestor in {label}: {path}") from exc
+        raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(path)}") from exc
     if t_st is not None:
         if stat.S_ISLNK(t_st.st_mode):
-            raise ValueError(f"refusing symlink {label}: {path}")
+            raise ValueError(f"refusing symlink {label}: {_scrub_user_path(path)}")
         if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
-            raise ValueError(f"refusing special file {label}: {path}")
+            raise ValueError(f"refusing special file {label}: {_scrub_user_path(path)}")
     return path
 
 
@@ -398,16 +398,16 @@ def _read_regular_utf8_capped(path: Path, max_bytes: int, label: str) -> str:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"refusing non-regular {label}: {path}")
+            raise ValueError(f"refusing non-regular {label}: {_scrub_user_path(path)}")
         if (st.st_mode & 0o444) == 0:
-            raise ValueError(f"refusing unreadable {label} (mode 0000): {path}")
+            raise ValueError(f"refusing unreadable {label} (mode 0000): {_scrub_user_path(path)}")
         if st.st_size > max_bytes:
-            raise ValueError(f"{label} exceeds {max_bytes} byte limit: {path}")
+            raise ValueError(f"{label} exceeds {max_bytes} byte limit: {_scrub_user_path(path)}")
         raw = os.read(fd, max_bytes + 1)
     finally:
         os.close(fd)
     if len(raw) > max_bytes:
-        raise ValueError(f"{label} exceeds {max_bytes} byte limit: {path}")
+        raise ValueError(f"{label} exceeds {max_bytes} byte limit: {_scrub_user_path(path)}")
     return raw.decode("utf-8")
 
 
@@ -522,7 +522,7 @@ def _atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
     try:
         st_dst = os.lstat(str(path))
         if not stat.S_ISREG(st_dst.st_mode):
-            raise ValueError(f"output: refusing non-regular target {path}")
+            raise ValueError(f"output: refusing non-regular target {_scrub_user_path(path)}")
     except FileNotFoundError:
         pass
     parent = path.parent
@@ -590,14 +590,14 @@ def _update_mimeapps(
 ) -> None:
     """Atomically add or remove desktop_name in [Added Associations] of mimeapps.list."""
     if mimeapps_path.is_symlink():
-        raise ValueError(f"refusing to modify symlinked mimeapps.list: {mimeapps_path}")
+        raise ValueError(f"refusing to modify symlinked mimeapps.list: {_scrub_user_path(mimeapps_path)}")
     sections: list[tuple[str, list[tuple[str, str]]]] = []
     if mimeapps_path.exists():
         fd = os.open(str(mimeapps_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
-                raise ValueError(f"mimeapps.list is not a regular file: {mimeapps_path}")
+                raise ValueError(f"mimeapps.list is not a regular file: {_scrub_user_path(mimeapps_path)}")
             with os.fdopen(fd, "rb") as f:
                 fd = -1
                 raw_bytes = f.read(1024 * 1024)
@@ -706,7 +706,7 @@ def unregister_desktop_entry(
     desktop_name = desktop_entry_filename(compat_id)
     dest = apps_dir / desktop_name
     if dest.is_symlink():
-        raise ValueError(f"refusing to unlink symlink: {dest}")
+        raise ValueError(f"refusing to unlink symlink: {_scrub_user_path(dest)}")
     removed = False
     if dest.exists():
         dest.unlink()

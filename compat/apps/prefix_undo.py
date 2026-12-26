@@ -63,7 +63,7 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -127,24 +127,24 @@ def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise UndoError(f"refusing non-directory ancestor: {anc}") from exc
+            raise UndoError(f"refusing non-directory ancestor: {_scrub_user_path(anc)}") from exc
         if stat.S_ISLNK(st.st_mode):
-            raise UndoError(f"refusing symlinked ancestor: {anc}")
+            raise UndoError(f"refusing symlinked ancestor: {_scrub_user_path(anc)}")
         if not stat.S_ISDIR(st.st_mode):
-            raise UndoError(f"refusing non-directory ancestor: {anc}")
+            raise UndoError(f"refusing non-directory ancestor: {_scrub_user_path(anc)}")
     try:
         t_st = os.lstat(str(path))
     except FileNotFoundError:
         t_st = None
     except NotADirectoryError as exc:
-        raise UndoError(f"refusing non-directory ancestor in path: {path}") from exc
+        raise UndoError(f"refusing non-directory ancestor in path: {_scrub_user_path(path)}") from exc
     if t_st is not None:
         if stat.S_ISLNK(t_st.st_mode):
-            raise UndoError(f"refusing symlink path: {path}")
+            raise UndoError(f"refusing symlink path: {_scrub_user_path(path)}")
         if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
-            raise UndoError(f"refusing special file path: {path}")
+            raise UndoError(f"refusing special file path: {_scrub_user_path(path)}")
     if not allow_missing and not path.exists():
-        raise UndoError(f"path does not exist: {path}")
+        raise UndoError(f"path does not exist: {_scrub_user_path(path)}")
     return path
 
 
@@ -156,20 +156,20 @@ def _read_manifest_json(path: Path) -> dict[str, Any]:
             os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
         )
     except OSError as exc:
-        raise UndoError(f"cannot open snapshot manifest {path}: {exc.strerror or exc}") from exc
+        raise UndoError(f"cannot open snapshot manifest {_scrub_user_path(path)}: {_scrub_user_path(exc.strerror or exc)}") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise UndoError(f"manifest is not a regular file: {path}")
+            raise UndoError(f"manifest is not a regular file: {_scrub_user_path(path)}")
         if (st.st_mode & 0o444) == 0:
             raise UndoError(f"manifest is unreadable (mode 0000): {_scrub_user_path(path)}")
         if st.st_size > MAX_MANIFEST_BYTES:
-            raise UndoError(f"manifest exceeds {MAX_MANIFEST_BYTES} bytes: {path}")
+            raise UndoError(f"manifest exceeds {MAX_MANIFEST_BYTES} bytes: {_scrub_user_path(path)}")
         raw = os.read(fd, MAX_MANIFEST_BYTES + 1)
     finally:
         os.close(fd)
     if len(raw) > MAX_MANIFEST_BYTES:
-        raise UndoError(f"manifest exceeds {MAX_MANIFEST_BYTES} bytes: {path}")
+        raise UndoError(f"manifest exceeds {MAX_MANIFEST_BYTES} bytes: {_scrub_user_path(path)}")
     try:
         data = json.loads(
             raw.decode("utf-8"),
@@ -177,9 +177,9 @@ def _read_manifest_json(path: Path) -> dict[str, Any]:
             object_pairs_hook=_strict_json_pairs,
         )
     except (UnicodeDecodeError, ValueError) as exc:
-        raise UndoError(f"corrupt snapshot manifest JSON {path}: {exc}") from exc
+        raise UndoError(f"corrupt snapshot manifest JSON {_scrub_user_path(path)}: {_scrub_user_path(exc)}") from exc
     if not isinstance(data, dict):
-        raise UndoError(f"snapshot manifest is not a JSON object: {path}")
+        raise UndoError(f"snapshot manifest is not a JSON object: {_scrub_user_path(path)}")
     return data
 
 
@@ -202,7 +202,7 @@ def _atomic_write_json(target: Path, data: dict[str, Any]) -> None:
     try:
         st_dst = os.lstat(str(target))
         if not stat.S_ISREG(st_dst.st_mode):
-            raise UndoError(f"refusing non-regular target: {target}")
+            raise UndoError(f"refusing non-regular target: {_scrub_user_path(target)}")
     except FileNotFoundError:
         pass
     existing_anc = None
@@ -310,13 +310,18 @@ def _app_dirs(state_root: Path, app_id: str) -> tuple[Path, Path]:
 
 def list_snapshots(app_id: str, *, state_root: Path = DEFAULT_STATE_ROOT) -> list[dict[str, Any]]:
     _prefix_dir, snaps_dir = _app_dirs(state_root, app_id)
-    if not snaps_dir.exists():
+    if not os.path.lexists(str(snaps_dir)):
         return []
+    st_s = os.lstat(str(snaps_dir))
+    if not stat.S_ISDIR(st_s.st_mode):
+        raise UndoError(f"snapshots dir is not a directory: {_scrub_user_path(snaps_dir)}")
+    if (st_s.st_mode & 0o444) == 0 or not os.access(str(snaps_dir), os.R_OK | os.X_OK):
+        raise UndoError(f"snapshots dir is unreadable: {_scrub_user_path(snaps_dir)}")
     _assert_safe_path(snaps_dir)
     out: list[dict[str, Any]] = []
     for entry in sorted(snaps_dir.iterdir()):
         if entry.is_symlink():
-            raise UndoError(f"refusing symlink snapshot entry: {entry}")
+            raise UndoError(f"refusing symlink snapshot entry: {_scrub_user_path(entry)}")
         if not entry.is_dir():
             continue
         manifest = entry / "manifest.json"
@@ -362,7 +367,7 @@ def create_snapshot(
     prefix_dir, snaps_dir = _app_dirs(state_root, app_id)
     _assert_safe_path(prefix_dir)
     if not prefix_dir.is_dir():
-        raise UndoError(f"prefix does not exist for app {app_id!r}: {prefix_dir}")
+        raise UndoError(f"prefix does not exist for app {app_id!r}: {_scrub_user_path(prefix_dir)}")
 
     clean_label = "".join(ch for ch in label if ord(ch) >= 0x20).strip()[:80] or "manual"
     now = dt.datetime.now(dt.timezone.utc)
