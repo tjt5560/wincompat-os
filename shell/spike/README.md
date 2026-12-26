@@ -1,4 +1,5 @@
 # ADR-0003 toolkit spike
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Measured comparison of toolkits for native Wayland shell clients (taskbar and Start menu as
 layer-shell surfaces). See [RUBRIC.md](RUBRIC.md) (fixed before measurement) and

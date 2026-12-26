@@ -1,4 +1,5 @@
 # ADR-0003 toolkit spike: results
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - Date: 2026-12-22 (America/Toronto)
 - Rubric: [RUBRIC.md](RUBRIC.md), fixed in bf8cdd7 and corrected in a0f33fa (weights summed to 97;

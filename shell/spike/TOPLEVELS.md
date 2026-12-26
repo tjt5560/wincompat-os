@@ -1,4 +1,5 @@
 # Listing other apps' windows (ADR-0003 follow-up, step 2)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - Date: 2026-12-22 (America/Toronto), Shell team
 - Goal: prove, before the real taskbar, that a client can list and control other apps'

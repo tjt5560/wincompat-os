@@ -1,4 +1,5 @@
 # ADR-0003 toolkit spike: scoring rubric (fixed before measurement)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - Status: fixed 2026-12-21, committed **before** any prototype was built or measured.
   Any later change to this rubric must be a separate commit that says what changed and why,
