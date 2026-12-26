@@ -43,8 +43,8 @@ _MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 
 def _assert_safe_path(path, label="path"):
     raw = os.fspath(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise ValueError(f"{label}: empty or control-character path")
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw)
     if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: refusing parent traversal {_scrub_user_paths(path)}")
@@ -57,12 +57,22 @@ def _assert_safe_path(path, label="path"):
         if anc == pathlib.Path(anc.anchor):
             break
         try:
-            if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
+            anc_st = os.lstat(str(anc))
+            if stat.S_ISLNK(anc_st.st_mode):
                 raise ValueError(f"{label}: refusing symlinked ancestor {_scrub_user_paths(anc)}")
+            if not stat.S_ISDIR(anc_st.st_mode):
+                raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_paths(anc)}")
         except FileNotFoundError:
             continue
-    if p.is_symlink():
-        raise ValueError(f"{label}: refusing symlink {_scrub_user_paths(path)}")
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_paths(anc)}") from exc
+    try:
+        if stat.S_ISLNK(os.lstat(raw).st_mode):
+            raise ValueError(f"{label}: refusing symlink {_scrub_user_paths(path)}")
+    except FileNotFoundError:
+        pass
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_paths(path)}") from exc
     return p
 
 

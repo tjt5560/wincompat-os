@@ -77,8 +77,8 @@ def _is_forbidden_sys_path(raw: str) -> bool:
 
 def _assert_safe_path(path: pathlib.Path | str, *, label: str = "path", allow_usr_merge: bool = False, allow_final_symlink: bool = False) -> pathlib.Path:
     raw = os.fspath(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise ValueError(f"unsafe {label}: empty or control character")
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"unsafe {label}: empty, whitespace-only, or control character")
     parts = pathlib.PurePosixPath(raw).parts
     if ".." in parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"unsafe {label}: parent traversal not allowed")
@@ -96,6 +96,8 @@ def _assert_safe_path(path: pathlib.Path | str, *, label: str = "path", allow_us
             st = os.lstat(cur)
         except FileNotFoundError:
             break
+        except NotADirectoryError as exc:
+            raise ValueError(f"unsafe {label}: non-directory ancestor at {_scrub_user_paths(cur)}") from exc
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"unsafe {label}: symlink refused at {_scrub_user_paths(cur)}")
     try:
