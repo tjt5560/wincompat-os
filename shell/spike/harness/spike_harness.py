@@ -54,7 +54,8 @@ _VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)"
+    r"(?:/root(?:/[^\s'\":,)]*)?|/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)",
+    re.IGNORECASE,
 )
 
 
@@ -69,6 +70,8 @@ def _assert_writable_dir(path: str, label: str = "output directory") -> None:
         try:
             st = os.lstat(probe)
             break
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label} traverses a non-directory path: {_scrub_pii(path)}") from exc
         except FileNotFoundError:
             parent = os.path.dirname(probe)
             if parent == probe:
@@ -151,6 +154,8 @@ def _validate_safe_path(raw: str, label: str, *, expect_dir: bool | None = None)
         st = os.lstat(raw)
     except FileNotFoundError:
         st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label} traverses a non-directory path") from exc
     if st is not None:
         if expect_dir is True and not stat.S_ISDIR(st.st_mode):
             raise ValueError(f"{label} exists and is not a directory")
@@ -644,7 +649,7 @@ def run_atspi(sess: Session, cand: str, binary: str, outdir: str) -> dict:
             r = subprocess.run([sys.executable, "-c", ATSPI_DUMP, str(p.pid)], env=sess.client_env(),
                                capture_output=True, text=True, timeout=30)
             data = _strict_json_loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else \
-                {"error": (r.stderr or "no output")[-400:]}
+                {"error": _scrub_pii((r.stderr or "no output")[-400:])}
         except Exception as e:  # noqa: BLE001
             data = {"error": str(e)}
         stop(p)
@@ -733,7 +738,7 @@ def main():
     args = ap.parse_args()
     try:
         cands = _validate_cli_args(args)
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         print(f"error: {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
     if args.score is not None:

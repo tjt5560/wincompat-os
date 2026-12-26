@@ -32,7 +32,7 @@ MAX_PNG_BYTES = 32 * 1024 * 1024
 _VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
-_USER_PATH_RE = re.compile(r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)")
+_USER_PATH_RE = re.compile(r"(?:/root(?:/[^\s'\":,)]*)?|/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)", re.IGNORECASE)
 
 
 def _scrub_pii(text: str) -> str:
@@ -121,6 +121,8 @@ def _validate_safe_path(raw: str, label: str, *, expect_dir: bool) -> pathlib.Pa
         st = os.lstat(p_obj)
     except FileNotFoundError:
         st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label} traverses a non-directory path") from exc
     if st is not None:
         if expect_dir and not stat.S_ISDIR(st.st_mode):
             raise ValueError(f"{label} exists and is not a directory")
@@ -583,5 +585,5 @@ passed = sum(1 for _, ok, _ in results if ok); failed = len(results) - passed
 print(f"shell mockup tests: {passed} passed, {failed} failed")
 if errors or problems or failed or external or base_failed:
     diffs = [msg for ok, msg in comparisons if not ok]
-    print("FAILED:", *errors, *problems, *diffs, *external, sep="\n  "); sys.exit(1)
+    print("FAILED:", *(_scrub_pii(x) for x in (*errors, *problems, *diffs, *external)), sep="\n  "); sys.exit(1)
 print("mockup render OK")
