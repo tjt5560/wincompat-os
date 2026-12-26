@@ -8735,3 +8735,19 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.hwcheck-hw-report-and-sleep-check-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_hwcheck_hw_report_and_sleep_check_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.apps-audio-tiling-capture-clipboard-color-picker-safety-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_apps_audio_tiling_capture_clipboard_color_picker_safety_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
