@@ -85,7 +85,8 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\", re.IGNORECASE)]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?:/[^/\s:\x27\x22\)\]]+)?(?=/|$|[\s:\x27\x22\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -193,7 +194,7 @@ def _atomic_write_json(path: Path, data: dict[str, Any], mode: int = 0o600) -> P
     if not parent.exists():
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if parent.is_symlink():
-        raise ManifestError(f"refusing symlink parent directory: {parent}", code="symlink-refused")
+        raise ManifestError(f"refusing symlink parent directory: {_scrub_user_path(parent)}", code="symlink-refused")
 
     payload = (json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     tmp_name = str(parent / f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}")
@@ -468,7 +469,7 @@ def load_manifest(path: Path) -> dict[str, Any]:
             raise ManifestError(f"manifest is unreadable (mode 0000): {_scrub_user_path(path)}", code="unreadable-file")
         if st.st_size > MAX_MANIFEST_BYTES:
             raise ManifestError(
-                f"manifest exceeds {MAX_MANIFEST_BYTES} byte limit: {path}",
+                f"manifest exceeds {MAX_MANIFEST_BYTES} byte limit: {_scrub_user_path(path)}",
                 code="too-large",
             )
         raw = os.read(fd, MAX_MANIFEST_BYTES + 1).decode("utf-8")
@@ -609,8 +610,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
             return 0
     except (ManifestError, app_installer.InstallError, compat_profile.ProfileError, OSError) as exc:
-        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
-        print(f"setup-manifest: error: {_scrub_user_path(msg)}", file=sys.stderr)
+        print(f"setup-manifest: error: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
     return 0
 

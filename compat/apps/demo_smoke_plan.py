@@ -147,13 +147,13 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?:/[^/\s:\x27\x22\)\]]+)?(?=/|$|[\s:\x27\x22\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
 
 def _scrub_user_path(text: object) -> str:
-    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+    return _USER_PATH_RE.sub("<user-path>", str(text))
 
 
 def _check_not_system_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
@@ -638,7 +638,7 @@ def main(argv: list[str] | None = None) -> int:
             if actual != expected:
                 raise ValueError(f"{check_cl} is out of sync with {cc_path}")
     except (OSError, ValueError) as exc:
-        msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s\x27\x22)]+)", "<user-path>", str(exc))
+        msg = _scrub_user_path(exc)
         print(f"demo-smoke-plan: error: {msg}", file=sys.stderr)
         return 2
 
