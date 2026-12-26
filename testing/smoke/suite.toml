@@ -8855,3 +8855,27 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.compat-cli-demo-smoke-plan-and-wcos-d3d-fail-closed-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_cli_demo_smoke_plan_and_wcos_d3d_fail_closed_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.verify-config-make-bundle-and-hwcheck-test-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_verify_config_make_bundle_and_hwcheck_test_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.amsi-stub-event-consumer-and-guest-session-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_amsi_stub_event_consumer_and_guest_session_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
