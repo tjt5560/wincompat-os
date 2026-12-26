@@ -49,7 +49,7 @@ MAX_ACTIVE_SESSIONS = 128
 CHANNELS = ("microphone", "camera", "screen_capture")
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-_HOME_PATH_RE = re.compile(r"(?:/(?:home|Users|run/media|media|mnt)/[A-Za-z0-9._-]+|/root(?:/[A-Za-z0-9._-]+)?(?=$|[/\\\s'\"`:;,)\]]))", re.IGNORECASE)
+_HOME_PATH_RE = re.compile(r"(?:/(?:home|Users|run/media|media|mnt)/[A-Za-z0-9._-]+|/root(?:/[A-Za-z0-9._-]+)?(?=$|[/\\\s'\"`:;,)\].]))", re.IGNORECASE)
 _WIN_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[A-Za-z0-9._-]+", re.IGNORECASE)
 _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _SECRET_PREFIX_RE = re.compile(
@@ -104,7 +104,7 @@ def _parse_cli_path(raw: str | Path | None, label: str = "path") -> Path | None:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|/root(?:/[^/\\\s\'\"`:;,)\]]+)?(?=$|[/\\\s\'\"`:;,)\]])|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)",
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|/root(?:/[^/\\\s\'\"`:;,)\]]+)?(?=$|[/\\\s\'\"`:;,)\].])|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)",
     re.IGNORECASE,
 )
 

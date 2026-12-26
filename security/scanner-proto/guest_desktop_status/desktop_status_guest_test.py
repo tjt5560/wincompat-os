@@ -74,7 +74,7 @@ def _reject_constant(tok: str) -> Any:
 _PII_PATH_RE = re.compile(
     r"(?:[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))[^\\/\s'\"`:;,\)\]]+"
     r"|(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+"
-    r"|(?<![A-Za-z0-9_.-])/root(?:/[^/\s'\"`:;,\)\]]*)?(?=$|[\s'\"`:;,)/\]])",
+    r"|(?<![A-Za-z0-9_.-])/root(?:/[^/\s'\"`:;,\)\]]*)?(?=$|[\s'\"`:;,)/\].])",
     re.IGNORECASE,
 )
 _FAT_CHMOD_ERRNOS = frozenset(

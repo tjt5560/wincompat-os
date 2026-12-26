@@ -75,7 +75,7 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|/root(?:/[^/\\\s\'\"`:;,)\]]+)?(?=$|[/\\\s\'\"`:;,)\]])|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)",
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|/root(?:/[^/\\\s\'\"`:;,)\]]+)?(?=$|[/\\\s\'\"`:;,)\].])|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)",
     re.IGNORECASE,
 )
 
@@ -559,7 +559,7 @@ _HOME_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"/Users/[A-Za-z0-9._-]+(?:/[^\s'\"]*)?"),
     re.compile(r"/run/media/[A-Za-z0-9._-]+(?:/[^\s'\"]*)?"),
     re.compile(r"/media/[A-Za-z0-9._-]+(?:/[^\s'\"]*)?"),
-    re.compile(r"/root(?:/[^\s'\"`:;,\)\]]*)?(?=$|[/\\\s'\"`:;,\)\]])", re.IGNORECASE),
+    re.compile(r"/root(?:/[^\s'\"`:;,\)\]]*)?(?=$|[/\\\s'\"`:;,\)\].])", re.IGNORECASE),
     re.compile(r"[A-Za-z]:\\Users\\[A-Za-z0-9._-]+(?:\\[^\s'\"]*)?"),
 )
 _EMAIL_PATTERN = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")

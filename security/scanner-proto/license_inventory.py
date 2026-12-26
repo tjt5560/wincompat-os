@@ -106,7 +106,7 @@ BUNDLED_COMPONENT_SPECS = (
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+|/root(?:/[^/\\\s'\"`:;,\)\]]+)?(?=$|[/\\\s'\"`:;,\)\]])|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+|/root(?:/[^/\\\s'\"`:;,\)\]]+)?(?=$|[/\\\s'\"`:;,\)\].])|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
     re.IGNORECASE,
 )
 

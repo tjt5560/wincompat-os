@@ -77,7 +77,7 @@ _USER_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 _ROOT_PATH_RE = re.compile(
-    r"(^|[\s'\"`:;,(=])(/root)(?:/[^/\s'\"`:;,)]*)?(?=$|[\s'\"`:;,)/])",
+    r"(^|[\s'\"`:;,(\[=])(/root)(?:/[^/\s'\"`:;,)]*)?(?=$|[\s'\"`:;,)/.\]])",
     re.IGNORECASE,
 )
 _WIN_USER_PATH_RE = re.compile(
