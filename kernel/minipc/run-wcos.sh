@@ -55,7 +55,7 @@ _scrub_path() {
     s="$(printf '%s' "$s" | "$sed_bin" -E \
       -e 's#([A-Za-z]:[/\\]+Users[/\\]+)[^/\\[:space:]:",;'\'']+#\1[REDACTED]#gI' \
       -e 's#(/(home|Users|run/media|media|mnt)/)[^/\\[:space:]:",;'\'']+#\1[REDACTED]#gI' \
-      -e 's#(^|[[:space:]:",;'\''])/root(/|$)#\1/root/[REDACTED]\2#gI')"
+      -e 's#(^|[[:space:]:",;='\''(])/root(/[^/\\[:space:]:",;'\'')]*)?(/|[[:space:]:",;'\'')]|$)#\1/<user-dir>\3#gI')"
   fi
   if [ -n "$tr_bin" ]; then
     s="$(printf '%s' "$s" | "$tr_bin" '\000-\037\177' ' ')"

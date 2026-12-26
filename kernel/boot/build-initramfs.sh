@@ -22,7 +22,7 @@ _scrub_path() {
     s="$(printf '%s' "$s" | "$sed_bin" -E \
       -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#gI' \
       -e 's#(/(home|Users|run/media|media|mnt)/)[^/\\[:space:]:",;'\'']+#/<user-dir>#gI' \
-      -e 's#/root(/|$)#/<user-dir>\1#gI')"
+      -e 's#(^|[[:space:]:",;='\''(])/root(/[^/\\[:space:]:",;'\'')]*)?(/|[[:space:]:",;'\'')]|$)#\1/<user-dir>\3#gI')"
   fi
   if [ -n "$tr_bin" ]; then
     s="$(printf '%s' "$s" | "$tr_bin" '\000-\037\177' ' ')"
