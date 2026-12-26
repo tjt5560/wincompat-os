@@ -14,11 +14,22 @@ umask 077
 
 _scrub_path() {
   _sp_s="${1:-}"
-  if command -v sed >/dev/null 2>&1; then
-    printf '%s' "$_sp_s" | sed -E 's#(/(home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\\[:space:]'\''",;]+#\1[REDACTED]#g' | tr '\000-\037\177' ' '
-  else
-    printf '%s' "$_sp_s" | tr '\000-\037\177' ' '
+  _sp_sed="$(command -v sed 2>/dev/null || true)"
+  if [ -z "$_sp_sed" ] && [ -x /usr/bin/sed ]; then _sp_sed=/usr/bin/sed; fi
+  if [ -z "$_sp_sed" ] && [ -x /bin/sed ]; then _sp_sed=/bin/sed; fi
+  _sp_tr="$(command -v tr 2>/dev/null || true)"
+  if [ -z "$_sp_tr" ] && [ -x /usr/bin/tr ]; then _sp_tr=/usr/bin/tr; fi
+  if [ -z "$_sp_tr" ] && [ -x /bin/tr ]; then _sp_tr=/bin/tr; fi
+  if [ -n "$_sp_sed" ]; then
+    _sp_s="$(printf '%s' "$_sp_s" | "$_sp_sed" -E \
+      -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#g' \
+      -e 's#(/(home|Users|run/media|media|mnt)/)[^/[:space:]:",;'\'']+#/<user-dir>#g' \
+      -e 's#/root(/[^[:space:]:",;'\'']*)?#/<user-dir>\1#g')"
   fi
+  if [ -n "$_sp_tr" ]; then
+    _sp_s="$(printf '%s' "$_sp_s" | "$_sp_tr" '\000-\037\177' ' ')"
+  fi
+  printf '%s' "$_sp_s"
 }
 
 _reject_readonly_dir() {
@@ -84,10 +95,10 @@ _reject_unsafe_path() {
       exit 2
       ;;
   esac
-  case "$_rp_p" in
+  _rp_norm="$(printf '%s' "$_rp_p" | tr '\\' '/')"
+  case "$_rp_norm" in
     *".."*)
       _rp_old_ifs="$IFS"
-      _rp_norm="$(printf '%s' "$_rp_p" | tr '\\' '/')"
       IFS='/'
       for _rp_comp in $_rp_norm; do
         if [ "$_rp_comp" = ".." ]; then
@@ -99,7 +110,7 @@ _reject_unsafe_path() {
       IFS="$_rp_old_ifs"
       ;;
   esac
-  case "$_rp_p" in
+  case "$_rp_norm" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       echo "error: refusing virtual system path in ${_rp_label}: $(_scrub_path "$_rp_p")" >&2
       exit 2
@@ -109,7 +120,7 @@ _reject_unsafe_path() {
     echo "error: refusing symlink in ${_rp_label}: $(_scrub_path "$_rp_p")" >&2
     exit 2
   fi
-  if [ -e "$_rp_p" ] && [ ! -f "$_rp_p" ] && [ ! -d "$_rp_p" ]; then
+  if [ -p "$_rp_p" ] || [ -S "$_rp_p" ] || [ -b "$_rp_p" ] || [ -c "$_rp_p" ] || { [ -e "$_rp_p" ] && [ ! -f "$_rp_p" ] && [ ! -d "$_rp_p" ]; }; then
     echo "error: refusing special file in ${_rp_label}: $(_scrub_path "$_rp_p")" >&2
     exit 2
   fi
