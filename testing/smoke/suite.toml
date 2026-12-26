@@ -8559,3 +8559,11 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.rust-verifier-config-design-adr0005-and-design-notes-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/rust-verifier/tests/test_rust_verifier_config_design_adr0005_and_design_notes_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
