@@ -8463,3 +8463,27 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.kernel-drivers-graphics-docs-and-hw-sysext-cross-check-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/config/tests/test_kernel_drivers_graphics_docs_and_hw_sysext_cross_check_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.docs-security-and-contracts-spdx-links-and-defaults-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_docs_security_and_contracts_spdx_links_and_defaults_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.docs-shell-and-spike-results-artifacts-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/spike/tests/test_docs_shell_and_spike_results_artifacts_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
