@@ -150,6 +150,7 @@ pub fn load_pinned_from_file(path: &std::path::Path) -> Vec<String> {
     let Some(raw_path) = path.to_str() else {
         return default_pinned_ids();
     };
+    let vfs = format!("/{}", raw_path.trim_start_matches('/'));
     if !path.is_absolute()
         || raw_path.len() > 4096
         || raw_path.contains('\0')
@@ -159,6 +160,10 @@ pub fn load_pinned_from_file(path: &std::path::Path) -> Vec<String> {
             .replace('\\', "/")
             .split('/')
             .any(|seg| seg == "..")
+        || matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return default_pinned_ids();
     }

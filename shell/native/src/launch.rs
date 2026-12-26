@@ -82,17 +82,23 @@ fn validate_launch_binary(path: &str, label: &str) -> Result<String, String> {
     }
     if p.components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
+        || path.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return Err(format!("{label} must not contain '..' traversal"));
     }
+    let vfs = format!("/{}", path.trim_start_matches('/'));
     for sys in ["/dev/", "/proc/", "/sys/"] {
-        if path.starts_with(sys) || path == &sys[..sys.len() - 1] {
+        if vfs.starts_with(sys) || vfs == sys[..sys.len() - 1] {
             return Err(format!("refusing system path for {label}"));
         }
     }
     if let Ok(meta) = std::fs::symlink_metadata(p) {
+        use std::os::unix::fs::PermissionsExt;
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
             return Err(format!("refusing symlink or non-regular file for {label}"));
+        }
+        if (meta.permissions().mode() & 0o444) == 0 {
+            return Err(format!("refusing unreadable file for {label}"));
         }
     }
     if has_symlink_ancestor(p) {
@@ -114,17 +120,23 @@ fn validate_windows_exe(exe: &str) -> Result<(), String> {
     let p = std::path::Path::new(exe);
     if p.components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
+        || exe.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return Err("executable path must not contain '..' traversal".to_string());
     }
+    let vfs = format!("/{}", exe.trim_start_matches('/'));
     for sys in ["/dev/", "/proc/", "/sys/"] {
-        if exe.starts_with(sys) || exe == &sys[..sys.len() - 1] {
+        if vfs.starts_with(sys) || vfs == sys[..sys.len() - 1] {
             return Err("refusing system pseudo-filesystem executable".to_string());
         }
     }
     if let Ok(meta) = std::fs::symlink_metadata(p) {
+        use std::os::unix::fs::PermissionsExt;
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
             return Err("refusing symlink or non-regular executable".to_string());
+        }
+        if (meta.permissions().mode() & 0o444) == 0 {
+            return Err("refusing unreadable executable".to_string());
         }
     }
     if has_symlink_ancestor(p) {
@@ -458,8 +470,9 @@ pub fn verify_launch_target_toctou(path: &std::path::Path) -> Result<(), &'stati
     {
         return Err("Launch target path is not allowed.");
     }
+    let vfs = format!("/{}", raw.trim_start_matches('/'));
     for sys in ["/dev/", "/proc/", "/sys/"] {
-        if raw.starts_with(sys) || raw == sys[..sys.len() - 1] {
+        if vfs.starts_with(sys) || vfs == sys[..sys.len() - 1] {
             return Err("System paths cannot be launched.");
         }
     }

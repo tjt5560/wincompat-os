@@ -52,8 +52,9 @@ fn is_safe_user_path(p: &Path) -> bool {
     {
         return false;
     }
+    let vfs = format!("/{}", s.trim_start_matches('/'));
     for sys in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys) || s == sys[..sys.len() - 1] {
+        if vfs.starts_with(sys) || vfs == sys[..sys.len() - 1] {
             return false;
         }
     }

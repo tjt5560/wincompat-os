@@ -176,11 +176,14 @@ fn is_safe_boot_entries_path(path: &Path) -> bool {
     if s.trim().is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
         return false;
     }
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+    if path.components().any(|c| matches!(c, Component::ParentDir))
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
+    {
         return false;
     }
+    let vfs = format!("/{}", s.trim_start_matches('/'));
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == sys_prefix[..sys_prefix.len() - 1] {
+        if vfs.starts_with(sys_prefix) || vfs == sys_prefix[..sys_prefix.len() - 1] {
             return false;
         }
     }

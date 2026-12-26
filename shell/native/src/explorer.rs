@@ -219,6 +219,7 @@ fn parse_mountinfo(text: &str) -> Vec<(String, PathBuf)> {
                 | "nsfs"
                 | "overlay"
         ) && mount != "/";
+        let vfs = format!("/{}", mount.trim_start_matches('/'));
         if pseudo
             || mount.is_empty()
             || mount.contains('\0')
@@ -227,9 +228,9 @@ fn parse_mountinfo(text: &str) -> Vec<(String, PathBuf)> {
                 .components()
                 .any(|c| matches!(c, std::path::Component::ParentDir))
             || mount.replace('\\', "/").split('/').any(|seg| seg == "..")
-            || mount.starts_with("/proc")
-            || mount.starts_with("/sys")
-            || mount.starts_with("/dev")
+            || vfs.starts_with("/proc")
+            || vfs.starts_with("/sys")
+            || vfs.starts_with("/dev")
         {
             continue;
         }
