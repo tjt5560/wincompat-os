@@ -475,7 +475,7 @@ Granite-4.2-3b, Olmo-3-7B and gpt-oss-20b had no usable listing (see the "~" siz
 - **[S17]** elementary installer driver-management documentation (DeepWiki, secondary). https://deepwiki.com/elementary/installer/5.3-driver-management
 - **[S18]** Fedora Discussion: welcome screen third-party repository toggle is confusing (2023). https://discussion.fedoraproject.org/t/welcome-screen-third-party-repository-enable-disable-toggle-is-confusing/79391
 - **[S19]** Jamf Community post: macOS 15.3 RC Apple Intelligence behaviour (one poster's claim). https://community.jamf.com/general-discussions-2/macos-15-3rc-apple-intellegence-behavior-34987
-- **[S20]** WCOS licence allowlist (internal file, read-only reference). <repo>/docs/LICENSE_ALLOWLIST.md
+- **[S20]** WCOS licence allowlist (internal file, read-only reference). docs/LICENSE_ALLOWLIST.md
 - **[S21]** Hugging Face model API used for licence tags, parameter counts and GGUF file sizes (queried per repo; repo names in Appendix A). https://huggingface.co/docs/hub/api
 - **[S22]** Phi-3-mini-4k-instruct model page (MIT tag). https://huggingface.co/microsoft/Phi-3-mini-4k-instruct
 - **[S23]** Phi-3.5-mini-instruct model card (MIT; benchmark table incl. Mistral-7B-Instruct-v0.3 column). https://huggingface.co/microsoft/Phi-3.5-mini-instruct

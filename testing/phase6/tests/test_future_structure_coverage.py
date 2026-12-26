@@ -749,6 +749,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.root-governance-ci-and-decisions-parity-contract",
         "shell.m1-spec-adr0003-and-native-cargo-offline-parity-contract",
         "security.rust-verifier-config-design-adr0005-and-design-notes-contract",
+        "testing.docs-governance-research-and-roadmap-parity-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
