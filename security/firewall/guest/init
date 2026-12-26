@@ -1,4 +1,5 @@
 #!/bin/busybox sh
+# SPDX-License-Identifier: MPL-2.0
 # WCOS firewall guest check (Security, S4). PID 1 in a scratch initramfs. Prints FWCHECK lines, powers off.
 # Applies pre-generated rulesets (/fw/*.nft) with the real nft against the real 7.3.9-wcos kernel.
 # Traffic is driven by the static helper /bin/fwprobe (busybox nc in this initramfs has no UDP support).

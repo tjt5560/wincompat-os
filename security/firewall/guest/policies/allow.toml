@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # guest check policy A: outbound default allow, cgroup app-probe denied, app-other allowed
 version = 1
 [inbound]

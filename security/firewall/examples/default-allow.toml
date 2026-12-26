@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Example: outbound allowed unless an app is denied. Inbound is always default-deny.
 # Defaults (2026-12-14): project-owner decision 2026-12-14: deny inbound, allow outbound (per-app blocks); deny_mode "reject" is the Security default.
 version = 1

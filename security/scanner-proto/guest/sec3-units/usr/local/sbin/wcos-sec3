@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # WCOS Security slot 3 guest check, TEST ONLY (injected with run-uefi-qemu.sh --extra-units; never part of the image).
 # Started by wcos-sec3.service after wcos-firewall, wcos-boot-check, boot-complete.target and bless-boot,
 # and before wcos-selftest.service (which then waits for it). All output lines start with "WCOS-SEC:".

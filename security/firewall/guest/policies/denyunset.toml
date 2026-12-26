@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # guest check policy B2: outbound default deny and unlisted_apps NOT set -> it follows outbound.default (deny).
 # deny_mode omitted -> "reject" (Security default). Only app-other is allowed explicitly.
 version = 1

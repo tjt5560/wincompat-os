@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Offline builds from the vendored crates only (security/rust-verifier/vendor/).
 # The fuzz crate in fuzz/ picks this file up as well, since cargo reads parent directories.
 [source.crates-io]

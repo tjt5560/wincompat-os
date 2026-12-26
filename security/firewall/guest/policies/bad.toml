@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # valid policy whose cgroup will not exist in the guest: 'nft -f' must fail atomically
 version = 1
 [outbound]

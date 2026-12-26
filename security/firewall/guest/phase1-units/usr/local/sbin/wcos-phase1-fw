@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # WCOS Phase 1 exit 3 guest check, TEST ONLY (injected with systemd-boot-test.sh --extra-units; never part of the image).
 # Started by wcos-phase1-fw.service after boot-complete and bless-boot, before wcos-selftest.service (which waits for it).
 # The host side (security/firewall/tests/boot-firewall-test.sh) adds a QEMU user-net NIC with a TCP hostfwd and

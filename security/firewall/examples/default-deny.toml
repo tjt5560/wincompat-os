@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Example: outbound denied unless an app is explicitly allowed (not the default, project-owner decision 2026-12-14: deny inbound, allow outbound; needs a prompt UI).
 #
 # User-manager variant of the app slice (system vs user manager is not decided yet):

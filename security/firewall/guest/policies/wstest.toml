@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # guest check policy W: wineserver scopes denied (default), unlisted_apps deny, one app allowed by a 16-hex launcher id
 version = 1
 unlisted_apps = "deny"

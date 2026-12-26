@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # guest check policy B: outbound default deny, only app-other allowed
 version = 1
 unlisted_apps = "deny"      # explicit on purpose; since unlisted_apps started following outbound.default when unset, an unset value would follow it (see denyunset.toml)
