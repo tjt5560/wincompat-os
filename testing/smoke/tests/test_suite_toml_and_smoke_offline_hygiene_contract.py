@@ -29,7 +29,6 @@ HOME_RE = re.compile(r"(\$HOME|\$\{HOME\}|~/|/home/|/root/)")
 NET_RE = re.compile(r"(https?://|\bcurl\b|\bwget\b|\bpip\s+install\b|\bgit\s+push\b|\bssh\b|\bscp\b)")
 INSTALLER_PATH_RE = re.compile(r"""\binstaller/([^\s'"]+)""")
 ALLOWED_TEMP_PYTHONPATH = frozenset({
-    "compat.apps-final-five-modules-strict-v2-parity-contract",
 })
 
 

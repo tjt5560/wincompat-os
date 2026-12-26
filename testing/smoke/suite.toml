@@ -7706,7 +7706,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 
 [[test]]
 name = "compat.apps-final-five-modules-strict-v2-parity-contract"
-cmd = "PYTHONPATH=testing/smoke/desktop python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_apps_final_five_modules_strict_v2_parity_contract.py"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_apps_final_five_modules_strict_v2_parity_contract.py"
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
