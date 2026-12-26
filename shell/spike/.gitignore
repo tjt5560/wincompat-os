@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Build outputs and raw measurements (rebuildable / large)
 gtk/spike-gtk
 qt/spike-build/

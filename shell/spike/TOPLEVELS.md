@@ -58,13 +58,13 @@ Window B in this run. The screenshot file names say A or B by the window acted o
 
 Screenshots viewed (git-ignored):
 
-- <repo>/shell/spike/results/toplevels-20261222/00-initial.png
-- <repo>/shell/spike/results/toplevels-20261222/01-activate-A.png
-- <repo>/shell/spike/results/toplevels-20261222/02-minimize-A.png
-- <repo>/shell/spike/results/toplevels-20261222/03-restore-A.png
-- <repo>/shell/spike/results/toplevels-20261222/04-maximize-B.png
-- <repo>/shell/spike/results/toplevels-20261222/05-unmaximize-B.png
-- <repo>/shell/spike/results/toplevels-20261222/06-close-B.png
+- shell/spike/results/toplevels-20261222/00-initial.png
+- shell/spike/results/toplevels-20261222/01-activate-A.png
+- shell/spike/results/toplevels-20261222/02-minimize-A.png
+- shell/spike/results/toplevels-20261222/03-restore-A.png
+- shell/spike/results/toplevels-20261222/04-maximize-B.png
+- shell/spike/results/toplevels-20261222/05-unmaximize-B.png
+- shell/spike/results/toplevels-20261222/06-close-B.png
 
 ## Shared Wayland connection with GTK
 
