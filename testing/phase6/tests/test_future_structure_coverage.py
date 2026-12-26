@@ -812,6 +812,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.controller-launch-shader-cache-and-wayland-readiness-fail-closed-negative-contract",
         "kernel.preview-check-relnotes-package-and-verify-fail-closed-negative-contract",
         "security.ab-slot-policy-release-audit-and-preflight-fail-closed-negative-contract",
+        "shell.fsops-oobe-privacy-security-and-migration-safety-contract",
+        "testing.ship-test-pc-queue-and-docs-consistency-fail-closed-negative-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
