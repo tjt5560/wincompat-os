@@ -1,4 +1,5 @@
 # WCOS future structure: long-term "unbreakable" structure and seamless navigation
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 > **Research and design targets for Phase 6 and later.** This document describes the structural
 > qualities WCOS aims for once the core system is reliable: everything is easy to find, easy to

@@ -1,4 +1,5 @@
 # Testing & Compatibility — Milestone 1 spec (due M4)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Goal:** an automated test farm that runs the smoke suite on every change and reports results
 within 20 minutes. It is the first team milestone because every other team's M1 gates on it.

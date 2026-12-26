@@ -1,4 +1,5 @@
 # ADR-0002: Derive the Win32 layer from Wine
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - Status: accepted, Dec 14, 2026
 - Context: Compat M1 (M6) requires running simple Windows apps. Wine covers a large part of Win32

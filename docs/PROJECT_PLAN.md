@@ -1,4 +1,5 @@
 # WCOS project plan (charter)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Source: tjt5560's charter, Dec 14, 2026. "M" = month from project start (M0 = Dec 2026).
 

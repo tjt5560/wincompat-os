@@ -1,4 +1,5 @@
 # WCOS product direction (official, owner-approved Dec 14, 2026)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 The project owner approved these brainstorm directions as official product goals and design
 principles. They guide prioritisation; they do not override the re-sequenced

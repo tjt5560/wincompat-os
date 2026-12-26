@@ -1,4 +1,5 @@
 # WCOS roadmap
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
 > **Last updated: 2026-12-25 22:48 ET.**

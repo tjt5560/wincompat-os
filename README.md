@@ -1,4 +1,5 @@
 # WCOS — a Windows-compatible operating system (working name)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 [![Team Journal](https://img.shields.io/badge/%F0%9F%93%93_Team_Journal-read_the_diary-2ea44f?style=for-the-badge)](docs/JOURNAL.md)
 [![Roadmap](https://img.shields.io/badge/%F0%9F%97%BA%EF%B8%8F_Roadmap-see_the_plan-0969da?style=for-the-badge)](docs/ROADMAP.md)

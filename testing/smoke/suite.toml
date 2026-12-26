@@ -8087,3 +8087,35 @@ timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.sysext-m1-spec-and-phase1-closeout-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/sysext/tests/test_sysext_m1_spec_and_phase1_closeout_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.license-cleanroom-allowlist-and-spec-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_license_cleanroom_allowlist_and_spec_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.shell-m1-spec-design-notes-and-native-src-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_shell_m1_spec_design_notes_and_native_src_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.top-level-adr-roadmap-and-testing-docs-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/docs/test_top_level_adr_roadmap_and_testing_docs_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]

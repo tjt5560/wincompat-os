@@ -1,4 +1,5 @@
 # Architecture overview
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 ```mermaid
 flowchart TB

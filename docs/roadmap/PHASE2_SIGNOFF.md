@@ -1,4 +1,5 @@
 # Phase 2 sign-off record (signed off 2026-12-22)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Result:** all ten listed apps passed in all six runs, three on each machine, on the same image. All 24 corpus apps passed
 on the test PC. On the box 23 of 24 did: DB Browser crashed in all three runs.

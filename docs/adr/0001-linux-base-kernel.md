@@ -1,4 +1,5 @@
 # ADR-0001: Linux as the base kernel for M1–M4
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - Status: accepted (bootstrap), Dec 14, 2026
 - Context: the charter allows "modified Linux kernel (or Rust microkernel later)". M1 needs a bootable

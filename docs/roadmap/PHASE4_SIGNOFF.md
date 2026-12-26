@@ -1,4 +1,5 @@
 # Phase 4 sign-off record — SIGNED OFF (Coordinator, 2026-12-23)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Status:** **SIGNED OFF (Coordinator, 2026-12-23, America/Toronto) — all 7/7 Phase 4 exit criteria
 PASS** (`testing/smoke/phase4_signoff_check.py --run-dir testing/results/phase4-run-20261223-0121` returns

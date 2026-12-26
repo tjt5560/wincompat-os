@@ -1,4 +1,5 @@
 # WCOS phased plan
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 > **Living document.** It shows which phase WCOS is in, what each phase delivers, and how each
 > phase is measured as finished. It sits under the public [roadmap](../ROADMAP.md) and the ordered

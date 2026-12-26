@@ -1,4 +1,5 @@
 # Phase 3 sign-off record — SIGNED OFF (Coordinator, 2026-12-23)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Status:** **SIGNED OFF (Coordinator, 2026-12-23, America/Toronto) — all 5/5 Phase 3 exit criteria PASS.** All five Phase 3 exit criteria passed
 on the desktop testing image (`9ed1cf67c336fc5d…`, `wcos-shell-69e55d0`, built from `943de6c` / tested at commit

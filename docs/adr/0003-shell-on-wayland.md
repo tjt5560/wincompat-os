@@ -1,4 +1,5 @@
 # ADR-0003: Native Wayland shell, not a Win32 explorer.exe
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - Status: **accepted**, Dec 22, 2026, with GTK 4 and gtk4-layer-shell. Approver: Coordinator.
   Proposed Dec 14, 2026.

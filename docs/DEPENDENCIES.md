@@ -1,4 +1,5 @@
 # Team dependencies and critical path
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Arrow `A --> B` means "B needs A's deliverable". Labels are the milestone that provides it.
 

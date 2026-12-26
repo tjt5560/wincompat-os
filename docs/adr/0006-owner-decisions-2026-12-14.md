@@ -1,4 +1,5 @@
 # ADR-0006: Owner decisions 2026-12-14
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - Status: accepted, Dec 14, 2026
 - Context: several design choices were left open or set only as interim defaults by the

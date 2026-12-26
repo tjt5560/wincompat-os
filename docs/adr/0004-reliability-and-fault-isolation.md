@@ -1,4 +1,5 @@
 # ADR-0004: Reliability model and fault isolation on a Linux base
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - Status: accepted, Dec 14, 2026 (owner research input: stability and reliability over flashy
   features; fewer errors through modular, tested, isolated components)

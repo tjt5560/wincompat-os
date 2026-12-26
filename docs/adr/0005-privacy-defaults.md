@@ -1,4 +1,5 @@
 # ADR-0005: Privacy defaults
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - Status: accepted (policy), Dec 14, 2026; the open items 6, 7 and funding were settled by the
   project owner on Dec 14, 2026 (see [ADR-0006](0006-owner-decisions-2026-12-14.md))

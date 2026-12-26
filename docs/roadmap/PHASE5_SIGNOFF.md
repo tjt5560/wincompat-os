@@ -1,4 +1,5 @@
 # Phase 5 sign-off record — SIGNED OFF (2026-12-23)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Status:** **SIGNED OFF — Coordinator, 2026-12-23 19:44 EST, Phase 5 closed.** All 6/6 Phase 5 exit criteria independently verified PASS on the rebuilt UEFI hybrid Live ISO (`1d667e69bab20895…`, pinning `wcos-shell-18c2d2d` + 5-file standalone `tester-bundle`) and real OVMF+KVM dual-boot & power-loss evidence (`580f8e2`).
 

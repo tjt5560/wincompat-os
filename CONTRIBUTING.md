@@ -1,4 +1,5 @@
 # Contributing to WCOS
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Clean-room, IP, asset, trademark and contribution-certification rules:
 [docs/CLEAN_ROOM_AND_IP_GUIDELINES.md](docs/CLEAN_ROOM_AND_IP_GUIDELINES.md) (canonical). Open PRs

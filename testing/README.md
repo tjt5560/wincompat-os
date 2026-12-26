@@ -1,4 +1,5 @@
 # WCOS testing
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Owner: Testing. Spec: [M1_SPEC.md](M1_SPEC.md). Results are written to `testing/results/` (git-ignored).
 

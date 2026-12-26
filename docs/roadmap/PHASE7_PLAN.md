@@ -1,4 +1,5 @@
 # Phase 7 Plan — Desktop Polish, Ecosystem & Broad Hardware Compatibility
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Status:** **COMPLETE / VERIFIED (41/41 features + P7-DRV VERIFIED; Tier 1 11/11, Tier 2 21/21, Tier 3 9/9; live 5/5 exits PASS, 2026-12-24).** Owner (`tjt5560`) approved all **41 features** (`P7-01`–`P7-41` across Tiers 1–3) plus **`P7-DRV`** (maximum bare-metal hardware and driver compatibility).
 

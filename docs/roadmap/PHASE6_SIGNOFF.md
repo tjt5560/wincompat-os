@@ -1,4 +1,5 @@
 # Phase 6 sign-off record — PENDING (2026-12-23)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Status:** **PENDING — 3/4 Phase 6 exit criteria verified PASS (`Exits 1–3`); Exit 4 stays fail-closed pending recorded feedback from real outside testers.** *(Refreshed 2026-12-24 12:53 ET.)*
 
