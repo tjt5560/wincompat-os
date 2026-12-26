@@ -196,7 +196,7 @@ class SysextReader:
         if self.is_dir:
             target = self.artifact / clean
             try:
-                if not target.is_dir():
+                if target.is_symlink() or not target.is_dir():
                     return []
                 return sorted(p.name for p in target.iterdir())
             except OSError:
@@ -396,7 +396,10 @@ def verify_artifact(
     files_sha = manifest.get("files_sha256")
     if isinstance(files_sha, dict) and files_sha:
         mismatches: list[str] = []
-        for rel, expected_hash in sorted(files_sha.items()):
+        for rel, expected_hash in sorted(files_sha.items(), key=lambda kv: str(kv[0])):
+            if not isinstance(rel, str) or not isinstance(expected_hash, str):
+                mismatches.append(f"type:{rel!r}")
+                continue
             data = reader.read_bytes(rel)
             if data is None:
                 mismatches.append(f"missing:{rel}")
@@ -456,6 +459,8 @@ def main(argv: list[str] | None = None) -> int:
         ):
             if _val is not None and (not _val.strip() or any(ord(c) < 32 or ord(c) == 0x7F for c in _val)):
                 raise ValueError(f"{_lbl}: empty or control-char value refused")
+        if args.expected_abi_sha256 is not None and args.abi_file is not None:
+            raise ValueError("pass only one of --expected-abi-sha256 or --abi-file")
         if args.expected_abi_sha256 is not None:
             _h = args.expected_abi_sha256.strip()
             if len(_h) != 64 or any(ch not in "0123456789abcdefABCDEF" for ch in _h):
@@ -463,7 +468,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError) as exc:
         print(f"error: {_redact_user_path(str(exc))}", file=sys.stderr)
         return 2
-    abi_sha = args.expected_abi_sha256
+    abi_sha = args.expected_abi_sha256.strip().lower() if args.expected_abi_sha256 is not None else None
     if args.abi_file is not None:
         try:
             abi_sha = sha256_file(args.abi_file)

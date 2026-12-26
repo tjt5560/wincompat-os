@@ -61,9 +61,9 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
         if ancestor == Path("/") or str(ancestor) in ("", "."):
             continue
         if ancestor.is_symlink():
-            raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+            raise ValueError(f"{label}: symlinked ancestor refused: {_redact_user_path(ancestor)}")
         if ancestor.exists() and not ancestor.is_dir():
-            raise ValueError(f"{label}: non-directory ancestor refused: {ancestor}")
+            raise ValueError(f"{label}: non-directory ancestor refused: {_redact_user_path(ancestor)}")
     for candidate in (raw, raw.replace("\\", "/"), os.path.normpath(raw), str(path.resolve(strict=False))):
         norm = "/" + candidate.lstrip("/") if candidate.startswith("/") else candidate
         for forbidden in FORBIDDEN_PREFIXES:
@@ -78,9 +78,9 @@ def _read_bounded_text(path: Path, label: str = "config", max_bytes: int = MAX_C
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: not a regular file: {path}")
+            raise ValueError(f"{label}: not a regular file: {_redact_user_path(path)}")
         if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
-            raise ValueError(f"{label}: unreadable file permissions: {path}")
+            raise ValueError(f"{label}: unreadable file permissions: {_redact_user_path(path)}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte cap: {path}")
         chunks: list[bytes] = []

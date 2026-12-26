@@ -196,7 +196,7 @@ def parse_config_fragment(path: pathlib.Path) -> tuple[dict[str, str], list[str]
 def list_fragments(hardware_dir: pathlib.Path, selected: Iterable[str] | None = None) -> list[pathlib.Path]:
     _assert_safe_path(hardware_dir, "hardware_dir")
     if not hardware_dir.is_dir():
-        return []
+        raise ValueError(f"hardware_dir: must be an existing directory: {_redact_user_path(hardware_dir)}")
     all_frags = sorted(p for p in hardware_dir.iterdir() if p.suffix == ".config")
     if not selected:
         return all_frags

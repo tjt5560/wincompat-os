@@ -541,8 +541,14 @@ def main(argv: list[str] | None = None) -> int:
         arch = validate_token("arch", args.arch)
         _assert_safe_path(args.modules_dir, "modules-dir")
         _assert_safe_path(args.output_dir, "output-dir")
+        if args.output_dir.resolve(strict=False) == Path("/"):
+            raise ValueError("output-dir: refusing root directory")
+        if args.output_dir.exists() and not args.output_dir.is_dir():
+            raise ValueError(f"output-dir: exists and is not a directory: {_redact_user_path(args.output_dir)}")
         if args.userspace_dir is not None:
             _assert_safe_path(args.userspace_dir, "userspace-dir")
+            if not args.userspace_dir.is_dir():
+                raise ValueError(f"userspace-dir: must be an existing directory: {_redact_user_path(args.userspace_dir)}")
         if args.abi_file is not None:
             _assert_safe_path(args.abi_file, "abi-file")
             if not args.abi_file.is_file() or not stat.S_ISREG(args.abi_file.lstat().st_mode):
@@ -559,6 +565,8 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.format == "dir":
             stage_dir = args.output_dir / ext_name
+            if stage_dir.is_symlink():
+                raise ValueError(f"output-dir: refusing symlink target: {_redact_user_path(stage_dir)}")
             tmp_stage = args.output_dir / f".wcos-sysext-stage-{os.getpid()}-{secrets.token_hex(6)}"
             tmp_stage.mkdir(mode=0o700, parents=False, exist_ok=False)
             try:
