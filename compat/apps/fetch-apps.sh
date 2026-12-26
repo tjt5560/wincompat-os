@@ -20,7 +20,7 @@ CACHE="${WCOS_APPS_CACHE:-$ROOT/kernel/boot/work/app-cache}"
 scrub_path() {
   local _sed
   _sed="$(command -v sed 2>/dev/null || { [ -x /usr/bin/sed ] && echo /usr/bin/sed || echo /bin/sed; })"
-  printf '%s' "$1" | "$_sed" -E 's#/(home|Users|run/media|media|mnt)/[^/[:space:]]+#/<user-dir>#g; s#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]]+#/<user-dir>#g'
+  printf '%s' "$1" | "$_sed" -E 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]]+#/<user-dir>#gI; s#/(home|Users|run/media|media|mnt)/[^/[:space:]]+#/<user-dir>#gI; s#/root(/|$|[[:space:]\x27")\]])#/<user-dir>\1#gI'
 }
 
 check_safe_dir() {
@@ -29,7 +29,7 @@ check_safe_dir() {
   [ -n "$p" ] || { echo "fetch-apps: $label: empty path" >&2; exit 2; }
   case "$p" in *[[:cntrl:]]*) echo "fetch-apps: $label: refusing control characters" >&2; exit 2;; esac
   case "/${p//\\//}/" in */../*) echo "fetch-apps: $label: refusing parent traversal: $sp" >&2; exit 2;; esac
-  local _norm="$p"
+  local _norm="${p//\\//}"
   while [[ "$_norm" == //* ]]; do _norm="${_norm#/}"; done
   for cand in "$p" "$_norm" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in
@@ -65,7 +65,7 @@ import errno, hashlib, io, os, pathlib, re, shutil, stat, subprocess, sys, tarfi
 _FORBIDDEN_SYS = ("/dev", "/proc", "/sys")
 _MAX_META_BYTES = 4 * 1024 * 1024
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?=/|$|[\s:\x27\x22\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -78,7 +78,7 @@ def _safe_chmod(path: pathlib.Path | str, mode: int) -> None:
     try:
         os.chmod(path, mode)
     except OSError as exc:
-        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL, getattr(errno, "ENOSYS", errno.EOPNOTSUPP)):
             raise
 
 
@@ -92,7 +92,7 @@ def _assert_safe_path(p: pathlib.Path, label: str) -> pathlib.Path:
         raise SystemExit(f"BAD  {label}: empty or control-character path")
     if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
         raise SystemExit(f"BAD  {label}: refusing parent traversal {_scrub_user_path(p)}")
-    for cand in (raw, re.sub(r"/+", "/", raw), os.path.abspath(raw), str(p.resolve(strict=False))):
+    for cand in (raw, re.sub(r"/+", "/", raw.replace("\\", "/")), os.path.abspath(raw), str(p.resolve(strict=False))):
         for pref in _FORBIDDEN_SYS:
             if cand == pref or cand.startswith(pref + "/"):
                 raise SystemExit(f"BAD  {label}: refusing system path {_scrub_user_path(p)}")
@@ -102,11 +102,11 @@ def _assert_safe_path(p: pathlib.Path, label: str) -> pathlib.Path:
             break
         try:
             if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
-                raise SystemExit(f"BAD  {label}: refusing symlinked ancestor {anc}")
+                raise SystemExit(f"BAD  {label}: refusing symlinked ancestor {_scrub_user_path(anc)}")
         except FileNotFoundError:
             continue
     if p.is_symlink():
-        raise SystemExit(f"BAD  {label}: refusing symlink {p}")
+        raise SystemExit(f"BAD  {label}: refusing symlink {_scrub_user_path(p)}")
     return p
 
 
@@ -119,6 +119,11 @@ def _assert_safe_rel(rel: str, label: str) -> str:
 
 def _read_regular_text(p: pathlib.Path, label: str, max_bytes: int = _MAX_META_BYTES) -> str:
     _assert_safe_path(p, label)
+    st0 = os.lstat(str(p))
+    if not stat.S_ISREG(st0.st_mode):
+        raise SystemExit(f"BAD  {label}: refusing non-regular file {_scrub_user_path(p)}")
+    if (st0.st_mode & 0o444) == 0:
+        raise SystemExit(f"BAD  {label}: refusing unreadable file {_scrub_user_path(p)}")
     fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         st = os.fstat(fd)

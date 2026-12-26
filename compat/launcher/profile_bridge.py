@@ -232,7 +232,7 @@ def apply_logpixels_reg(prefix_dir: Path, log_pixels: int) -> Path:
         try:
             os.fchmod(fd, 0o600)
         except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, getattr(errno, "ENOSYS", errno.EOPNOTSUPP)):
                 raise
         view = memoryview(payload)
         while view:

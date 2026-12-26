@@ -556,7 +556,7 @@ def _atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
         try:
             os.fchmod(fd, mode)
         except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, getattr(errno, "ENOSYS", errno.EOPNOTSUPP)):
                 raise
         view = memoryview(payload)
         written = 0

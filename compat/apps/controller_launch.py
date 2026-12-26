@@ -331,7 +331,7 @@ def save_controller_config(controller_dir: Path, config: dict[str, Any]) -> Path
         try:
             os.fchmod(fd, 0o600)
         except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, getattr(errno, "ENOSYS", errno.EOPNOTSUPP)):
                 raise
         view = memoryview(payload)
         written = 0

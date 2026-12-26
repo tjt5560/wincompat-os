@@ -29,7 +29,7 @@ Status mapping (honest: an app is only "Works" if its recorded status says it pa
 import argparse, errno, difflib, importlib.util, json, os, pathlib, re, secrets, stat, sys, tempfile, tomllib
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\", re.IGNORECASE)]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
 )
 
 
@@ -406,7 +406,7 @@ def _atomic_write_text(path: pathlib.Path, text: str, mode: int = 0o644) -> None
         try:
             os.fchmod(fd, mode)
         except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, getattr(errno, "ENOSYS", errno.EOPNOTSUPP)):
                 raise
         view = memoryview(payload)
         written = 0

@@ -318,7 +318,7 @@ def save_profile(profiles_dir: Path, profile: dict[str, Any]) -> Path:
         try:
             os.chmod(profiles_dir, 0o700)
         except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, getattr(errno, "ENOSYS", errno.EOPNOTSUPP)):
                 raise
     target = profile_path(profiles_dir, validated["app_id"])
 
@@ -328,7 +328,7 @@ def save_profile(profiles_dir: Path, profile: dict[str, Any]) -> Path:
         try:
             os.fchmod(fd, 0o600)
         except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, getattr(errno, "ENOSYS", errno.EOPNOTSUPP)):
                 raise
         view = memoryview(payload)
         while view:

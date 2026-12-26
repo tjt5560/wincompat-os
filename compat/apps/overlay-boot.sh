@@ -31,7 +31,7 @@ MAX_LOG_BYTES=$((32 * 1024 * 1024))
 scrub_path() {
   local _sed
   _sed="$(command -v sed 2>/dev/null || { [ -x /usr/bin/sed ] && echo /usr/bin/sed || echo /bin/sed; })"
-  printf '%s' "$1" | "$_sed" -E 's#/(home|Users|run/media|media|mnt)/[^/[:space:]]+#/<user-dir>#g; s#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]]+#/<user-dir>#g'
+  printf '%s' "$1" | "$_sed" -E 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]]+#/<user-dir>#gI; s#/(home|Users|run/media|media|mnt)/[^/[:space:]]+#/<user-dir>#gI; s#/root(/|$|[[:space:]\x27")\]])#/<user-dir>\1#gI'
 }
 
 check_safe_path() {  # LABEL PATH MODE(file|newdir)
@@ -40,7 +40,7 @@ check_safe_path() {  # LABEL PATH MODE(file|newdir)
   [ -n "$p" ] || { echo "OVERLAY-BOOT: INVALID empty $label"; exit 2; }
   case "$p" in *[[:cntrl:]]*) echo "OVERLAY-BOOT: INVALID control characters in $label"; exit 2;; esac
   case "/${p//\\//}/" in */../*) echo "OVERLAY-BOOT: INVALID parent traversal in $label: $sp"; exit 2;; esac
-  local _norm="$p"
+  local _norm="${p//\\//}"
   while [[ "$_norm" == //* ]]; do _norm="${_norm#/}"; done
   for cand in "$p" "$_norm" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in

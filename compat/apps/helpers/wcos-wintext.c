@@ -181,7 +181,15 @@ static void scrub_user_path_utf8(const char *src, char *out, size_t outsz)
             }
             for (size_t k = 0; !matched && k < sizeof(prefixes) / sizeof(prefixes[0]); k++) {
                 size_t plen = strlen(prefixes[k]);
-                if (strncmp(s, prefixes[k], plen) == 0) {
+                int pok = 1;
+                for (size_t j = 0; j < plen; j++) {
+                    unsigned char a = (unsigned char)s[j];
+                    unsigned char b = (unsigned char)prefixes[k][j];
+                    if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+                    if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+                    if (a != b) { pok = 0; break; }
+                }
+                if (pok) {
                     const char *u = s + plen;
                     if (*u && !wt_is_path_delim((unsigned char)*u)) {
                         while (*u && !wt_is_path_delim((unsigned char)*u)) u++;
@@ -194,6 +202,18 @@ static void scrub_user_path_utf8(const char *src, char *out, size_t outsz)
                         matched = 1;
                     }
                 }
+            }
+            if (!matched && s[0] == '/' &&
+                (s[1] == 'r' || s[1] == 'R') && (s[2] == 'o' || s[2] == 'O') &&
+                (s[3] == 'o' || s[3] == 'O') && (s[4] == 't' || s[4] == 'T') &&
+                (s[5] == '\0' || wt_is_path_delim((unsigned char)s[5]))) {
+                const char *rep = "/<user-dir>";
+                size_t rlen = strlen(rep);
+                if (pos + rlen >= outsz) rlen = outsz - 1 - pos;
+                memcpy(out + pos, rep, rlen);
+                pos += rlen;
+                s += 5;
+                matched = 1;
             }
         }
         if (matched) continue;

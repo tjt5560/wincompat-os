@@ -293,7 +293,7 @@ def write_preflight_evidence(evidence: dict[str, Any], out_path: pathlib.Path) -
             try:
                 os.fchmod(fd, 0o600)
             except OSError as exc:
-                if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
+                if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL, getattr(errno, "ENOSYS", errno.EOPNOTSUPP)):
                     raise
             view = memoryview(payload)
             while view:
