@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Shell & UX — Milestone 1 spec (due M9)
 
 **Goal:** a functional desktop, taskbar, Start menu and file Explorer that a Windows user can use

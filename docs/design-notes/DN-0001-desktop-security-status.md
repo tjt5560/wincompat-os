@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # DN-0001: Security status for the desktop
 
 - id: DN-0001

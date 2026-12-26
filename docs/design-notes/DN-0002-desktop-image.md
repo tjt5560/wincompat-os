@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # DN-0002: Image that boots to a desktop
 
 - id: DN-0002

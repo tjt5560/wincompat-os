@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # DN-0004: Saying when a file's contents weren't inspected
 
 - id: DN-0004

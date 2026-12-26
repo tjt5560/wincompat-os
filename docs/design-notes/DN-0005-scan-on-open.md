@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # DN-0005: Scanning programs and DLLs as they are opened
 
 - id: DN-0005

@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # DN-0003: Keeping Windows apps apart on the desktop
 
 - id: DN-0003

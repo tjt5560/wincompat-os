@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # DN-0006: A separate partition for folders apps can write to
 
 - id: DN-0006
@@ -98,7 +99,7 @@ Host: partition positions, sizes, IDs and the 200 MiB check. Guest, one box slot
 
 **Accepted (2026-12-22)** with all four teams' conditions:
 - **Security:** apps and desktop wait for the mount and then for the scan gate's marks (once enabled), including on late mounts; apps stop first if the partition is unmounted while running; add the two gate tests (opens across all three paths and on a late mount) once the gate exists; 128 MiB quarantine cap with 200 MiB free floor (updates also keep 200 MiB free).
-- **Compat:** test 8 full-disk and power-cut first-start Wine copy checks (`dda7aa1` already in).
+- **Compat:** test 8 full-disk and power-cut first-start Wine copy checks (`7cf48c7` already in).
 - **Shell:** plain-text missing/damaged screen (`shell/session/app-data-problem.txt`) with no automatic `fsck` before showing it, screenshot checks, and permanent delete in test 8.
 - **Testing:** all six test additions, including all 24 pinned apps passing before `WCOS_DATA=1` becomes the default.
 

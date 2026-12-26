@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Design notes
 
 One-page design notes for changes that touch **more than one team's area**. Any such change needs a

@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # DN-NNNN: <title>
 
 - id: DN-NNNN
