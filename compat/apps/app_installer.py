@@ -68,6 +68,16 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    re.IGNORECASE,
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _has_control_chars(raw: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
 
@@ -83,11 +93,11 @@ def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
     if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise InstallError(f"empty, whitespace-only, or control-character path refused: {path!r}", code="forbidden-path")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise InstallError(f"refusing parent traversal in path: {path}", code="forbidden-path")
-    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        raise InstallError(f"refusing parent traversal in path: {_scrub_user_path(path)}", code="forbidden-path")
+    for candidate in (str(path), re.sub(r"/+", "/", raw), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
-                raise InstallError(f"forbidden system path: {path}", code="forbidden-path")
+                raise InstallError(f"forbidden system path: {_scrub_user_path(path)}", code="forbidden-path")
     cur = Path(os.path.abspath(str(path)))
     for anc in cur.parents:
         if anc == Path(anc.anchor):
@@ -191,7 +201,8 @@ def _atomic_write_text(target: Path, content: str, mode: int) -> None:
         probe = probe.parent
     if probe.exists():
         try:
-            if os.statvfs(str(probe)).f_flag & getattr(os, "ST_RDONLY", 1):
+            sv = os.statvfs(str(probe))
+            if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
                 raise PermissionError(errno.EROFS, "output directory is read-only", str(probe))
         except OSError as exc:
             if exc.errno == errno.EROFS:

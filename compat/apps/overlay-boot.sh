@@ -29,7 +29,9 @@ case "$KIND" in suite|probe) ;; *) echo "bad --kind $KIND" >&2; exit 64;; esac
 MAX_LOG_BYTES=$((32 * 1024 * 1024))
 
 scrub_path() {
-  printf '%s' "$1" | sed -E 's#/(home|Users|run/media|media)/[^/[:space:]]+#/<user-dir>#g; s#[A-Za-z]:[/\\]Users[/\\][^/\\[:space:]]+#/<user-dir>#g'
+  local _sed
+  _sed="$(command -v sed 2>/dev/null || { [ -x /usr/bin/sed ] && echo /usr/bin/sed || echo /bin/sed; })"
+  printf '%s' "$1" | "$_sed" -E 's#/(home|Users|run/media|media|mnt)/[^/[:space:]]+#/<user-dir>#g; s#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]]+#/<user-dir>#g'
 }
 
 check_safe_path() {  # LABEL PATH MODE(file|newdir)
@@ -38,7 +40,9 @@ check_safe_path() {  # LABEL PATH MODE(file|newdir)
   [ -n "$p" ] || { echo "OVERLAY-BOOT: INVALID empty $label"; exit 2; }
   case "$p" in *[[:cntrl:]]*) echo "OVERLAY-BOOT: INVALID control characters in $label"; exit 2;; esac
   case "/${p//\\//}/" in */../*) echo "OVERLAY-BOOT: INVALID parent traversal in $label: $sp"; exit 2;; esac
-  for cand in "$p" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
+  local _norm="$p"
+  while [[ "$_norm" == //* ]]; do _norm="${_norm#/}"; done
+  for cand in "$p" "$_norm" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
         echo "OVERLAY-BOOT: INVALID system path in $label: $sp"; exit 2;;
@@ -61,7 +65,7 @@ check_safe_path() {  # LABEL PATH MODE(file|newdir)
     done
     if [ -d "$par" ]; then
       perm="$(stat -c %a -- "$par" 2>/dev/null || echo 0)"
-      if [ $(( 8#$perm & 0222 )) -eq 0 ] || [ ! -w "$par" ] || ! python3 -c 'import os,sys; sys.exit(1 if (os.statvfs(sys.argv[1]).f_flag & getattr(os,"ST_RDONLY",1)) else 0)' "$par" 2>/dev/null; then
+      if [ $(( 8#$perm & 0222 )) -eq 0 ] || [ ! -w "$par" ] || ! python3 -c 'import os,sys; fl=os.statvfs(sys.argv[1]).f_flag; sys.exit(1 if (isinstance(fl,int) and (fl & getattr(os,"ST_RDONLY",1))) else 0)' "$par" 2>/dev/null; then
         echo "OVERLAY-BOOT: INVALID read-only parent for $label: $(scrub_path "$par")"; exit 2
       fi
     fi
@@ -98,7 +102,7 @@ check_safe_path "kernel" "$KERNEL" file
 check_safe_path "image" "$IMG" file
 check_safe_path "overlay" "$OVERLAY" file
 check_safe_path "out" "$OUT" newdir
-[ ! -e "$OUT" ] || { echo "$OUT already exists; use a new directory" >&2; exit 64; }
+[ ! -e "$OUT" ] || { echo "$(scrub_path "$OUT") already exists; use a new directory" >&2; exit 64; }
 PATH="$PATH:/usr/sbin:/sbin"
 mkdir -p "$OUT/results"; RES="$OUT/results.disk"
 if ! truncate -s 64M "$RES" || ! mkfs.ext4 -q -F "$RES"; then echo "OVERLAY-BOOT: INVALID cannot make results disk"; exit 2; fi

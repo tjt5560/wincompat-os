@@ -32,7 +32,16 @@ IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 UNIX_HOME_RE = re.compile(r"/(?:home|Users)/[^/\s:\"']+")
 RUN_MEDIA_USER_RE = re.compile(r"/run/media/[^/\s:\"']+")
 MEDIA_USER_RE = re.compile(r"/media/[^/\s:\"']+")
-WIN_USER_RE = re.compile(r"[A-Za-z]:\\+Users\\+[^\\\s:\"']+", re.IGNORECASE)
+MNT_USER_RE = re.compile(r"/mnt/[^/\s:\"']+")
+WIN_USER_RE = re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\"']+", re.IGNORECASE)
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    re.IGNORECASE,
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
 TOKEN_RE = re.compile(r"\b(?:ghp_|gho_|ghu_|ghs_|sk-|pk_live_|sk_live_|Bearer\s+)[A-Za-z0-9._-]{6,}\b")
 MISSING_DLL_RE = re.compile(
     r"(?:import_dll\s+Library|cannot\s+open\s+shared\s+object\s+file:?|missing\s+dll:?)\s+([A-Za-z0-9._-]+\.dll)",
@@ -45,6 +54,7 @@ def scrub_pii(text: str, *, max_chars: int = MAX_EXCERPT_CHARS) -> str:
     cleaned = UNIX_HOME_RE.sub("/home/<user>", text)
     cleaned = RUN_MEDIA_USER_RE.sub("/run/media/<user>", cleaned)
     cleaned = MEDIA_USER_RE.sub("/media/<user>", cleaned)
+    cleaned = MNT_USER_RE.sub("/mnt/<user>", cleaned)
     cleaned = WIN_USER_RE.sub(r"C:\\Users\\<user>", cleaned)
     cleaned = EMAIL_RE.sub("<email>", cleaned)
     cleaned = IPV4_RE.sub("<ip>", cleaned)
@@ -389,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.stderr_file is not None:
         sf = args.stderr_file
         def _scrub(text: object) -> str:
-            return re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(text))
+            return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
         if ".." in sf.parts or ".." in str(sf).replace("\\", "/").split("/"):
             print(f"crash-explainer: error: refusing parent traversal: {_scrub(sf)}", file=sys.stderr)
@@ -397,7 +407,7 @@ def main(argv: list[str] | None = None) -> int:
         if not str(sf).strip() or _has_control_chars(str(sf)) or "\x00" in str(sf):
             print(f"crash-explainer: error: refusing empty, whitespace-only, or control-character path: {_scrub(repr(str(sf)))}", file=sys.stderr)
             return 2
-        for candidate in (str(sf), os.path.abspath(str(sf)), str(sf.resolve(strict=False))):
+        for candidate in (str(sf), re.sub(r"/+", "/", str(sf)), os.path.abspath(str(sf)), str(sf.resolve(strict=False))):
             for prefix in ("/dev/", "/proc/", "/sys/"):
                 if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
                     print(f"crash-explainer: error: refusing system path: {_scrub(sf)}", file=sys.stderr)

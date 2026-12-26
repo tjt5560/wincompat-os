@@ -99,16 +99,26 @@ def _raw_cli_path(raw: str) -> pathlib.Path:
     return pathlib.Path(raw)
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    re.IGNORECASE,
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _assert_safe_path_no_symlinks(path: pathlib.Path, label: str) -> None:
     raw = str(path)
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"{label}: refusing parent traversal {path}")
-    for cand in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        raise ValueError(f"{label}: refusing parent traversal {_scrub_user_path(path)}")
+    for cand in (str(path), re.sub(r"/+", "/", raw), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
             if cand == prefix or cand.startswith(prefix + "/"):
-                raise ValueError(f"{label}: refusing system path {path}")
+                raise ValueError(f"{label}: refusing system path {_scrub_user_path(path)}")
     cur = pathlib.Path(os.path.abspath(str(path)))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):

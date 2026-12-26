@@ -18,7 +18,9 @@ DEST="${WCOS_APPS_DIR:-$ROOT/kernel/boot/work/apps}"
 CACHE="${WCOS_APPS_CACHE:-$ROOT/kernel/boot/work/app-cache}"
 
 scrub_path() {
-  printf '%s' "$1" | sed -E 's#/(home|Users|run/media|media)/[^/[:space:]]+#/<user-dir>#g; s#[A-Za-z]:[/\\]Users[/\\][^/\\[:space:]]+#/<user-dir>#g'
+  local _sed
+  _sed="$(command -v sed 2>/dev/null || { [ -x /usr/bin/sed ] && echo /usr/bin/sed || echo /bin/sed; })"
+  printf '%s' "$1" | "$_sed" -E 's#/(home|Users|run/media|media|mnt)/[^/[:space:]]+#/<user-dir>#g; s#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]]+#/<user-dir>#g'
 }
 
 check_safe_dir() {
@@ -27,7 +29,9 @@ check_safe_dir() {
   [ -n "$p" ] || { echo "fetch-apps: $label: empty path" >&2; exit 2; }
   case "$p" in *[[:cntrl:]]*) echo "fetch-apps: $label: refusing control characters" >&2; exit 2;; esac
   case "/${p//\\//}/" in */../*) echo "fetch-apps: $label: refusing parent traversal: $sp" >&2; exit 2;; esac
-  for cand in "$p" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
+  local _norm="$p"
+  while [[ "$_norm" == //* ]]; do _norm="${_norm#/}"; done
+  for cand in "$p" "$_norm" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
         echo "fetch-apps: $label: refusing system path: $sp" >&2; exit 2;;
@@ -41,7 +45,7 @@ check_safe_dir() {
   done
   if [ -d "$probe" ]; then
     perm="$(stat -c %a -- "$probe" 2>/dev/null || echo 0)"
-    if [ $(( 8#$perm & 0222 )) -eq 0 ] || [ ! -w "$probe" ] || ! python3 -c 'import os,sys; sys.exit(1 if (os.statvfs(sys.argv[1]).f_flag & getattr(os,"ST_RDONLY",1)) else 0)' "$probe" 2>/dev/null; then
+    if [ $(( 8#$perm & 0222 )) -eq 0 ] || [ ! -w "$probe" ] || ! python3 -c 'import os,sys; fl=os.statvfs(sys.argv[1]).f_flag; sys.exit(1 if (isinstance(fl,int) and (fl & getattr(os,"ST_RDONLY",1))) else 0)' "$probe" 2>/dev/null; then
       echo "fetch-apps: $label: refusing read-only directory: $sp" >&2; exit 2
     fi
   fi
@@ -56,10 +60,26 @@ check_safe_dir "WCOS_APPS_DIR" "$DEST"
 check_safe_dir "WCOS_APPS_CACHE" "$CACHE"
 mkdir -p "$DEST" "$CACHE"
 python3 - "$ROOT" "$DEST" "$CACHE" <<'PY'
-import errno, hashlib, io, os, pathlib, shutil, stat, subprocess, sys, tarfile, tempfile, tomllib, zipfile
+import errno, hashlib, io, os, pathlib, re, shutil, stat, subprocess, sys, tarfile, tempfile, tomllib, zipfile
 
 _FORBIDDEN_SYS = ("/dev", "/proc", "/sys")
 _MAX_META_BYTES = 4 * 1024 * 1024
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    re.IGNORECASE,
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _safe_chmod(path: pathlib.Path | str, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
+            raise
 
 
 def _has_control_chars(raw: str) -> bool:
@@ -70,12 +90,12 @@ def _assert_safe_path(p: pathlib.Path, label: str) -> pathlib.Path:
     raw = str(p)
     if not raw or "\x00" in raw or _has_control_chars(raw):
         raise SystemExit(f"BAD  {label}: empty or control-character path")
-    if ".." in p.parts:
-        raise SystemExit(f"BAD  {label}: refusing parent traversal {p}")
-    for cand in (raw, os.path.abspath(raw), str(p.resolve(strict=False))):
+    if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
+        raise SystemExit(f"BAD  {label}: refusing parent traversal {_scrub_user_path(p)}")
+    for cand in (raw, re.sub(r"/+", "/", raw), os.path.abspath(raw), str(p.resolve(strict=False))):
         for pref in _FORBIDDEN_SYS:
             if cand == pref or cand.startswith(pref + "/"):
-                raise SystemExit(f"BAD  {label}: refusing system path {p}")
+                raise SystemExit(f"BAD  {label}: refusing system path {_scrub_user_path(p)}")
     cur = pathlib.Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
@@ -124,17 +144,21 @@ def _atomic_write_bytes(p: pathlib.Path, data: bytes, mode: int = 0o644) -> None
             raise SystemExit(f"BAD  output: refusing non-regular target {p}")
     except FileNotFoundError:
         pass
-    if p.parent.exists():
+    probe = p.parent
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    if probe.exists():
         try:
-            if os.statvfs(str(p.parent)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(errno.EROFS, "output directory is read-only", str(p.parent))
+            sv = os.statvfs(str(probe))
+            if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(probe))
         except OSError as exc:
             if exc.errno == errno.EROFS:
                 raise
-        st_par = os.lstat(str(p.parent))
-        if (st_par.st_mode & 0o222) == 0 or not os.access(str(p.parent), os.W_OK | os.X_OK):
-            raise PermissionError(errno.EACCES, "output directory is not writable", str(p.parent))
-    else:
+        st_par = os.lstat(str(probe))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(probe), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", _scrub_user_path(probe))
+    if not p.parent.exists():
         p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=str(p.parent))
     try:
@@ -183,7 +207,7 @@ def seven_zip():
         raise SystemExit("BAD  host tool " + t["id"] + " sha256 mismatch")
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:xz") as tf:
         exe.write_bytes(tf.extractfile(t["member"]).read())
-    exe.chmod(0o755)
+    _safe_chmod(exe, 0o755)
     return exe
 
 for a in corpus["app"]:
