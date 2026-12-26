@@ -72,6 +72,13 @@ pub fn load_snippets_from_file(path: &std::path::Path) -> Result<SnippetStore, &
     let fmeta = file
         .metadata()
         .map_err(|_| "Snippet file metadata could not be verified.")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (fmeta.permissions().mode() & 0o444) == 0 {
+            return Err("Snippet file is not a bounded regular file.");
+        }
+    }
     if !fmeta.is_file() || fmeta.len() > MAX_SNIPPET_FILE_BYTES {
         return Err("Snippet file is not a bounded regular file.");
     }

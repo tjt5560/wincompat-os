@@ -284,7 +284,11 @@ pub(crate) fn inspect_snapshot_file(path: &Path) -> Option<&'static str> {
             "Local security status snapshot could not be read as text. Fail-closed protection defaults remain in place.",
         );
     };
-    if !fmeta.is_file() || fmeta.len() > MAX_SNAPSHOT_BYTES {
+    use std::os::unix::fs::PermissionsExt;
+    if !fmeta.is_file()
+        || (fmeta.permissions().mode() & 0o444) == 0
+        || fmeta.len() > MAX_SNAPSHOT_BYTES
+    {
         return Some(
             "Local security status snapshot is not a safe regular file and was ignored. Fail-closed protection defaults remain in place.",
         );

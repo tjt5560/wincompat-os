@@ -237,7 +237,11 @@ pub fn load_from_path(path: &Path) -> PrivacyBadge {
             reason: "Privacy indicator feed unreadable".to_string(),
         };
     };
-    if !fmeta.is_file() || fmeta.len() > MAX_PRIVACY_JSON_BYTES {
+    use std::os::unix::fs::PermissionsExt;
+    if !fmeta.is_file()
+        || (fmeta.permissions().mode() & 0o444) == 0
+        || fmeta.len() > MAX_PRIVACY_JSON_BYTES
+    {
         return PrivacyBadge::Degraded {
             reason: "Privacy indicator feed refused".to_string(),
         };

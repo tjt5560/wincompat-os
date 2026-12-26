@@ -562,6 +562,13 @@ pub fn open_desktop_entry_checked(path: &Path) -> Result<String, &'static str> {
     let fmeta = file
         .metadata()
         .map_err(|_| "Desktop entry metadata could not be verified.")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (fmeta.permissions().mode() & 0o444) == 0 {
+            return Err("Desktop entry is not a bounded regular file.");
+        }
+    }
     if !fmeta.is_file() || fmeta.len() > MAX_DESKTOP_ENTRY_BYTES {
         return Err("Desktop entry is not a bounded regular file.");
     }

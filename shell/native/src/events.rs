@@ -432,7 +432,11 @@ pub fn load_event_lines_from_file(path: &std::path::Path) -> Result<Vec<Event>, 
     let fmeta = file
         .metadata()
         .map_err(|_| "Event log metadata could not be read.")?;
-    if !fmeta.is_file() || fmeta.len() > MAX_EVENT_FILE_BYTES {
+    use std::os::unix::fs::PermissionsExt;
+    if !fmeta.is_file()
+        || (fmeta.permissions().mode() & 0o444) == 0
+        || fmeta.len() > MAX_EVENT_FILE_BYTES
+    {
         return Err("Event log must be a regular file within size limits.");
     }
     let mut buf = Vec::new();

@@ -231,7 +231,8 @@ pub fn read_report_from_path(path: &Path) -> Result<HwcheckReport, io::Error> {
         .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
         .open(path)?;
     let meta = file.metadata()?;
-    if !meta.file_type().is_file() {
+    use std::os::unix::fs::PermissionsExt;
+    if !meta.file_type().is_file() || (meta.permissions().mode() & 0o444) == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a regular file",

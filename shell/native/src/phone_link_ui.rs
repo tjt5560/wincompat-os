@@ -672,7 +672,11 @@ pub fn load_phone_link_state_from_file(path: &Path) -> Result<PhoneLinkUiState, 
     let fmeta = file
         .metadata()
         .map_err(|_| "Phone Link state metadata is unavailable.")?;
-    if !fmeta.is_file() || (fmeta.len() as usize) > MAX_PHONE_LINK_JSON_BYTES {
+    use std::os::unix::fs::PermissionsExt;
+    if !fmeta.is_file()
+        || (fmeta.permissions().mode() & 0o444) == 0
+        || (fmeta.len() as usize) > MAX_PHONE_LINK_JSON_BYTES
+    {
         return Err("Phone Link state file is invalid or too large.");
     }
     let mut buf = Vec::new();

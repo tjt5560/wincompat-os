@@ -13,7 +13,15 @@ fi
 IFS="$(printf '\n\t')"
 umask 077
 
-say() { printf 'wcos-desktop-session: %s\n' "$*" >&2; }
+scrub_user_path() {
+    _raw="$1"
+    if command -v sed >/dev/null 2>&1; then
+        printf '%s' "$_raw" | sed -E -e 's#(/(home|Users|run/media|media|mnt))/[^/[:space:]'"'"'"]+#/<user-dir>#g' -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]'"'"'"]+#/<user-dir>#g'
+    else
+        printf '%s' "$_raw"
+    fi
+}
+say() { printf 'wcos-desktop-session: %s\n' "$(scrub_user_path "$*")" >&2; }
 now() {
     IFS=' ' read -r up _ < /proc/uptime
     printf '%s\n' "${up%%.*}"
@@ -50,13 +58,31 @@ validate_safe_path() {
             exit 2
             ;;
     esac
-    case "/$_val/" in
+    _norm="$_val"
+    case "$_val" in
+        *\\*)
+            if command -v tr >/dev/null 2>&1; then
+                _norm=$(printf '%s' "$_val" | tr '\\' '/')
+            else
+                say "$_name must not contain backslash path separators"
+                exit 2
+            fi
+            ;;
+    esac
+    case "/$_norm/" in
         */../*)
             say "$_name must not contain parent traversal"
             exit 2
             ;;
     esac
-    case "$_val" in
+    _vfs="$_norm"
+    while :; do
+        case "$_vfs" in
+            //*) _vfs="${_vfs#/}" ;;
+            *) break ;;
+        esac
+    done
+    case "$_vfs" in
         /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
             say "$_name points into virtual filesystem"
             exit 2
@@ -74,14 +100,38 @@ validate_safe_path() {
         _cur="$_parent"
     done
     if [ "$_kind" = "file" ]; then
-        if [ -e "$_val" ] && { [ ! -f "$_val" ] || [ -d "$_val" ]; }; then
-            say "$_name must be a regular file"
-            exit 2
+        if [ -e "$_val" ]; then
+            if [ ! -f "$_val" ] || [ -d "$_val" ]; then
+                say "$_name must be a regular file"
+                exit 2
+            fi
+            _mode=$(stat -c '%a' "$_val" 2>/dev/null || true)
+            if [ -n "$_mode" ]; then
+                if [ $((0$_mode & 0444)) -eq 0 ]; then
+                    say "$_name is unreadable (mode 0000)"
+                    exit 2
+                fi
+            elif [ ! -r "$_val" ]; then
+                say "$_name is unreadable"
+                exit 2
+            fi
         fi
     elif [ "$_kind" = "dir" ]; then
-        if [ -e "$_val" ] && [ ! -d "$_val" ]; then
-            say "$_name must be a directory"
-            exit 2
+        if [ -e "$_val" ]; then
+            if [ ! -d "$_val" ]; then
+                say "$_name must be a directory"
+                exit 2
+            fi
+            _mode=$(stat -c '%a' "$_val" 2>/dev/null || true)
+            if [ -n "$_mode" ]; then
+                if [ $((0$_mode & 0444)) -eq 0 ]; then
+                    say "$_name is unreadable (mode 0000)"
+                    exit 2
+                fi
+            elif [ ! -r "$_val" ]; then
+                say "$_name is unreadable"
+                exit 2
+            fi
         fi
     fi
 }
@@ -101,6 +151,23 @@ if has_cntrl "$WAYLAND_DISPLAY"; then
     say "WAYLAND_DISPLAY contains control characters"
     exit 2
 fi
+_wd_norm="$WAYLAND_DISPLAY"
+case "$WAYLAND_DISPLAY" in
+    *\\*)
+        if command -v tr >/dev/null 2>&1; then
+            _wd_norm=$(printf '%s' "$WAYLAND_DISPLAY" | tr '\\' '/')
+        else
+            say "WAYLAND_DISPLAY must not contain backslash path separators"
+            exit 2
+        fi
+        ;;
+esac
+case "/$_wd_norm/" in
+    */../*)
+        say "WAYLAND_DISPLAY must not contain parent traversal"
+        exit 2
+        ;;
+esac
 case "$WAYLAND_DISPLAY" in
     *../*|*/..|..|*/../*)
         say "WAYLAND_DISPLAY must not contain parent traversal"

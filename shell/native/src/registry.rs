@@ -146,6 +146,10 @@ fn read_regular_text_bounded(path: &Path, max_bytes: u64) -> Option<String> {
         .open(path)
         .ok()?;
     let fmeta = file.metadata().ok()?;
+    use std::os::unix::fs::PermissionsExt;
+    if (fmeta.permissions().mode() & 0o444) == 0 {
+        return None;
+    }
     if !fmeta.is_file() || fmeta.len() > max_bytes {
         return None;
     }
