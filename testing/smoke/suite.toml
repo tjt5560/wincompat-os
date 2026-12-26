@@ -8767,3 +8767,11 @@ timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.smoke-and-trend-report-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_smoke_and_trend_report_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
