@@ -833,6 +833,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.wcos-scan-and-guest-status-update-privacy-fail-closed-negative-contract",
         "testing.ci-local-fuzz-and-tsan-fail-closed-negative-contract",
         "shell.mockup-web-and-spike-sources-safety-and-hygiene-contract",
+        "kernel.guest-diag-wine-minipc-and-open-hook-fail-closed-negative-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
