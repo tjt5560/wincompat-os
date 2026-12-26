@@ -2,8 +2,8 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Status:** **VERIFIED (5/5 exits PASS, strict SPDX, live mode)**
-**Generated (UTC):** `2026-12-26T16:02:26Z`
-**Git commit:** `e3a0379b`
+**Generated (UTC):** `2026-12-26T16:30:58Z`
+**Git commit:** `76850cd7`
 **Plan:** `docs/roadmap/PHASE7_PLAN.md`
 **Strict SPDX:** `True`
 
@@ -15,7 +15,7 @@
 | 2 | `tier1_polish_and_privacy_indicators` | PASS | Tier 1: 11/11 VERIFIED |
 | 3 | `tier2_compat_security_and_reliability` | PASS | Tier 2: 21/21 VERIFIED |
 | 4 | `tier3_ecosystem_and_portability` | PASS | Tier 3: 9/9 VERIFIED |
-| 5 | `hardware_driver_matrix_and_spdx` | PASS | P7-DRV=VERIFIED, matrix_doc=True, hw_fragments=8, spdx=1310/1310 (missing=0) |
+| 5 | `hardware_driver_matrix_and_spdx` | PASS | P7-DRV=VERIFIED, matrix_doc=True, hw_fragments=8, spdx=1314/1314 (missing=0) |
 
 ## Reproducibility
 
