@@ -33,7 +33,7 @@ import stat
 import re
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -164,7 +164,7 @@ def run_gate(
 
     def _read_safe_gate_text(path: pathlib.Path, label: str, max_bytes: int = 4 * 1024 * 1024) -> str:
         raw_path = str(path)
-        if not raw_path or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_path):
+        if not raw_path or not raw_path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_path):
             raise ValueError(f"{label}: refusing empty or control-char path")
         if ".." in path.parts or ".." in raw_path.replace("\\", "/").split("/"):
             raise ValueError(f"{label}: refusing parent traversal in {_scrub_user_path(path)}")
@@ -180,8 +180,12 @@ def run_gate(
                 ast_st = os.lstat(str(anc))
             except FileNotFoundError:
                 continue
+            except NotADirectoryError as exc:
+                raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}") from exc
             if stat.S_ISLNK(ast_st.st_mode):
                 raise ValueError(f"{label}: refusing symlinked ancestor {_scrub_user_path(anc)}")
+            if not stat.S_ISDIR(ast_st.st_mode):
+                raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}")
         st = os.lstat(str(path))
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"{label}: refusing symlink {_scrub_user_path(path)}")
@@ -441,7 +445,7 @@ def main(argv: list[str] | None = None) -> int:
         if p_arg is None:
             continue
         raw_p = str(p_arg)
-        if not raw_p or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_p) or ".." in pathlib.PurePosixPath(raw_p).parts:
+        if not raw_p or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_p) or ".." in raw_p.replace("\\", "/").split("/"):
             print(f"error: unsafe {label} path", file=sys.stderr)
             return 2
         if not raw_p.strip():

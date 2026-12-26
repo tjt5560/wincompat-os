@@ -80,7 +80,7 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -118,22 +118,22 @@ def _check_safe_path_common(path: Path, kind: str) -> Path:
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ProfileError(f"refusing non-directory ancestor: {anc}") from exc
+            raise ProfileError(f"refusing non-directory ancestor: {_scrub_user_path(anc)}") from exc
         if stat.S_ISLNK(st.st_mode):
-            raise ProfileError(f"refusing symlinked ancestor: {anc}")
+            raise ProfileError(f"refusing symlinked ancestor: {_scrub_user_path(anc)}")
         if not stat.S_ISDIR(st.st_mode):
-            raise ProfileError(f"refusing non-directory ancestor: {anc}")
+            raise ProfileError(f"refusing non-directory ancestor: {_scrub_user_path(anc)}")
     try:
         t_st = os.lstat(str(path))
     except FileNotFoundError:
         t_st = None
     except NotADirectoryError as exc:
-        raise ProfileError(f"refusing non-directory ancestor in {kind}: {path}") from exc
+        raise ProfileError(f"refusing non-directory ancestor in {kind}: {_scrub_user_path(path)}") from exc
     if t_st is not None:
         if stat.S_ISLNK(t_st.st_mode):
-            raise ProfileError(f"refusing symlink {kind}: {path}")
+            raise ProfileError(f"refusing symlink {kind}: {_scrub_user_path(path)}")
         if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
-            raise ProfileError(f"refusing special file {kind}: {path}")
+            raise ProfileError(f"refusing special file {kind}: {_scrub_user_path(path)}")
     return path
 
 
@@ -364,8 +364,13 @@ def delete_profile(profiles_dir: Path, app_id: str) -> bool:
 
 def list_profiles(profiles_dir: Path) -> list[dict[str, Any]]:
     _assert_safe_dir(profiles_dir)
-    if not profiles_dir.exists():
+    if not os.path.lexists(str(profiles_dir)):
         return []
+    st_d = os.lstat(str(profiles_dir))
+    if not stat.S_ISDIR(st_d.st_mode):
+        raise ProfileError(f"profiles_dir is not a directory: {_scrub_user_path(profiles_dir)}")
+    if (st_d.st_mode & 0o444) == 0 or not os.access(str(profiles_dir), os.R_OK | os.X_OK):
+        raise ProfileError(f"profiles_dir is unreadable: {_scrub_user_path(profiles_dir)}")
     out: list[dict[str, Any]] = []
     for entry in sorted(profiles_dir.glob("*.json")):
         if entry.is_symlink():

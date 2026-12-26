@@ -69,7 +69,7 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -160,26 +160,26 @@ def _validate_pe_binary(src: Path) -> tuple[str, int, str]:
         if (st.st_mode & 0o444) == 0:
             raise InstallError(f"installer source is unreadable: {_scrub_user_path(src)}", code="unreadable-file")
         if st.st_size < 64:
-            raise InstallError(f"file too small to be a PE executable: {src}", code="not-pe")
+            raise InstallError(f"file too small to be a PE executable: {_scrub_user_path(src)}", code="not-pe")
         if st.st_size > MAX_EXE_BYTES:
-            raise InstallError(f"file exceeds {MAX_EXE_BYTES} byte limit: {src}", code="too-large")
+            raise InstallError(f"file exceeds {MAX_EXE_BYTES} byte limit: {_scrub_user_path(src)}", code="too-large")
 
         header = os.pread(fd, 4096, 0)
         if len(header) < 64 or header[:2] != b"MZ":
-            raise InstallError(f"missing MZ header: {src}", code="not-pe")
+            raise InstallError(f"missing MZ header: {_scrub_user_path(src)}", code="not-pe")
         pe_offset = struct.unpack_from("<I", header, 0x3C)[0]
         if pe_offset + 24 > st.st_size:
-            raise InstallError(f"invalid PE header offset {pe_offset}: {src}", code="not-pe")
+            raise InstallError(f"invalid PE header offset {pe_offset}: {_scrub_user_path(src)}", code="not-pe")
         pe_hdr = os.pread(fd, 24, pe_offset)
         if len(pe_hdr) < 24 or pe_hdr[:4] != b"PE\x00\x00":
-            raise InstallError(f"missing PE\\0\\0 signature: {src}", code="not-pe")
+            raise InstallError(f"missing PE\\0\\0 signature: {_scrub_user_path(src)}", code="not-pe")
         machine = struct.unpack_from("<H", pe_hdr, 4)[0]
         if machine == 0x8664:
             arch = "x86_64"
         elif machine == 0x014C:
             arch = "x86"
         else:
-            raise InstallError(f"unsupported PE COFF machine 0x{machine:04x}: {src}", code="unsupported-arch")
+            raise InstallError(f"unsupported PE COFF machine 0x{machine:04x}: {_scrub_user_path(src)}", code="unsupported-arch")
 
         h = hashlib.sha256()
         os.lseek(fd, 0, os.SEEK_SET)
@@ -414,7 +414,7 @@ def install_app(
                 pass
         if created_prefix and prefix_dir.exists():
             shutil.rmtree(prefix_dir, ignore_errors=True)
-        if meta_file.exists():
+        if os.path.lexists(str(meta_file)):
             try:
                 meta_file.unlink()
             except OSError:
@@ -451,7 +451,7 @@ def inspect_app(app_id: str, state_root: Path = DEFAULT_STATE_ROOT) -> dict[str,
         )
     except (UnicodeDecodeError, ValueError) as exc:
         raise InstallError(f"corrupt metadata JSON for {app_id!r}: {exc}", code="corrupt-metadata") from exc
-    if data.get("schema") != INSTALL_SCHEMA_VERSION or data.get("app_id") != app_id:
+    if not isinstance(data, dict) or data.get("schema") != INSTALL_SCHEMA_VERSION or data.get("app_id") != app_id:
         raise InstallError(f"corrupt metadata for {app_id!r}", code="corrupt-metadata")
     return data
 
@@ -513,15 +513,15 @@ def uninstall_app(
         raise InstallError(f"profile outside managed root: {profile_file}", code="containment-violation")
 
     removed: list[str] = []
-    if prefix_dir.exists():
+    if os.path.lexists(str(prefix_dir)):
         _assert_safe_path(prefix_dir)
         shutil.rmtree(prefix_dir)
         removed.append(str(prefix_dir))
-    if desktop_file.exists():
+    if os.path.lexists(str(desktop_file)):
         _assert_safe_path(desktop_file)
         desktop_file.unlink()
         removed.append(str(desktop_file))
-    if profile_file.exists():
+    if os.path.lexists(str(profile_file)):
         _assert_safe_path(profile_file)
         profile_file.unlink()
         removed.append(str(profile_file))
@@ -547,8 +547,13 @@ def list_apps(state_root: Path = DEFAULT_STATE_ROOT) -> list[dict[str, Any]]:
     _assert_safe_path(state_root, allow_missing=True)
     meta_dir = state_root / "metadata"
     _assert_safe_path(meta_dir, allow_missing=True)
-    if not meta_dir.exists():
+    if not os.path.lexists(str(meta_dir)):
         return []
+    st_m = os.lstat(str(meta_dir))
+    if not stat.S_ISDIR(st_m.st_mode):
+        raise InstallError(f"metadata dir is not a directory: {_scrub_user_path(meta_dir)}", code="forbidden-path")
+    if (st_m.st_mode & 0o444) == 0 or not os.access(str(meta_dir), os.R_OK | os.X_OK):
+        raise InstallError(f"metadata dir is unreadable: {_scrub_user_path(meta_dir)}", code="unreadable-file")
     out: list[dict[str, Any]] = []
     for entry in sorted(meta_dir.glob("*.json")):
         if entry.is_symlink():
@@ -619,12 +624,10 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(list_apps(state_root=args.state_root), indent=2, sort_keys=True, allow_nan=False))
             return 0
     except InstallError as exc:
-        msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)", "<user-dir>", str(exc))
-        print(f"wcos-app-installer: {exc.code}: {msg}", file=sys.stderr)
+        print(f"wcos-app-installer: {exc.code}: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
     except OSError as exc:
-        msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)", "<user-dir>", str(exc.strerror or exc))
-        print(f"wcos-app-installer: io-error: {msg}", file=sys.stderr)
+        print(f"wcos-app-installer: io-error: {_scrub_user_path(exc.strerror or exc)}", file=sys.stderr)
         return 2
     return 2
 
