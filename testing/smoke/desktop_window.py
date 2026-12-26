@@ -389,7 +389,10 @@ def boot(image, out, limit):
 def verdict(out):
     out = shot._assert_safe_path(out, label="verdict dir")
     if not out.is_dir():
-        raise ValueError(f"verdict dir: not a directory ({out})")
+        raise ValueError(f"verdict dir: not a directory ({_scrub_pii(str(out))})")
+    vst = os.lstat(out)
+    if (stat.S_IMODE(vst.st_mode) & 0o555) == 0 or not os.access(out, os.R_OK | os.X_OK):
+        raise PermissionError(f"verdict dir: unreadable directory ({_scrub_pii(str(out))})")
     log_bytes = shot._read_regular_bytes(out / "serial.log", shot.MAX_LOG_BYTES, label="serial.log")
     log = log_bytes.decode("utf-8", errors="replace") if log_bytes is not None else ""
     data = {}
@@ -470,7 +473,9 @@ def main(argv=None):
             print("SKIP: no image with a desktop session was given, so Phase 3 exit 2 is not shown")
             return 77
         img = _assert_safe_cli_path(args.image, label="image")
-        missing = [str(p) for p in (img, npp.APPDIR / "notepad++.exe", npp.WINTEXT) if not p.is_file()]
+        if img.exists() and not img.is_file():
+            raise ValueError(f"image: not a regular file ({_scrub_pii(str(img))})")
+        missing = [_scrub_pii(str(p)) for p in (img, npp.APPDIR / "notepad++.exe", npp.WINTEXT) if not p.is_file()]
         if missing or not shutil.which("qemu-system-x86_64"):
             print(f"  problem: missing {', '.join(missing) or 'qemu-system-x86_64'}\nDESKTOP-WINDOW: FAIL")
             return 1

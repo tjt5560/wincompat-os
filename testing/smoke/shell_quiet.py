@@ -35,7 +35,8 @@ _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+    r"""(?:/root(?=/|$)|/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    re.IGNORECASE,
 )
 
 
@@ -68,27 +69,31 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     if ".." in raw.replace("\\", "/").split("/") or ".." in p.parts:
         raise ValueError(f"{label}: refusing parent traversal in {_scrub_pii(str(p))}")
     if _is_forbidden_sys_path(raw):
-        raise ValueError(f"{label}: refusing system path {p}")
+        raise ValueError(f"{label}: refusing system path {_scrub_pii(str(p))}")
     cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
     for anc in cur.parents:
         try:
             ast = os.lstat(anc)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_pii(str(anc))}") from exc
         if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
-            raise ValueError(f"{label}: refusing non-directory or symlinked ancestor {anc}")
+            raise ValueError(f"{label}: refusing non-directory or symlinked ancestor {_scrub_pii(str(anc))}")
     try:
         st = os.lstat(cur)
     except FileNotFoundError:
         st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_pii(str(cur))}") from exc
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: refusing symlink {p}")
+            raise ValueError(f"{label}: refusing symlink {_scrub_pii(str(p))}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"{label}: refusing special file {p}")
+            raise ValueError(f"{label}: refusing special file {_scrub_pii(str(p))}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
-        raise ValueError(f"{label}: refusing resolved system path {resolved}")
+        raise ValueError(f"{label}: refusing resolved system path {_scrub_pii(str(resolved))}")
     return p
 
 
@@ -148,7 +153,7 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int = MAX_SOURCE_BYTES, la
         if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
             raise PermissionError(f"{label}: file has no read permission bits ({_scrub_pii(str(path))})")
         if st.st_size > max_bytes:
-            raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+            raise ValueError(f"{label}: {_scrub_pii(str(path))} exceeds {max_bytes} bytes")
         chunks = []
         total = 0
         while True:
@@ -157,7 +162,7 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int = MAX_SOURCE_BYTES, la
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+                raise ValueError(f"{label}: {_scrub_pii(str(path))} exceeds {max_bytes} bytes")
             chunks.append(chunk)
     finally:
         os.close(fd)
@@ -386,14 +391,20 @@ def main(argv=None):
         print(f"shell_quiet: ERROR {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
     if args.inside:
-        return inside(args.inside, args.out, args.idle)
+        try:
+            return inside(args.inside, args.out, args.idle)
+        except (ValueError, OSError) as exc:
+            print(f"shell_quiet: ERROR {_scrub_pii(str(exc))}", file=sys.stderr)
+            return 2
     if not SOURCE.is_dir():
         print("SKIP: shell/native/src isn't in this checkout, so P11 and P12 are not shown")
         return 77
     try:
         problems = scan_source()
         if not args.scan_only and not problems:
-            lacks = missing() + ([] if os.access(args.bin, os.X_OK) else [f"a built shell at {args.bin}"])
+            if args.bin.exists() and not args.bin.is_file():
+                raise ValueError(f"--bin: not a regular file ({_scrub_pii(str(args.bin))})")
+            lacks = missing() + ([] if os.access(args.bin, os.X_OK) else [f"a built shell at {_scrub_pii(str(args.bin))}"])
             if lacks:
                 print(f"SKIP: missing {', '.join(lacks)}, so P12 and the live half of P11 are not shown")
                 return 77

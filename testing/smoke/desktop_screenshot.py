@@ -58,7 +58,8 @@ _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+    r"""(?:/root(?=/|$)|/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    re.IGNORECASE,
 )
 
 
@@ -94,7 +95,7 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     real_norm = os.path.normpath(os.path.realpath(abs_norm))
     for cand in (raw, abs_norm, real_norm):
         if _is_forbidden_sys_path(cand):
-            raise ValueError(f"{label}: /dev, /proc, and /sys paths are refused ({raw!r})")
+            raise ValueError(f"{label}: /dev, /proc, and /sys paths are refused ({_scrub_pii(repr(raw))})")
     cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
     _USR_MERGE_LINKS = (pathlib.Path("/bin"), pathlib.Path("/sbin"), pathlib.Path("/lib"), pathlib.Path("/lib64"))
     for anc in cur.parents:
@@ -103,27 +104,27 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ValueError(f"{label}: non-directory ancestor refused ({anc})") from exc
+            raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(anc))})") from exc
         if stat.S_ISLNK(ast.st_mode) and anc not in _USR_MERGE_LINKS:
-            raise ValueError(f"{label}: symlinked ancestor directory refused ({anc})")
+            raise ValueError(f"{label}: symlinked ancestor directory refused ({_scrub_pii(str(anc))})")
         if not stat.S_ISLNK(ast.st_mode) and not stat.S_ISDIR(ast.st_mode):
-            raise ValueError(f"{label}: non-directory ancestor refused ({anc})")
+            raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(anc))})")
     try:
         st = os.lstat(cur)
     except FileNotFoundError:
         st = None
     except NotADirectoryError as exc:
-        raise ValueError(f"{label}: non-directory ancestor refused ({cur})") from exc
+        raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(cur))})") from exc
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: symlink refused ({raw!r})")
+            raise ValueError(f"{label}: symlink refused ({_scrub_pii(repr(raw))})")
         if (
             stat.S_ISFIFO(st.st_mode)
             or stat.S_ISSOCK(st.st_mode)
             or stat.S_ISBLK(st.st_mode)
             or stat.S_ISCHR(st.st_mode)
         ):
-            raise ValueError(f"{label}: special file refused ({raw!r})")
+            raise ValueError(f"{label}: special file refused ({_scrub_pii(repr(raw))})")
     return p
 
 
@@ -166,9 +167,9 @@ def _read_regular_bytes(path, max_bytes: int, label: str = "file") -> bytes | No
         return None
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise ValueError(f"{label}: symlink refused ({p})") from exc
+            raise ValueError(f"{label}: symlink refused ({_scrub_pii(str(p))})") from exc
         if exc.errno in (errno.ENXIO, errno.EAGAIN, errno.EWOULDBLOCK):
-            raise ValueError(f"{label}: non-regular file or FIFO refused ({p})") from exc
+            raise ValueError(f"{label}: non-regular file or FIFO refused ({_scrub_pii(str(p))})") from exc
         raise
     try:
         st = os.fstat(fd)
@@ -177,7 +178,7 @@ def _read_regular_bytes(path, max_bytes: int, label: str = "file") -> bytes | No
         if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
             raise PermissionError(f"{label}: file has no read permission bits ({_scrub_pii(str(p))})")
         if st.st_size > max_bytes:
-            raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p})")
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({_scrub_pii(str(p))})")
         chunks = []
         total = 0
         while True:
@@ -186,7 +187,7 @@ def _read_regular_bytes(path, max_bytes: int, label: str = "file") -> bytes | No
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p})")
+                raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({_scrub_pii(str(p))})")
             chunks.append(chunk)
         return b"".join(chunks)
     finally:
@@ -200,7 +201,7 @@ def _write_bytes_atomic_0600(path, data: bytes, label: str = "output") -> None:
     except FileNotFoundError:
         st = None
     if st is not None and not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"{label}: refusing non-regular target ({p})")
+        raise ValueError(f"{label}: refusing non-regular target ({_scrub_pii(str(p))})")
     _assert_writable_dir(p.parent, label=label)
     p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
@@ -505,7 +506,10 @@ def boot(image, out, limit, placeholder=False):
 def verdict(out, placeholder=False):
     out = _assert_safe_path(out, label="verdict dir")
     if not out.is_dir():
-        raise ValueError(f"verdict dir: not a directory ({out})")
+        raise ValueError(f"verdict dir: not a directory ({_scrub_pii(str(out))})")
+    vst = os.lstat(out)
+    if (stat.S_IMODE(vst.st_mode) & 0o555) == 0 or not os.access(out, os.R_OK | os.X_OK):
+        raise PermissionError(f"verdict dir: unreadable directory ({_scrub_pii(str(out))})")
 
     def load(name):
         return _read_regular_bytes(out / name, MAX_PPM_BYTES, label=name)
@@ -540,8 +544,10 @@ def main(argv=None):
             print("SKIP: no image with a desktop session was given, so Phase 3 exit 1 is not shown")
             return 77
         img = _assert_safe_path(args.image, label="image")
+        if img.exists() and not img.is_file():
+            raise ValueError(f"image: not a regular file ({_scrub_pii(str(img))})")
         if not img.is_file() or not shutil.which("qemu-system-x86_64"):
-            print(f"  problem: {img} or qemu-system-x86_64 not found\nDESKTOP-SCREENSHOT: FAIL")
+            print(f"  problem: {_scrub_pii(str(img))} or qemu-system-x86_64 not found\nDESKTOP-SCREENSHOT: FAIL")
             return 1
         out = ROOT / "testing/results/desktop-screenshot" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
         _assert_writable_dir(out, label="results directory")
