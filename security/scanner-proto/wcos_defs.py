@@ -26,6 +26,14 @@ import definitions as d  # noqa: E402
 
 DEFAULT_KEYS = "/usr/lib/wcos/security/keys"  # read-only, verified /usr (moved from /etc, Dec 15, 2026)
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+_USER_PATH_RE = re.compile(
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)]+)",
+    re.IGNORECASE,
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
 def _check_safe_path(path: str, label: str = "path") -> str:
@@ -37,12 +45,13 @@ def _check_safe_path(path: str, label: str = "path") -> str:
     ):
         raise d.DefinitionsError("invalid_path", f"invalid {label}: empty, whitespace-only, NUL, or control character")
     if ".." in path.replace("\\", "/").split("/"):
-        raise d.DefinitionsError("invalid_path", f"refusing '..' traversal in {label}: {path}")
+        raise d.DefinitionsError("invalid_path", f"refusing '..' traversal in {label}: {_scrub_user_path(path)}")
+    slash_norm = re.sub(r"^/+", "/", path) if path.startswith("/") else path
     absp = os.path.abspath(path)
-    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+    for cand in (slash_norm, os.path.normpath(absp), os.path.realpath(absp)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise d.DefinitionsError("invalid_path", f"refusing system path in {label}: {cand}")
+                raise d.DefinitionsError("invalid_path", f"refusing system path in {label}: {_scrub_user_path(cand)}")
     parts = [p for p in absp.split(os.sep) if p]
     cur = os.sep if absp.startswith(os.sep) else ""
     for idx, part in enumerate(parts):
@@ -52,11 +61,11 @@ def _check_safe_path(path: str, label: str = "path") -> str:
         except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
-            raise d.DefinitionsError("invalid_path", f"refusing symlink component in {label}: {cur}")
+            raise d.DefinitionsError("invalid_path", f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise d.DefinitionsError("invalid_path", f"refusing special file in {label}: {cur}")
+            raise d.DefinitionsError("invalid_path", f"refusing special file in {label}: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise d.DefinitionsError("invalid_path", f"refusing non-directory ancestor in {label}: {cur}")
+            raise d.DefinitionsError("invalid_path", f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return absp
 
 
@@ -101,12 +110,10 @@ def main(argv=None) -> int:
             else:
                 out = store.status()
     except d.DefinitionsError as e:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e))
-        print(f"wcos-defs: {e.code}: {msg}", file=sys.stderr)
+        print(f"wcos-defs: {e.code}: {_scrub_user_path(e)}", file=sys.stderr)
         return 2
     except OSError as e:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e.strerror or e))
-        print(f"wcos-defs: io: {msg}", file=sys.stderr)
+        print(f"wcos-defs: io: {_scrub_user_path(e.strerror or e)}", file=sys.stderr)
         return 2
     if a.json:
         print(json.dumps(out, indent=2, sort_keys=True, allow_nan=False))

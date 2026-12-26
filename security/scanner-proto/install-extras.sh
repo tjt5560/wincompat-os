@@ -20,10 +20,34 @@ umask 077
 _cleanup() { :; }
 trap _cleanup EXIT INT TERM
 
-_scrub_path() {
-  local s=${1:-}
+_find_sed() {
   if command -v sed >/dev/null 2>&1; then
-    printf '%s' "$s" | sed -E 's#(/home|/Users|/run/media|/media)/[^/[:space:]'\''"`:;,)]+#/<user-dir>#g'
+    command -v sed
+  elif [ -x /usr/bin/sed ]; then
+    printf '%s' /usr/bin/sed
+  elif [ -x /bin/sed ]; then
+    printf '%s' /bin/sed
+  fi
+}
+
+_find_python3() {
+  if command -v python3 >/dev/null 2>&1; then
+    command -v python3
+  elif [ -x /usr/bin/python3 ]; then
+    printf '%s' /usr/bin/python3
+  elif [ -x /bin/python3 ]; then
+    printf '%s' /bin/python3
+  fi
+}
+
+_scrub_path() {
+  local s=${1:-} sed_bin
+  sed_bin="$(_find_sed)"
+  if [ -n "$sed_bin" ]; then
+    printf '%s' "$s" | "$sed_bin" -E \
+      -e 's#(/home|/Users|/run/media|/media|/mnt)/[^/\\[:space:]'\''"`:;,)]+#/<user-dir>#g' \
+      -e 's#/root(/|$)#/<user-dir>\1#g' \
+      -e 's#[A-Za-z]:(\\{1,2}|/)[Uu][Ss][Ee][Rr][Ss](\\{1,2}|/)[^/\\[:space:]'\''"`:;,)]+#/<user-dir>#g'
   else
     printf '%s' "$s"
   fi
@@ -40,12 +64,19 @@ _reject_unsafe_path() {
     echo "install-extras: refusing control characters in $label" >&2
     exit 2
   fi
-  case "/$p/" in
+  local p_bs="${p//\\//}"
+  case "/$p_bs/" in
     */../*) echo "install-extras: refusing '..' traversal in $label: $sp" >&2; exit 2 ;;
   esac
+  local p_slash="$p"
+  if [[ "$p_slash" == /* ]]; then
+    while [[ "$p_slash" == //* ]]; do
+      p_slash="${p_slash#/}"
+    done
+  fi
   local norm
   norm="$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"
-  for cand in "$p" "$norm"; do
+  for cand in "$p" "$p_slash" "$norm"; do
     case "$cand" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
         echo "install-extras: refusing system path in $label: $(_scrub_path "$cand")" >&2
@@ -68,10 +99,11 @@ _reject_unsafe_path() {
 }
 
 _reject_readonly_dir() {
-  local p="$1" label="${2:-directory}" sp
+  local p="$1" label="${2:-directory}" sp py_bin
   sp=$(_scrub_path "$p")
-  if command -v python3 >/dev/null 2>&1; then
-    if ! python3 - "$p" <<'PY'
+  py_bin="$(_find_python3)"
+  if [ -n "$py_bin" ]; then
+    if ! "$py_bin" - "$p" <<'PY'
 import os, stat, sys
 cur = os.path.abspath(sys.argv[1])
 seen = set()
@@ -87,16 +119,20 @@ while cur and cur not in seen:
         continue
     except OSError:
         sys.exit(1)
-    if not stat.S_ISDIR(st.st_mode):
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         sys.exit(1)
     if (st.st_mode & 0o222) == 0:
         sys.exit(1)
+    is_ro = False
     try:
         sv = os.statvfs(cur)
-        if sv.f_flag & getattr(os, "ST_RDONLY", 1):
-            sys.exit(1)
+        fl = getattr(sv, "f_flag", None)
+        if isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1)):
+            is_ro = True
     except OSError:
         pass
+    if is_ro:
+        sys.exit(1)
     sys.exit(0 if os.access(cur, os.W_OK | os.X_OK) else 1)
 sys.exit(0)
 PY
@@ -106,13 +142,15 @@ PY
     fi
   else
     local cur="$p"
-    while [ ! -e "$cur" ]; do
+    while [ ! -L "$cur" ] && [ ! -e "$cur" ]; do
       local parent
       parent=$(dirname -- "$cur")
-      [ "$parent" = "$cur" ] && break
+      if [ "$parent" = "$cur" ]; then
+        break
+      fi
       cur="$parent"
     done
-    if [ -e "$cur" ] && { [ ! -d "$cur" ] || [ ! -w "$cur" ]; }; then
+    if [ -L "$cur" ] || { [ -e "$cur" ] && { [ ! -d "$cur" ] || [ ! -w "$cur" ]; }; }; then
       echo "install-extras: refusing read-only or unwritable $label: $sp" >&2
       exit 2
     fi
@@ -168,9 +206,13 @@ if [ "$WITH_GATE" = 1 ]; then
 fi
 
 miss=0
+_py_src="$(_find_python3)"
 for p in "${need[@]}"; do
   if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ] || [ ! -f "$p" ] || [ ! -r "$p" ]; then
     echo "install-extras: missing or unsafe source file $(_scrub_path "$p")" >&2
+    miss=1
+  elif [ -n "$_py_src" ] && ! "$_py_src" -c 'import os, stat, sys; st = os.lstat(sys.argv[1]); sys.exit(0 if stat.S_ISREG(st.st_mode) and (st.st_mode & 0o444) != 0 else 1)' "$p" 2>/dev/null; then
+    echo "install-extras: unreadable source file $(_scrub_path "$p")" >&2
     miss=1
   fi
 done

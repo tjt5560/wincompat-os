@@ -26,6 +26,7 @@ Exit codes: 0 finished (including off / no server chosen), 2 failed. One JSON ob
 from __future__ import annotations
 
 import argparse
+import errno
 import http.client
 import json
 import os
@@ -79,25 +80,68 @@ def _reject_constant(token: str):
     raise ValueError(f"disallowed JSON constant: {token!r}")
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)]+)",
+    re.IGNORECASE,
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _assert_writable_dir(path: str, label: str = "directory") -> None:
+    cur = os.path.abspath(path)
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        if os.path.lexists(cur):
+            st = os.lstat(cur)
+            if stat.S_ISLNK(st.st_mode):
+                raise OSError(errno.ELOOP, f"refusing symlinked {label}: {_scrub_user_path(cur)}")
+            if not stat.S_ISDIR(st.st_mode):
+                raise OSError(errno.ENOTDIR, f"refusing non-directory {label}: {_scrub_user_path(cur)}")
+            if (st.st_mode & 0o222) == 0:
+                raise OSError(errno.EROFS, f"refusing read-only {label}: {_scrub_user_path(cur)}")
+            is_ro = False
+            try:
+                sv = os.statvfs(cur)
+                flag = getattr(sv, "f_flag", None)
+                if isinstance(flag, int) and bool(flag & getattr(os, "ST_RDONLY", 1)):
+                    is_ro = True
+            except OSError:
+                pass
+            if is_ro:
+                raise OSError(errno.EROFS, f"refusing read-only filesystem for {label}: {_scrub_user_path(cur)}")
+            if not os.access(cur, os.W_OK | os.X_OK):
+                raise OSError(errno.EACCES, f"refusing unwritable {label}: {_scrub_user_path(cur)}")
+            return
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return
+        cur = parent
+
+
 def _check_safe_path(path: str, label: str = "path") -> None:
     if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         raise OSError(f"invalid {label}")
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if ".." in parts:
-        raise OSError(f"{label} must not contain '..': {path}")
-    for candidate in (path, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+        raise OSError(f"{label} must not contain '..': {_scrub_user_path(path)}")
+    slash_norm = re.sub(r"^/+", "/", path) if path.startswith("/") else path
+    for candidate in (path, slash_norm, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for pref in _FORBIDDEN_SYS_PREFIXES:
             if candidate == pref or candidate.startswith(pref + "/"):
-                raise OSError(f"refusing system {label}: {path}")
+                raise OSError(f"refusing system {label}: {_scrub_user_path(path)}")
     try:
         st = os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
         st = None
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise OSError(f"refusing symlink {label}: {path}")
+            raise OSError(f"refusing symlink {label}: {_scrub_user_path(path)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise OSError(f"refusing special file {label}: {path}")
+            raise OSError(f"refusing special file {label}: {_scrub_user_path(path)}")
     cur = os.path.dirname(os.path.abspath(path))
     seen: set[str] = set()
     while cur and cur not in seen:
@@ -108,9 +152,9 @@ def _check_safe_path(path: str, label: str = "path") -> None:
             ast = None
         if ast is not None:
             if stat.S_ISLNK(ast.st_mode):
-                raise OSError(f"refusing symlinked ancestor for {label}: {cur}")
+                raise OSError(f"refusing symlinked ancestor for {label}: {_scrub_user_path(cur)}")
             if not stat.S_ISDIR(ast.st_mode):
-                raise OSError(f"refusing non-directory ancestor for {label}: {cur}")
+                raise OSError(f"refusing non-directory ancestor for {label}: {_scrub_user_path(cur)}")
         parent = os.path.dirname(cur)
         if parent == cur:
             break
@@ -130,8 +174,11 @@ def read_setting(directory: str) -> dict:
         finally:
             os.close(dfd)
         with os.fdopen(fd, "rb") as f:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
                 raise ValueError("not a regular file")
+            if (st.st_mode & 0o444) == 0:
+                raise ValueError("setting file is not readable")
             raw = f.read(4097)
         if len(raw) > 4096:
             raise ValueError("too large")
@@ -159,8 +206,9 @@ def _is_system_path(path: str) -> bool:
 def _write_json(path: str, obj: dict, mode: int = 0o640) -> None:
     _check_safe_path(path, "JSON output path")
     if os.path.isdir(path):
-        raise OSError(f"refusing directory target: {path}")
+        raise OSError(f"refusing directory target: {_scrub_user_path(path)}")
     parent = os.path.dirname(os.path.abspath(path))
+    _assert_writable_dir(parent, "JSON output directory")
     os.makedirs(parent, mode=0o700, exist_ok=True)
     tmp = os.path.join(parent, f".tmp-{secrets.token_hex(4)}")
     try:
@@ -234,6 +282,10 @@ def request_install(setting_dir: str) -> dict:
     """Ask the service to check and install now. In "off" mode nothing is asked for."""
     if read_setting(setting_dir)["mode"] == "off":
         return {"state": "off"}
+    try:
+        _assert_writable_dir(setting_dir, "setting directory")
+    except OSError as e:
+        raise CheckError("io", f"cannot write install request marker: {e.strerror or e}") from None
     flags = (
         os.O_WRONLY
         | os.O_CREAT
@@ -286,8 +338,9 @@ def download(source: tuple, m: dict, got: dict, download_dir: str, may_ask, get=
     """Fetch every file of a verified manifest into DIR/set, then create DIR/ready. False: the setting changed."""
     try:
         _check_safe_path(download_dir, "download directory")
+        _assert_writable_dir(download_dir, "download directory")
     except OSError as e:
-        raise CheckError("bad_source", str(e)) from None
+        raise CheckError("bad_source", _scrub_user_path(e)) from None
     clear_download(download_dir)
     top = os.path.join(download_dir, "set")
     disk = os.statvfs(download_dir)
@@ -405,16 +458,14 @@ def main(argv=None) -> int:
                 signal.alarm(0)
         rc = 0
     except (CheckError, OSError) as e:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e))
-        out, rc = {"state": "failed", "code": getattr(e, "code", "io"), "message": msg}, 2
+        out, rc = {"state": "failed", "code": getattr(e, "code", "io"), "message": _scrub_user_path(e)}, 2
     if checking:
         out["checked_at"] = d.fmt_ts(time.time())
         if a.status_file is not None:
             try:
                 _write_json(os.path.abspath(a.status_file), out)
             except OSError as e:
-                msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e))
-                print(f"wcos-update-check: cannot save the result: {msg}", file=sys.stderr)
+                print(f"wcos-update-check: cannot save the result: {_scrub_user_path(e)}", file=sys.stderr)
                 rc = 2
     print(json.dumps(out, sort_keys=True, allow_nan=False))
     return rc

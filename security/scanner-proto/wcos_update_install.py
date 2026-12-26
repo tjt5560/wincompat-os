@@ -65,6 +65,10 @@ def install(download_dir: str, store: str, keys_dir: str, health_check=d.engine_
             raise d.DefinitionsError("bad_source", "download set is a symlink")
         if not os.path.isdir(source):
             raise d.DefinitionsError("bad_source", "download set is missing or not a directory")
+        try:
+            u._assert_writable_dir(store, "store directory")
+        except OSError as e:
+            raise d.DefinitionsError("io", u._scrub_user_path(e)) from None
         s = d.DefinitionStore(store, d.load_keys(keys_dir), health_check=health_check, builtin_fallback=True)
         return {"state": "installed", "version": s.apply(source)["version"]}
     finally:
@@ -89,15 +93,13 @@ def main(argv=None) -> int:
                     raise
         out, rc = install(a.download_dir, a.store, a.keys), 0
     except (d.DefinitionsError, OSError) as e:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e))
-        out, rc = {"state": "failed", "code": getattr(e, "code", "io"), "message": msg}, 2
+        out, rc = {"state": "failed", "code": getattr(e, "code", "io"), "message": u._scrub_user_path(e)}, 2
     out["finished_at"] = d.fmt_ts(time.time())
     if a.status_file and out["state"] != "nothing_to_install":
         try:
             u._write_json(a.status_file, out)
         except OSError as e:
-            msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e))
-            print(f"wcos-update-install: cannot save the result: {msg}", file=sys.stderr)
+            print(f"wcos-update-install: cannot save the result: {u._scrub_user_path(e)}", file=sys.stderr)
     print(json.dumps(out, sort_keys=True, allow_nan=False))
     return rc
 

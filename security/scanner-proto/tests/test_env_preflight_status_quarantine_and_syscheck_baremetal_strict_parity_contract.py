@@ -181,7 +181,7 @@ class BareMetalEnvPreflightStatusQuarantineAndSysCheckContractTests(unittest.Tes
                 rc = security_system_check.main(["--json"])
             self.assertEqual(rc, 2)
             self.assertNotIn("carol99", buf_err.getvalue())
-            self.assertIn("/run/media/<user>", buf_err.getvalue())
+            self.assertIn("/<user-dir>", buf_err.getvalue())
 
 
 if __name__ == "__main__":

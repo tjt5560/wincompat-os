@@ -58,6 +58,16 @@ REMEDIATION_HINTS: dict[str, str] = {
 }
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)]+)",
+    re.IGNORECASE,
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 class EnvPreflightError(RuntimeError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(f"{code}: {message}")
@@ -77,11 +87,12 @@ def _check_safe_path(path: Path | str, label: str) -> Path:
     if not isinstance(raw, str) or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise EnvPreflightError(label, "refusing empty, whitespace-only, or control-char path")
     if ".." in raw.replace("\\", "/").split("/"):
-        raise EnvPreflightError(label, f"refusing '..' traversal: {raw}")
-    for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
+        raise EnvPreflightError(label, f"refusing '..' traversal: {_scrub_user_path(raw)}")
+    slash_norm = re.sub(r"^/+", "/", raw) if raw.startswith("/") else raw
+    for cand in (slash_norm, os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         for bad in ("/dev", "/proc", "/sys"):
             if cand == bad or cand.startswith(bad + "/"):
-                raise EnvPreflightError(label, f"refusing system path: {cand}")
+                raise EnvPreflightError(label, f"refusing system path: {_scrub_user_path(cand)}")
     p = Path(os.path.abspath(raw))
     cur = Path(p.anchor)
     parts = p.parts[1:]
@@ -92,22 +103,55 @@ def _check_safe_path(path: Path | str, label: str) -> Path:
         except FileNotFoundError:
             break
         if stat.S_ISLNK(st.st_mode):
-            raise EnvPreflightError(label, f"refusing symlink component: {cur}")
+            raise EnvPreflightError(label, f"refusing symlink component: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise EnvPreflightError(label, f"refusing special file component: {cur}")
+            raise EnvPreflightError(label, f"refusing special file component: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise EnvPreflightError(label, f"refusing non-directory ancestor: {cur}")
+            raise EnvPreflightError(label, f"refusing non-directory ancestor: {_scrub_user_path(cur)}")
     return p
+
+
+def _assert_writable_dir(path: Path | str, label: str = "output_dir") -> None:
+    cur = os.path.abspath(os.fspath(path))
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        if os.path.lexists(cur):
+            st = os.lstat(cur)
+            if stat.S_ISLNK(st.st_mode):
+                raise EnvPreflightError(label, f"refusing symlinked directory: {_scrub_user_path(cur)}")
+            if not stat.S_ISDIR(st.st_mode):
+                raise EnvPreflightError(label, f"refusing non-directory path: {_scrub_user_path(cur)}")
+            if (st.st_mode & 0o222) == 0:
+                raise EnvPreflightError(label, f"refusing read-only directory: {_scrub_user_path(cur)}")
+            is_ro = False
+            try:
+                sv = os.statvfs(cur)
+                flag = getattr(sv, "f_flag", None)
+                if isinstance(flag, int) and bool(flag & getattr(os, "ST_RDONLY", 1)):
+                    is_ro = True
+            except OSError:
+                pass
+            if is_ro:
+                raise EnvPreflightError(label, f"refusing read-only filesystem: {_scrub_user_path(cur)}")
+            if not os.access(cur, os.W_OK | os.X_OK):
+                raise EnvPreflightError(label, f"refusing unwritable directory: {_scrub_user_path(cur)}")
+            return
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return
+        cur = parent
 
 
 def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     safe = _check_safe_path(out_path, "output_path")
     if safe.exists() and safe.is_dir():
-        raise EnvPreflightError("output_path", f"refusing to overwrite directory: {safe}")
+        raise EnvPreflightError("output_path", f"refusing to overwrite directory: {_scrub_user_path(safe)}")
     parent = safe.parent
     _check_safe_path(parent, "output_dir")
     if not parent.is_dir():
-        raise EnvPreflightError("output_dir", f"output directory does not exist: {parent}")
+        raise EnvPreflightError("output_dir", f"output directory does not exist: {_scrub_user_path(parent)}")
+    _assert_writable_dir(parent, "output_dir")
     out_path = safe
     payload = (json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     tmp_name = str(parent / f".wcos-sec-env-{secrets.token_hex(6)}.tmp")
@@ -183,7 +227,7 @@ def _elf_is_static(binary_path: str) -> bool:
         return False
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0:
             os.close(fd)
             return False
     except OSError:
@@ -498,8 +542,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.out is not None:
             _atomic_write_0600_json(_parse_cli_path(args.out, "output_path"), report)
     except (EnvPreflightError, OSError, ValueError) as exc:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
-        print(f"security-env-preflight: {msg}", file=sys.stderr)
+        print(f"security-env-preflight: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
 
     if args.json:

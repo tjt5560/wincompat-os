@@ -268,7 +268,10 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 _DEFS_HASH_FILE_CAP = 32 << 20
 
 
-_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media)/[^/\s\'\"\):,]+")
+_USER_PATH_RE = re.compile(
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s\'\"`:;,)]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)]+)",
+    re.IGNORECASE,
+)
 _CHMOD_IGNORES = frozenset({errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL})
 
 
@@ -277,13 +280,35 @@ def _scrub_user_path(text: object) -> str:
 
 
 def _is_readonly_dir(path: str) -> bool:
-    try:
-        st_vfs = os.statvfs(path)
-        if st_vfs.f_flag & getattr(os, "ST_RDONLY", 0):
-            return True
-    except OSError:
-        pass
-    return not os.access(path, os.W_OK | os.X_OK)
+    cur = os.path.abspath(path)
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        if os.path.lexists(cur):
+            try:
+                st = os.lstat(cur)
+            except OSError:
+                return True
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                return True
+            if (st.st_mode & 0o222) == 0:
+                return True
+            is_ro = False
+            try:
+                st_vfs = os.statvfs(cur)
+                flag = getattr(st_vfs, "f_flag", None)
+                if isinstance(flag, int) and bool(flag & getattr(os, "ST_RDONLY", 1)):
+                    is_ro = True
+            except OSError:
+                pass
+            if is_ro:
+                return True
+            return not os.access(cur, os.W_OK | os.X_OK)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return False
 
 
 def _best_effort_fchmod(fd: int, mode: int) -> None:
@@ -308,12 +333,13 @@ def _check_safe_path(
     if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         raise ValueError(f"invalid {label}: empty, whitespace-only, or control character")
     if ".." in path.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing '..' traversal in {label}: {path}")
+        raise ValueError(f"refusing '..' traversal in {label}: {_scrub_user_path(path)}")
+    slash_norm = re.sub(r"^/+", "/", path) if path.startswith("/") else path
     absp = os.path.abspath(path)
-    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+    for cand in (slash_norm, os.path.normpath(absp), os.path.realpath(absp)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise ValueError(f"refusing system path in {label}: {cand}")
+                raise ValueError(f"refusing system path in {label}: {_scrub_user_path(cand)}")
     if not check_symlinks:
         return absp
     parts = [p for p in absp.split(os.sep) if p]
@@ -326,11 +352,11 @@ def _check_safe_path(
         except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink component in {label}: {cur}")
+            raise ValueError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"refusing special file component in {label}: {cur}")
+            raise ValueError(f"refusing special file component in {label}: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"refusing non-directory ancestor in {label}: {cur}")
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return absp
 
 
@@ -357,6 +383,8 @@ def read_config(path: str) -> "Config":
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError("config is not a regular file")
+        if (st.st_mode & 0o444) == 0:
+            raise ValueError("config is not readable")
         data = b""
         while len(data) <= CONFIG_MAX:
             b = os.read(fd, CONFIG_MAX + 1 - len(data))
@@ -380,7 +408,7 @@ def compute_defs_version(rules, hashes) -> str:
             fd = os.open(safe, flags)
             try:
                 st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode) or st.st_size > _DEFS_HASH_FILE_CAP:
+                if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0 or st.st_size > _DEFS_HASH_FILE_CAP:
                     h.update(b"missing\0")
                     continue
                 with os.fdopen(fd, "rb") as f:
@@ -2174,6 +2202,8 @@ class SecurityService:
                 try:
                     parent = os.path.dirname(os.path.abspath(self.alerts_log_path))
                     if parent:
+                        if _is_readonly_dir(parent):
+                            raise OSError(errno.EROFS, f"read-only alerts log directory: {_scrub_user_path(parent)}")
                         os.makedirs(parent, mode=0o750, exist_ok=True)
                     flags = (
                         os.O_WRONLY

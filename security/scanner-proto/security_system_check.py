@@ -52,7 +52,8 @@ class SecuritySystemCheckError(ValueError):
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+|[A-Za-z]:\\Users\\[^\\/\s'\"`:;,)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -67,16 +68,18 @@ def _validate_safe_path(path: str | Path, *, label: str = "path") -> Path:
     # Refuse explicit '..' traversal components.
     parts = raw.replace("\\", "/").split("/")
     if ".." in parts:
-        raise SecuritySystemCheckError(f"refusing '..' traversal in {label}: {raw}")
-    # Refuse raw, normalized, or realpath-resolved /dev|/proc|/sys paths.
+        raise SecuritySystemCheckError(f"refusing '..' traversal in {label}: {_scrub_user_path(raw)}")
+    # Refuse raw, repeated-slash-normalized, normalized, or realpath-resolved /dev|/proc|/sys paths.
+    slash_norm = re.sub(r"^/+", "/", raw) if raw.startswith("/") else raw
     candidates = (
+        slash_norm,
         os.path.normpath(os.path.abspath(raw)),
         os.path.realpath(raw),
     )
     for cand in candidates:
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise SecuritySystemCheckError(f"refusing system path in {label}: {raw}")
+                raise SecuritySystemCheckError(f"refusing system path in {label}: {_scrub_user_path(raw)}")
     # Walk existing ancestors from root downward and reject symlink, special-file, or non-directory ancestors.
     p = Path(os.path.abspath(raw))
     cur = Path(p.anchor)
@@ -88,11 +91,11 @@ def _validate_safe_path(path: str | Path, *, label: str = "path") -> Path:
         except FileNotFoundError:
             break
         if stat.S_ISLNK(st.st_mode):
-            raise SecuritySystemCheckError(f"refusing symlink component in {label}: {cur}")
+            raise SecuritySystemCheckError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise SecuritySystemCheckError(f"refusing special file component in {label}: {cur}")
+            raise SecuritySystemCheckError(f"refusing special file component in {label}: {_scrub_user_path(cur)}")
         if idx < len(p_parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise SecuritySystemCheckError(f"refusing non-directory ancestor in {label}: {cur}")
+            raise SecuritySystemCheckError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return p
 
 
@@ -116,7 +119,7 @@ def _read_regular_bytes_nofollow(path: str | Path, *, label: str, max_bytes: int
         if (st.st_mode & 0o444) == 0:
             raise SecuritySystemCheckError(f"{label} is not readable: {_scrub_user_path(safe)}")
         if st.st_size > max_bytes:
-            raise SecuritySystemCheckError(f"{label} exceeds {max_bytes} byte cap: {safe}")
+            raise SecuritySystemCheckError(f"{label} exceeds {max_bytes} byte cap: {_scrub_user_path(safe)}")
         chunks: list[bytes] = []
         total = 0
         while True:
@@ -125,7 +128,7 @@ def _read_regular_bytes_nofollow(path: str | Path, *, label: str, max_bytes: int
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise SecuritySystemCheckError(f"{label} exceeded {max_bytes} byte cap while reading: {safe}")
+                raise SecuritySystemCheckError(f"{label} exceeded {max_bytes} byte cap while reading: {_scrub_user_path(safe)}")
             chunks.append(chunk)
         return b"".join(chunks)
     finally:
