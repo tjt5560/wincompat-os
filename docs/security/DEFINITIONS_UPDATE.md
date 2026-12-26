@@ -1,4 +1,5 @@
 # Signed definition updates (S6): format, procedures, open decisions
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Status on Dec 14, 2026: client prototype built and tested in `security/scanner-proto/` (`definitions.py`,
 `wcos_defs.py`). No real signing key exists and no update hosting is chosen; both are the project owner's decisions

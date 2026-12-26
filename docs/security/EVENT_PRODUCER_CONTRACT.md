@@ -1,4 +1,5 @@
 # M2 BPF-LSM & fanotify Event-Producer Contract (`wcos.security.event.v1`)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Status: **Draft v1 (M2)**. Companion to [security/M2_M4_ROADMAP.md](../../security/M2_M4_ROADMAP.md),
 [docs/security/SECURITY_SUITE_ARCHITECTURE.md](SECURITY_SUITE_ARCHITECTURE.md), and

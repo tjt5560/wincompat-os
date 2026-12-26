@@ -1,4 +1,5 @@
 # Engine / broker split and IPC (skeleton, protocol v1)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Status: working skeleton, Dec 14, 2026 (NEXT_ACTIONS S2 / S5). Code: `security/scanner-proto/`
 (`wcos_broker.py`, `engine_worker.py`, `ipc.py`, `sandbox.py`); tests: `tests/test_broker.py` (31 tests).

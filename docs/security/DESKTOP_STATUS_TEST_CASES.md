@@ -1,4 +1,5 @@
 # Desktop security status: test cases
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Status, 2026-12-23: `GetStatus`, `StatusChanged` and the self-check are implemented (contract 1.2). The unit,
 bus, and host pre-flight cases (including bus-activation denial for A7, shipped policy XML separation for A8,

@@ -1,4 +1,5 @@
 # Engine load time with a large rule set
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Measured 2026-12-22 with `security/scanner-proto/tests/measure_engine_load.py --runs 5`, with no other heavy job
 running. **All rules and hashes are synthetic**: random data from a fixed seed (20261222) that describes no real malware.

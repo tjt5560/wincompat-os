@@ -1,4 +1,5 @@
 # Anonymous update check, download and install
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Status (Dec 22, 2026): written and tested end to end against a stand-in server on the build machine, with a
 throwaway key. **No real server or real signing key exists.** The check is in the image scripts; the

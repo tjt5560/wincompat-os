@@ -1,4 +1,5 @@
 # Phase 7 Security Sign-Off
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Final read-only security audit and Phase 7 closeout sign-off covering all Security-owned Phase 7 deliverables plus all cross-team Shell (Tiers 1–3), Compatibility, and Kernel Phase 7 backends, verified against [Clean-Room & IP Guidelines](../CLEAN_ROOM_AND_IP_GUIDELINES.md), [WCOS Firewall](FIREWALL.md), and the Phase 7 security boundary specs.
 

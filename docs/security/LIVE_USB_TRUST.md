@@ -1,4 +1,5 @@
 # Phase 5 Secure Boot / Live-USB Verifier & USB Log Redaction Gate
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 `security/scanner-proto/live_usb_trust.py` provides two standalone, host-only, fail-closed Phase 5 trust gates with zero networking imports, implementing `installer/M1_SPEC.md` criteria 7 & 8 and ADR-0005.
 

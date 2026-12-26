@@ -1,4 +1,5 @@
 # Phase 5 Installer Image Trust & ADR-0005 Gate
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Status: implemented (host-only verification helper & tests; installer disk-writer integration queued with Kernel's `installer/` work).
 

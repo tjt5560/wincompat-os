@@ -1,4 +1,5 @@
 # WCOS built-in security suite: architecture
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 | | |
 |---|---|

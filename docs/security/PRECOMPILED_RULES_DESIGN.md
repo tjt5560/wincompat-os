@@ -1,4 +1,5 @@
 # Precompiled YARA rules: design note
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Status, 2026-12-24: **implemented and hardened (`security/scanner-proto/precompiled_rules.py`, wired fail-closed into
 `wcos_scan.py`, `engine_worker.py`, and `wcos_dbus.py`).** Optional at runtime: when no signed pack is present or any

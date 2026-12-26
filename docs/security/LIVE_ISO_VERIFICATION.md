@@ -1,4 +1,5 @@
 # Verifying a WCOS Live ISO Offline
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Before flashing a WCOS Live ISO onto a USB stick or booting it, verify that the
 file was not corrupted or tampered with. Every check below runs **100% offline**

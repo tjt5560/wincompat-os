@@ -1,4 +1,5 @@
 # Phase 6 Pre-Release Security & Privacy Checklist
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 This checklist separates security and privacy controls that are **already
 verified for preview Live-USB testers** from the **remaining public-release

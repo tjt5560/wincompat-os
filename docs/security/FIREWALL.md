@@ -1,4 +1,5 @@
 # WCOS per-app firewall (S4 baseline)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Owner: Security. Status: prototype, unit-tested and exercised in a user+net namespace on the dev box. It ran in the WCOS QEMU guest from a scratch copy of the probe (48 passed, 0 failed on Dec 14). The repo probe `security/firewall/guest/boot.sh` passed 53/0 on box TCG on Dec 14 and is the smoke entry `boot.qemu.fwcheck` (see "Guest verification"). Code: `security/firewall/`.
 

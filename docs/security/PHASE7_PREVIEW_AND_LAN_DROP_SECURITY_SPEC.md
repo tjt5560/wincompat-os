@@ -1,4 +1,5 @@
 # Phase 7 Security Boundary Spec: Clipboard Sign-Off (`P7-04`), Sandboxed Previewers (`P7-07`), and Opt-In Local LAN Nearby Drop (`P7-32`)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Clean-room security boundary specification for Phase 7 features **`P7-04`**, **`P7-07`**, and **`P7-32`**. All rules are **offline-first**, **fail-closed**, **zero-telemetry**, and aligned with [Clean-Room & IP Guidelines](../CLEAN_ROOM_AND_IP_GUIDELINES.md), [WCOS Firewall](FIREWALL.md), and [Phase 7 Security Spec](PHASE7_PERMISSIONS_SANDBOX_RECEIPTS_SPEC.md).
 

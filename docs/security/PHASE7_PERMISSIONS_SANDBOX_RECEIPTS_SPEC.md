@@ -1,4 +1,5 @@
 # Phase 7 Security Spec: Privacy Indicators, Per-App Permissions, Disposable Sandbox, and App Activity Receipts
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Clean-room specification for Phase 7 security and privacy features **`P7-09`**, **`P7-24`**, **`P7-25`**, and **`P7-26`**. All four features are **offline-only**, **zero-telemetry**, **zero-ad**, and **fail-closed**, following [Clean-Room & IP Guidelines](../CLEAN_ROOM_AND_IP_GUIDELINES.md) and [Security Suite Architecture](SECURITY_SUITE_ARCHITECTURE.md).
 

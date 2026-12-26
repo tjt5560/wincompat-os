@@ -1,4 +1,5 @@
 # Legal / Clean-room
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - **Canonical** clean-room and IP guidelines: [docs/CLEAN_ROOM_AND_IP_GUIDELINES.md](../docs/CLEAN_ROOM_AND_IP_GUIDELINES.md)
 - Short summary: [docs/LEGAL_CLEANROOM.md](../docs/LEGAL_CLEANROOM.md)

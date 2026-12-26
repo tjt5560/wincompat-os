@@ -1,4 +1,5 @@
 # Phase 7 Security Boundary Spec: Optional Phone Link (`P7-41`)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Clean-room security boundary specification for **`P7-41` (Optional Phone Link — Android/iOS)**. Designed to be **opt-in**, **LAN-only**, **zero-cloud**, **zero-telemetry**, and **fail-closed**, following [Clean-Room & IP Guidelines](../CLEAN_ROOM_AND_IP_GUIDELINES.md), [WCOS Firewall](FIREWALL.md), and [Phase 7 Preview & LAN Drop Spec](PHASE7_PREVIEW_AND_LAN_DROP_SECURITY_SPEC.md).
 

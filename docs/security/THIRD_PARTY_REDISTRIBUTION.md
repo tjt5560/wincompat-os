@@ -1,4 +1,5 @@
 # WCOS Third-Party & Bundled-Component Redistribution Note
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Status:** Phase 6 offline inventory verified; human legal/source-packaging sign-off still required before general public binary ISO release.
 **Verifier:** `security/scanner-proto/license_inventory.py` (chained automatically by `security/scanner-proto/release_security_audit.py`).

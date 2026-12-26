@@ -1,4 +1,5 @@
 # Kernel config proposal for the built-in security suite (proposal only)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Status: proposal, Dec 14, 2026. **`kernel/config/wcos.config` has not been changed.** The Wine
 bring-up work may be rebuilding the kernel, so the additions live here as a separate fragment,

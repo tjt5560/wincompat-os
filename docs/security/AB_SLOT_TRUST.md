@@ -1,4 +1,5 @@
 # Phase 5 A/B Slot Anti-Downgrade & Boot-Health Rollback Policy
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 `security/scanner-proto/ab_slot_policy.py` is the standalone, host-only, fail-closed policy verifier for WCOS Phase 5 A/B root-slot updates and automatic rollback. It ties directly into `security/scanner-proto/installer_image_verify.py` (Ed25519-signed image manifests + ADR-0005 privacy defaults + TOCTOU-safe FD handoff) and matches the `systemd-repart` slot labels and UUIDs in `installer/repart.d/20-root-a.conf` (`wcos-root-a`) and `30-root-b.conf` (`wcos-root-b`).
 

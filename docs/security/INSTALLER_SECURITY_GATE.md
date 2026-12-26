@@ -1,4 +1,5 @@
 # Phase 5 Installer Security & Encryption Policy Gate
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 `security/scanner-proto/installer_security_gate.py` is a standalone, host-only, fail-closed policy and trust-handoff gate with zero networking imports (`socket`, `http`, `urllib`, `ssl`, etc.). It enforces the security defaults from `installer/M1_SPEC.md` and `docs/adr/0005-privacy-defaults.md` before and after offline installation.
 
