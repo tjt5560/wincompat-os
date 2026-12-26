@@ -1,4 +1,5 @@
 # WCOS Hardware-Baseline Measurement
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Measures **boot time**, **idle RAM**, and **disk footprint** of a WCOS UEFI image against the
 proposed minimum hardware target in `docs/roadmap/PHASES.md` (4 GiB RAM minimum / 8 GiB

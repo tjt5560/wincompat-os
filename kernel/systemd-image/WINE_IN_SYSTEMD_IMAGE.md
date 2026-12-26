@@ -1,4 +1,5 @@
 # Wine + launcher + sudo in the systemd image (WCOS_WINE=1 variant)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Status (2026-12-15, Kernel): built offline, **never booted**. Coordinator decision: the real 7-Zip
 end-to-end run uses the systemd image (broker, scopes, A/B), with Wine, 7zr.exe and Compat's launcher

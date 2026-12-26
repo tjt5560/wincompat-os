@@ -1,4 +1,5 @@
 # Boot environment (Kernel M0)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 | Script | Does |
 |---|---|

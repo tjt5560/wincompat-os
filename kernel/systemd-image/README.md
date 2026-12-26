@@ -1,4 +1,5 @@
 # WCOS systemd UEFI guest image (kernel/systemd-image/)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 A systemd-based guest that boots **our own kernel** (`kernel/boot/work/bzImage-wcos`, Linux 7.3.9,
 config committed in fd19ecf) the way M2 will boot: OVMF (UEFI) → systemd-boot → kernel (EFI stub,

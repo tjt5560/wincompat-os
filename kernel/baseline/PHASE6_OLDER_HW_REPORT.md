@@ -1,4 +1,5 @@
 # Phase 6 Older-Hardware & Constrained-RAM Baseline and Tuning Report
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Date: 2026-12-23 (America/Toronto)
 Kernel: `Linux 7.3.9-wcos` (QEMU `q35`, KVM acceleration, offline `-nic none`)

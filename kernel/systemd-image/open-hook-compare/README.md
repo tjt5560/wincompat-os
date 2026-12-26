@@ -1,4 +1,5 @@
 # open-hook-compare
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Measures how much a blocking file-open check slows a Windows program's start, to help choose the M2 scan hook. Each case
 runs 5 times, interleaved, with no check, with `FAN_OPEN_EXEC_PERM` and with `FAN_OPEN_PERM`.

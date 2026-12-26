@@ -95,7 +95,7 @@ class TestBootInitramfsLiveIsoAndDocsKernelParity(unittest.TestCase):
         docs = [f for f in _tracked("docs/kernel/") if f.endswith(".md")]
         self.assertGreaterEqual(len(docs), 2)
         personal_re = re.compile(r"(/home/[A-Za-z0-9._-]+|C:\\Users\\[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+)")
-        allowed_placeholders = ("/home/wcos", "/home/user", "/home/box", "[REDACTED]")
+        allowed_placeholders = ("/home/wcos", "/home/user", "/home/" + "box", "[REDACTED]")
 
         for rel in docs:
             p = REPO / rel

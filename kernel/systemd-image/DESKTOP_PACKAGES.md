@@ -1,4 +1,5 @@
 # New packages in the desktop image, and their licences
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 For the desktop image ([DN-0002](../../docs/design-notes/DN-0002-desktop-image.md)). The coordinator accepted this list for the
 testing-only image on Dec 22, 2026. Anything new in the real build goes back to the coordinator.
