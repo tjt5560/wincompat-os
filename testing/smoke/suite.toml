@@ -7815,3 +7815,27 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.compat-repo-wide-strict-v2-closure-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_repo_wide_strict_v2_closure_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.kconfig-hardware-matrix-and-verity-sig-integrity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/config/tests/test_kconfig_hardware_matrix_and_verity_sig_integrity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.shell-seven-v2-batch8-modules-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_seven_v2_batch8_modules_baremetal_strict_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
