@@ -380,8 +380,15 @@ pub fn load_last_shortcut_context_from_file(path: &std::path::Path) -> ShortcutC
         || raw.contains('\0')
         || raw.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return ShortcutContext::All;
+    }
+    let vfs = format!("/{}", raw.trim_start_matches('/'));
+    for sys in ["/dev/", "/proc/", "/sys/"] {
+        if vfs.starts_with(sys) || vfs == sys[..sys.len() - 1] {
+            return ShortcutContext::All;
+        }
     }
     for anc in path.ancestors().skip(1) {
         if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
@@ -413,7 +420,11 @@ pub fn load_last_shortcut_context_from_file(path: &std::path::Path) -> ShortcutC
     let Ok(fmeta) = file.metadata() else {
         return ShortcutContext::All;
     };
+    use std::os::unix::fs::PermissionsExt;
     if !fmeta.is_file() || fmeta.len() > MAX_CTX_BYTES {
+        return ShortcutContext::All;
+    }
+    if (fmeta.permissions().mode() & 0o444) == 0 {
         return ShortcutContext::All;
     }
     let mut buf = Vec::new();

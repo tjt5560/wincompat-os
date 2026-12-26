@@ -26,11 +26,13 @@ fn is_safe_snippet_path(path: &std::path::Path) -> bool {
     if path
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return false;
     }
+    let vfs = format!("/{}", s.trim_start_matches('/'));
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == sys_prefix[..sys_prefix.len() - 1] {
+        if vfs.starts_with(sys_prefix) || vfs == sys_prefix[..sys_prefix.len() - 1] {
             return false;
         }
     }
@@ -122,6 +124,13 @@ pub fn check_snippets_dir_writable(dir: &std::path::Path) -> Result<(), &'static
     })?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err("Snippet directory is not a regular folder.");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (meta.permissions().mode() & 0o222) == 0 {
+            return Err("Live USB session is read-only; snippets stay in memory for this session.");
+        }
     }
     let probe = dir.join(format!(".wcos-snippets-probe-{}.tmp", std::process::id()));
     #[cfg(unix)]

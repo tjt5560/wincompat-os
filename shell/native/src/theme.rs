@@ -240,11 +240,14 @@ fn is_safe_theme_pack_path(path: &Path) -> bool {
     if s.trim().is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
         return false;
     }
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+    if path.components().any(|c| matches!(c, Component::ParentDir))
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
+    {
         return false;
     }
+    let vfs = format!("/{}", s.trim_start_matches('/'));
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == sys_prefix[..sys_prefix.len() - 1] {
+        if vfs.starts_with(sys_prefix) || vfs == sys_prefix[..sys_prefix.len() - 1] {
             return false;
         }
     }
@@ -303,8 +306,12 @@ pub fn load_community_theme_pack(path: &Path, fallback: Theme) -> ThemePackLoad 
     let Ok(fmeta) = file.metadata() else {
         return reject("theme pack file is missing or unreadable");
     };
+    use std::os::unix::fs::PermissionsExt;
     if !fmeta.is_file() || fmeta.len() > MAX_THEME_PACK_BYTES {
         return reject("theme pack must be a regular local file");
+    }
+    if (fmeta.permissions().mode() & 0o444) == 0 {
+        return reject("theme pack file is missing or unreadable");
     }
     let mut buf = Vec::new();
     if file
