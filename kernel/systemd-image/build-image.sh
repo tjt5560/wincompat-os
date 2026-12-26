@@ -31,35 +31,61 @@ umask 077
 _scrub_path() {
   local s="${1:-}"
   if command -v sed >/dev/null 2>&1; then
-    s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+    s="$(printf '%s' "$s" | sed -E \
+      -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]:",;'\'']+#/<user-dir>#g' \
+      -e 's#(^|[[:space:]:",;'\''])/root(/|$)#\1/<user-dir>\2#g' \
+      -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#g')"
+  fi
+  if command -v tr >/dev/null 2>&1; then
+    s="$(printf '%s' "$s" | tr '\000-\037\177' ' ')"
   fi
   printf '%s' "$s"
 }
 
 _reject_readonly_dir() {
-  local label="$1" d="$2"
-  local probe="$d"
-  while [ ! -e "$probe" ]; do
+  local label="$1" p="$2"
+  local probe="$p"
+  while [ ! -e "$probe" ] && [ ! -L "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
     local next_p
     next_p="$(dirname -- "$probe")"
-    [ "$next_p" = "$probe" ] && break
+    if [ "$next_p" = "$probe" ]; then
+      break
+    fi
     probe="$next_p"
   done
-  if [ -d "$probe" ]; then
-    if ! python3 -c '
+  [ -d "$probe" ] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$probe" <<'PY'
 import os, stat, sys
 p = sys.argv[1]
-st = os.stat(p)
+try:
+    st = os.stat(p)
+except OSError:
+    sys.exit(1)
 if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
     sys.exit(1)
 try:
-    vfs = os.statvfs(p)
-    if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
+    stv = os.statvfs(p)
+    st_rdonly = getattr(os, "ST_RDONLY", 1)
+    if (stv.f_flag & st_rdonly) != 0:
         sys.exit(1)
 except OSError:
-    sys.exit(1)
-' "$probe" 2>/dev/null; then
-      echo "error: refusing read-only ${label} directory: $(_scrub_path "$probe")" >&2
+    pass
+sys.exit(0)
+PY
+    then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  else
+    local mode
+    mode="$(stat -c '%a' "$probe" 2>/dev/null || true)"
+    if [ -n "$mode" ] && (( (8#$mode & 8#222) == 0 )); then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+    if [ ! -w "$probe" ]; then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
       exit 2
     fi
   fi
@@ -94,11 +120,12 @@ _reject_unsafe_path() {
       exit 2
       ;;
   esac
-  case "$p" in
+  local norm_p="${p//\\/\/}"
+  case "$norm_p" in
     *".."*)
       local old_ifs="$IFS" comp
       IFS='/'
-      for comp in $p; do
+      for comp in $norm_p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
           echo "error: refusing '..' traversal in ${label}: $sp" >&2
@@ -486,7 +513,7 @@ if [ -n "$STAGE_HARDWARE_MODULES_ONLY" ]; then
   _reject_readonly_dir "stage rootfs" "$STAGE_HARDWARE_MODULES_ONLY"
   install -d -m 0755 "$STAGE_HARDWARE_MODULES_ONLY/usr/lib/modules/$HW_MODULES_KVER"     "$STAGE_HARDWARE_MODULES_ONLY/usr/lib/udev/rules.d"
   cp -a "$HARDWARE_MODULES_DIR/lib/modules/$HW_MODULES_KVER/."     "$STAGE_HARDWARE_MODULES_ONLY/usr/lib/modules/$HW_MODULES_KVER/"
-  chmod -R u=rwX,go=rX "$STAGE_HARDWARE_MODULES_ONLY/usr/lib/modules/$HW_MODULES_KVER"
+  chmod -R u=rwX,go=rX "$STAGE_HARDWARE_MODULES_ONLY/usr/lib/modules/$HW_MODULES_KVER" 2>/dev/null || true
   install -m 0644 "$HERE/udev/70-wcos-gaming-hid.rules"     "$STAGE_HARDWARE_MODULES_ONLY/usr/lib/udev/rules.d/70-wcos-gaming-hid.rules"
   echo "STAGE-HARDWARE-MODULES: kver=$HW_MODULES_KVER ko_zst=$HW_MODULES_ZST_COUNT udev=/usr/lib/udev/rules.d/70-wcos-gaming-hid.rules"
   exit 0

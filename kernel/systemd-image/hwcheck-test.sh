@@ -24,7 +24,13 @@ umask 077
 _scrub_path() {
   local s="${1:-}"
   if command -v sed >/dev/null 2>&1; then
-    s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+    s="$(printf '%s' "$s" | sed -E \
+      -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]:",;'\'']+#/<user-dir>#g' \
+      -e 's#(^|[[:space:]:",;'\''])/root(/|$)#\1/<user-dir>\2#g' \
+      -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#g')"
+  fi
+  if command -v tr >/dev/null 2>&1; then
+    s="$(printf '%s' "$s" | tr '\000-\037\177' ' ')"
   fi
   printf '%s' "$s"
 }
@@ -32,8 +38,13 @@ _scrub_path() {
 _reject_readonly_dir() {
   local label="$1" p="$2"
   local probe="$p"
-  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
-    probe="$(dirname -- "$probe")"
+  while [ ! -e "$probe" ] && [ ! -L "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+    local next_p
+    next_p="$(dirname -- "$probe")"
+    if [ "$next_p" = "$probe" ]; then
+      break
+    fi
+    probe="$next_p"
   done
   [ -d "$probe" ] || return 0
   if command -v python3 >/dev/null 2>&1; then
@@ -59,9 +70,17 @@ PY
       echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
       exit 2
     fi
-  elif [ ! -w "$probe" ]; then
-    echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
-    exit 2
+  else
+    local mode
+    mode="$(stat -c '%a' "$probe" 2>/dev/null || true)"
+    if [ -n "$mode" ] && (( (8#$mode & 8#222) == 0 )); then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+    if [ ! -w "$probe" ]; then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
   fi
 }
 
@@ -105,11 +124,12 @@ _reject_unsafe_path() {
       exit 2
       ;;
   esac
-  case "$p" in
+  local norm_p="${p//\\/\/}"
+  case "$norm_p" in
     *".."*)
       local old_ifs="$IFS" comp
       IFS='/'
-      for comp in $p; do
+      for comp in $norm_p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
           echo "error: refusing '..' traversal in ${label}: $sp" >&2
@@ -257,7 +277,7 @@ check_logs() {
   _reject_readonly_dir "TMPDIR" "${TMPDIR:-/tmp}"
   local clean
   clean="$(mktemp "${TMPDIR:-/tmp}/wcos-hwcheck-clean.XXXXXX")"
-  chmod 600 "$clean"
+  chmod 600 "$clean" 2>/dev/null || true
   head -c "$MAX_LOG_BYTES" "$raw" | tr -d '\r' > "$clean"
 
   expect "extra-units started hwcheck probe" \
@@ -356,7 +376,7 @@ esac
 
 _reject_readonly_dir "TMPDIR" "${TMPDIR:-/tmp}"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/wcos-hwcheck.XXXXXX")"
-chmod 700 "$TMP"
+chmod 700 "$TMP" 2>/dev/null || true
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
@@ -367,7 +387,7 @@ mkdir -p \
   "$STAGE/etc/systemd/system/wcos-selftest.service.d"
 
 cp "$HERE/wcos-hwcheck.py" "$STAGE/usr/local/sbin/wcos-hwcheck"
-chmod 0755 "$STAGE/usr/local/sbin/wcos-hwcheck"
+chmod 0755 "$STAGE/usr/local/sbin/wcos-hwcheck" 2>/dev/null || true
 
 cat <<'PROBE' > "$STAGE/usr/local/sbin/wcos-hwcheck-probe"
 #!/usr/bin/env bash
@@ -395,7 +415,7 @@ print(
 )
 PY
 PROBE
-chmod 0755 "$STAGE/usr/local/sbin/wcos-hwcheck-probe"
+chmod 0755 "$STAGE/usr/local/sbin/wcos-hwcheck-probe" 2>/dev/null || true
 
 cat <<'PUNIT' > "$STAGE/etc/systemd/system/wcos-hwcheck-probe.service"
 [Unit]
