@@ -51,7 +51,9 @@ LOG_PREFIX_OUT_DEFAULT = "WCOS-FW-OUT-DEFAULT-DENY "
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+"
+    r"|(?<![A-Za-z0-9_.-])/root(?:/[^/\\\s'\"`:;,\)\]]*)?(?=$|[\s'\"`:;,)/\]])"
+    r"|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
     re.IGNORECASE,
 )
 _FAT_CHMOD_ERRNOS = frozenset(
@@ -740,14 +742,50 @@ def main(argv=None) -> int:
     s.add_argument("--cgroup-base", default=fp.DEFAULT_CGROUP_BASE, help="slice holding the app scopes (default: wcos.slice)")
     os.umask(0o077)
     args = ap.parse_args(argv)
-    if args.nft is not None and (not args.nft.strip() or "\x00" in args.nft or _has_control_chars(args.nft) or ".." in args.nft.replace("\\", "/").split("/")):
-        print("wcos_fw: invalid --nft binary path", file=sys.stderr)
-        return 2
+    if args.nft is not None:
+        if (
+            not args.nft.strip()
+            or "\x00" in args.nft
+            or _has_control_chars(args.nft)
+            or ".." in args.nft.replace("\\", "/").split("/")
+        ):
+            print("wcos_fw: invalid --nft binary path", file=sys.stderr)
+            return 2
+        nft_norm = re.sub(r"^/+", "/", args.nft.replace("\\", "/"))
+        if nft_norm in ("/dev", "/proc", "/sys") or nft_norm.startswith(("/dev/", "/proc/", "/sys/")):
+            print(f"wcos_fw: refusing system path in --nft: {_scrub_user_path(args.nft)}", file=sys.stderr)
+            return 2
+        try:
+            nst = os.lstat(args.nft)
+        except (FileNotFoundError, NotADirectoryError):
+            nst = None
+        except OSError as e:
+            print(f"wcos_fw: cannot inspect --nft {_scrub_user_path(args.nft)}: {_scrub_user_path(e.strerror or e)}", file=sys.stderr)
+            return 2
+        if nst is not None and not stat.S_ISREG(nst.st_mode) and not stat.S_ISLNK(nst.st_mode):
+            print(f"wcos_fw: --nft must be a regular executable file: {_scrub_user_path(args.nft)}", file=sys.stderr)
+            return 2
     if not args.cgroup_root.strip() or "\x00" in args.cgroup_root or _has_control_chars(args.cgroup_root) or ".." in args.cgroup_root.replace("\\", "/").split("/"):
         print("wcos_fw: invalid --cgroup-root path", file=sys.stderr)
         return 2
     try:
+        cgst = os.lstat(args.cgroup_root)
+    except (FileNotFoundError, NotADirectoryError):
+        cgst = None
+    except OSError as e:
+        print(f"wcos_fw: cannot inspect --cgroup-root {_scrub_user_path(args.cgroup_root)}: {_scrub_user_path(e.strerror or e)}", file=sys.stderr)
+        return 2
+    if cgst is not None and (stat.S_ISLNK(cgst.st_mode) or not stat.S_ISDIR(cgst.st_mode)):
+        print(f"wcos_fw: --cgroup-root must be a directory: {_scrub_user_path(args.cgroup_root)}", file=sys.stderr)
+        return 2
+    try:
         _check_safe_path(args.state_dir, "--state-dir")
+        try:
+            sdst = os.lstat(args.state_dir)
+        except FileNotFoundError:
+            sdst = None
+        if sdst is not None and not stat.S_ISDIR(sdst.st_mode):
+            raise FirewallError(f"--state-dir must be a directory: {_scrub_user_path(args.state_dir)}")
     except FirewallError as e:
         print(f"wcos_fw: {_scrub_user_path(e)}", file=sys.stderr)
         return 2

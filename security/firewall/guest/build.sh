@@ -22,8 +22,16 @@ _fw_reject_unsafe_path "$STAGE" "stage dir"
 _fw_reject_unsafe_path "$WORK/fwprobe" "fwprobe output"
 _fw_reject_unsafe_path "$WORK/gcc.err" "gcc.err"
 _fw_reject_unsafe_path "$WORK/initramfs-fw.cpio.gz" "initramfs output"
-if [ -n "${WCOS_FW_STAGE:-}" ]; then
+if [ "${WCOS_FW_STAGE+x}" = "x" ]; then
   _fw_reject_unsafe_path "$WCOS_FW_STAGE" "WCOS_FW_STAGE"
+  if [ -e "$WCOS_FW_STAGE" ] && [ ! -d "$WCOS_FW_STAGE" ]; then
+    echo "build.sh: WCOS_FW_STAGE is not a directory: $(_fw_scrub_path "$WCOS_FW_STAGE")" >&2
+    exit 2
+  fi
+  if [ -d "$WCOS_FW_STAGE" ] && [ ! -r "$WCOS_FW_STAGE" ]; then
+    echo "build.sh: WCOS_FW_STAGE is unreadable: $(_fw_scrub_path "$WCOS_FW_STAGE")" >&2
+    exit 2
+  fi
 fi
 _fw_reject_unreadable_file "$HERE/fwprobe.c" "fwprobe.c"
 _fw_reject_unreadable_file "$HERE/init" "init"

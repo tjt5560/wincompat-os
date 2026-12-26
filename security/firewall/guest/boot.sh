@@ -25,6 +25,9 @@ esac
 
 if [ "${WCOS_KERNEL+x}" = "x" ]; then
   _fw_reject_unsafe_path "$WCOS_KERNEL" "WCOS_KERNEL"
+  if [ -e "$WCOS_KERNEL" ]; then
+    _fw_reject_unreadable_file "$WCOS_KERNEL" "WCOS_KERNEL"
+  fi
 else
   _fw_reject_unsafe_path "$KERNEL" "KERNEL" 1
 fi
