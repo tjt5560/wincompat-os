@@ -163,7 +163,7 @@ class TestCompatM1SpecAndTestsHygieneContract(unittest.TestCase):
             p = REPO_ROOT / rel
             txt = p.read_text(encoding="utf-8", errors="replace")
 
-            # Verify no leaked /home/box host paths outside explicit negative-guard assertions
+            # Verify no leaked box host paths outside explicit negative-guard assertions
             for lineno, line in enumerate(txt.splitlines(), 1):
                 if HOST_BOX_PATH in line:
                     self.assertTrue(
