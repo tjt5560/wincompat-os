@@ -30,6 +30,25 @@ static qint64 mono_ns() {
     return (qint64)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
+static bool validEnvToken(const QString &s, int maxLen) {
+    if (s.isEmpty() || s.size() > maxLen) return false;
+    for (const QChar ch : s) {
+        const ushort u = ch.unicode();
+        if (u < 0x20 || u == 0x7F) return false;
+    }
+    return true;
+}
+
+static QString sanitizeLogLine(const QString &s) {
+    QString out;
+    out.reserve(s.size());
+    for (const QChar ch : s) {
+        const ushort u = ch.unicode();
+        out.append((u < 0x20 || u == 0x7F) ? QChar(' ') : ch);
+    }
+    return out;
+}
+
 class Spike : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool rtl READ rtl CONSTANT)
@@ -42,7 +61,8 @@ public:
         rtl_ = qEnvironmentVariableIsSet("WCOS_SPIKE_RTL");
         open_ = qEnvironmentVariableIsSet("WCOS_SPIKE_OPEN");
         scroll_ = qEnvironmentVariableIsSet("WCOS_SPIKE_SCROLL");
-        fixed_ = qEnvironmentVariable("WCOS_SPIKE_TIME");
+        const QString rawFixed = qEnvironmentVariable("WCOS_SPIKE_TIME");
+        if (validEnvToken(rawFixed, 32)) fixed_ = rawFixed;
         edge_ = qEnvironmentVariable("WCOS_SPIKE_EDGE");
         if (fixed_.isEmpty()) {
             auto *t = new QTimer(this);
@@ -72,7 +92,8 @@ public:
         fflush(stdout);
     }
     Q_INVOKABLE void logLine(const QString &s) {
-        printf("%s\n", qPrintable(s));
+        const QString safe = sanitizeLogLine(s);
+        printf("%s\n", qPrintable(safe));
         fflush(stdout);
     }
     Q_INVOKABLE void togglePopup() { if (popup_) popup_->setVisible(!popup_->isVisible()); }
@@ -91,6 +112,21 @@ static QQuickItem *loadContent(QQmlEngine *engine, const char *url) {
 }
 
 int main(int argc, char **argv) {
+    if (argc <= 0 || !argv) {
+        fprintf(stderr, "spike-qt: invalid argv\n");
+        return 2;
+    }
+    const QString edgeEnv = qEnvironmentVariable("WCOS_SPIKE_EDGE");
+    if (!edgeEnv.isEmpty()) {
+        if (!validEnvToken(edgeEnv, 16)) {
+            fprintf(stderr, "spike-qt: invalid WCOS_SPIKE_EDGE\n");
+            return 2;
+        }
+        if (edgeEnv != "bottom" && edgeEnv != "top" && edgeEnv != "left" && edgeEnv != "right") {
+            fprintf(stderr, "spike-qt: unknown WCOS_SPIKE_EDGE\n");
+            return 2;
+        }
+    }
     LayerShellQt::Shell::useLayerShell();
     QQuickWindow::setDefaultAlphaBuffer(true);
     QQuickStyle::setStyle("Basic");
@@ -109,6 +145,7 @@ int main(int argc, char **argv) {
     const int thickness = spike.vertical() ? 160 : 48;
     bar.resize(spike.vertical() ? thickness : 1280, spike.vertical() ? 800 : thickness);
     auto *lb = LW::get(&bar);
+    if (!lb) return 1;
     lb->setLayer(LW::LayerTop);
     lb->setScope("wcos-spike-taskbar");
     lb->setKeyboardInteractivity(LW::KeyboardInteractivityOnDemand);
@@ -129,6 +166,7 @@ int main(int argc, char **argv) {
     popup.setResizeMode(QQuickView::SizeRootObjectToView);
     popup.resize(420, 560);
     auto *lp = LW::get(&popup);
+    if (!lp) return 1;
     lp->setLayer(LW::LayerTop);
     lp->setScope("wcos-spike-start");
     lp->setKeyboardInteractivity(LW::KeyboardInteractivityOnDemand);

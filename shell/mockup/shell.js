@@ -35,10 +35,20 @@ const providers = [
   ["google", "Google", "https://www.google.com/search?q="], ["mojeek", "Mojeek", "https://www.mojeek.com/search?q="],
   ["qwant", "Qwant", "https://www.qwant.com/?q="], ["startpage", "Startpage", "https://www.startpage.com/do/search?q="],
 ];
+const recommendedItems = [
+  ["ico-doc", "M1_SPEC.md", "Kernel team · 2 min ago"],
+  ["ico-app", "hello_min.exe", "opened with wcos-peload · 5 min ago"],
+  ["ico-doc", "WINE_INTEGRATION.md", "docs/compat · today"],
+];
 const DEFAULTS = { taskbar: "bottom", combine: "always", recommended: true, search: "none" };
 const STORE_KEY = "wcos.shell.settings.v1";
 const $ = (s) => document.querySelector(s);
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = String(text);
+  return node;
+}
 
 // Settings files are untrusted input: anything malformed falls back to defaults per key.
 function sanitizeSettings(raw) {
@@ -64,22 +74,52 @@ let settings = loadSettings();
 const overrides = {};
 if (params.has("taskbar")) overrides.taskbar = params.get("taskbar");
 if (params.has("combine")) overrides.combine = params.get("combine");
-if (params.has("recommended")) overrides.recommended = params.get("recommended") === "on";
+if (params.has("recommended")) {
+  const rec = params.get("recommended");
+  if (rec === "on") overrides.recommended = true;
+  else if (rec === "off") overrides.recommended = false;
+}
 if (params.has("search")) overrides.search = params.get("search");
 settings = sanitizeSettings({ ...settings, ...overrides });
 
-$("#pinned").innerHTML = pinnedApps.map(([n, i]) => `<div class="pin" tabindex="0"><span class="ico ${i}"></span>${n}</div>`).join("");
-$("#filerows").innerHTML = files.map(([n, d, t, s, i]) => `<tr><td><span class="ico sm ${i}"></span>${n}</td><td>${d}</td><td>${t}</td><td>${s}</td></tr>`).join("");
-$("#opt-search").innerHTML = '<option value="none">None (search this computer only)</option>' +
-  providers.map(([id, name]) => `<option value="${id}">${name}</option>`).join("");
+$("#pinned").replaceChildren(...pinnedApps.map(([n, i]) => {
+  const pin = el("div", "pin");
+  pin.tabIndex = 0;
+  pin.append(el("span", "ico " + i), document.createTextNode(n));
+  return pin;
+}));
+$("#filerows").replaceChildren(...files.map(([n, d, t, s, i]) => {
+  const tr = document.createElement("tr");
+  const td0 = document.createElement("td");
+  td0.append(el("span", "ico sm " + i), document.createTextNode(n));
+  tr.append(td0, el("td", "", d), el("td", "", t), el("td", "", s));
+  return tr;
+}));
+const optNone = el("option", "", "None (search this computer only)");
+optNone.value = "none";
+$("#opt-search").replaceChildren(optNone, ...providers.map(([id, name]) => {
+  const opt = el("option", "", name);
+  opt.value = id;
+  return opt;
+}));
 
-const recommendedHTML = `<section id="recommended" aria-label="Recommended">
-  <div class="start-h"><span>Recommended</span></div>
-  <ul class="recent">
-    <li><span class="ico ico-doc sm"></span><div><b>M1_SPEC.md</b><small>Kernel team · 2 min ago</small></div></li>
-    <li><span class="ico ico-app sm"></span><div><b>hello_min.exe</b><small>opened with wcos-peload · 5 min ago</small></div></li>
-    <li><span class="ico ico-doc sm"></span><div><b>WINE_INTEGRATION.md</b><small>docs/compat · today</small></div></li>
-  </ul></section>`;
+function buildRecommendedSection() {
+  const sec = document.createElement("section");
+  sec.id = "recommended";
+  sec.setAttribute("aria-label", "Recommended");
+  const head = el("div", "start-h");
+  head.append(el("span", "", "Recommended"));
+  const ul = el("ul", "recent");
+  for (const [ico, title, meta] of recommendedItems) {
+    const li = document.createElement("li");
+    const box = document.createElement("div");
+    box.append(el("b", "", title), el("small", "", meta));
+    li.append(el("span", "ico " + ico + " sm"), box);
+    ul.append(li);
+  }
+  sec.append(head, ul);
+  return sec;
+}
 
 function renderTaskbarApps() {
   const never = settings.combine === "never";
@@ -92,15 +132,26 @@ function renderTaskbarApps() {
       if (hit) hit.count++; else items.push({ app, label: app, ico, count: 1 });
     }
   }
-  $("#tbapps").innerHTML = items.map((i, n) =>
-    `<button class="tb-app${n === 0 ? " active" : ""}" data-app="${esc(i.app)}" title="${esc(i.app)}${never ? " — " + esc(i.label) : ""}">` +
-    `<span class="ico ${i.ico}"></span>${never ? `<span class="tb-label">${esc(i.label)}</span>` : ""}` +
-    `${!never && i.count > 1 ? `<span class="tb-badge" aria-label="${i.count} windows">${i.count}</span>` : ""}</button>`).join("");
+  $("#tbapps").replaceChildren(...items.map((i, n) => {
+    const b = el("button", "tb-app" + (n === 0 ? " active" : ""));
+    b.dataset.app = i.app;
+    b.title = never ? i.app + " — " + i.label : i.app;
+    b.append(el("span", "ico " + i.ico));
+    if (never) b.append(el("span", "tb-label", i.label));
+    if (!never && i.count > 1) {
+      const badge = el("span", "tb-badge", String(i.count));
+      badge.setAttribute("aria-label", i.count + " windows");
+      b.append(badge);
+    }
+    return b;
+  }));
 }
 
 // Recommended is added to / removed from the DOM, not just emptied or hidden.
 function renderRecommended() {
-  $("#recommended-slot").innerHTML = settings.recommended ? recommendedHTML : "";
+  const slot = $("#recommended-slot");
+  if (settings.recommended) slot.replaceChildren(buildRecommendedSection());
+  else slot.replaceChildren();
   $("#startmenu").classList.toggle("no-recommended", !settings.recommended);
 }
 
@@ -114,18 +165,30 @@ function renderSearchUi() {
 }
 // Local search first. The web row exists only when the user has chosen a provider.
 function runSearch(q) {
-  q = q.trim().toLowerCase();
+  q = String(q).trim().toLowerCase();
   const list = $("#results");
   $("#start-home").hidden = q !== "";
   list.hidden = q === "";
-  if (q === "") { list.innerHTML = ""; return; }
+  if (q === "") { list.replaceChildren(); return; }
   const local = [...pinnedApps.map(([n, i]) => ["App", n, i]), ...files.map(([n, , , , i]) => ["File", n, i])]
     .filter(([, n]) => n.toLowerCase().includes(q));
-  let html = local.map(([k, n, i]) => `<li class="res res-local"><span class="ico sm ${i}"></span><b>${esc(n)}</b><small>${k} · this computer</small></li>`).join("");
-  if (!local.length) html += '<li class="res res-none">No matches on this computer</li>';
+  const nodes = local.map(([k, n, i]) => {
+    const li = el("li", "res res-local");
+    li.append(el("span", "ico sm " + i), el("b", "", n), el("small", "", k + " · this computer"));
+    return li;
+  });
+  if (!local.length) nodes.push(el("li", "res res-none", "No matches on this computer"));
   const p = providerById(settings.search);
-  if (p) html += `<li class="res res-web"><a href="${p[2]}${encodeURIComponent(q)}" rel="noreferrer">Search the web for “${esc(q)}” with ${esc(p[1])}</a></li>`;
-  list.innerHTML = html;
+  if (p && typeof p[2] === "string" && p[2].startsWith("https://")) {
+    const li = el("li", "res res-web");
+    const a = document.createElement("a");
+    a.href = p[2] + encodeURIComponent(q);
+    a.rel = "noopener noreferrer";
+    a.textContent = "Search the web for “" + q + "” with " + p[1];
+    li.append(a);
+    nodes.push(li);
+  }
+  list.replaceChildren(...nodes);
 }
 
 function applySettings() {
@@ -163,7 +226,8 @@ if (params.get("settings") === "open") setSettings(true);
 
 function tick() {
   const fixed = params.get("time"); // deterministic screenshots
-  const d = fixed ? new Date(fixed) : new Date();
+  const parsed = fixed ? new Date(fixed) : null;
+  const d = (parsed && !Number.isNaN(parsed.getTime())) ? parsed : new Date();
   $("#clock").textContent = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + "\n" + d.toLocaleDateString();
 }
 tick(); setInterval(tick, 15000);

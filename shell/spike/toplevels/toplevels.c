@@ -277,6 +277,8 @@ static bool do_command(char *line) {
         zwlr_foreign_toplevel_handle_v1_close(t->wlr);
     } else {
         printf("TL CMD_ERROR cmd=%s reason=unknown\n", cmd);
+        fflush(stdout);
+        return true;
     }
     printf("TL CMD cmd=%s id=%d\n", cmd, id);
     wl_display_flush(display);
@@ -297,8 +299,7 @@ int main(int argc, char **argv) {
     }
     struct wl_registry *reg = wl_display_get_registry(display);
     if (!reg) {
-        wl_registry_destroy(reg);
-    wl_display_disconnect(display);
+        wl_display_disconnect(display);
         return 2;
     }
     wl_registry_add_listener(reg, &registry_listener, NULL);
@@ -335,6 +336,7 @@ int main(int argc, char **argv) {
         if (fds[1].revents & POLLHUP) running = false;
         fflush(stdout);
     }
+    wl_registry_destroy(reg);
     wl_display_disconnect(display);
     return 0;
 }

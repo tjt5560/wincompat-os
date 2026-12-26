@@ -125,7 +125,10 @@ static void row_setup(GtkSignalListItemFactory *f, GtkListItem *li, gpointer d) 
 static void row_bind(GtkSignalListItemFactory *f, GtkListItem *li, gpointer d) {
     (void)f; (void)d;
     GtkWidget *l = gtk_list_item_get_child(li);
-    gtk_label_set_text(GTK_LABEL(l), gtk_string_object_get_string(GTK_STRING_OBJECT(gtk_list_item_get_item(li))));
+    gpointer item = gtk_list_item_get_item(li);
+    if (l && item) {
+        gtk_label_set_text(GTK_LABEL(l), gtk_string_object_get_string(GTK_STRING_OBJECT(item)));
+    }
 }
 
 /* Programmatic scroll benchmark: move the list by a fixed step every frame for 300 frames. */
@@ -202,8 +205,12 @@ static void activate(GtkApplication *app, gpointer d) {
     (void)d;
     GtkCssProvider *p = gtk_css_provider_new();
     gtk_css_provider_load_from_string(p, CSS);
-    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(p),
-                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    GdkDisplay *gd = gdk_display_get_default();
+    if (gd) {
+        gtk_style_context_add_provider_for_display(gd, GTK_STYLE_PROVIDER(p),
+                                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+    g_object_unref(p);
     if (rtl) gtk_widget_set_default_direction(GTK_TEXT_DIR_RTL);
 
     GtkWidget *win = gtk_application_window_new(app);
