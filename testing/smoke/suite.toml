@@ -8119,3 +8119,27 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.m1-spec-and-compat-tests-spdx-syntax-and-hygiene-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_m1_spec_and_compat_tests_spdx_syntax_and_hygiene_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.rust-verifier-tree-and-security-references-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_rust_verifier_tree_and_security_references_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.decisions-reviews-research-and-evidence-manifests-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/docs/test_decisions_reviews_research_and_evidence_manifests_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]

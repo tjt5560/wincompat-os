@@ -1,4 +1,5 @@
 # WCOS local models, runtimes, hardware tiers, installer consent and assistant interface
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Status:** research file, prepared 15 Dec 2026 (America/Toronto). **Scope:** optional, off-by-default AI memory and a local assistant model for WCOS; part 1 models, part 2 runtimes, part 3 hardware tiers for the installer check, part 4 install-time consent, section 5 the built-in assistant interface.
 **Conventions:** claims carry a source tag like [S1] that points to the numbered list at the end. "Guess" and "judgement" mark my own estimates. "Gap" marks something I looked for and did not find. Clean-room rules apply: ideas and facts only, no copied designs or text beyond short quoted labels. Team names only.

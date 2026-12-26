@@ -1,4 +1,5 @@
 # D-0028: Top-tier model stays open until speed tests
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0028
 - date: 2026-12-15

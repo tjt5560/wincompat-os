@@ -1,4 +1,5 @@
 # D-0019: AI add-on offer after first boot
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0019
 - date: 2026-12-15

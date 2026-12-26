@@ -1,4 +1,5 @@
 # D-0035: Testing owns .gitleaks.toml
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0035
 - date: 2026-12-15

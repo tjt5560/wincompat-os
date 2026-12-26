@@ -1,4 +1,5 @@
 # D-0023: Windows apps get no access to the AI add-on
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0023
 - date: 2026-12-15

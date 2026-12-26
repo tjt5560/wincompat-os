@@ -1,4 +1,5 @@
 # D-0030: Rust approved; first crate is wcos-verify
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0030
 - date: 2026-12-15

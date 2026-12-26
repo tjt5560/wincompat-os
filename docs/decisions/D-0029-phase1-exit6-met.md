@@ -1,4 +1,5 @@
 # D-0029: Phase 1 Exit 6 met at e155d27
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0029
 - date: 2026-12-15

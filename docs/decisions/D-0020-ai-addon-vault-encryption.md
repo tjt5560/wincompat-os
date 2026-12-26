@@ -1,4 +1,5 @@
 # D-0020: AI memory vault encryption
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0020
 - date: 2026-12-15

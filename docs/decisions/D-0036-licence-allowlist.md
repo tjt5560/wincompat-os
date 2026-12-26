@@ -1,4 +1,5 @@
 # D-0036: Licence allow-list for third-party code
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0036
 - date: 2026-12-15

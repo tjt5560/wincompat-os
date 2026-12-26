@@ -1,4 +1,5 @@
 # Coordinator references: KDE Plasma for the Phase 3 desktop shell
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Owner: Coordinator. Written 2026-12-15 (ET). Ideas and links only; no code copied. Sources read 2026-12-15.
 Snapshots: plasma-desktop `7c74333`, plasma-workspace `b69064a`, KWin `d2ee94b` (invent.kde.org, shallow clones).

@@ -1,4 +1,5 @@
 # D-0015: The assistant has a friendly built-in interface
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0015
 - date: 2026-12-15

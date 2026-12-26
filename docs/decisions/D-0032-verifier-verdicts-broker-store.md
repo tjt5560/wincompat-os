@@ -1,4 +1,5 @@
 # D-0032: Verifier returns verdicts; broker keeps the A/B store; Python stays the reference
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0032
 - date: 2026-12-15

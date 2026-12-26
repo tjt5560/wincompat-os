@@ -1,4 +1,5 @@
 # D-0014: The installer recommends optional packages
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0014
 - date: 2026-12-15

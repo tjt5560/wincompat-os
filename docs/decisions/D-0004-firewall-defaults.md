@@ -1,4 +1,5 @@
 # D-0004: Firewall defaults: deny inbound, allow outbound
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0004
 - date: 2026-12-14

@@ -1,4 +1,5 @@
 # Testing references: Wine and Proton test and CI setups
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Owner: Testing. Written 2026-12-15 (ET). Ideas and architecture only; no code copied. Sources read 2026-12-15.
 

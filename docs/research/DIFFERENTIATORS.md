@@ -1,4 +1,5 @@
 # WCOS differentiators: research and brainstorm
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 | | |
 |---|---|

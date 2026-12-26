@@ -1,4 +1,5 @@
 # Tried and dropped
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 A log of approaches the teams tried or proposed and then **dropped**, so nobody spends time
 proposing them again without new evidence. Add an entry when an approach is rejected, abandoned

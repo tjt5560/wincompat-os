@@ -1,4 +1,5 @@
 # D-0026: AI add-on signing key
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0026
 - date: 2026-12-15

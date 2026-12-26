@@ -1,4 +1,5 @@
 # D-0001: Scanner fail mode is closed
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0001
 - date: 2026-12-14

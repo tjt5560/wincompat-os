@@ -1,4 +1,5 @@
 # D-0009: Update checks are anonymous and on by default
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0009
 - date: 2026-12-14

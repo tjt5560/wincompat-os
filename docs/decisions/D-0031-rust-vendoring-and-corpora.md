@@ -1,4 +1,5 @@
 # D-0031: Rust vendoring and corpus size
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0031
 - date: 2026-12-15

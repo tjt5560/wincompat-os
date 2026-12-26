@@ -1,4 +1,5 @@
 # D-0008: Neutral search choice on first boot
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0008
 - date: 2026-12-14

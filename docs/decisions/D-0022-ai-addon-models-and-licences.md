@@ -1,4 +1,5 @@
 # D-0022: One model per tier, MIT/Apache only
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0022
 - date: 2026-12-15

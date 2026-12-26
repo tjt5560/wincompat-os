@@ -1,4 +1,5 @@
 # D-0037: The test PC is the heavy build and test runner
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0037
 - date: 2026-12-15

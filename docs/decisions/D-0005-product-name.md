@@ -1,4 +1,5 @@
 # D-0005: Product name stays WCOS for now
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0005
 - date: 2026-12-14

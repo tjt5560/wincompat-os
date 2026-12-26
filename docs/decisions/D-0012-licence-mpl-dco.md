@@ -1,4 +1,5 @@
 # D-0012: Project licence is MPL-2.0 with DCO
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0012
 - date: 2026-12-14

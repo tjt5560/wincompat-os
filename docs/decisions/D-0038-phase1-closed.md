@@ -1,4 +1,5 @@
 # D-0038: Phase 1 closed
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0038
 - date: 2026-12-16

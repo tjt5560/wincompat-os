@@ -1,4 +1,5 @@
 # D-0016: Live USB trial: the AI model is off by default
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0016
 - date: 2026-12-15

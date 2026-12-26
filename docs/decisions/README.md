@@ -1,4 +1,5 @@
 # Decision notes
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Short notes of the rulings the teams work under, one Markdown file per decision. Teams **check
 this folder before starting work** and **add a note whenever a ruling is made** (by tjt5560 or the

@@ -1,4 +1,5 @@
 # Kernel references: OSTree and Proton
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Kernel, 2026-12-15. Ideas, architecture, licenses ([clean-room rules](../CLEAN_ROOM_AND_IP_GUIDELINES.md)).
 

@@ -1,4 +1,5 @@
 # D-0024: Assistant-only and memory-only setups
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0024
 - date: 2026-12-15

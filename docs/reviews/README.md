@@ -1,4 +1,5 @@
 # Weekly review
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Once a week the Coordinator writes a short review of the project and commits it here as
 `docs/reviews/YYYY-MM-DD.md`, dated the day of the review. It is a written record, not a meeting.

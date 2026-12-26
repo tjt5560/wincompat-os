@@ -1,4 +1,5 @@
 # D-0017: AI add-on format: systemd system extension
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0017
 - date: 2026-12-15

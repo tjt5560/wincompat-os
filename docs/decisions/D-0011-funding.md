@@ -1,4 +1,5 @@
 # D-0011: Funding: open source and community
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0011
 - date: 2026-12-14

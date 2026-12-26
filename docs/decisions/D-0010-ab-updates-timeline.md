@@ -1,4 +1,5 @@
 # D-0010: A/B updates stay on the current timeline
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0010
 - date: 2026-12-14

@@ -1,4 +1,5 @@
 # D-0025: AI memory notes retention and backup
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0025
 - date: 2026-12-15

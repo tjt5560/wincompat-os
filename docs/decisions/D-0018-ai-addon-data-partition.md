@@ -1,4 +1,5 @@
 # D-0018: AI add-on data partition
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0018
 - date: 2026-12-15

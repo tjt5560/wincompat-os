@@ -1,4 +1,5 @@
 # D-0013: Local AI memory ships as an optional package
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0013
 - date: 2026-12-15

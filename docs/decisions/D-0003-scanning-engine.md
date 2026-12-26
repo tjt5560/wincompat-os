@@ -1,4 +1,5 @@
 # D-0003: Scanning engine: YARA plus SHA-256 signatures
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0003
 - date: 2026-12-14

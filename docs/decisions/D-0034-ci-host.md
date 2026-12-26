@@ -1,4 +1,5 @@
 # D-0034: CI host is GitHub Actions on the public mirror
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0034
 - date: 2026-12-15

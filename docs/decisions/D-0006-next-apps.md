@@ -1,4 +1,5 @@
 # D-0006: Next apps to support
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0006
 - date: 2026-12-14

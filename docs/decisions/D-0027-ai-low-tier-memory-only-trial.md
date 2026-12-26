@@ -1,4 +1,5 @@
 # D-0027: Low-tier PCs get memory-only search in the trial
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0027
 - date: 2026-12-15

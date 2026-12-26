@@ -1,4 +1,5 @@
 # D-0002: Security IPC is D-Bus
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 - id: D-0002
 - date: 2026-12-14
