@@ -8527,3 +8527,27 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.apps-top-level-modules-data-and-adr0002-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_apps_top_level_modules_data_and_adr0002_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.kernel-specs-preview-and-adrs-0001-0004-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/preview/tests/test_kernel_specs_preview_and_adrs_0001_0004_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.root-governance-ci-and-decisions-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_root_governance_ci_and_decisions_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
