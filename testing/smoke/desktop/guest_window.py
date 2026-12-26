@@ -19,7 +19,7 @@ _npp_cache = None
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
 )
 
 
@@ -27,12 +27,44 @@ def _scrub_pii(text: str) -> str:
     return _PII_PATH_RE.sub("/<user-dir>", str(text))
 
 
+def _safe_chmod(path: pathlib.Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def _has_control_chars(value: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
 
 
 def _is_virtual_fs(path_str: str) -> bool:
-    return any(path_str == p or path_str.startswith(p + "/") for p in _VIRTUAL_PREFIXES)
+    norm = path_str.replace("\\", "/")
+    if norm.startswith("/"):
+        norm = "/" + norm.lstrip("/")
+    return any(norm == p or norm.startswith(p + "/") for p in _VIRTUAL_PREFIXES)
+
+
+def _assert_writable_dir(path, label: str = "directory") -> pathlib.Path:
+    p = (_validate_safe_path(path) if "_validate_safe_path" in globals() else _assert_safe_npp_path(path))
+    target = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    try:
+        st = os.lstat(target)
+    except OSError as exc:
+        raise ValueError(f"{label} is inaccessible: {_scrub_pii(str(target))}") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label} is not a directory: {_scrub_pii(str(target))}")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(target, os.W_OK):
+        raise PermissionError(f"{label} is read-only: {_scrub_pii(str(target))}")
+    try:
+        vfs = os.statvfs(target)
+    except OSError:
+        vfs = None
+    if vfs is not None and hasattr(os, "ST_RDONLY") and isinstance(vfs.f_flag, int) and (vfs.f_flag & os.ST_RDONLY):
+        raise PermissionError(f"{label} is on a read-only filesystem: {_scrub_pii(str(target))}")
+    return p
 
 
 def _assert_safe_npp_path(raw) -> pathlib.Path:
@@ -40,7 +72,7 @@ def _assert_safe_npp_path(raw) -> pathlib.Path:
     if not isinstance(s, str) or not s or not s.strip() or "\x00" in s or _has_control_chars(s):
         raise ValueError("npp helper path must be a non-empty path without whitespace-only, NUL, or control characters")
     p = pathlib.Path(s)
-    if ".." in p.parts:
+    if ".." in s.replace("\\", "/").split("/") or ".." in p.parts:
         raise ValueError(f"npp helper path must not contain '..' traversal: {s!r}")
     abs_norm = os.path.normpath(os.path.abspath(s))
     if _is_virtual_fs(s) or _is_virtual_fs(abs_norm):

@@ -12,7 +12,59 @@ umask 077
 CALLER_PWD=$PWD
 
 _scrub_pii() {
-  printf '%s' "$*" | sed -E 's#/(home|Users|run/media|media)/[^/[:space:]"'"'"')]+#/<user-dir>#g'
+  local s="$*"
+  local sed_bin=""
+  if command -v sed >/dev/null 2>&1; then
+    sed_bin="sed"
+  elif [ -x /usr/bin/sed ]; then
+    sed_bin="/usr/bin/sed"
+  elif [ -x /bin/sed ]; then
+    sed_bin="/bin/sed"
+  fi
+  if [ -n "$sed_bin" ]; then
+    printf '%s' "$s" | "$sed_bin" -E       -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]"'"'"':)]+#/<user-dir>#g'       -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"':)]+#/<user-dir>#g'       -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"':)]+#/<user-dir>#g'       -e 's/[[:cntrl:]]//g'
+  else
+    printf '%s' "$s"
+  fi
+}
+
+_reject_readonly_dir() {
+  local label="$1" p="$2"
+  local probe="$p"
+  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+    probe="$(dirname -- "$probe")"
+  done
+  if [ -L "$probe" ]; then
+    _die_usage "$label: symlinked ancestor directory is forbidden ($probe)"
+  fi
+  if [ ! -d "$probe" ]; then
+    _die_usage "$label: ancestor is not a directory ($probe)"
+  fi
+  if [ ! -w "$probe" ]; then
+    _die_usage "$label: read-only directory ($probe)"
+  fi
+  local mode=""
+  mode="$(stat -c '%a' -- "$probe" 2>/dev/null || true)"
+  if [ -n "$mode" ] && [ $(( 8#$mode & 8#222 )) -eq 0 ]; then
+    _die_usage "$label: read-only directory mode 0$mode ($probe)"
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 -c 'import os, sys; v = os.statvfs(sys.argv[1]); sys.exit(1 if (hasattr(os, "ST_RDONLY") and isinstance(v.f_flag, int) and (v.f_flag & os.ST_RDONLY)) else 0)' "$probe" 2>/dev/null; then
+      _die_usage "$label: read-only filesystem ($probe)"
+    fi
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  if [ ! -r "$p" ]; then
+    _die_usage "$label: unreadable file ($p)"
+  fi
+  local mode=""
+  mode="$(stat -c '%a' -- "$p" 2>/dev/null || true)"
+  if [ -n "$mode" ] && [ $(( 8#$mode & 8#444 )) -eq 0 ]; then
+    _die_usage "$label: file has no read permission bits ($p)"
+  fi
 }
 
 _die_usage() {
@@ -26,10 +78,15 @@ _reject_unsafe_path() {
   case "$p" in
     *[[:cntrl:]]*) _die_usage "$label: control character in path" ;;
   esac
-  case "/$p/" in
+  local norm_p="${p//\\//}"
+  case "/$norm_p/" in
     */../*) _die_usage "$label: parent traversal ('..') is forbidden" ;;
   esac
-  case "$p" in
+  local vfs_p="$norm_p"
+  while [[ "$vfs_p" == //* ]]; do
+    vfs_p="${vfs_p#/}"
+  done
+  case "$vfs_p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) _die_usage "$label: virtual filesystem path is forbidden" ;;
   esac
   local real_p=""
@@ -90,6 +147,9 @@ _reject_unsafe_path "IMAGE" "$IMAGE"
 if [ -d "$IMAGE" ]; then
   _die_usage "IMAGE: expected a regular file, got directory"
 fi
+if [ -f "$IMAGE" ]; then
+  _reject_unreadable_file "IMAGE" "$IMAGE"
+fi
 
 if [ -n "$RAW_OUT" ]; then
   _reject_unsafe_path "OUT_FOLDER" "$RAW_OUT"
@@ -147,6 +207,8 @@ umask 077
 if [ -d "$OUT" ] && [ ! -w "$OUT" ]; then
   _die_usage "OUT_FOLDER: directory is read-only"
 fi
+_reject_readonly_dir "OUT_FOLDER" "$OUT"
+_reject_readonly_dir "testing/results" "$REPO_ROOT/testing/results"
 mkdir -p "$OUT" testing/results 2>/dev/null || _die_usage "OUT_FOLDER: cannot create writable output directory"
 if [ ! -w "$OUT" ]; then
   _die_usage "OUT_FOLDER: directory is read-only"
@@ -215,7 +277,7 @@ if [ -L "$OUT/results.tgz" ] || [ -p "$OUT/results.tgz" ] || [ -d "$OUT/results.
   _die_usage "results.tgz: unsafe existing target"
 fi
 TMP_TGZ="$(mktemp "$OUT/.results.tgz.XXXXXX")"
-chmod 0600 "$TMP_TGZ"
+chmod 0600 "$TMP_TGZ" 2>/dev/null || true
 
 # Collect any new result files under testing/results (excluding .ppm and desktop-reference itself),
 # plus machine.txt, summary.txt, and per-step .log files from $OUT.

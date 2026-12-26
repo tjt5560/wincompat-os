@@ -24,7 +24,7 @@ MAX_THEME_LEN = 64
 _VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
 _USR_MERGE_DIRS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
 _PII_PATH_RE = re.compile(
-    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
 )
 
 
@@ -32,12 +32,22 @@ def _scrub_pii(text: str) -> str:
     return _PII_PATH_RE.sub("/<user-dir>", str(text))
 
 
+def _safe_chmod(path: pathlib.Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def _has_control_chars(raw: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
 
 
 def _is_virtual_fs(path_str: str) -> bool:
-    return any(path_str == p or path_str.startswith(p + "/") for p in _VIRTUAL_PREFIXES)
+    norm = path_str.replace("\\", "/")
+    if norm.startswith("/"):
+        norm = "/" + norm.lstrip("/")
+    return any(norm == p or norm.startswith(p + "/") for p in _VIRTUAL_PREFIXES)
 
 
 def _strict_json_loads(raw):
@@ -63,7 +73,7 @@ def _validate_safe_path(path: pathlib.Path | str) -> pathlib.Path:
     if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"unsafe path: {_scrub_pii(repr(path))}")
     p_obj = pathlib.Path(raw)
-    if ".." in p_obj.parts:
+    if ".." in raw.replace("\\", "/").split("/") or ".." in p_obj.parts:
         raise ValueError(f"refusing parent traversal in {_scrub_pii(str(p_obj))}")
     abs_norm = os.path.normpath(os.path.abspath(raw))
     if _is_virtual_fs(raw) or _is_virtual_fs(abs_norm) or _is_virtual_fs(os.path.realpath(abs_norm)):
@@ -99,20 +109,23 @@ def _validate_safe_path(path: pathlib.Path | str) -> pathlib.Path:
 
 def _assert_writable_dir(path: pathlib.Path | str, label: str = "directory") -> pathlib.Path:
     p = _validate_safe_path(path)
+    target = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    while not target.exists() and target != target.parent:
+        target = target.parent
     try:
-        st = os.lstat(p)
+        st = os.lstat(target)
     except OSError as exc:
         raise ValueError(f"{label} is inaccessible: {_scrub_pii(str(p))}") from exc
     if not stat.S_ISDIR(st.st_mode):
         raise ValueError(f"{label} is not a directory: {_scrub_pii(str(p))}")
-    if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(p, os.W_OK):
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(target, os.W_OK):
         raise PermissionError(f"{label} is read-only: {_scrub_pii(str(p))}")
     try:
-        vfs = os.statvfs(p)
-        if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
-            raise PermissionError(f"{label} is on a read-only filesystem: {_scrub_pii(str(p))}")
+        vfs = os.statvfs(target)
     except OSError:
-        pass
+        vfs = None
+    if vfs is not None and hasattr(os, "ST_RDONLY") and isinstance(vfs.f_flag, int) and (vfs.f_flag & os.ST_RDONLY):
+        raise PermissionError(f"{label} is on a read-only filesystem: {_scrub_pii(str(p))}")
     return p
 
 

@@ -647,6 +647,9 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.systemd-image-shell-scripts-baremetal-strict-parity-contract",
         "security.firewall-and-guest-scripts-baremetal-strict-parity-contract",
         "shell.session-and-state-load-baremetal-fail-closed-parity-contract",
+        "compat.launcher-desktop-and-gate-baremetal-strict-parity-contract",
+        "kernel.systemd-image-remaining-and-open-hook-baremetal-strict-parity-contract",
+        "testing.smoke-guest-and-reference-scripts-baremetal-strict-parity-contract",
         "shell.shell-clean-archive-and-readonly-live-usb-e2e-parity-contract",
     ),
 }

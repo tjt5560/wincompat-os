@@ -387,16 +387,52 @@ def run_case(image, case_name, results_dir, timeout=300):
 
 
 
-_PII_PATH_RE = re.compile(r"""/(?:home|Users|run/media|media)/[^/\s'"\)]+""")
+_PII_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+)
 
 
 def _scrub_pii(text: str) -> str:
-    return _PII_PATH_RE.sub("/<user-dir>", text)
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _assert_writable_dir(path, label: str = "directory") -> pathlib.Path:
+    p = _assert_safe_cli_path(os.fspath(path), label=label)
+    target = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    try:
+        st = os.lstat(target)
+    except OSError as exc:
+        raise ValueError(f"{label}: inaccessible directory ({_scrub_pii(str(target))})") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label}: not a directory ({_scrub_pii(str(target))})")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(target, os.W_OK):
+        raise PermissionError(f"{label}: read-only directory ({_scrub_pii(str(target))})")
+    try:
+        vfs = os.statvfs(target)
+    except OSError:
+        vfs = None
+    if vfs is not None and hasattr(os, "ST_RDONLY") and isinstance(vfs.f_flag, int) and (vfs.f_flag & os.ST_RDONLY):
+        raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
+    return p
+
+
+def _safe_chmod(path: pathlib.Path, mode: int) -> None:
+    try:
+        _safe_chmod(path, mode)
+    except OSError:
+        pass
 
 
 def _assert_safe_cli_path(raw: str, label: str) -> pathlib.Path:
     if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: empty, whitespace-only, NUL, or control-character path refused")
+    norm_s = raw.replace("\\", "/")
+    if norm_s.startswith("/"):
+        norm_s = "/" + norm_s.lstrip("/")
+    if any(norm_s == pref or norm_s.startswith(pref + "/") for pref in ("/dev", "/proc", "/sys")):
+        raise ValueError(f"{label}: /dev, /proc, and /sys paths are refused ({_scrub_pii(raw)!r})")
     p = shot._assert_safe_path(raw, label=label)
     cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
     for anc in cur.parents:
@@ -449,7 +485,7 @@ def main(argv=None):
                 print(f"optional-gate: {name}")
             return 0
         if args.stage_only is not None:
-            stage_dir = _assert_safe_cli_path(args.stage_only, label="stage-only")
+            stage_dir = _assert_writable_dir(args.stage_only, label="stage-only")
             stage_guest_unit(stage_dir, args.case)
             print(f"STAGED: {args.case} -> {stage_dir}")
             return 0
@@ -460,7 +496,7 @@ def main(argv=None):
             print("SKIP: no WCOS_DATA=1 image given (set --image or WCOS_DATA_IMAGE)")
             return 77
         img = _assert_safe_cli_path(args.image, label="image")
-        rdir = _assert_safe_cli_path(args.results_dir, label="results-dir")
+        rdir = _assert_writable_dir(args.results_dir, label="results-dir")
         return run_case(img, args.case, rdir, timeout=args.timeout)
     except (ValueError, OSError) as exc:
         print(f"data_partition_guest: {_scrub_pii(str(exc))}", file=sys.stderr)
