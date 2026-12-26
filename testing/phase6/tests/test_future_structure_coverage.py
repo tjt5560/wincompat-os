@@ -781,6 +781,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.behavioural-and-precompiled-rules-fail-closed-negative-contract",
         "testing.appdb-phase7-signoff-and-corpus-signoff-fail-closed-negative-contract",
         "shell.desktops-overview-windows-shortcuts-controller-files-polish-safety-contract",
+        "compat.desktop-metadata-compat-profile-and-gen-compat-center-fail-closed-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
