@@ -51,7 +51,7 @@ LOG_PREFIX_OUT_DEFAULT = "WCOS-FW-OUT-DEFAULT-DENY "
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+|[A-Za-z]:\\Users\\[^\\/\s'\"`:;,)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
 )
 _FAT_CHMOD_ERRNOS = frozenset(
     e for e in (
@@ -88,7 +88,7 @@ def _is_readonly_dir(path: str) -> bool:
             return True
         try:
             sv = os.statvfs(cur)
-            if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+            if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
                 return True
         except OSError:
             pass
@@ -631,7 +631,7 @@ def netfilter_available(nft: Nft) -> dict:
             reason = "permission_denied"
         else:
             reason = "netfilter_unavailable"
-        return {"available": False, "table_present": False, "reason": reason, "detail": msg[:240]}
+        return {"available": False, "table_present": False, "reason": reason, "detail": _scrub_user_path(msg)[:240]}
     return {"available": True, "table_present": our_table_exists(doc), "reason": "ok", "detail": ""}
 
 
@@ -679,17 +679,17 @@ def _apply_generated(args, nft, pol):
     res = apply_script(nft, script, args.state_dir, skipped)
     res["wineserver_scopes"] = scopes
     if pol.wineserver_network == "deny" and not scopes:
-        print(f"wcos_fw: warning: no wineserver scope exists below {args.cgroup_root}/{pol.cgroup_base} yet; "
+        print(f"wcos_fw: warning: no wineserver scope exists below {_scrub_user_path(args.cgroup_root)}/{pol.cgroup_base} yet; "
               "wineserver deny rules not loaded (re-apply after the wineserver scope is created)", file=sys.stderr)
     if not slice_exists:
-        print(f"wcos_fw: warning: {args.cgroup_root}/{pol.cgroup_base} does not exist; unlisted_apps slice rule not loaded", file=sys.stderr)
+        print(f"wcos_fw: warning: {_scrub_user_path(args.cgroup_root)}/{pol.cgroup_base} does not exist; unlisted_apps slice rule not loaded", file=sys.stderr)
     return res, skipped
 
 
 def _apply_fallback(args, nft, reason):
     res, _ = _apply_generated(args, nft, fallback_policy())
     res = dict(res, fallback=True, reason=reason)
-    print(f"wcos_fw: WARNING: FALLBACK firewall loaded ({reason}); inet wcos_fw now has the built-in "
+    print(f"wcos_fw: WARNING: FALLBACK firewall loaded ({_scrub_user_path(reason)}); inet wcos_fw now has the built-in "
           "inbound-deny-only baseline (inbound default deny, loopback + established/related allowed, outbound allow, "
           "no per-app rules). Fix the policy and run 'wcos_fw apply' again.", file=sys.stderr)
     print(json.dumps(res, allow_nan=False) if args.json else f"fallback applied: {res['rules']} rules to {TABLE}")
@@ -737,7 +737,7 @@ def main(argv=None) -> int:
     s.add_argument("--cgroup-base", default=fp.DEFAULT_CGROUP_BASE, help="slice holding the app scopes (default: wcos.slice)")
     os.umask(0o077)
     args = ap.parse_args(argv)
-    if args.nft is not None and (not args.nft.strip() or "\x00" in args.nft or _has_control_chars(args.nft)):
+    if args.nft is not None and (not args.nft.strip() or "\x00" in args.nft or _has_control_chars(args.nft) or ".." in args.nft.replace("\\", "/").split("/")):
         print("wcos_fw: invalid --nft binary path", file=sys.stderr)
         return 2
     if not args.cgroup_root.strip() or "\x00" in args.cgroup_root or _has_control_chars(args.cgroup_root) or ".." in args.cgroup_root.replace("\\", "/").split("/"):
@@ -769,10 +769,10 @@ def main(argv=None) -> int:
                     try:
                         loaded = nft.table_text() is not None
                     except FirewallError as e:
-                        print(f"wcos_fw: {reason}; cannot tell whether {TABLE} is loaded ({e}); nothing changed", file=sys.stderr)
+                        print(f"wcos_fw: {_scrub_user_path(reason)}; cannot tell whether {TABLE} is loaded ({_scrub_user_path(e)}); nothing changed", file=sys.stderr)
                         return 1
                     if loaded:
-                        print(f"wcos_fw: WARNING: {reason}; {TABLE} is already loaded, keeping the current ruleset "
+                        print(f"wcos_fw: WARNING: {_scrub_user_path(reason)}; {TABLE} is already loaded, keeping the current ruleset "
                               "unchanged (the fallback is only loaded at boot, when no table exists)", file=sys.stderr)
                         return 2
                     _apply_fallback(args, nft, reason)

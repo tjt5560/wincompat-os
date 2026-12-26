@@ -334,7 +334,7 @@ def parse_policy(data: bytes) -> Policy:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+|[A-Za-z]:\\Users\\[^\\/\s'\"`:;,)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
 )
 
 
@@ -345,7 +345,7 @@ def _scrub_user_path(text: object) -> str:
 def _check_safe_path(path: str) -> None:
     if (
         not isinstance(path, str)
-        or not path
+        or not path.strip()
         or "\x00" in path
         or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path)
     ):
@@ -368,6 +368,8 @@ def _check_safe_path(path: str) -> None:
             raise PolicyError("unreadable", f"policy {sp} must not be a symlink")
         if not stat.S_ISREG(st.st_mode):
             raise PolicyError("unreadable", f"policy {sp} is not a regular file")
+        if (st.st_mode & 0o444) == 0:
+            raise PolicyError("unreadable", f"policy {sp} is not readable")
     cur = os.path.dirname(os.path.abspath(path))
     seen: set[str] = set()
     while cur and cur not in seen:

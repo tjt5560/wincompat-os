@@ -12,11 +12,20 @@ KERNEL=${WCOS_KERNEL:-$REPO/kernel/boot/work/bzImage-wcos}
 EXPECTED_PASSED=53
 
 _fw_scrub_path() {
-  local s=${1:-}
-  if command -v sed >/dev/null 2>&1; then
-    printf '%s' "$s" | sed -E 's#(/home|/Users|/run/media|/media|/mnt)/[^/[:space:]'\''"`:;,)]+#/<user-dir>#g; s#[A-Za-z]:\\Users\\[^\\/[:space:]'\''"`:;,)]+#<user-dir>#g'
+  local s=${1:-} sed_bin=""
+  sed_bin=$(command -v sed 2>/dev/null || true)
+  if [ -z "$sed_bin" ]; then
+    for cand in /usr/bin/sed /bin/sed; do
+      if [ -x "$cand" ]; then
+        sed_bin=$cand
+        break
+      fi
+    done
+  fi
+  if [ -n "$sed_bin" ]; then
+    printf '%s' "$s" | "$sed_bin" -E 's#(/home|/Users|/run/media|/media|/mnt)/[^/[:space:]'\''"`:;,)]+#/<user-dir>#g; s#[A-Za-z]:(\\{1,2}|/)Users(\\{1,2}|/)[^\\/[:space:]'\''"`:;,)]+#/<user-dir>#g; s#[[:cntrl:]]# #g'
   else
-    printf '%s' "$s"
+    printf '%s' "${s//[[:cntrl:]]/ }"
   fi
 }
 
@@ -40,8 +49,11 @@ _fw_reject_unsafe_path() {
       exit 2
       ;;
   esac
-  local cand
-  for cand in "$p" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
+  local cand norm_lead="$norm"
+  while [[ "$norm_lead" == //* ]]; do
+    norm_lead="${norm_lead#/}"
+  done
+  for cand in "$p" "$norm_lead" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
         echo "firewall-guest: refusing system path in $label: $(_fw_scrub_path "$cand")" >&2
@@ -92,7 +104,7 @@ while cur and cur not in seen:
         sys.exit(1)
     try:
         sv = os.statvfs(cur)
-        if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+        if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
             sys.exit(1)
     except OSError:
         pass
@@ -105,12 +117,16 @@ PY
     fi
   else
     local cur="$p"
-    while [ ! -e "$cur" ]; do
+    while [ ! -e "$cur" ] && [ ! -L "$cur" ]; do
       local parent
       parent=$(dirname -- "$cur")
       [ "$parent" = "$cur" ] && break
       cur="$parent"
     done
+    if [ -L "$cur" ]; then
+      echo "firewall-guest: refusing symlinked ancestor in $label: $(_fw_scrub_path "$cur")" >&2
+      exit 2
+    fi
     if [ -e "$cur" ]; then
       local mode=""
       if command -v stat >/dev/null 2>&1; then

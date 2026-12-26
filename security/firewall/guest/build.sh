@@ -43,7 +43,7 @@ chmod 700 "$STAGE" 2>/dev/null || true
 
 copy_with_libs() {   # copy_with_libs <binary> <dest-inside-stage>; also copies the ldd-resolved libraries at their own paths
   local bin=$1 dest=$2 l
-  [ -f "$bin" ] && [ -r "$bin" ] && [ ! -p "$bin" ] && [ ! -S "$bin" ] && [ ! -b "$bin" ] && [ ! -c "$bin" ] || { echo "build.sh: unsafe binary: $(_fw_scrub_path "$bin")" >&2; exit 2; }
+  _fw_reject_unreadable_file "$bin" "binary"
   cp -L -- "$bin" "$STAGE/$dest"
   { ldd "$bin" 2>/dev/null || true; } | head -c 1048576 | awk '$2 == "=>" && $3 ~ /^\// { print $3; next } $1 ~ /^\// { print $1 }' | while read -r l; do
     if [ -f "$l" ] && [ -r "$l" ] && [ ! -p "$l" ]; then cp -L --parents -- "$l" "$STAGE"; fi
@@ -72,21 +72,21 @@ else
   [ -n "$NFTSRC" ] || skip "nft not found on the host (install nftables or set WCOS_FW_STAGE)"
   copy_with_libs "$BB" bin/busybox
   copy_with_libs "$NFTSRC" usr/sbin/nft
-  SRC="host busybox=$BB nft=$NFTSRC"
+  SRC="host busybox=$(_fw_scrub_path "$BB") nft=$(_fw_scrub_path "$NFTSRC")"
 fi
-chmod +x "$STAGE/bin/busybox" "$STAGE/usr/sbin/nft"
+chmod +x "$STAGE/bin/busybox" "$STAGE/usr/sbin/nft" 2>/dev/null || true
 
 if ! gcc -static -std=c11 -O2 -Wall -Wextra -Werror -o "$WORK/fwprobe" "$HERE/fwprobe.c" 2>"$WORK/gcc.err"; then
   head -c 65536 -- "$WORK/gcc.err" | sed 's/^/  gcc: /' | head -n 5 >&2
   skip "gcc -static failed (static libc missing?)"
 fi
-cp -- "$WORK/fwprobe" "$STAGE/bin/fwprobe"; chmod +x "$STAGE/bin/fwprobe"
+cp -- "$WORK/fwprobe" "$STAGE/bin/fwprobe"; chmod +x "$STAGE/bin/fwprobe" 2>/dev/null || true
 cp -- "$WORK"/rules/*.nft "$STAGE/fw/"
-cp -- "$HERE/init" "$STAGE/init"; chmod +x "$STAGE/init"
+cp -- "$HERE/init" "$STAGE/init"; chmod +x "$STAGE/init" 2>/dev/null || true
 TMP_IMG=$(mktemp "$WORK/.initramfs-fw.XXXXXX")
 chmod 600 "$TMP_IMG" 2>/dev/null || true
 (cd "$STAGE" && find . -print0 | cpio --null -o -H newc -R 0:0 --quiet | gzip -9n) > "$TMP_IMG"
 mv -f -- "$TMP_IMG" "$WORK/initramfs-fw.cpio.gz"
 TMP_IMG=""
 echo "build.sh: stage from $SRC"
-ls -la "$WORK/initramfs-fw.cpio.gz"
+_fw_scrub_path "$(ls -la "$WORK/initramfs-fw.cpio.gz")"; printf "\n"

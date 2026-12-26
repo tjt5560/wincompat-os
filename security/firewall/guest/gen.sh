@@ -27,12 +27,16 @@ trap cleanup EXIT INT TERM
 write_atomic_nft() {
   local dest=$1
   _fw_reject_unsafe_path "$dest" "ruleset output"
+  _fw_reject_readonly_dir "$RULES_DIR" "rules dir"
   [ ! -d "$dest" ] || { echo "gen.sh: output path is a directory: $(_fw_scrub_path "$dest")" >&2; exit 2; }
-  TMP_NFT=$(mktemp "$RULES_DIR/.tmp.XXXXXX")
-  chmod 600 "$TMP_NFT" 2>/dev/null || true
-  cat > "$TMP_NFT"
-  mv -f -- "$TMP_NFT" "$dest"
-  TMP_NFT=""
+  local tmp_local=""
+  tmp_local=$(mktemp "$RULES_DIR/.tmp.XXXXXX")
+  trap 'rm -f -- "$tmp_local" 2>/dev/null || true' EXIT INT TERM
+  chmod 600 "$tmp_local" 2>/dev/null || true
+  cat > "$tmp_local"
+  mv -f -- "$tmp_local" "$dest"
+  tmp_local=""
+  trap - EXIT INT TERM
 }
 
 cd "$HERE"
@@ -62,4 +66,4 @@ with os.fdopen(os.open(outp, flags), "w", encoding="utf-8") as fh:
 PY
 mv -f -- "$TMP_NFT" "$RULES_DIR/wstest.nft"
 TMP_NFT=""
-wc -l "$RULES_DIR"/*.nft
+for f in "$RULES_DIR"/*.nft; do printf "%6d %s\n" "$(wc -l < "$f")" "$(_fw_scrub_path "$f")"; done

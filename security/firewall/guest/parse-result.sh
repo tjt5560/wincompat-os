@@ -27,7 +27,11 @@ _reject_unsafe_path() {
   case "/$norm/" in
     */../*) echo "parse-result: refusing '..' traversal: $sp" >&2; return 1 ;;
   esac
-  case "$p" in
+  local norm_lead="$norm"
+  while [[ "$norm_lead" == //* ]]; do
+    norm_lead="${norm_lead#/}"
+  done
+  case "$norm_lead" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       echo "parse-result: refusing system path: $sp" >&2; return 1 ;;
   esac
@@ -99,7 +103,7 @@ sum=$(printf '%s\n' "$txt" | { grep -a '^FWCHECK summary: ' || true; } | tail -n
 [ -n "$sum" ] || { echo "FWCHECK summary line missing"; exit 1; }
 if [[ "$sum" =~ ^FWCHECK\ summary:\ ([0-9]+)\ passed,\ ([0-9]+)\ failed ]]; then
   p=${BASH_REMATCH[1]}; f=${BASH_REMATCH[2]}
-else echo "unparsable summary: $sum"; exit 1; fi
+else echo "unparsable summary: $(_fw_scrub_path "$sum")"; exit 1; fi
 echo "$sum"
 if [ "$f" -ne 0 ]; then echo "RESULT: FAIL ($f failed)"; exit 1; fi
 [ "$p" -eq "$EXPECTED_PASSED" ] || echo "WARNING: expected $EXPECTED_PASSED passed, got $p (checks added or dropped; update EXPECTED_PASSED in common.sh and README.md)"
