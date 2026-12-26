@@ -8287,3 +8287,27 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.baseline-and-boot-guest-spdx-offline-nonroot-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/baseline/tests/test_baseline_and_boot_guest_spdx_offline_nonroot_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.dbus-rules-and-systemd-units-spdx-schema-and-sandbox-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_dbus_rules_and_systemd_units_spdx_schema_and_sandbox_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.hooks-rust-deny-and-preview-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_hooks_rust_deny_and_preview_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
