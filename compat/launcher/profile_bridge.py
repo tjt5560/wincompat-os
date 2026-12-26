@@ -61,7 +61,7 @@ def _strict_json_loads(raw_text: str) -> Any:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?=/|$|[\s:\x27\x22\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -89,18 +89,22 @@ def _assert_safe_path(path: Path | str) -> Path:
             ast_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise BridgeError(f"refusing non-directory ancestor path: {_scrub_user_path(anc)}") from exc
         if stat.S_ISLNK(ast_st.st_mode):
-            raise BridgeError(f"refusing symlinked ancestor path: {anc}")
+            raise BridgeError(f"refusing symlinked ancestor path: {_scrub_user_path(anc)}")
         if not stat.S_ISDIR(ast_st.st_mode):
-            raise BridgeError(f"refusing non-directory ancestor path: {anc}")
+            raise BridgeError(f"refusing non-directory ancestor path: {_scrub_user_path(anc)}")
     try:
         st = os.lstat(raw)
     except FileNotFoundError:
         return p_obj
+    except NotADirectoryError as exc:
+        raise BridgeError(f"refusing non-directory ancestor path: {_scrub_user_path(raw)}") from exc
     if stat.S_ISLNK(st.st_mode):
-        raise BridgeError(f"refusing symlink path: {raw}")
+        raise BridgeError(f"refusing symlink path: {_scrub_user_path(raw)}")
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-        raise BridgeError(f"refusing special file path: {raw}")
+        raise BridgeError(f"refusing special file path: {_scrub_user_path(raw)}")
     return p_obj
 
 
@@ -196,12 +200,12 @@ def apply_logpixels_reg(prefix_dir: Path, log_pixels: int) -> Path:
     """Atomically write `<prefix_dir>/.wcos-dpi.reg` (0600) for offline Wine DPI override."""
     _assert_safe_path(prefix_dir)
     if not prefix_dir.is_dir():
-        raise BridgeError(f"prefix directory does not exist: {prefix_dir}")
+        raise BridgeError(f"prefix directory does not exist: {_scrub_user_path(prefix_dir)}")
     scaling = compute_dpi_scaling(dpi_override=log_pixels)
     target = prefix_dir / ".wcos-dpi.reg"
     _assert_safe_path(target)
     if target.exists() and target.is_dir():
-        raise BridgeError(f"refusing directory target: {target}")
+        raise BridgeError(f"refusing directory target: {_scrub_user_path(target)}")
 
     existing_anc = None
     for cand in (prefix_dir, *prefix_dir.parents):

@@ -140,7 +140,7 @@ def _check_safe_exe_path(path):
         except FileNotFoundError:
             continue
         except OSError as e:
-            raise Blocked("scan failed", "cannot inspect ancestor path: %s" % (e.strerror or e))
+            raise Blocked("scan failed", "cannot inspect ancestor path: %s" % _scrub_user_path(e.strerror or e))
         if stat.S_ISLNK(ast_st.st_mode):
             raise Blocked("scan failed", "refusing symlinked ancestor path: %s" % _scrub_user_path(printable(str(anc))))
         if not stat.S_ISDIR(ast_st.st_mode):
@@ -150,7 +150,7 @@ def _check_safe_exe_path(path):
     except FileNotFoundError:
         return
     except OSError as e:
-        raise Blocked("scan failed", "cannot inspect target path: %s" % (e.strerror or e))
+        raise Blocked("scan failed", "cannot inspect target path: %s" % _scrub_user_path(e.strerror or e))
     if stat.S_ISLNK(st.st_mode):
         raise Blocked("scan failed", "refusing symlink path: %s" % _scrub_user_path(printable(raw)))
     if not stat.S_ISREG(st.st_mode):
@@ -211,9 +211,13 @@ def validate(rep, Variant):
 
 class ScanHook:
     def __init__(self, path, context, address=SYSTEM_BUS, timeout=SCAN_TIMEOUT, busy_delay=BUSY_DELAY):
+        if not isinstance(context, dict):
+            raise Blocked("scan failed", "malformed scan context")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(float(timeout)) or float(timeout) <= 0:
+            raise Blocked("scan failed", "invalid scan timeout")
         self.path = path
         self.context = {k: context[k] for k in CONTEXT_KEYS if isinstance(context.get(k), str)}
-        self.address, self.timeout, self.busy_delay = address, timeout, busy_delay
+        self.address, self.timeout, self.busy_delay = address, float(timeout), busy_delay
         self.fd = self.ident = self.loop = self.bus = None
         self.result = None
         self.calls = 0
@@ -258,7 +262,7 @@ class ScanHook:
             self.bus = None
         import gc
         gc.collect()
-        raise Blocked("scan unavailable", "cannot connect to the bus: %s" % why)
+        raise Blocked("scan unavailable", "cannot connect to the bus: %s" % _scrub_user_path(why))
 
     def _call(self, msg):
         return self._run(asyncio.wait_for(self.bus.call(msg), self.timeout))

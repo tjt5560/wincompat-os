@@ -94,9 +94,9 @@ def _check_not_symlink(path: str, label: str) -> os.stat_result | None:
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise PrefixError("prefix-corrupt", f"cannot stat {label} {path}: {exc.strerror or exc}", exc.errno or errno.EIO) from exc
+        raise PrefixError("prefix-corrupt", f"cannot stat {label} {_scrub_user_path(path)}: {exc.strerror or exc}", exc.errno or errno.EIO) from exc
     if stat.S_ISLNK(st.st_mode):
-        raise PrefixError("prefix-corrupt", f"refusing symlinked {label}: {path}", errno.ELOOP)
+        raise PrefixError("prefix-corrupt", f"refusing symlinked {label}: {_scrub_user_path(path)}", errno.ELOOP)
     return st
 
 
@@ -119,21 +119,21 @@ def _validate_reg_file(reg_path: str, label: str) -> None:
     if st is None:
         return
     if not stat.S_ISREG(st.st_mode):
-        raise PrefixError("prefix-corrupt", f"{label} is not a regular file: {reg_path}", errno.EINVAL)
+        raise PrefixError("prefix-corrupt", f"{label} is not a regular file: {_scrub_user_path(reg_path)}", errno.EINVAL)
     if st.st_size < len(WINE_REG_MAGIC):
-        raise PrefixError("prefix-corrupt", f"{label} is empty or truncated ({st.st_size} bytes): {reg_path}", errno.EINVAL)
+        raise PrefixError("prefix-corrupt", f"{label} is empty or truncated ({st.st_size} bytes): {_scrub_user_path(reg_path)}", errno.EINVAL)
     try:
         fd = os.open(reg_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except OSError as exc:
-        raise PrefixError("prefix-corrupt", f"cannot open {label} {reg_path}: {exc.strerror or exc}", exc.errno or errno.EIO) from exc
+        raise PrefixError("prefix-corrupt", f"cannot open {label} {_scrub_user_path(reg_path)}: {exc.strerror or exc}", exc.errno or errno.EIO) from exc
     try:
         head = os.read(fd, 64)
     except OSError as exc:
-        raise PrefixError("prefix-corrupt", f"cannot read {label} {reg_path}: {exc.strerror or exc}", exc.errno or errno.EIO) from exc
+        raise PrefixError("prefix-corrupt", f"cannot read {label} {_scrub_user_path(reg_path)}: {exc.strerror or exc}", exc.errno or errno.EIO) from exc
     finally:
         os.close(fd)
     if not head.startswith(WINE_REG_MAGIC):
-        raise PrefixError("prefix-corrupt", f"{label} has corrupt header (expected Wine registry): {reg_path}", errno.EINVAL)
+        raise PrefixError("prefix-corrupt", f"{label} has corrupt header (expected Wine registry): {_scrub_user_path(reg_path)}", errno.EINVAL)
 
 
 _USER_PATH_RE = re.compile(
@@ -174,30 +174,30 @@ def _check_not_system_path(path: str | pathlib.Path, label: str) -> None:
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise PrefixError("prefix-corrupt", f"refusing non-directory ancestor for {label}: {anc}", errno.ENOTDIR) from exc
+            raise PrefixError("prefix-corrupt", f"refusing non-directory ancestor for {label}: {_scrub_user_path(anc)}", errno.ENOTDIR) from exc
         if stat.S_ISLNK(ast_st.st_mode):
-            raise PrefixError("prefix-corrupt", f"refusing symlinked ancestor for {label}: {anc}", errno.ELOOP)
+            raise PrefixError("prefix-corrupt", f"refusing symlinked ancestor for {label}: {_scrub_user_path(anc)}", errno.ELOOP)
         if not stat.S_ISDIR(ast_st.st_mode):
-            raise PrefixError("prefix-corrupt", f"refusing non-directory ancestor for {label}: {anc}", errno.ENOTDIR)
+            raise PrefixError("prefix-corrupt", f"refusing non-directory ancestor for {label}: {_scrub_user_path(anc)}", errno.ENOTDIR)
     try:
         st = os.lstat(raw)
     except FileNotFoundError:
         return
     except NotADirectoryError as exc:
-        raise PrefixError("prefix-corrupt", f"refusing non-directory ancestor for {label}: {raw}", errno.ENOTDIR) from exc
+        raise PrefixError("prefix-corrupt", f"refusing non-directory ancestor for {label}: {_scrub_user_path(raw)}", errno.ENOTDIR) from exc
     if stat.S_ISLNK(st.st_mode):
-        raise PrefixError("prefix-corrupt", f"refusing symlink for {label}: {raw}", errno.ELOOP)
+        raise PrefixError("prefix-corrupt", f"refusing symlink for {label}: {_scrub_user_path(raw)}", errno.ELOOP)
     if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-        raise PrefixError("prefix-corrupt", f"refusing special file for {label}: {raw}", errno.EINVAL)
+        raise PrefixError("prefix-corrupt", f"refusing special file for {label}: {_scrub_user_path(raw)}", errno.EINVAL)
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-        raise PrefixError("prefix-corrupt", f"refusing special file for {label}: {raw}", errno.EINVAL)
+        raise PrefixError("prefix-corrupt", f"refusing special file for {label}: {_scrub_user_path(raw)}", errno.EINVAL)
 
 
 def _read_regular_text_bounded(path: str | pathlib.Path, max_bytes: int, label: str) -> str:
     _check_not_system_path(path, label)
     p_obj = pathlib.Path(path)
     if p_obj.is_symlink():
-        raise PrefixError("prefix-corrupt", f"refusing symlinked {label}: {path}", errno.ELOOP)
+        raise PrefixError("prefix-corrupt", f"refusing symlinked {label}: {_scrub_user_path(path)}", errno.ELOOP)
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     try:
         fd = os.open(os.fspath(path), flags)
@@ -206,11 +206,11 @@ def _read_regular_text_bounded(path: str | pathlib.Path, max_bytes: int, label: 
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise PrefixError("prefix-corrupt", f"{label} is not a regular file: {path}", errno.EINVAL)
+            raise PrefixError("prefix-corrupt", f"{label} is not a regular file: {_scrub_user_path(path)}", errno.EINVAL)
         if (st.st_mode & 0o444) == 0:
-            raise PrefixError("prefix-corrupt", f"{label} is unreadable: {path}", errno.EACCES)
+            raise PrefixError("prefix-corrupt", f"{label} is unreadable: {_scrub_user_path(path)}", errno.EACCES)
         if st.st_size > max_bytes:
-            raise PrefixError("prefix-corrupt", f"{label} exceeds size limit: {path}", errno.EFBIG)
+            raise PrefixError("prefix-corrupt", f"{label} exceeds size limit: {_scrub_user_path(path)}", errno.EFBIG)
         chunks: list[bytes] = []
         total = 0
         while True:
@@ -219,7 +219,7 @@ def _read_regular_text_bounded(path: str | pathlib.Path, max_bytes: int, label: 
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise PrefixError("prefix-corrupt", f"{label} exceeds size limit: {path}", errno.EFBIG)
+                raise PrefixError("prefix-corrupt", f"{label} exceeds size limit: {_scrub_user_path(path)}", errno.EFBIG)
             chunks.append(chunk)
         return b"".join(chunks).decode("utf-8", errors="replace")
     finally:
@@ -233,20 +233,20 @@ def validate_prefix_dir(home: str | None, prefix: str) -> None:
         _check_not_system_path(home, "app data home")
         hst = _check_not_symlink(home, "app data home")
         if hst is None:
-            raise PrefixError("app-data-missing", f"app data folder {home} is missing or not mounted", errno.ENOENT)
+            raise PrefixError("app-data-missing", f"app data folder {_scrub_user_path(home)} is missing or not mounted", errno.ENOENT)
         if not stat.S_ISDIR(hst.st_mode):
-            raise PrefixError("app-data-missing", f"app data path {home} is not a directory", errno.ENOTDIR)
+            raise PrefixError("app-data-missing", f"app data path {_scrub_user_path(home)} is not a directory", errno.ENOTDIR)
 
     parent = os.path.dirname(os.path.normpath(prefix))
     if parent and parent != home:
         pst = _check_not_symlink(parent, "prefix parent")
         if pst is not None and not stat.S_ISDIR(pst.st_mode):
-            raise PrefixError("prefix-corrupt", f"prefix parent {parent} is not a directory", errno.ENOTDIR)
+            raise PrefixError("prefix-corrupt", f"prefix parent {_scrub_user_path(parent)} is not a directory", errno.ENOTDIR)
 
     pref_st = _check_not_symlink(prefix, "Wine prefix")
     if pref_st is not None:
         if not stat.S_ISDIR(pref_st.st_mode):
-            raise PrefixError("prefix-corrupt", f"Wine prefix path {prefix} is not a directory", errno.ENOTDIR)
+            raise PrefixError("prefix-corrupt", f"Wine prefix path {_scrub_user_path(prefix)} is not a directory", errno.ENOTDIR)
         _check_writable_dir(prefix, "Wine prefix")
         dd_st = _check_not_symlink(os.path.join(prefix, "dosdevices"), "dosdevices")
         if dd_st is not None and not stat.S_ISDIR(dd_st.st_mode):
@@ -466,7 +466,7 @@ def _update_mimeapps(mimeapps_path: pathlib.Path, desktop_name: str, mime_types:
     cur: str | None = None
     if mimeapps_path.exists():
         if not mimeapps_path.is_file():
-            raise PrefixError("mimeapps-corrupt", f"mimeapps.list is not a regular file: {mimeapps_path}", errno.EINVAL)
+            raise PrefixError("mimeapps-corrupt", f"mimeapps.list is not a regular file: {_scrub_user_path(mimeapps_path)}", errno.EINVAL)
         for line in _read_regular_text_bounded(mimeapps_path, 1024 * 1024, "mimeapps.list").splitlines():
             s = line.strip()
             if not s or s.startswith("#"):
@@ -601,7 +601,7 @@ def classify_windows_target(path: str) -> dict[str, Any]:
         finally:
             os.close(fd)
     except OSError as exc:
-        return {"kind": "invalid", "supported": False, "code": "unreadable", "message": f"Cannot read target {path}: {exc.strerror or exc}"}
+        return {"kind": "invalid", "supported": False, "code": "unreadable", "message": f"Cannot read target {sp}: {exc.strerror or exc}"}
 
     lower = os.path.basename(path).casefold()
     if lower.endswith(".msi") or head.startswith(OLE2_MSI_MAGIC):
