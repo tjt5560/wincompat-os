@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # WCOS top-level build/test entry points.
 #   make            build the PE loader
 #   make test       PE loader unit + ASan + CLI tests

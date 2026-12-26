@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # WCOS CI (DevEx M1 seed). Runs on the public mirror on GitHub. Mirrors "make test smoke boot" plus the change-gate,
 # fuzz, tsan and rust jobs.
 # CI parity: every job runs inside ONE pinned image built from testing/ci/container/Dockerfile (debian:trixie base
