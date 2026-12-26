@@ -68,7 +68,7 @@ FILE_KEYS = {"path", "size", "sha256", "license", "source"}
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+|/root(?:/[^/\\\s'\"`:;,\)\]]+)?|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+|/root(?:/[^/\\\s'\"`:;,\)\]]+)?(?=$|[/\\\s'\"`:;,\)\]])|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
     re.IGNORECASE,
 )
 _FAT_CHMOD_ERRNOS = frozenset(

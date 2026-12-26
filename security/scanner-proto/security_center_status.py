@@ -559,6 +559,7 @@ _HOME_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"/Users/[A-Za-z0-9._-]+(?:/[^\s'\"]*)?"),
     re.compile(r"/run/media/[A-Za-z0-9._-]+(?:/[^\s'\"]*)?"),
     re.compile(r"/media/[A-Za-z0-9._-]+(?:/[^\s'\"]*)?"),
+    re.compile(r"/root(?:/[^\s'\"`:;,\)\]]*)?(?=$|[/\\\s'\"`:;,\)\]])", re.IGNORECASE),
     re.compile(r"[A-Za-z]:\\Users\\[A-Za-z0-9._-]+(?:\\[^\s'\"]*)?"),
 )
 _EMAIL_PATTERN = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
