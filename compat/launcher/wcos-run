@@ -35,10 +35,20 @@ def scrub_child_env(environ):
     return env
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    re.IGNORECASE,
+)
+
+
+def _scrub_user_path(text):
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _is_virtual_fs(path):
     norm = os.path.normpath(os.path.abspath(path))
     resolved = os.path.realpath(path)
-    for cand in (path, norm, resolved):
+    for cand in (path, re.sub(r"/+", "/", path), norm, resolved):
         for pref in ("/dev", "/proc", "/sys"):
             if cand == pref or cand.startswith(pref + "/"):
                 return True
@@ -54,7 +64,7 @@ def in_app_scope(cg_file):
         return False
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0:
             return False
         raw = os.read(fd, 65537)
         if len(raw) > 65536:
@@ -85,8 +95,8 @@ def scan_child(exe):
     try:
         S = scan_module()
     except Exception as e:
-        sys.stderr.write("wcos-run: blocked: %s: scan failed\n" % exe)
-        sys.stderr.write("wcos-run: scan: cannot load wcos_scan.py: %s\n" % e)
+        sys.stderr.write("wcos-run: blocked: %s: scan failed\n" % _scrub_user_path(exe))
+        sys.stderr.write("wcos-run: scan: cannot load wcos_scan.py: %s\n" % _scrub_user_path(e))
         return 126
     hook = S.ScanHook(exe, {"exe_path": exe, "purpose": S.PURPOSE}, S.SYSTEM_BUS, S.SCAN_TIMEOUT)
     try:
@@ -130,6 +140,9 @@ def main(argv):
     exe_arg, args = argv[0], argv[1:]
     if not exe_arg or not exe_arg.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in exe_arg):
         sys.stderr.write("wcos-run: invalid executable path\n")
+        return 2
+    if ".." in exe_arg.replace("\\", "/").split("/"):
+        sys.stderr.write("wcos-run: refusing parent traversal in executable path\n")
         return 2
     # --dry-run never executes, so these test hooks are harmless there.
     cg_file = os.environ.get("WCOS_RUN_PROC_CGROUP", "/proc/self/cgroup") if dry else "/proc/self/cgroup"

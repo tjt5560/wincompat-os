@@ -66,8 +66,13 @@ MAX_INSTALLER_BYTES = 512 * 1024 * 1024
 
 
 def _is_forbidden_sys_path(raw: str) -> bool:
-    norm = os.path.normpath(raw)
-    return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
+    collapsed = re.sub(r"/+", "/", raw)
+    norm = os.path.normpath(collapsed)
+    return any(
+        cand == p or cand.startswith(p + "/")
+        for cand in (collapsed, norm)
+        for p in _FORBIDDEN_SYS_PREFIXES
+    )
 
 
 def _assert_safe_path(path: pathlib.Path | str, *, label: str = "path", allow_usr_merge: bool = False, allow_final_symlink: bool = False) -> pathlib.Path:
@@ -75,7 +80,7 @@ def _assert_safe_path(path: pathlib.Path | str, *, label: str = "path", allow_us
     if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"unsafe {label}: empty or control character")
     parts = pathlib.PurePosixPath(raw).parts
-    if ".." in parts:
+    if ".." in parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"unsafe {label}: parent traversal not allowed")
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"unsafe {label}: virtual filesystem path refused")
@@ -188,6 +193,14 @@ def _ensure_dir_writable(d: pathlib.Path, *, label: str = "output directory") ->
 def _best_effort_fchmod(fd: int, mode: int) -> None:
     try:
         os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (1, 22, 95):  # EPERM, EINVAL, EOPNOTSUPP/ENOTSUP (FAT32/exFAT)
+            raise
+
+
+def _safe_chmod(path: pathlib.Path | str, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
     except OSError as exc:
         if exc.errno not in (1, 22, 95):  # EPERM, EINVAL, EOPNOTSUPP/ENOTSUP (FAT32/exFAT)
             raise

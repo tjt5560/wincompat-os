@@ -46,12 +46,12 @@ def _assert_safe_path(path, label="path"):
     if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: empty or control-character path")
     p = pathlib.Path(raw)
-    if ".." in p.parts:
-        raise ValueError(f"{label}: refusing parent traversal {path}")
-    for cand in (raw, os.path.abspath(raw), str(p.resolve(strict=False))):
+    if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"{label}: refusing parent traversal {_scrub_user_paths(path)}")
+    for cand in (raw, re.sub(r"/+", "/", raw), os.path.abspath(raw), str(p.resolve(strict=False))):
         for pref in _FORBIDDEN_SYS_PREFIXES:
             if cand == pref or cand.startswith(pref + "/"):
-                raise ValueError(f"{label}: refusing system path {path}")
+                raise ValueError(f"{label}: refusing system path {_scrub_user_paths(path)}")
     cur = pathlib.Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
@@ -99,6 +99,14 @@ def _ensure_dir_writable(d, label="output"):
 def _best_effort_fchmod(fd, mode):
     try:
         os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (1, 22, 95):  # EPERM, EINVAL, EOPNOTSUPP/ENOTSUP (FAT32/exFAT)
+            raise
+
+
+def _safe_chmod(path, mode):
+    try:
+        os.chmod(path, mode)
     except OSError as exc:
         if exc.errno not in (1, 22, 95):  # EPERM, EINVAL, EOPNOTSUPP/ENOTSUP (FAT32/exFAT)
             raise
@@ -240,7 +248,7 @@ def payload(root, appdir=APPDIR, wintext=WINTEXT):
         (root / dst).parent.mkdir(parents=True)
         shutil.copyfile(HERE / src, root / dst)
     for p in [root, *root.rglob("*")]:
-        p.chmod(0o755 if p.is_dir() or p.suffix == ".exe" or p.name == "wcos-npp" else 0o644)
+        _safe_chmod(p, 0o755 if p.is_dir() or p.suffix == ".exe" or p.name == "wcos-npp" else 0o644)
 
 
 def tell(port, word, serial, proc, deadline):

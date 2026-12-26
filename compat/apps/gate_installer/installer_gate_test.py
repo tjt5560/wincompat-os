@@ -129,11 +129,11 @@ def stage_payload(
 
     guest_dst = sbin_dir / "wcos-installer-gate"
     shutil.copy2(HERE / "guest_installer_gate.py", guest_dst)
-    guest_dst.chmod(0o755)
+    guest._safe_chmod(guest_dst, 0o755)
 
     inst_dst = share_dir / entry["file"]
     shutil.copy2(installer_path, inst_dst)
-    inst_dst.chmod(0o644)
+    guest._safe_chmod(inst_dst, 0o644)
 
     expected = {
         "id": entry["id"],
@@ -354,7 +354,7 @@ def run_guest(
         for p in problems:
             print(f"FAIL: {p}", file=sys.stderr)
         return 1
-    print(f"PASS: DN-0005 real-installer gate test passed ({out_dir})")
+    print(f"PASS: DN-0005 real-installer gate test passed ({guest._scrub_user_paths(out_dir)})")
     return 0
 
 

@@ -106,21 +106,39 @@ class Reject(Exception):
         self.code, self.msg = code, msg
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    re.IGNORECASE,
+)
+
+
+def _scrub_user_path(text):
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _chmod_best_effort(path, mode):
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
+            raise
+
+
 def _reject_virtual_fs(path, code="bad-path"):
     norm = os.path.normpath(os.path.abspath(path))
     resolved = os.path.realpath(path)
-    for cand in (path, norm, resolved):
+    for cand in (path, re.sub(r"/+", "/", path), norm, resolved):
         for pref in ("/dev", "/proc", "/sys"):
             if cand == pref or cand.startswith(pref + "/"):
-                raise Reject(code, "refusing system path: %s" % path)
+                raise Reject(code, "refusing system path: %s" % _scrub_user_path(path))
 
 
 def load_conf(path, plan_mode):
     conf = dict(DEFAULTS)
     if not isinstance(path, str) or not path or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         raise Reject("conf-unsafe", "empty or NUL config path")
-    if ".." in path.split("/"):
-        raise Reject("conf-unsafe", "%s must not contain '..'" % path)
+    if ".." in path.replace("\\", "/").split("/"):
+        raise Reject("conf-unsafe", "%s must not contain '..'" % _scrub_user_path(path))
     _reject_virtual_fs(path, code="conf-unsafe")
     anc = os.path.dirname(os.path.abspath(path))
     while anc and anc != "/":
@@ -142,7 +160,9 @@ def load_conf(path, plan_mode):
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise Reject("conf-unsafe", "%s must be a regular file" % path)
+            raise Reject("conf-unsafe", "%s must be a regular file" % _scrub_user_path(path))
+        if (st.st_mode & 0o444) == 0:
+            raise Reject("conf-unsafe", "%s is unreadable (mode 0000)" % _scrub_user_path(path))
         if st.st_size > 256 * 1024:
             raise Reject("conf-unsafe", "%s exceeds 256 KiB limit" % path)
         if not plan_mode and (st.st_uid != 0 or st.st_mode & 0o022):
@@ -690,14 +710,14 @@ def _make_tree_user_writable(root):
         try:
             st = os.lstat(dirpath)
             if not stat.S_ISLNK(st.st_mode):
-                os.chmod(dirpath, stat.S_IMODE(st.st_mode) | stat.S_IWUSR)
+                _chmod_best_effort(dirpath, stat.S_IMODE(st.st_mode) | stat.S_IWUSR)
         except OSError:
             raise
         for name in filenames:
             p = os.path.join(dirpath, name)
             st = os.lstat(p)
             if not stat.S_ISLNK(st.st_mode):
-                os.chmod(p, stat.S_IMODE(st.st_mode) | stat.S_IWUSR)
+                _chmod_best_effort(p, stat.S_IMODE(st.st_mode) | stat.S_IWUSR)
 
 
 DISK_FULL = (errno.ENOSPC, errno.EDQUOT)
@@ -751,7 +771,7 @@ def copy_prefix_template(prefix, template_dir, wine_bin):
         os.mkdir(prefix, 0o700)
         created = True
     else:
-        os.chmod(prefix, 0o700)
+        _chmod_best_effort(prefix, 0o700)
     try:
         mark, reg = os.path.join(prefix, COPY_MARK), os.path.join(prefix, "system.reg")
         mfd = os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), 0o600)
@@ -770,7 +790,7 @@ def copy_prefix_template(prefix, template_dir, wine_bin):
             raise OSError(errno.EEXIST, "refusing to overwrite pre-existing %s" % tmp_reg)
         shutil.copy2(src_reg, tmp_reg)
         _make_tree_user_writable(prefix)
-        os.chmod(prefix, 0o700)
+        _chmod_best_effort(prefix, 0o700)
         _fsync_path(tmp_reg)
         os.sync()
         os.rename(tmp_reg, reg)
@@ -804,7 +824,7 @@ def prepare_prefix(prefix, template_dir=None, wine_bin=None):
     prefix_skeleton(prefix)
     if os.path.isdir(prefix):
         try:
-            os.chmod(prefix, 0o700)
+            _chmod_best_effort(prefix, 0o700)
         except OSError:
             pass
         try:
@@ -1218,10 +1238,11 @@ def main(argv):
         sys.stderr.write("wcos-run-helper: display: %s\n" % S.printable(str(e), 300))
         return 126
     except Reject as e:
+        msg = _scrub_user_path(e.msg)
         if ns.json:
-            print(json.dumps({"ok": False, "error": e.code, "message": e.msg}, sort_keys=True, allow_nan=False))
+            print(json.dumps({"ok": False, "error": e.code, "message": msg}, sort_keys=True, allow_nan=False))
         else:
-            sys.stderr.write("wcos-run-helper: %s: %s\n" % (e.code, e.msg))
+            sys.stderr.write("wcos-run-helper: %s: %s\n" % (e.code, msg))
             print("error=" + e.code)
         return 2
     if ns.plan:

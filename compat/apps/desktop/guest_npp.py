@@ -66,12 +66,12 @@ def _assert_safe_path(path, label="path"):
     if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: empty or control-character path")
     p = pathlib.Path(raw)
-    if ".." in p.parts:
-        raise ValueError(f"{label}: refusing parent traversal {path}")
-    for cand in (raw, os.path.abspath(raw), str(p.resolve(strict=False))):
+    if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"{label}: refusing parent traversal {_scrub_user_paths(path)}")
+    for cand in (raw, re.sub(r"/+", "/", raw), os.path.abspath(raw), str(p.resolve(strict=False))):
         for pref in _FORBIDDEN_SYS_PREFIXES:
             if cand == pref or cand.startswith(pref + "/"):
-                raise ValueError(f"{label}: refusing system path {path}")
+                raise ValueError(f"{label}: refusing system path {_scrub_user_paths(path)}")
     cur = pathlib.Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):

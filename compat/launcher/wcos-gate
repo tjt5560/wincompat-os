@@ -13,14 +13,22 @@ case "$fifo" in
     /*) ;;
     *) exit 126 ;;
 esac
+case "$fifo" in
+    *\\*) exit 126 ;;
+esac
 case "/$fifo/" in
     */../*) exit 126 ;;
 esac
-case "$fifo" in
+_norm=$fifo
+while case "$_norm" in //*) true ;; *) false ;; esac; do
+    _norm=${_norm#/}
+done
+case "$_norm" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) exit 126 ;;
 esac
 [ ! -L "$fifo" ] || exit 126
 [ -p "$fifo" ] || exit 126
+[ -r "$fifo" ] || exit 126
 _anc=${fifo%/*}
 while [ -n "$_anc" ] && [ "$_anc" != "/" ]; do
     [ ! -L "$_anc" ] || exit 126
