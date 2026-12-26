@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # CI
 
 - `.github/workflows/ci.yml` is the GitHub Actions pipeline. CI is GitHub Actions on the public GitHub

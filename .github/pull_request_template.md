@@ -1,6 +1,7 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 <!--
 WCOS pull request. Rules: docs/CLEAN_ROOM_AND_IP_GUIDELINES.md (canonical clean-room and IP
-guidelines) and CONTRI`UTING.md. PRs without provenance are not reviewed.
+guidelines) and CONTRIBUTING.md. PRs without provenance are not reviewed.
 -->
 
 ## What and why

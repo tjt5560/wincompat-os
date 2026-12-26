@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # DevEx / Tooling / Infrastructure — Milestone 1 (stub, due M1 (month 1), ongoing)
 
 **Goal:** every engineer can build, test and debug any component with one command, and CI gates every merge.

@@ -8047,3 +8047,11 @@ timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.makefile-workflows-ci-devex-and-tools-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_makefile_workflows_ci_devex_and_tools_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
