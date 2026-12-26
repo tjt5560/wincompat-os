@@ -26,11 +26,23 @@ umask 077
 
 _scrub_path() {
   local s="${1:-}"
-  if command -v sed >/dev/null 2>&1; then
-    printf '%s' "$s" | sed -E 's#(/(home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\\[:space:]'\''",;]+#\1[REDACTED]#g' | tr '\000-\037\177' ' '
-  else
-    printf '%s' "$s" | tr '\000-\037\177' ' '
+  local sed_bin="" tr_bin=""
+  sed_bin="$(command -v sed 2>/dev/null || true)"
+  if [ -z "$sed_bin" ] && [ -x /usr/bin/sed ]; then sed_bin=/usr/bin/sed; fi
+  if [ -z "$sed_bin" ] && [ -x /bin/sed ]; then sed_bin=/bin/sed; fi
+  tr_bin="$(command -v tr 2>/dev/null || true)"
+  if [ -z "$tr_bin" ] && [ -x /usr/bin/tr ]; then tr_bin=/usr/bin/tr; fi
+  if [ -z "$tr_bin" ] && [ -x /bin/tr ]; then tr_bin=/bin/tr; fi
+  if [ -n "$sed_bin" ]; then
+    s="$(printf '%s' "$s" | "$sed_bin" -E \
+      -e 's#([A-Za-z]:[/\\]+Users[/\\]+)[^/\\[:space:]:",;'\'']+#\1[REDACTED]#g' \
+      -e 's#(/(home|Users|run/media|media|mnt)/)[^/[:space:]:",;'\'']+#\1[REDACTED]#g' \
+      -e 's#(^|[[:space:]:",;'\''])/root(/|$)#\1/root/[REDACTED]\2#g')"
   fi
+  if [ -n "$tr_bin" ]; then
+    s="$(printf '%s' "$s" | "$tr_bin" '\000-\037\177' ' ')"
+  fi
+  printf '%s' "$s"
 }
 
 _reject_unreadable_file() {
@@ -52,7 +64,7 @@ _reject_unreadable_file() {
 _reject_readonly_dir() {
   local label="$1" dir="$2"
   local probe="$dir"
-  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+  while [ ! -e "$probe" ] && [ ! -L "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
     probe="$(dirname -- "$probe")"
   done
   if [ -d "$probe" ]; then
@@ -355,7 +367,7 @@ if [ -n "$PERSIST_DIR" ]; then
   mkdir -p "$RUN"
 else
   RUN="$(mktemp -d "${TMPDIR:-/tmp}/wcos-vm-run.XXXXXX")"
-  chmod 700 "$RUN"
+  chmod 700 "$RUN" 2>/dev/null || true
   CLEANUP_RUN=1
 fi
 cleanup() {
@@ -388,7 +400,8 @@ if [ "$KEEP_REBOOT" = 0 ]; then
 fi
 
 if [ -n "$SERIAL_LOG" ]; then
-  mkdir -p "$(dirname "$SERIAL_LOG")"
+  _reject_readonly_dir "SERIAL_LOG" "$(dirname -- "$SERIAL_LOG")"
+mkdir -p "$(dirname "$SERIAL_LOG")"
   : > "$SERIAL_LOG"
   QEMU_ARGS+=(-monitor none -serial "file:$SERIAL_LOG")
 fi

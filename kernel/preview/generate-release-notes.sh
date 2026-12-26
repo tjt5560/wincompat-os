@@ -9,11 +9,23 @@ umask 077
 
 _scrub_path() {
   local s="${1:-}"
-  if command -v sed >/dev/null 2>&1; then
-    printf '%s' "$s" | sed -E 's#(/(home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\\[:space:]'\''",;]+#\1[REDACTED]#g' | tr '\000-\037\177' ' '
-  else
-    printf '%s' "$s" | tr '\000-\037\177' ' '
+  local sed_bin="" tr_bin=""
+  sed_bin="$(command -v sed 2>/dev/null || true)"
+  if [ -z "$sed_bin" ] && [ -x /usr/bin/sed ]; then sed_bin=/usr/bin/sed; fi
+  if [ -z "$sed_bin" ] && [ -x /bin/sed ]; then sed_bin=/bin/sed; fi
+  tr_bin="$(command -v tr 2>/dev/null || true)"
+  if [ -z "$tr_bin" ] && [ -x /usr/bin/tr ]; then tr_bin=/usr/bin/tr; fi
+  if [ -z "$tr_bin" ] && [ -x /bin/tr ]; then tr_bin=/bin/tr; fi
+  if [ -n "$sed_bin" ]; then
+    s="$(printf '%s' "$s" | "$sed_bin" -E \
+      -e 's#([A-Za-z]:[/\\]+Users[/\\]+)[^/\\[:space:]:",;'\'']+#\1[REDACTED]#g' \
+      -e 's#(/(home|Users|run/media|media|mnt)/)[^/[:space:]:",;'\'']+#\1[REDACTED]#g' \
+      -e 's#(^|[[:space:]:",;'\''])/root(/|$)#\1/root/[REDACTED]\2#g')"
   fi
+  if [ -n "$tr_bin" ]; then
+    s="$(printf '%s' "$s" | "$tr_bin" '\000-\037\177' ' ')"
+  fi
+  printf '%s' "$s"
 }
 
 _reject_unreadable_file() {
@@ -35,7 +47,7 @@ _reject_unreadable_file() {
 _reject_readonly_dir() {
   local label="$1" dir="$2"
   local probe="$dir"
-  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+  while [ ! -e "$probe" ] && [ ! -L "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
     probe="$(dirname -- "$probe")"
   done
   if [ -d "$probe" ]; then
@@ -187,7 +199,7 @@ fi
 if [ -n "${TMPDIR+x}" ]; then _reject_unsafe_path "TMPDIR" "$TMPDIR"; fi
 OUT_TMP=""
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/wcos-relnotes.XXXXXX")"
-chmod 700 "$TMP_ROOT"
+chmod 700 "$TMP_ROOT" 2>/dev/null || true
 trap 'rm -rf "$TMP_ROOT"; [ -n "$OUT_TMP" ] && rm -f "$OUT_TMP" || true' EXIT INT TERM
 
 META_JSON="$TMP_ROOT/records.jsonl"
@@ -420,7 +432,7 @@ if [ -n "$OUTPUT" ]; then
   _reject_readonly_dir "--output" "$out_dir"
   mkdir -p "$out_dir"
   OUT_TMP="$(mktemp "$out_dir/.wcos-relnotes-out.XXXXXX")"
-  chmod 600 "$OUT_TMP"
+  chmod 600 "$OUT_TMP" 2>/dev/null || true
   printf '%s\n' "$MD" > "$OUT_TMP"
   mv -f "$OUT_TMP" "$OUTPUT"
   OUT_TMP=""

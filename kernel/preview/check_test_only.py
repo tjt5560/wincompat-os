@@ -37,7 +37,9 @@ MAX_START_MIB = 1 << 20  # 1 TiB upper bound on guest disk offset
 MAX_GPT_ENTRIES = 1024
 MIN_GPT_ENTRY_SIZE = 128
 MAX_GPT_ENTRY_SIZE = 4096
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\\\s'"\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+"""
+)
 _FAT_CHMOD_ERRNOS = frozenset(
     e
     for e in (
