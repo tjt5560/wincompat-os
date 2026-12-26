@@ -45,10 +45,8 @@ MAX_TOTAL_UNCOMPRESSED = 512 * 1024 * 1024  # 512 MiB
 MAX_MEMBER_BYTES = 128 * 1024 * 1024  # 128 MiB
 MAX_COMPRESSION_RATIO = 100.0
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024  # 512 MiB cap on raw archive file size
-_USER_PATH_RE = re.compile(
-    r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+"
-)
-_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"`:;,)\]]+")
+_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+", re.IGNORECASE)
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)\]]+", re.IGNORECASE)
 _FAT_CHMOD_ERRNOS = frozenset(
     e for e in (
         errno.EPERM,
@@ -138,21 +136,22 @@ def _parse_cli_path(raw: str | Path) -> Path:
 def _reject_system_path(path: Path) -> None:
     raw = str(path)
     if not raw.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
-        raise ValueError(f"invalid path: {path!r}")
+        raise ValueError(f"invalid path: {_scrub_user_path(path)!r}")
     if ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing '..' traversal path: {path}")
-    for candidate in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
+        raise ValueError(f"refusing '..' traversal path: {_scrub_user_path(path)}")
+    slash_norm = re.sub(r"^/+", "/", raw) if raw.startswith("/") else raw
+    for candidate in (slash_norm, os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
-            raise ValueError(f"refusing system path: {path}")
+            raise ValueError(f"refusing system path: {_scrub_user_path(path)}")
     try:
         st_self = os.lstat(raw)
     except FileNotFoundError:
         st_self = None
     if st_self is not None:
         if stat.S_ISLNK(st_self.st_mode):
-            raise ValueError(f"refusing symlinked path: {path}")
+            raise ValueError(f"refusing symlinked path: {_scrub_user_path(path)}")
         if stat.S_ISFIFO(st_self.st_mode) or stat.S_ISSOCK(st_self.st_mode) or stat.S_ISBLK(st_self.st_mode) or stat.S_ISCHR(st_self.st_mode):
-            raise ValueError(f"refusing special file path: {path}")
+            raise ValueError(f"refusing special file path: {_scrub_user_path(path)}")
     cur = Path(os.path.abspath(raw)).parent
     seen: set[str] = set()
     while str(cur) not in seen:
@@ -163,9 +162,9 @@ def _reject_system_path(path: Path) -> None:
             st_cur = None
         if st_cur is not None:
             if stat.S_ISLNK(st_cur.st_mode):
-                raise ValueError(f"refusing symlinked ancestor: {cur}")
+                raise ValueError(f"refusing symlinked ancestor: {_scrub_user_path(cur)}")
             if not stat.S_ISDIR(st_cur.st_mode):
-                raise ValueError(f"refusing non-directory ancestor: {cur}")
+                raise ValueError(f"refusing non-directory ancestor: {_scrub_user_path(cur)}")
         if cur.parent == cur:
             break
         cur = cur.parent

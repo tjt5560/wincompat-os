@@ -193,10 +193,8 @@ def _clean_label(raw: str, max_len: int = MAX_PATH_LEN) -> str:
     return "".join(ch for ch in raw if ord(ch) >= 0x20 and ord(ch) != 0x7F).strip()[:max_len]
 
 
-_USER_PATH_RE = re.compile(
-    r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+"
-)
-_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"`:;,)\]]+")
+_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+", re.IGNORECASE)
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)\]]+", re.IGNORECASE)
 
 
 def _scrub_user_path(text: object) -> str:

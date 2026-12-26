@@ -175,8 +175,8 @@ def _reject_constant(tok: str) -> Any:
     raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
 
 
-_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+")
-_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"`:;,)\]]+")
+_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+", re.IGNORECASE)
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)\]]+", re.IGNORECASE)
 
 
 def _scrub_user_path(text: object) -> str:
@@ -225,7 +225,8 @@ def _check_safe_path(path: Path | str, label: str = "path") -> Path:
         raise ValueError(f"invalid {label}: empty, NUL, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {_scrub_user_path(raw)}")
-    for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
+    slash_norm = re.sub(r"^/+", "/", raw) if raw.startswith("/") else raw
+    for cand in (slash_norm, os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
                 raise ValueError(f"refusing system path in {label}: {_scrub_user_path(raw)}")
@@ -264,7 +265,7 @@ def _read_regular_no_follow(path: Path, max_bytes: int) -> bytes:
         if (st.st_mode & 0o444) == 0:
             raise PermissionError(f"permissions store is unreadable (mode 000): {_scrub_user_path(path)}")
         if st.st_size > max_bytes:
-            raise ValueError(f"file exceeds {max_bytes} bytes: {path}")
+            raise ValueError(f"file exceeds {max_bytes} bytes: {_scrub_user_path(path)}")
         chunks: list[bytes] = []
         total = 0
         while True:
@@ -273,7 +274,7 @@ def _read_regular_no_follow(path: Path, max_bytes: int) -> bytes:
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError(f"file exceeds {max_bytes} bytes: {path}")
+                raise ValueError(f"file exceeds {max_bytes} bytes: {_scrub_user_path(path)}")
             chunks.append(chunk)
         return b"".join(chunks)
     finally:

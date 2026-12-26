@@ -42,10 +42,8 @@ class LineTooLongError(ValueError):
 
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
-_USER_PATH_RE = re.compile(
-    r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+"
-)
-_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"`:;,)\]]+")
+_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+", re.IGNORECASE)
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)\]]+", re.IGNORECASE)
 _FAT_CHMOD_ERRNOS = frozenset(
     e for e in (
         errno.EPERM,
@@ -104,7 +102,8 @@ def _assert_safe_path(path: str, *, label: str = "path") -> str:
     sp = _scrub_user_path(path)
     if ".." in path.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {sp}")
-    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+    slash_norm = re.sub(r"^/+", "/", path) if path.startswith("/") else path
+    for cand in (slash_norm, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
                 raise ValueError(f"refusing system path in {label}: {sp}")

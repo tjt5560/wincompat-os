@@ -181,8 +181,8 @@ def _parse_cli_path(raw: str | Path) -> Path:
     return Path(raw_s)
 
 
-_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+")
-_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"`:;,)\]]+")
+_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+", re.IGNORECASE)
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)\]]+", re.IGNORECASE)
 
 
 def _scrub_user_path(text: object) -> str:
@@ -224,8 +224,9 @@ def _reject_system_path(path: Path) -> None:
     if not raw.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise ValueError("invalid receipts path")
     if ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing parent-traversal path: {path}")
-    for candidate in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
+        raise ValueError(f"refusing parent-traversal path: {_scrub_user_path(path)}")
+    slash_norm = re.sub(r"^/+", "/", raw) if raw.startswith("/") else raw
+    for candidate in (slash_norm, os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
             raise ValueError(f"refusing system path: {_scrub_user_path(path)}")
     try:

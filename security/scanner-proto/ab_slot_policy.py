@@ -583,8 +583,8 @@ def _reject_constant(token: str) -> Any:
     raise ValueError(f"disallowed JSON constant: {token!r}")
 
 
-_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+")
-_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"`:;,)\]]+")
+_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s\'\"`:;,)\]]+", re.IGNORECASE)
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+", re.IGNORECASE)
 
 
 def _scrub_user_path(text: object) -> str:
@@ -631,7 +631,8 @@ def _check_safe_path(path: str, label: str = "state path") -> None:
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if ".." in parts:
         raise ABSlotPolicyError("io", f"{label} must not contain '..': {_scrub_user_path(path)}")
-    for candidate in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+    slash_norm = re.sub(r"^/+", "/", path) if path.startswith("/") else path
+    for candidate in (slash_norm, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
             raise ABSlotPolicyError("io", f"{label} must not point into /dev, /proc, or /sys: {_scrub_user_path(path)}")
     try:
@@ -702,7 +703,7 @@ def save_state_file(path: str, state: dict[str, Any]) -> None:
     valid = validate_ab_state(state)
     _check_safe_path(path, "state path")
     if os.path.isdir(path):
-        raise ABSlotPolicyError("io", f"state destination must not be a directory: {path}")
+        raise ABSlotPolicyError("io", f"state destination must not be a directory: {_scrub_user_path(path)}")
     parent = os.path.dirname(os.path.abspath(path))
     _assert_writable_dir(parent, "state directory")
     try:
