@@ -8927,3 +8927,35 @@ timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.guest-desktop-installer-gate-and-watch-opens-fail-closed-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_guest_desktop_installer_gate_and_watch_opens_fail_closed_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.build-initramfs-build-rootfs-and-install-guest-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_build_initramfs_build_rootfs_and_install_guest_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.phase5-security-verify-wcos-broker-and-sandbox-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_phase5_security_verify_wcos_broker_and_sandbox_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.mockup-and-spike-harness-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_mockup_and_spike_harness_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
