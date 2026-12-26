@@ -45,20 +45,24 @@ def _load_from_path(name: str, path: pathlib.Path) -> types.ModuleType:
 class AppsBatch3SixModulesStrictV2ParityContractTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="wcos-apps-b3-v2-")
+        self.addCleanup(self._tmp.cleanup)
         self.archive = pathlib.Path(self._tmp.name) / "archive"
         self.apps_dir = self.archive / "compat" / "apps"
         self.apps_dir.mkdir(parents=True, exist_ok=True)
+        support_modules = ("compat_report.py", "feedback_triage.py")
+        for name in TARGET_MODULES + support_modules:
+            src = REPO_ROOT / "compat" / "apps" / name
+            if src.is_file():
+                shutil.copyfile(src, self.apps_dir / name)
+        apps_dir_str = str(self.apps_dir)
+        sys.path.insert(0, apps_dir_str)
+        self.addCleanup(lambda: sys.path.remove(apps_dir_str) if apps_dir_str in sys.path else None)
         for name in TARGET_MODULES:
-            shutil.copy2(REPO_ROOT / "compat" / "apps" / name, self.apps_dir / name)
+            self.addCleanup(sys.modules.pop, f"_wcos_b3_{name[:-3]}", None)
         self.mods = {
             name[:-3]: _load_from_path(f"_wcos_b3_{name[:-3]}", self.apps_dir / name)
             for name in TARGET_MODULES
         }
-
-    def tearDown(self) -> None:
-        for name in TARGET_MODULES:
-            sys.modules.pop(f"_wcos_b3_{name[:-3]}", None)
-        self._tmp.cleanup()
 
     def test_unified_pii_scrubbing_all_six_modules(self) -> None:
         bs = chr(92)
