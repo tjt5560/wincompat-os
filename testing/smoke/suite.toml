@@ -8423,3 +8423,27 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.manifests-and-peloader-fixtures-hygiene-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_manifests_and_peloader_fixtures_hygiene_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.specs-packaging-and-guest-sec3-selfcheck-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_specs_packaging_and_guest_sec3_selfcheck_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.spike-sources-protocols-and-mockup-baseline-pngs-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/spike/tests/test_spike_sources_protocols_and_mockup_baseline_pngs_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
