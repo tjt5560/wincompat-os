@@ -8311,3 +8311,19 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.launcher-guest-units-and-hung-c-hardening-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_launcher_guest_units_and_hung_c_hardening_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.cargo-vendor-and-native-test-helpers-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_cargo_vendor_and_native_test_helpers_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]

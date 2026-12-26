@@ -717,6 +717,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.baseline-and-boot-guest-spdx-offline-nonroot-parity-contract",
         "security.dbus-rules-and-systemd-units-spdx-schema-and-sandbox-contract",
         "testing.hooks-rust-deny-and-preview-parity-contract",
+        "compat.launcher-guest-units-and-hung-c-hardening-contract",
+        "shell.cargo-vendor-and-native-test-helpers-parity-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
