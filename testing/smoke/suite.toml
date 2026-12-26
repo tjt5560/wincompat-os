@@ -9015,3 +9015,35 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.baseline-compare-measure-and-phase6-tuning-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_baseline_compare_measure_and_phase6_tuning_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.live-usb-trust-offline-bundle-and-secret-leak-audit-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_live_usb_trust_offline_bundle_and_secret_leak_audit_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.events-launch-lib-main-registry-start-text-safety-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_events_launch_lib_main_registry_start_text_safety_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.phase6-and-phase7-exits-and-signoff-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase7/tests/test_phase6_and_phase7_exits_and_signoff_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
