@@ -93,23 +93,36 @@ pub enum SetupMigrationStep {
 
 fn scrub_user_path(raw: &str) -> String {
     let mut out = raw.to_string();
-    for prefix in ["/home/", "/Users/", "/run/media/", "/media/"] {
-        while let Some(idx) = out.find(prefix) {
-            let after = idx + prefix.len();
-            let rest = &out[after..];
-            let end = rest.find('/').map(|n| after + n).unwrap_or(out.len());
-            out.replace_range(idx..end, "/<user-dir>");
-        }
-    }
-    for prefix in ["C:\\Users\\", "c:\\Users\\"] {
+    for prefix in ["/home/", "/Users/", "/run/media/", "/media/", "/mnt/"] {
         while let Some(idx) = out.find(prefix) {
             let after = idx + prefix.len();
             let rest = &out[after..];
             let end = rest
+                .find(['/', '\\'])
+                .map(|n| after + n)
+                .unwrap_or(out.len());
+            out.replace_range(idx..end, "/<user-dir>");
+        }
+    }
+    let mut idx = 0;
+    while idx + 9 <= out.len() {
+        let b = out.as_bytes();
+        let is_win = b[idx].is_ascii_alphabetic()
+            && b[idx + 1] == b':'
+            && (b[idx + 2] == b'\\' || b[idx + 2] == b'/')
+            && out[idx + 3..].len() >= 6
+            && (out[idx + 3..idx + 9].eq_ignore_ascii_case("Users\\")
+                || out[idx + 3..idx + 9].eq_ignore_ascii_case("Users/"));
+        if is_win {
+            let after = idx + 9;
+            let end = out[after..]
                 .find(['\\', '/'])
                 .map(|n| after + n)
                 .unwrap_or(out.len());
             out.replace_range(idx..end, "/<user-dir>");
+            idx += "/<user-dir>".len();
+        } else {
+            idx += out[idx..].chars().next().map_or(1, char::len_utf8);
         }
     }
     out
@@ -149,8 +162,9 @@ fn validate_safe_user_path(path: &Path) -> Result<String, String> {
             scrub_user_path(&s)
         ));
     }
+    let vfs = format!("/{}", s.trim_start_matches('/'));
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == sys_prefix[..sys_prefix.len() - 1] {
+        if vfs.starts_with(sys_prefix) || vfs == sys_prefix[..sys_prefix.len() - 1] {
             return Err(format!("refusing system path: {}", scrub_user_path(&s)));
         }
     }

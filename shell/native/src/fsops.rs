@@ -86,7 +86,11 @@ impl Error {
             _ if matches!(e.raw_os_error(), Some(5 | 6 | 19 | 116)) => {
                 Error::DriveDisconnected(path.to_path_buf())
             }
-            _ => Error::Other(format!("{e} ({})", display_name(path))),
+            _ => Error::Other(format!(
+                "{} ({})",
+                crate::text::scrub_user_path(&e.to_string()),
+                display_name(path)
+            )),
         }
     }
 
@@ -1164,18 +1168,20 @@ pub fn is_forbidden_system_path(p: &Path) -> bool {
         || s.contains('\0')
         || s.chars().any(|c| c.is_control())
         || p.components().any(|c| matches!(c, Component::ParentDir))
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return true;
     }
-    if s == "/dev/shm" || s.starts_with("/dev/shm/") {
+    let vfs = format!("/{}", s.trim_start_matches('/'));
+    if vfs == "/dev/shm" || vfs.starts_with("/dev/shm/") {
         return false;
     }
-    s == "/dev"
-        || s.starts_with("/dev/")
-        || s == "/proc"
-        || s.starts_with("/proc/")
-        || s == "/sys"
-        || s.starts_with("/sys/")
+    vfs == "/dev"
+        || vfs.starts_with("/dev/")
+        || vfs == "/proc"
+        || vfs.starts_with("/proc/")
+        || vfs == "/sys"
+        || vfs.starts_with("/sys/")
 }
 
 fn reject_system_path(p: &Path) -> Result<()> {

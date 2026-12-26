@@ -114,8 +114,9 @@ fn is_safe_preview_path(path: &Path) -> bool {
     {
         return false;
     }
+    let vfs = format!("/{}", s.trim_start_matches('/'));
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+        if vfs.starts_with(sys_prefix) || vfs == sys_prefix[..sys_prefix.len() - 1] {
             return false;
         }
     }
@@ -189,11 +190,16 @@ pub fn sandboxed_previewer_argv(kind: PreviewKind, file_path: &Path) -> Option<V
     if file_path
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
+        || path_str
+            .replace('\\', "/")
+            .split('/')
+            .any(|seg| seg == "..")
     {
         return None;
     }
+    let vfs = format!("/{}", path_str.trim_start_matches('/'));
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if path_str.starts_with(sys_prefix) || path_str == &sys_prefix[..sys_prefix.len() - 1] {
+        if vfs.starts_with(sys_prefix) || vfs == sys_prefix[..sys_prefix.len() - 1] {
             return None;
         }
     }
@@ -201,7 +207,11 @@ pub fn sandboxed_previewer_argv(kind: PreviewKind, file_path: &Path) -> Option<V
         return None;
     }
     if let Ok(meta) = fs::symlink_metadata(file_path) {
-        if meta.file_type().is_symlink() || !meta.is_file() {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.file_type().is_symlink()
+            || !meta.is_file()
+            || (meta.permissions().mode() & 0o444) == 0
+        {
             return None;
         }
     }

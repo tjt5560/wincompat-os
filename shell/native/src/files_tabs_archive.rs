@@ -42,8 +42,9 @@ fn validate_safe_absolute_file_path(p: &Path) -> Result<String, String> {
     {
         return Err("path traversal, control char, oversized, or NUL rejected".into());
     }
+    let vfs = format!("/{}", s.trim_start_matches('/'));
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+        if vfs.starts_with(sys_prefix) || vfs == sys_prefix[..sys_prefix.len() - 1] {
             return Err("system path rejected".into());
         }
     }

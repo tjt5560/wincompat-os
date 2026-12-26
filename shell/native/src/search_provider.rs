@@ -340,11 +340,20 @@ pub fn load_provider_from_file(path: &std::path::Path) -> SearchProvider {
     let Some(raw_path) = path.to_str() else {
         return SearchProvider::None;
     };
+    let vfs = format!("/{}", raw_path.trim_start_matches('/'));
     if !path.is_absolute()
         || raw_path.len() > 4096
         || raw_path.contains('\0')
         || raw_path.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw_path
+            .replace('\\', "/")
+            .split('/')
+            .any(|seg| seg == "..")
+        || matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return SearchProvider::None;
     }
@@ -378,10 +387,14 @@ pub fn load_provider_from_file(path: &std::path::Path) -> SearchProvider {
     else {
         return SearchProvider::None;
     };
+    use std::os::unix::fs::PermissionsExt;
     let Ok(fmeta) = file.metadata() else {
         return SearchProvider::None;
     };
-    if !fmeta.is_file() || fmeta.len() as usize > MAX_CUSTOM_TEMPLATE_LEN {
+    if !fmeta.is_file()
+        || fmeta.len() as usize > MAX_CUSTOM_TEMPLATE_LEN
+        || (fmeta.permissions().mode() & 0o444) == 0
+    {
         return SearchProvider::None;
     }
     let mut buf = Vec::new();

@@ -130,11 +130,13 @@ pub fn check_ready_log_dir_writable(log_path: &std::path::Path) -> Result<(), &'
         || log_path
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return Err("Ready log path is not allowed.");
     }
+    let vfs = format!("/{}", raw.trim_start_matches('/'));
     for sys in ["/dev/", "/proc/", "/sys/"] {
-        if raw.starts_with(sys) || raw == sys[..sys.len() - 1] {
+        if vfs.starts_with(sys) || vfs == sys[..sys.len() - 1] {
             return Err("System paths are not allowed for ready logs.");
         }
     }
@@ -153,8 +155,12 @@ pub fn check_ready_log_dir_writable(log_path: &std::path::Path) -> Result<(), &'
     let Ok(meta) = std::fs::symlink_metadata(dir) else {
         return Err("Ready log folder is unavailable.");
     };
+    use std::os::unix::fs::PermissionsExt;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err("Ready log folder must be a regular directory.");
+    }
+    if (meta.permissions().mode() & 0o222) == 0 {
+        return Err("Live USB session is read-only; ready telemetry stays on stdout only.");
     }
     const O_NOFOLLOW: i32 = 0x20000;
     const O_CLOEXEC: i32 = 0x80000;

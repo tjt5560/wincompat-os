@@ -206,10 +206,11 @@ pub fn is_safe_batch_dir(dir: &Path) -> bool {
     {
         return false;
     }
-    if matches!(s, "/dev" | "/proc" | "/sys")
-        || s.starts_with("/dev/")
-        || s.starts_with("/proc/")
-        || s.starts_with("/sys/")
+    let vfs = format!("/{}", s.trim_start_matches('/'));
+    if matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return false;
     }
@@ -485,12 +486,22 @@ fn two_phase_rename(dir: &Path, pairs: &[(String, String)]) -> Result<(), String
             return Err(format!("stage target already exists ({tmp_name})"));
         }
         let dst = dir.join(dst_name);
-        fs::rename(&src, &tmp).map_err(|e| format!("stage rename failed ({src_name}): {e}"))?;
+        fs::rename(&src, &tmp).map_err(|e| {
+            format!(
+                "stage rename failed ({src_name}): {}",
+                crate::text::scrub_user_path(&e.to_string())
+            )
+        })?;
         temps.push((tmp, dst));
     }
     for (tmp, dst) in temps {
-        fs::rename(&tmp, &dst)
-            .map_err(|e| format!("commit rename failed ({}): {e}", dst.display()))?;
+        fs::rename(&tmp, &dst).map_err(|e| {
+            format!(
+                "commit rename failed ({}): {}",
+                crate::text::scrub_user_path(&dst.display().to_string()),
+                crate::text::scrub_user_path(&e.to_string())
+            )
+        })?;
     }
     Ok(())
 }
