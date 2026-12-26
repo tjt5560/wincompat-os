@@ -12,19 +12,19 @@ umask 077
 CALLER_PWD=$PWD
 
 _scrub_pii() {
-  local s="$*"
-  local sed_bin=""
-  if command -v sed >/dev/null 2>&1; then
-    sed_bin="sed"
-  elif [ -x /usr/bin/sed ]; then
-    sed_bin="/usr/bin/sed"
-  elif [ -x /bin/sed ]; then
-    sed_bin="/bin/sed"
+  local _sed=""
+  if command -v sed >/dev/null 2>&1; then _sed="$(command -v sed)"
+  elif [ -x /usr/bin/sed ]; then _sed=/usr/bin/sed
+  elif [ -x /bin/sed ]; then _sed=/bin/sed
   fi
-  if [ -n "$sed_bin" ]; then
-    printf '%s' "$s" | "$sed_bin" -E       -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]"'"'"':)]+#/<user-dir>#g'       -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"':)]+#/<user-dir>#g'       -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"':)]+#/<user-dir>#g'       -e 's/[[:cntrl:]]//g'
+  if [ -n "$_sed" ]; then
+    printf '%s' "$*" | "$_sed" -E \
+      -e 's#/root(/|$)#/<user-dir>\1#g' \
+      -e 's#/(home|Users|run/media|media|mnt)/[^/\\[:space:]"'"'"'):]+#/<user-dir>#g' \
+      -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#g' \
+      -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#g'
   else
-    printf '%s' "$s"
+    printf '%s' "$*"
   fi
 }
 
@@ -79,6 +79,11 @@ _reject_unsafe_path() {
     *[[:cntrl:]]*) _die_usage "$label: control character in path" ;;
   esac
   local norm_p="${p//\\//}"
+  local collapsed="$norm_p"
+  while [[ "$collapsed" == //* ]]; do collapsed="/${collapsed#//}"; done
+  case "$collapsed" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) _die_usage "$label: /dev, /proc, and /sys paths are refused ($p)" ;;
+  esac
   case "/$norm_p/" in
     */../*) _die_usage "$label: parent traversal ('..') is forbidden" ;;
   esac

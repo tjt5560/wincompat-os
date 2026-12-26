@@ -73,13 +73,13 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
         except FileNotFoundError:
             continue
         if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
-            raise ValueError(f"{label}: non-directory or symlinked ancestor refused ({anc})")
+            raise ValueError(f"{label}: non-directory or symlinked ancestor refused ({_scrub_pii(str(anc))})")
     try:
         st = os.lstat(cur)
     except FileNotFoundError:
         st = None
     if st is not None and (stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode)):
-        raise ValueError(f"{label}: special file refused ({raw!r})")
+        raise ValueError(f"{label}: special file refused ({_scrub_pii(repr(raw))})")
     return p_obj
 
 
@@ -100,8 +100,10 @@ def _assert_writable_dir(path, label: str = "directory") -> pathlib.Path:
         vfs = os.statvfs(target)
     except OSError:
         vfs = None
-    if vfs is not None and hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
-        raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
+    if vfs is not None and hasattr(os, "ST_RDONLY"):
+        fl = getattr(vfs, "f_flag", None)
+        if isinstance(fl, int) and (fl & os.ST_RDONLY):
+            raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
     return p
 
 

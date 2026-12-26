@@ -66,13 +66,13 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
         except FileNotFoundError:
             continue
         if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
-            raise ValueError(f"{label}: non-directory or symlinked ancestor refused ({anc})")
+            raise ValueError(f"{label}: non-directory or symlinked ancestor refused ({_scrub_pii(str(anc))})")
     try:
         st = os.lstat(cur)
     except FileNotFoundError:
         st = None
     if st is not None and (stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode)):
-        raise ValueError(f"{label}: special file refused ({raw!r})")
+        raise ValueError(f"{label}: special file refused ({_scrub_pii(repr(raw))})")
     return p_obj
 
 

@@ -431,25 +431,25 @@ def _assert_safe_cli_path(raw: str, label: str) -> pathlib.Path:
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ValueError(f"{label}: non-directory ancestor refused ({anc})") from exc
+            raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(anc))})") from exc
         if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
-            raise ValueError(f"{label}: symlink or non-directory ancestor refused ({anc})")
+            raise ValueError(f"{label}: symlink or non-directory ancestor refused ({_scrub_pii(str(anc))})")
     try:
         st = os.lstat(cur)
     except FileNotFoundError:
         st = None
     except NotADirectoryError as exc:
-        raise ValueError(f"{label}: non-directory ancestor refused ({cur})") from exc
+        raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(cur))})") from exc
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: symlink refused ({cur})")
+            raise ValueError(f"{label}: symlink refused ({_scrub_pii(str(cur))})")
         if (
             stat.S_ISFIFO(st.st_mode)
             or stat.S_ISSOCK(st.st_mode)
             or stat.S_ISBLK(st.st_mode)
             or stat.S_ISCHR(st.st_mode)
         ):
-            raise ValueError(f"{label}: special file refused ({cur})")
+            raise ValueError(f"{label}: special file refused ({_scrub_pii(str(cur))})")
     return p
 
 
