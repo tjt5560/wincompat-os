@@ -1,7 +1,7 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> **Last updated: 2026-12-24 22:45 ET.**
+> **Last updated: 2026-12-25 22:48 ET.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
 > For what the teams did day to day, in their own words, see the [team journal](JOURNAL.md).
@@ -14,7 +14,7 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 ## At a glance
 
-| Phase | Name | Status (2026-12-24 22:45 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-25 22:48 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | **Done** (2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed**: all six exits met; Coordinator sign-off 2026-12-16 (decision note D-0038). | closed 2026-12-16 |
@@ -23,7 +23,7 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 | 4 | Security & Updates Hardening | **Closed 2026-12-23**: all seven exits met and signed off ([PHASE4_SIGNOFF.md](roadmap/PHASE4_SIGNOFF.md)); scanner, quarantine, nftables firewall, verified boot/A/B rollback, and offline security defaults verified. | closed 2026-12-23 |
 | 5 | Installer & Dual-Boot Excellence | **Closed 2026-12-23**: all six exits met and signed off ([PHASE5_SIGNOFF.md](roadmap/PHASE5_SIGNOFF.md)); rebuilt 65.2 MiB UEFI hybrid Live ISO (`1d667e69bab20895…`), 3/3 KVM dual-boot + power-loss proofs, offline OOBE/install handoff, and Live-ISO security verification all PASS. | closed 2026-12-23 |
 | 6 | Polish & Ecosystem | **Current** (3/4 exits verified, [PHASE6_SIGNOFF.md](roadmap/PHASE6_SIGNOFF.md), refreshed 2026-12-24): Exit 1 PASS (23/24 corpus apps published in `COMPATIBILITY_LIST.md`), Exit 2 PASS (recorded KVM public demo boot on refreshed 65.9 MiB Live ISO `3e35a5fb…` + 7/7 demo apps in 11.98 s), Exit 3 PASS (`CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`, 825/825 first-party SPDX = 100%, 125/125 vendored Rust crates checked); Exit 4 pending real outside-tester feedback. | active (Dec 2026) |
-| 7 | Desktop Polish, Ecosystem & Broad Hardware Compatibility | **Verified (5/5 exits PASS, 2026-12-24)** ([PHASE7_PLAN.md](roadmap/PHASE7_PLAN.md), [PHASE7_SIGNOFF.md](roadmap/PHASE7_SIGNOFF.md)): 41/41 features (`P7-01`–`P7-41` across Tiers 1–3) + `P7-DRV` (10/10 bare-metal hardware/driver subsystems, 8 modular Kconfig fragments, `HARDWARE_DRIVER_MATRIX.md`) verified with `825/825` strict SPDX (`missing=0`), offline PII-scrubbed `wcos-system-check` diagnostics, and cross-team boundary-hardening suites. | verified 2026-12-24 |
+| 7 | Desktop Polish, Ecosystem & Broad Hardware Compatibility | **Verified (5/5 exits PASS, 2026-12-24; refreshed 2026-12-25)** ([PHASE7_PLAN.md](roadmap/PHASE7_PLAN.md), [PHASE7_SIGNOFF.md](roadmap/PHASE7_SIGNOFF.md)): 41/41 features (`P7-01`–`P7-41` across Tiers 1–3) + `P7-DRV` (10/10 bare-metal hardware/driver subsystems, 8 modular Kconfig fragments, `HARDWARE_DRIVER_MATRIX.md`) verified with `1162/1162` strict SPDX (`missing=0`), offline PII-scrubbed `wcos-system-check` diagnostics, and repo-wide strict v2 bare-metal parity suites (`791` suites in `testing/smoke/suite.toml`). | verified 2026-12-24 |
 | 8+ | Research horizon | Not scheduled | late 2027 and beyond |
 
 **Tester preview path** *(estimates)*:
@@ -608,6 +608,16 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   definitions, offline bundle, launch/search/OOBE/fsops, CLI/profiles, and Phase 6/7 CI gates),
   all registered in `testing/smoke/suite.toml`.
   (done ~2026-12-24 22:30 ET, b51dd7a3, 4741f929)
+- **Repo-wide strict v2 bare-metal parity & fail-closed hardening sweep**: audited and hardened
+  all five codebases for clean non-`.git` archive execution, `HOME=/nonexistent`, read-only Live
+  USB (`ST_RDONLY`), FAT32/exFAT `ENOSYS`-tolerant permissions, repeated leading-slash virtual-fs
+  normalization (`///proc`, `//dev`, `///sys`), symlink/traversal refusal, and unified
+  POSIX+Windows user-profile PII scrubbing — reaching 100% strict v2 coverage across `compat/apps/`,
+  `testing/`, and `kernel/systemd-image/` plus all 8 modular hardware Kconfig fragments (zero
+  merge conflicts, MPL-2.0 SPDX headers added to `wcos.config` and `gpu-hardware.config`),
+  `security/scanner-proto/`, and `shell/native/src/` (685/685 Rust tests, 619/619 shell contract
+  tests, `791` suites in `testing/smoke/suite.toml`, and `1162/1162` strict SPDX `missing=0`).
+  (done ~2026-12-25 22:30 ET, 48b08102, b6608470, 13df15de, b3bd12e8, 560d3b78)
 
 ### Tried, not passing yet
 - Nothing open. The earlier item, 7-Zip through the launch scan as a normal user, timed out in
@@ -623,7 +633,7 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   `CONTRIBUTING.md` + `LICENSES/MPL-2.0.txt` + 825/825 first-party SPDX coverage (100%) + 125/125
   vendored Rust crates checked. Active work is collecting recorded install-to-desktop feedback from
   real outside testers to close Exit 4.
-  Owners: All teams. (est. ~Dec 27 to 31)
+  Owners: All teams. (est. ~Dec 28 to 31)
 - **Bare-metal hardware validation (`P7-DRV` & `wcos-system-check`)**: exercise the verified
   10-subsystem hardware/driver matrix, offline `linux-firmware` staging, and PII-scrubbed
   `wcos-system-check` diagnostics on real test hardware alongside outside-tester USB trials.
@@ -642,7 +652,7 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   versioned interface contracts (first draft `security-broker.md` 1.0 landed), automatic checks
   (lint before commit, right-commit guard, contradicting-docs check), small always-green changes,
   tried-and-dropped log, weekly review.
-  (est. ~Dec 24 to 27)
+  (est. ~Dec 26 to 29)
 - **Validate the minimum hardware target and GPU policy**: initial KVM and TCG boot, idle RAM, and
   disk baselines (`kernel/baseline/BASELINE_REPORT.md`) pass the `PHASES.md` gates; hardware
   preflight/GPU-tier classifier (`wcos-hwcheck.py`), real-hardware GPU Kconfig fragment
@@ -826,6 +836,10 @@ The project owner settled these on 2026-12-14. Details are in
 - **Optional local AI add-on: how add-on files get onto a trial stick.**
 
 ## Changelog
+- **2026-12-25 22:48 ET:**
+  - **Repo-wide strict v2 bare-metal parity sweep**: Kernel, Compat, Security, Shell, and Testing hardened scripts, Python tools, C helpers, and native Rust shell modules for clean non-`.git` archive runs, read-only Live USBs (`ST_RDONLY`), FAT32/exFAT `ENOSYS` permissions, repeated leading-slash virtual-fs normalization, traversal/symlink refusal, and unified POSIX+Windows user-profile PII scrubbing — reaching 100% strict v2 coverage across `compat/apps/`, `testing/`, and `kernel/systemd-image/`.
+  - **Kconfig integrity & SPDX parity**: audited `wcos.config`, `gpu-hardware.config`, and all 8 `kernel/config/hardware/*.config` fragments with zero Kconfig merge conflicts, added missing MPL-2.0 SPDX headers to `wcos.config` and `gpu-hardware.config`, and verified Phase 7 exits 5/5 PASS with `1162/1162` strict SPDX coverage (`missing=0`).
+  - **Test suite expansion & Phase 6 Exit 4 readiness**: grew `testing/smoke/suite.toml` to `791` registered contract suites (with 685/685 Rust tests and 619/619 shell contract tests passing) and hardened Phase 6 Exit 4 offline tester-feedback, demo plan, and corpus coverage tooling; Phase 6 Exit 4 stays open pending recorded feedback from real outside testers.
 - **2026-12-24 22:45 ET:**
   - **Phase 7 verified PASS (5/5 exits)**: completed and verified all 41 features (`P7-01`–`P7-41` across Tiers 1–3) plus the `P7-DRV` 10-subsystem bare-metal hardware/driver track (8 modular Kconfig fragments, `HARDWARE_DRIVER_MATRIX.md`, offline `linux-firmware` staging, and Live ISO hardware-module packaging) with `825/825` strict SPDX coverage (`missing=0`; [PHASE7_SIGNOFF.md](roadmap/PHASE7_SIGNOFF.md)).
   - **Offline `wcos-system-check` diagnostics & Privacy & Trust popup**: landed the unified offline PII-scrubbed diagnostic runner staged into the Live ISO, Security and Compat check modules, a fail-closed pre-run Privacy & Trust confirmation popup in the shell, and E2E integration tests.

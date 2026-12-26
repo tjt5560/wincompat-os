@@ -193,7 +193,7 @@ Started early (Phase 2 work):
 
 ## Overview
 
-| Phase | Name | Status (2026-12-24 22:45 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-25 22:48 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | Done (exit criteria met, 2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed** 2026-12-16: all six exits met, Coordinator sign-off recorded | closed 2026-12-16 |
@@ -498,37 +498,3 @@ seamless navigation, strong recovery, consistency and long-term maintainability.
 Security, Compat and Testing as supporting teams.
 
 **Key deliverables:** the six areas in [FUTURE_STRUCTURE.md](FUTURE_STRUCTURE.md), each turned
-into tests when it is scheduled. Early phases stay focused on reliability and core features;
-these structural qualities are applied during polishing and refinement.
-
-**Exit criteria:** none scheduled yet. The measurable signals in FUTURE_STRUCTURE.md are the
-starting point.
-
-**Dependencies:** Phase 6.
-
----
-
-## Changelog
-- **2026-12-24 22:45 ET:** Phase 7 verified PASS (5/5 exits, 41/41 features + `P7-DRV` 10/10 bare-metal subsystems, 825/825 strict SPDX; see [PHASE7_SIGNOFF.md](PHASE7_SIGNOFF.md)); Phase 6 overview refreshed against Live ISO `3e35a5fb…` (Exit 4 still pending outside-tester feedback); research horizon moved to Phase 8+.
-- **2026-12-16 20:45 EST:** Phase 1 closed with the Coordinator's sign-off (decision note D-0038);
-  action 0.1 sign-off recorded; Phase 2 marked as the current phase; Current Status and overview
-  table updated.
-- **2026-12-15 00:02 ET:** phased plan created; current phase recorded as Phase 1.
-- **2026-12-15 00:05 ET:** linked FUTURE_STRUCTURE.md from Phase 6; added a brief Phase 7+
-  research horizon.
-- **2026-12-15 12:02 ET:** added the graceful-alternative flow of the App Compatibility Center
-  (docs/compat/COMPATIBILITY_CENTER.md) to Phase 2 (skeleton), Phase 3 (search and crash prompts,
-  UI) and Phase 6 (reporting loop, polish).
-- **2026-12-15 13:46 ET:** added the proposed minimum hardware target (owner proposal,
-  2026-12-15; pending validation by Kernel, Testing and Compat).
-- **2026-12-15 16:40 ET:** added the GPU support policy proposal (2026-12-15; pending
-  validation by Kernel, Testing and Compat), cross-referenced with the proposed minimum
-  hardware target.
-- **2026-12-15 17:30 ET:** overview table updated with current status and rough time ranges (the
-  2026-12-14 status is kept in a note); new Current Status section with Phase 1 exit-by-exit
-  evidence (exits 2 to 5 met, exit 6 met on the box only, exit 1 partly recorded); the earlier status
-  section is kept as history; Phase 1 status line and tester preview path added.
-- **2026-12-15 21:00 ET:** Phase 1 exit 1 recorded as met under KVM on the test PC and exit 6 as met
-  on both machines; all six Phase 1 exits now have recorded runs, with the formal close still to be
-  confirmed. Status tables and Phase 1 status line updated.
-- **2026-12-22 08:24 ET:** Phase 2 closed; Phase 3 marked as the current phase.
