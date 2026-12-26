@@ -9167,3 +9167,27 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.app-installer-compat-gate-and-compat-profile-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_app_installer_compat_gate_and_compat_profile_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.wcos-update-check-install-and-defs-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_wcos_update_check_install_and_defs_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.mockup-and-spike-harness-pii-scrubbing-and-edge-cases-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_mockup_and_spike_harness_pii_scrubbing_and_edge_cases_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
