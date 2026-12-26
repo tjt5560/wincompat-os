@@ -281,9 +281,11 @@ pub fn build_rename_preview(names: &[String], rule: &BatchRenameRule) -> BatchRe
         }
         built.push_str(&rule.prefix);
         if let Some(num) = rule.numbering {
-            let n = num
-                .start
-                .saturating_add((idx as u32).saturating_mul(num.step.max(1)));
+            let n = num.start.saturating_add(
+                u32::try_from(idx)
+                    .unwrap_or(u32::MAX)
+                    .saturating_mul(num.step.max(1)),
+            );
             let width = usize::from(num.pad_width.clamp(1, 8));
             let formatted = format!("{n:0width$}");
             match num.position {

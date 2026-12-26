@@ -89,7 +89,7 @@ fn value_str(v: &Value) -> Option<&str> {
 
 fn value_u32(v: &Value) -> Option<u32> {
     match v {
-        Value::Int(Some(n)) if *n >= 0 && *n <= u32::MAX as i64 => Some(*n as u32),
+        Value::Int(Some(n)) => u32::try_from(*n).ok(),
         _ => None,
     }
 }
@@ -199,7 +199,7 @@ impl AudioMixer {
             let binary = text::clean(raw_bin, text::MAX_APP_ID_CHARS);
             let volume_pct = obj_get(info, "volume_pct")
                 .and_then(value_u32)
-                .map(|v| clamp_volume(v.min(255) as u8))
+                .map(|v| clamp_volume(u8::try_from(v.min(255)).unwrap_or(u8::MAX)))
                 .unwrap_or(100);
             let muted = obj_get(info, "muted").and_then(value_bool).unwrap_or(false);
             let state = obj_get(info, "state")
@@ -262,7 +262,7 @@ impl AudioMixer {
         let scaled = (u16::from(clamp_volume(self.master_volume_pct))
             * u16::from(clamp_volume(s.volume_pct)))
             / 100;
-        Some(scaled.min(100) as u8)
+        Some(u8::try_from(scaled.min(100)).unwrap_or(100))
     }
 }
 
@@ -676,5 +676,12 @@ mod tests {
         std::fs::create_dir_all(tmp.join("card0")).unwrap();
         assert!(AudioMixer::detect_output_available_in(&tmp));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn checked_conversions_reject_negative_and_overflow_values() {
+        assert_eq!(value_u32(&Value::Int(Some(-1))), None);
+        assert_eq!(value_u32(&Value::Int(Some(i64::from(u32::MAX) + 1))), None);
+        assert_eq!(value_u32(&Value::Int(Some(42))), Some(42));
     }
 }

@@ -97,7 +97,9 @@ pub fn validate_local_username(raw: &str) -> Result<String, &'static str> {
         return Err("Use a local account name only — no email address or online account.");
     }
     let bytes = s.as_bytes();
-    let first = bytes[0];
+    let Some(&first) = bytes.first() else {
+        return Err("Username cannot be empty.");
+    };
     if !(first.is_ascii_lowercase() || first == b'_') {
         return Err("Start with a lowercase letter (a-z) or underscore.");
     }

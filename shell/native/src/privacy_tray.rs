@@ -68,7 +68,7 @@ fn val_bool(v: &Value) -> Option<bool> {
 
 /// Parse a `wcos-privacy-indicators-v1` JSON snapshot into a `PrivacyBadge`.
 pub fn parse_snapshot(raw: &str) -> PrivacyBadge {
-    if raw.trim().is_empty() || raw.len() > MAX_PRIVACY_JSON_BYTES as usize || raw.contains('\0') {
+    if raw.trim().is_empty() || (raw.len() as u64) > MAX_PRIVACY_JSON_BYTES || raw.contains('\0') {
         return PrivacyBadge::Degraded {
             reason: "Privacy indicator feed refused".to_string(),
         };

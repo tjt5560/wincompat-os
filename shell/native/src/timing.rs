@@ -131,7 +131,11 @@ impl FrameRecorder {
         };
         let pct = |num: usize, den: usize| -> u64 {
             let idx = (n.saturating_mul(num).saturating_sub(1)) / den;
-            sorted[idx.min(n - 1)]
+            sorted
+                .get(idx)
+                .or_else(|| sorted.last())
+                .copied()
+                .unwrap_or(0)
         };
         let dropped = sorted
             .iter()
@@ -144,7 +148,7 @@ impl FrameRecorder {
             p50_us: pct(50, 100),
             p95_us: pct(95, 100),
             p99_us: pct(99, 100),
-            max_us: sorted[n - 1],
+            max_us: sorted.last().copied().unwrap_or(0),
             total_us,
         })
     }

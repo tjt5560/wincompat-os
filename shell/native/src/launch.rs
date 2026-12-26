@@ -310,7 +310,7 @@ impl Launcher {
     pub fn check(&self, app_id: &str, title: &str, open: impl Fn() -> bool + 'static) {
         let mut running = self.running.borrow_mut();
         let hit = events::match_window(app_id, running.iter().map(|r| r.exe.as_str()));
-        if let Some(r) = hit.map(|i| &mut running[i]) {
+        if let Some(r) = hit.and_then(|i| running.get_mut(i)) {
             if r.asked.is_none() {
                 r.asked = Some((title.to_string(), Box::new(open)));
                 r.process.send_signal(events::CHECK_SIGNAL);

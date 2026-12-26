@@ -80,7 +80,10 @@ pub fn decode_state(bytes: &[u8]) -> (bool, bool, bool, bool) {
     let (mut max, mut min, mut act, mut full) = (false, false, false, false);
     let bounded = &bytes[..bytes.len().min(MAX_STATE_BYTES)];
     for chunk in bounded.chunks_exact(4) {
-        let v = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let Ok(arr) = <[u8; 4]>::try_from(chunk) else {
+            continue;
+        };
+        let v = u32::from_ne_bytes(arr);
         match v {
             STATE_MAXIMIZED => max = true,
             STATE_MINIMIZED => min = true,
@@ -281,9 +284,9 @@ pub fn group_for_taskbar(windows: &[Window], combine: bool) -> Vec<TaskButton> {
         out.push((key, vec![w]));
     }
     out.into_iter()
-        .map(|(_, group)| {
+        .filter_map(|(_, group)| {
             let active = group.iter().find(|w| w.activated && !w.minimized);
-            let primary = active.copied().unwrap_or(group[0]);
+            let primary = active.copied().or_else(|| group.first().copied())?;
             let base = if group.len() > 1 && !primary.app_id.is_empty() {
                 text::window_label("", &primary.app_id)
             } else {
@@ -294,13 +297,13 @@ pub fn group_for_taskbar(windows: &[Window], combine: bool) -> Vec<TaskButton> {
             } else {
                 base
             };
-            TaskButton {
+            Some(TaskButton {
                 primary_id: primary.id,
                 label,
                 count: group.len(),
                 activated: active.is_some(),
                 minimized: group.iter().all(|w| w.minimized),
-            }
+            })
         })
         .collect()
 }

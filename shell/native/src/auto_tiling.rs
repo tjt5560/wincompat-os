@@ -225,10 +225,11 @@ impl DesktopTilingState {
             .ok_or_else(|| "target window not present on desktop".to_string())?;
 
         // Check capacity before removing dragged_win_id from its current stack.
-        let already_in_target = self.stacks[target_stack_idx]
-            .window_ids
-            .contains(&dragged_win_id);
-        if !already_in_target && self.stacks[target_stack_idx].window_ids.len() >= MAX_STACK_TABS {
+        let Some(target_stack) = self.stacks.get(target_stack_idx) else {
+            return Err("target window stack not found".to_string());
+        };
+        let already_in_target = target_stack.window_ids.contains(&dragged_win_id);
+        if !already_in_target && target_stack.window_ids.len() >= MAX_STACK_TABS {
             return Err(format!("window stack reached max {MAX_STACK_TABS} tabs"));
         }
 
@@ -252,7 +253,9 @@ impl DesktopTilingState {
         else {
             return false;
         };
-        self.stacks[stack_idx].remove_window(window_id);
+        if let Some(stack) = self.stacks.get_mut(stack_idx) {
+            stack.remove_window(window_id);
+        }
         let sid = self.next_stack_id;
         self.next_stack_id = self.next_stack_id.saturating_add(1);
         self.stacks
@@ -283,7 +286,9 @@ impl DesktopTilingState {
 
         let mut out = Vec::with_capacity(self.stacks.len());
         if self.stacks.len() == 1 {
-            let s = &self.stacks[0];
+            let Some(s) = self.stacks.first() else {
+                return out;
+            };
             if let Some(active_id) = s.active_window_id() {
                 let outer = WorkArea {
                     x: inner_x,
@@ -308,12 +313,17 @@ impl DesktopTilingState {
         let clamped_ratio = self
             .master_ratio_bp
             .clamp(MIN_MASTER_RATIO_BP, MAX_MASTER_RATIO_BP);
-        let master_w = ((i64::from(usable_w) * i64::from(clamped_ratio)) / 10_000)
-            .clamp(1, i64::from(usable_w - 1)) as i32;
+        let master_w = i32::try_from(
+            ((i64::from(usable_w) * i64::from(clamped_ratio)) / 10_000)
+                .clamp(1, i64::from(usable_w - 1)),
+        )
+        .unwrap_or(1);
         let side_w = usable_w.saturating_sub(master_w).max(1);
         let side_x = inner_x.saturating_add(master_w).saturating_add(gap);
 
-        let master = &self.stacks[0];
+        let Some(master) = self.stacks.first() else {
+            return out;
+        };
         if let Some(active_id) = master.active_window_id() {
             let outer = WorkArea {
                 x: inner_x,
@@ -331,7 +341,7 @@ impl DesktopTilingState {
             });
         }
 
-        let side_count = (self.stacks.len() - 1) as i32;
+        let side_count = i32::try_from(self.stacks.len().saturating_sub(1)).unwrap_or(i32::MAX);
         let side_gap = if side_count > 1 {
             gap.min((inner_h / (side_count * 4)).max(0))
         } else {
@@ -386,7 +396,7 @@ impl AutoTilingManager {
             .iter()
             .position(|d| d.desktop_id == desktop_id)
         {
-            return Some(&mut self.desktops[idx]);
+            return self.desktops.get_mut(idx);
         }
         if self.desktops.len() >= MAX_TILING_DESKTOPS {
             return None;

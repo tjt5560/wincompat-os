@@ -137,15 +137,20 @@ impl VirtualDesktopManager {
             return false;
         };
         let removed = self.desktops.remove(idx);
-        let fallback_idx = idx.saturating_sub(1).min(self.desktops.len() - 1);
-        let fallback_id = self.desktops[fallback_idx].id;
+        let fallback_idx = idx
+            .saturating_sub(1)
+            .min(self.desktops.len().saturating_sub(1));
+        let Some(fallback) = self.desktops.get_mut(fallback_idx) else {
+            return false;
+        };
+        let fallback_id = fallback.id;
 
         for win_id in removed.window_ids {
-            if self.desktops[fallback_idx].window_ids.len() >= MAX_WINDOWS_PER_DESKTOP {
+            if fallback.window_ids.len() >= MAX_WINDOWS_PER_DESKTOP {
                 break;
             }
-            if !self.desktops[fallback_idx].window_ids.contains(&win_id) {
-                self.desktops[fallback_idx].window_ids.push(win_id);
+            if !fallback.window_ids.contains(&win_id) {
+                fallback.window_ids.push(win_id);
             }
         }
         for group in &mut self.snap_groups {
@@ -177,7 +182,10 @@ impl VirtualDesktopManager {
             .iter()
             .position(|d| d.id == self.active_desktop_id)
             .unwrap_or(0);
-        let next = self.desktops[(pos + 1) % self.desktops.len()].id;
+        let next = self
+            .desktops
+            .get((pos + 1) % self.desktops.len())
+            .map_or(self.active_desktop_id, |d| d.id);
         self.active_desktop_id = next;
         next
     }
@@ -191,7 +199,10 @@ impl VirtualDesktopManager {
             .iter()
             .position(|d| d.id == self.active_desktop_id)
             .unwrap_or(0);
-        let prev = self.desktops[(pos + self.desktops.len() - 1) % self.desktops.len()].id;
+        let prev = self
+            .desktops
+            .get((pos + self.desktops.len() - 1) % self.desktops.len())
+            .map_or(self.active_desktop_id, |d| d.id);
         self.active_desktop_id = prev;
         prev
     }

@@ -134,8 +134,8 @@ pub fn layout_thumbnail_grid(count: usize, area: WorkArea) -> Vec<WorkArea> {
         }
     }
 
-    let cols = best_cols as i32;
-    let rows = capped.div_ceil(best_cols) as i32;
+    let cols = i32::try_from(best_cols).unwrap_or(i32::MAX);
+    let rows = i32::try_from(capped.div_ceil(best_cols)).unwrap_or(i32::MAX);
     let gap_x = if cols > 1 {
         OVERVIEW_GAP_PX.min((inner_w / (cols * 4)).max(0))
     } else {
@@ -161,10 +161,12 @@ pub fn layout_thumbnail_grid(count: usize, area: WorkArea) -> Vec<WorkArea> {
 
     let mut rects = Vec::with_capacity(capped);
     for idx in 0..capped {
-        let row = (idx / best_cols) as i32;
-        let col = (idx % best_cols) as i32;
+        let row_usize = idx / best_cols;
+        let row = i32::try_from(row_usize).unwrap_or(i32::MAX);
+        let col = i32::try_from(idx % best_cols).unwrap_or(i32::MAX);
         let row_count = if row == rows - 1 {
-            (capped - (row as usize) * best_cols) as i32
+            i32::try_from(capped.saturating_sub(row_usize.saturating_mul(best_cols)))
+                .unwrap_or(cols)
         } else {
             cols
         };
@@ -363,11 +365,11 @@ impl OverviewState {
             .selected_window_id
             .and_then(|id| ids.iter().position(|&x| x == id))
         {
-            Some(pos) => ids[(pos + 1) % ids.len()],
-            None => ids[0],
+            Some(pos) => ids.get((pos + 1) % ids.len()).copied(),
+            None => ids.first().copied(),
         };
-        self.selected_window_id = Some(next);
-        Some(next)
+        self.selected_window_id = next;
+        next
     }
 
     pub fn select_prev(&mut self) -> Option<u64> {
@@ -380,11 +382,11 @@ impl OverviewState {
             .selected_window_id
             .and_then(|id| ids.iter().position(|&x| x == id))
         {
-            Some(pos) => ids[(pos + ids.len() - 1) % ids.len()],
-            None => ids[0],
+            Some(pos) => ids.get((pos + ids.len() - 1) % ids.len()).copied(),
+            None => ids.first().copied(),
         };
-        self.selected_window_id = Some(prev);
-        Some(prev)
+        self.selected_window_id = prev;
+        prev
     }
 
     pub fn confirm_selection(&mut self) -> Option<u64> {
