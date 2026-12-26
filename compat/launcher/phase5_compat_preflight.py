@@ -37,7 +37,8 @@ FORBIDDEN_SYSTEM_PREFIXES = ("/dev", "/proc", "/sys")
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -66,11 +67,11 @@ def _check_safe_path_boundary(path: pathlib.Path | str, label: str = "path") -> 
         raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw)
     if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"{label}: refusing parent traversal in {raw}")
-    for candidate in (raw, os.path.abspath(raw), str(p.resolve(strict=False))):
+        raise ValueError(f"{label}: refusing parent traversal in {_scrub_user_path(raw)}")
+    for candidate in (raw, re.sub(r"/+", "/", raw), os.path.abspath(raw), str(p.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
-                raise ValueError(f"{label}: refusing system path: {raw}")
+                raise ValueError(f"{label}: refusing system path: {_scrub_user_path(raw)}")
     cur = pathlib.Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
@@ -263,14 +264,17 @@ def write_preflight_evidence(evidence: dict[str, Any], out_path: pathlib.Path) -
         probe = probe.parent
     if probe.exists():
         try:
-            if os.statvfs(str(probe)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(errno.EROFS, "output directory is read-only", str(probe))
+            sv = os.statvfs(str(probe))
+            if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(probe))
         except OSError as exc:
             if exc.errno == errno.EROFS:
                 raise
         st_par = os.lstat(str(probe))
+        if stat.S_ISLNK(st_par.st_mode):
+            raise ValueError(f"output: refusing symlinked parent {_scrub_user_path(probe)}")
         if (st_par.st_mode & 0o222) == 0 or not os.access(str(probe), os.W_OK | os.X_OK):
-            raise PermissionError(errno.EACCES, "output directory is not writable", str(probe))
+            raise PermissionError(errno.EACCES, "output directory is not writable", _scrub_user_path(probe))
     if not out_path.parent.exists():
         out_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = (json.dumps(evidence, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
@@ -287,13 +291,9 @@ def write_preflight_evidence(evidence: dict[str, Any], out_path: pathlib.Path) -
     try:
         try:
             try:
-                try:
-                    os.fchmod(fd, 0o600)
-                except OSError as exc:
-                    if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
-                        raise
+                os.fchmod(fd, 0o600)
             except OSError as exc:
-                if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
                     raise
             view = memoryview(payload)
             while view:

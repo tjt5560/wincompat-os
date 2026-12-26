@@ -131,7 +131,8 @@ def _strict_json_loads(raw_text: str) -> Any:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -146,7 +147,7 @@ def _check_safe_path(path: str | os.PathLike[str]) -> Path:
     p_obj = Path(raw)
     if ".." in p_obj.parts or ".." in raw.replace("\\", "/").split("/"):
         raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing parent traversal path")
-    for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
+    for candidate in (raw, re.sub(r"/+", "/", raw), os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
             if candidate == pref or candidate.startswith(pref + "/"):
                 raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing system path")

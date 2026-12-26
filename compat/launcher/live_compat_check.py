@@ -36,11 +36,15 @@ DEFAULT_COMPAT_CENTER = REPO_ROOT / "compat" / "apps" / "compat_center.json"
 
 REQUIRED_OFFLINE_DLLS = ("mscoree", "mshtml", "winemenubuilder.exe")
 MAX_CONF_BYTES = 64 * 1024
-_USER_PATH_PII_RE = re.compile(r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)")
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    re.IGNORECASE,
+)
+_USER_PATH_PII_RE = _USER_PATH_RE
 
 
 def _scrub_user_paths(text: object) -> str:
-    return _USER_PATH_PII_RE.sub("<user-dir>", str(text))
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
 _scrub_user_path = _scrub_user_paths
@@ -74,11 +78,11 @@ def _check_safe_path_boundary(path: pathlib.Path | str, label: str) -> pathlib.P
         raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
     p_obj = pathlib.Path(raw)
     if ".." in p_obj.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"{label}: refusing parent traversal {raw}")
-    for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
+        raise ValueError(f"{label}: refusing parent traversal {_scrub_user_path(raw)}")
+    for candidate in (raw, re.sub(r"/+", "/", raw), os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
             if candidate == pref or candidate.startswith(pref + "/"):
-                raise ValueError(f"{label}: refusing system path {raw}")
+                raise ValueError(f"{label}: refusing system path {_scrub_user_path(raw)}")
     cur = pathlib.Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
@@ -119,6 +123,9 @@ def _read_regular_text(path: pathlib.Path, label: str, *, max_bytes: int = MAX_C
         raise ValueError(f"{label}: file exceeds {max_bytes} bytes")
     fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or (fst.st_mode & 0o444) == 0:
+            raise ValueError(f"{label}: refusing unreadable file {_scrub_user_path(path)}")
         raw = os.read(fd, max_bytes + 1)
     finally:
         os.close(fd)

@@ -103,14 +103,15 @@ def _check_not_symlink(path: str, label: str) -> os.stat_result | None:
 def _check_writable_dir(path: str, label: str) -> None:
     try:
         stv = os.statvfs(path)
-        if stv.f_flag & getattr(os, "ST_RDONLY", 1):
-            raise PrefixError("app-data-readonly", f"{label} {path} is on a read-only filesystem", errno.EROFS)
+        if isinstance(stv.f_flag, int) and (stv.f_flag & getattr(os, "ST_RDONLY", 1)):
+            raise PrefixError("app-data-readonly", f"{label} {_scrub_user_path(path)} is on a read-only filesystem", errno.EROFS)
     except PrefixError:
         raise
     except OSError:
         pass
-    if not os.access(path, os.W_OK | os.X_OK):
-        raise PrefixError("app-data-unwritable", f"{label} {path} is not writable", errno.EACCES)
+    st_dir = os.lstat(path)
+    if (st_dir.st_mode & 0o222) == 0 or not os.access(path, os.W_OK | os.X_OK):
+        raise PrefixError("app-data-unwritable", f"{label} {_scrub_user_path(path)} is not writable", errno.EACCES)
 
 
 def _validate_reg_file(reg_path: str, label: str) -> None:
@@ -136,8 +137,17 @@ def _validate_reg_file(reg_path: str, label: str) -> None:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    re.IGNORECASE,
 )
+
+
+def _safe_chmod(path: str | pathlib.Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
+            raise
 
 
 def _scrub_user_path(text: object) -> str:
@@ -150,11 +160,11 @@ def _check_not_system_path(path: str | pathlib.Path, label: str) -> None:
         raise PrefixError("prefix-corrupt", f"refusing empty, whitespace-only, or control-character path for {label}", errno.EINVAL)
     p_obj = pathlib.Path(raw)
     if ".." in p_obj.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise PrefixError("prefix-corrupt", f"refusing parent traversal path for {label}: {raw}", errno.EINVAL)
-    for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
+        raise PrefixError("prefix-corrupt", f"refusing parent traversal path for {label}: {_scrub_user_path(raw)}", errno.EINVAL)
+    for candidate in (raw, re.sub(r"/+", "/", raw), os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
             if candidate == pref or candidate.startswith(pref + "/"):
-                raise PrefixError("prefix-corrupt", f"refusing system path for {label}: {raw}", errno.EACCES)
+                raise PrefixError("prefix-corrupt", f"refusing system path for {label}: {_scrub_user_path(raw)}", errno.EACCES)
     cur = pathlib.Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
@@ -267,11 +277,14 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
             break
     if existing_anc is not None:
         try:
-            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PrefixError("read-only", f"output directory is read-only: {_scrub_user_path(existing_anc)}", errno.EROFS)
+            stv = os.statvfs(str(existing_anc))
         except OSError:
-            pass
+            stv = None
+        if stv is not None and isinstance(stv.f_flag, int) and (stv.f_flag & getattr(os, "ST_RDONLY", 1)):
+            raise PrefixError("read-only", f"output directory is read-only: {_scrub_user_path(existing_anc)}", errno.EROFS)
         st_anc = os.lstat(str(existing_anc))
+        if stat.S_ISLNK(st_anc.st_mode):
+            raise PrefixError("prefix-corrupt", f"output directory ancestor is a symlink: {_scrub_user_path(existing_anc)}", errno.ELOOP)
         if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
             raise PrefixError("read-only", f"output directory is not writable: {_scrub_user_path(existing_anc)}", errno.EACCES)
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -379,7 +392,7 @@ def init_offline_prefix(
 
     if template_dir and _template_matches_wine(template_dir, wine_bin):
         os.makedirs(prefix, mode=0o700, exist_ok=True)
-        os.chmod(prefix, 0o700)
+        _safe_chmod(prefix, 0o700)
         _atomic_write_text(pathlib.Path(mark), "copying\n", mode=0o600)
         try:
             shutil.copytree(
@@ -390,7 +403,7 @@ def init_offline_prefix(
                 ignore=shutil.ignore_patterns("system.reg", ".wcos-template-version"),
             )
             shutil.copyfile(os.path.join(template_dir, "system.reg"), sys_reg)
-            os.chmod(sys_reg, 0o600)
+            _safe_chmod(sys_reg, 0o600)
             os.unlink(mark)
         except BaseException:
             if os.path.exists(sys_reg):
@@ -406,7 +419,7 @@ def init_offline_prefix(
     # Clean offline skeleton (zero network requests)
     if not os.path.isdir(prefix):
         os.mkdir(prefix, 0o700)
-    os.chmod(prefix, 0o700)
+    _safe_chmod(prefix, 0o700)
     dd = os.path.join(prefix, "dosdevices")
     dc = os.path.join(prefix, "drive_c")
     if not os.path.lexists(dc):
@@ -497,6 +510,22 @@ def install_file_associations(
 ) -> dict[str, Any]:
     """Install clean-room .exe/.msi desktop entry, mimeapps.list, and MIME XML in XDG_DATA_HOME."""
     apps_dir, mimeapps, mime_pkg_dir = _check_safe_xdg_dir(xdg_data_home)
+    probe_xdg = xdg_data_home
+    while not probe_xdg.exists() and probe_xdg != probe_xdg.parent:
+        probe_xdg = probe_xdg.parent
+    if probe_xdg.exists():
+        try:
+            stv_xdg = os.statvfs(str(probe_xdg))
+            if isinstance(stv_xdg.f_flag, int) and (stv_xdg.f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise PermissionError(errno.EROFS, "XDG_DATA_HOME is read-only", _scrub_user_path(probe_xdg))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+        st_xdg = os.lstat(str(probe_xdg))
+        if stat.S_ISLNK(st_xdg.st_mode):
+            raise ValueError(f"XDG_DATA_HOME ancestor is a symlink: {_scrub_user_path(probe_xdg)}")
+        if (st_xdg.st_mode & 0o222) == 0 or not os.access(str(probe_xdg), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "XDG_DATA_HOME is not writable", _scrub_user_path(probe_xdg))
     apps_dir.mkdir(parents=True, exist_ok=True)
     mime_pkg_dir.mkdir(parents=True, exist_ok=True)
 

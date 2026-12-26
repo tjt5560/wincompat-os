@@ -61,7 +61,8 @@ def _strict_json_loads(raw_text: str) -> Any:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -75,11 +76,11 @@ def _assert_safe_path(path: Path | str) -> Path:
         raise BridgeError("refusing empty, whitespace-only, or control-character path")
     p_obj = Path(raw)
     if ".." in p_obj.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise BridgeError(f"refusing parent traversal path: {raw}")
-    for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
+        raise BridgeError(f"refusing parent traversal path: {_scrub_user_path(raw)}")
+    for candidate in (raw, re.sub(r"/+", "/", raw), os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
-                raise BridgeError(f"forbidden system path: {raw}")
+                raise BridgeError(f"forbidden system path: {_scrub_user_path(raw)}")
     cur = Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == Path(anc.anchor):
@@ -209,11 +210,14 @@ def apply_logpixels_reg(prefix_dir: Path, log_pixels: int) -> Path:
             break
     if existing_anc is not None:
         try:
-            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise BridgeError(f"prefix directory is on a read-only filesystem: {_scrub_user_path(existing_anc)}")
+            sv = os.statvfs(str(existing_anc))
         except OSError:
-            pass
+            sv = None
+        if sv is not None and isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+            raise BridgeError(f"prefix directory is on a read-only filesystem: {_scrub_user_path(existing_anc)}")
         st_anc = os.lstat(str(existing_anc))
+        if stat.S_ISLNK(st_anc.st_mode):
+            raise BridgeError(f"prefix directory ancestor is a symlink: {_scrub_user_path(existing_anc)}")
         if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
             raise BridgeError(f"prefix directory is not writable: {_scrub_user_path(existing_anc)}")
 

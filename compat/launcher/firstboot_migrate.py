@@ -77,7 +77,8 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -91,11 +92,11 @@ def _check_not_system_path(path: pathlib.Path | str, label: str) -> pathlib.Path
         raise ValueError(f"{label}: empty, whitespace-only, or control-character path")
     p_obj = pathlib.Path(raw)
     if ".." in p_obj.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"{label}: refusing parent traversal {raw}")
-    for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
+        raise ValueError(f"{label}: refusing parent traversal {_scrub_user_path(raw)}")
+    for candidate in (raw, re.sub(r"/+", "/", raw), os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
-                raise ValueError(f"{label}: refusing system path {raw}")
+                raise ValueError(f"{label}: refusing system path {_scrub_user_path(raw)}")
     cur = pathlib.Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
@@ -121,13 +122,20 @@ def _check_not_system_path(path: pathlib.Path | str, label: str) -> pathlib.Path
 
 def _read_regular_text_bounded(path: pathlib.Path, label: str, max_bytes: int = 4 * 1024 * 1024) -> str:
     _check_not_system_path(path, label)
-    if path.is_symlink():
-        raise ValueError(f"{label}: refusing symlink {path}")
+    lst = os.lstat(str(path))
+    if stat.S_ISLNK(lst.st_mode):
+        raise ValueError(f"{label}: refusing symlink {_scrub_user_path(path)}")
+    if not stat.S_ISREG(lst.st_mode):
+        raise ValueError(f"{label}: refusing non-regular file {_scrub_user_path(path)}")
+    if (lst.st_mode & 0o444) == 0:
+        raise PermissionError(errno.EACCES, f"{label}: file is unreadable", _scrub_user_path(path))
     fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: refusing non-regular file {path}")
+            raise ValueError(f"{label}: refusing non-regular file {_scrub_user_path(path)}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(errno.EACCES, f"{label}: file is unreadable", _scrub_user_path(path))
         if (st.st_mode & 0o444) == 0:
             raise ValueError(f"{label}: refusing unreadable file {path}")
         if st.st_size > max_bytes:
@@ -420,14 +428,17 @@ def write_handoff_json(handoff: dict[str, Any], out_path: pathlib.Path) -> pathl
         probe = probe.parent
     if probe.exists():
         try:
-            if os.statvfs(str(probe)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(errno.EROFS, "output directory is read-only", str(probe))
+            sv = os.statvfs(str(probe))
+            if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(probe))
         except OSError as exc:
             if exc.errno == errno.EROFS:
                 raise
         st_par = os.lstat(str(probe))
+        if stat.S_ISLNK(st_par.st_mode):
+            raise ValueError(f"handoff_output: refusing symlinked parent {_scrub_user_path(probe)}")
         if (st_par.st_mode & 0o222) == 0 or not os.access(str(probe), os.W_OK | os.X_OK):
-            raise PermissionError(errno.EACCES, "output directory is not writable", str(probe))
+            raise PermissionError(errno.EACCES, "output directory is not writable", _scrub_user_path(probe))
     if not out_path.parent.exists():
         out_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     tmp = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
