@@ -9415,3 +9415,19 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.root-pii-scrubbers-demo-gen-setup-npp-and-crash-explainer-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_root_pii_scrubbers_demo_gen_setup_npp_and_crash_explainer_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.broker-worker-quarantine-sandbox-and-gate-root-pii-fail-closed-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_broker_worker_quarantine_sandbox_and_gate_root_pii_fail_closed_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
