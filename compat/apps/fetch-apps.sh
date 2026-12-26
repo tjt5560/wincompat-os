@@ -26,7 +26,7 @@ CACHE="${WCOS_APPS_CACHE:-$ROOT/kernel/boot/work/app-cache}"
 scrub_path() {
   local _sed
   _sed="$(command -v sed 2>/dev/null || { [ -x /usr/bin/sed ] && echo /usr/bin/sed || echo /bin/sed; })"
-  printf '%s' "$1" | "$_sed" -E 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]]+#/<user-dir>#gI; s#/(home|Users|run/media|media|mnt)/[^/[:space:]]+#/<user-dir>#gI; s#/root(/|$|[[:space:]\x27")\]])#/<user-dir>\1#gI'
+  printf '%s' "$1" | "$_sed" -E 's#[A-Za-z]:[/\\]+Users[/\\]+[^]/\\[:space:]"'\''):]+#/<user-dir>#gI; s#/(home|Users|run/media|media|mnt)/[^]/[:space:]"'\''):]+#/<user-dir>#gI; s#/root/[^]/[:space:]"'\''):]+#/<user-dir>#gI; s#/root(/|$|[][:space:]"'\''):])#/<user-dir>\1#gI'
 }
 
 check_safe_dir() {
