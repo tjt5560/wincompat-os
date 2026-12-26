@@ -61,7 +61,10 @@ VALID_ORIGINS = frozenset({"linux", "wine", "system"})
 
 APP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,95}$")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_HOME_PATH_RE = re.compile(r"(/home/[A-Za-z0-9._-]+|C:\\\\?Users\\\\?[A-Za-z0-9._-]+)")
+_HOME_PATH_RE = re.compile(
+    r"((?:/home|/Users|/run/media|/media|/mnt)/[A-Za-z0-9._-]+|[A-Za-z]:(?:\\\\?|/)Users(?:\\\\?|/)[A-Za-z0-9._-]+)",
+    re.IGNORECASE,
+)
 _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _TOKEN_RE = re.compile(r"\b(?:ghp|gho|ghu|ghs|glpat|sk|pk|xoxb|xoxp|AKIA)[_-]?[A-Za-z0-9]{10,}\b")
 
