@@ -68,6 +68,9 @@ def _atomic_write_text(path: pathlib.Path, text: str, *, mode: int = 0o600) -> N
     guest._atomic_write_text(path, text, mode=mode)
 
 
+_scrub_user_path = guest._scrub_user_paths
+
+
 def load_pinned_installer(
     corpus_path: pathlib.Path = CORPUS_TOML,
     app_id: str = INSTALLER_ID,
@@ -128,11 +131,11 @@ def stage_payload(
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     guest_dst = sbin_dir / "wcos-installer-gate"
-    shutil.copy2(HERE / "guest_installer_gate.py", guest_dst)
+    shutil.copyfile(HERE / "guest_installer_gate.py", guest_dst)
     guest._safe_chmod(guest_dst, 0o755)
 
     inst_dst = share_dir / entry["file"]
-    shutil.copy2(installer_path, inst_dst)
+    shutil.copyfile(installer_path, inst_dst)
     guest._safe_chmod(inst_dst, 0o644)
 
     expected = {

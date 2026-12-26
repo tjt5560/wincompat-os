@@ -58,11 +58,11 @@ def _assert_safe_path(path, label="path"):
             break
         try:
             if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
-                raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+                raise ValueError(f"{label}: refusing symlinked ancestor {_scrub_user_paths(anc)}")
         except FileNotFoundError:
             continue
     if p.is_symlink():
-        raise ValueError(f"{label}: refusing symlink {path}")
+        raise ValueError(f"{label}: refusing symlink {_scrub_user_paths(path)}")
     return p
 
 
@@ -76,6 +76,9 @@ def _scrub_user_paths(text):
     return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
+_scrub_user_path = _scrub_user_paths
+
+
 def _ensure_dir_writable(d, label="output"):
     probe = pathlib.Path(os.path.abspath(str(d)))
     while not os.path.lexists(str(probe)) and probe != probe.parent:
@@ -86,21 +89,22 @@ def _ensure_dir_writable(d, label="output"):
         return
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise ValueError(f"{label}: parent is not a safe directory")
+    fl = None
+    try:
+        fl = getattr(os.statvfs(str(probe)), "f_flag", None)
+    except OSError:
+        fl = None
+    if isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1)):
+        raise PermissionError(f"{label}: read-only filesystem")
     if (st.st_mode & 0o222) == 0 or not os.access(str(probe), os.W_OK | os.X_OK):
         raise PermissionError(f"{label}: read-only directory")
-    try:
-        vfs = os.statvfs(str(probe))
-        if getattr(vfs, "f_flag", 0) & getattr(os, "ST_RDONLY", 1):
-            raise PermissionError(f"{label}: read-only filesystem")
-    except OSError:
-        pass
 
 
 def _best_effort_fchmod(fd, mode):
     try:
         os.fchmod(fd, mode)
     except OSError as exc:
-        if exc.errno not in (1, 22, 95):  # EPERM, EINVAL, EOPNOTSUPP/ENOTSUP (FAT32/exFAT)
+        if exc.errno not in (1, 22, 38, 95):  # EPERM, EINVAL, ENOSYS, EOPNOTSUPP/ENOTSUP (FAT32/exFAT)
             raise
 
 
@@ -108,12 +112,17 @@ def _safe_chmod(path, mode):
     try:
         os.chmod(path, mode)
     except OSError as exc:
-        if exc.errno not in (1, 22, 95):  # EPERM, EINVAL, EOPNOTSUPP/ENOTSUP (FAT32/exFAT)
+        if exc.errno not in (1, 22, 38, 95):  # EPERM, EINVAL, ENOSYS, EOPNOTSUPP/ENOTSUP (FAT32/exFAT)
             raise
 
 
 def _read_regular_bytes(path, label, max_bytes=_MAX_ARTIFACT_BYTES):
     p = _assert_safe_path(path, label)
+    pre_st = os.lstat(str(p))
+    if stat.S_ISLNK(pre_st.st_mode) or not stat.S_ISREG(pre_st.st_mode):
+        raise ValueError(f"{label}: refusing non-regular file {_scrub_user_paths(path)}")
+    if (pre_st.st_mode & 0o444) == 0:
+        raise PermissionError(f"{label}: file is unreadable")
     fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         st = os.fstat(fd)

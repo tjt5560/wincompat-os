@@ -107,11 +107,11 @@ def _assert_safe_host_path(path: Path | str, label: str = "path") -> Path:
         raise ValueError(f"{label}: empty, whitespace-only, or control-character path")
     p_obj = Path(raw)
     if ".." in p_obj.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"{label}: refusing parent traversal {raw}")
-    for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
+        raise ValueError(f"{label}: refusing parent traversal {_scrub_user_paths(raw)}")
+    for candidate in (raw, re.sub(r"/+", "/", raw), os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
             if candidate == pref or candidate.startswith(pref + "/"):
-                raise ValueError(f"{label}: refusing system path target: {raw}")
+                raise ValueError(f"{label}: refusing system path target: {_scrub_user_paths(raw)}")
     cur = Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == Path(anc.anchor):
@@ -121,28 +121,33 @@ def _assert_safe_host_path(path: Path | str, label: str = "path") -> Path:
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ValueError(f"{label}: refusing non-directory ancestor {anc}") from exc
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_paths(str(anc))}") from exc
         if stat.S_ISLNK(ast_st.st_mode):
-            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+            raise ValueError(f"{label}: refusing symlinked ancestor {_scrub_user_paths(str(anc))}")
         if not stat.S_ISDIR(ast_st.st_mode):
-            raise ValueError(f"{label}: refusing non-directory ancestor {anc}")
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_paths(str(anc))}")
     try:
         st = os.lstat(raw)
     except FileNotFoundError:
         return p_obj
     except NotADirectoryError as exc:
-        raise ValueError(f"{label}: refusing non-directory ancestor in {raw}") from exc
+        raise ValueError(f"{label}: refusing non-directory ancestor in {_scrub_user_paths(raw)}") from exc
     if stat.S_ISLNK(st.st_mode):
-        raise ValueError(f"{label}: refusing symlink {raw}")
+        raise ValueError(f"{label}: refusing symlink {_scrub_user_paths(raw)}")
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-        raise ValueError(f"{label}: refusing special file {raw}")
+        raise ValueError(f"{label}: refusing special file {_scrub_user_paths(raw)}")
     return p_obj
 
 
 def _read_regular_bytes_bounded(path: Path, label: str, max_bytes: int = _MAX_TEXT_BYTES) -> bytes:
     _assert_safe_host_path(path, label)
     if path.is_symlink():
-        raise ValueError(f"{label}: refusing symlink {path}")
+        raise ValueError(f"{label}: refusing symlink {_scrub_user_paths(str(path))}")
+    pre_st = os.lstat(str(path))
+    if not stat.S_ISREG(pre_st.st_mode):
+        raise ValueError(f"{label}: refusing non-regular file {_scrub_user_paths(str(path))}")
+    if (pre_st.st_mode & 0o444) == 0:
+        raise ValueError(f"{label}: refusing unreadable file (mode 0000): {_scrub_user_paths(str(path))}")
     fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         st = os.fstat(fd)
@@ -162,6 +167,11 @@ def _read_regular_bytes_bounded(path: Path, label: str, max_bytes: int = _MAX_TE
 
 def _check_ext4_magic(path: Path) -> None:
     """Fail closed unless path is a regular file carrying an ext2/3/4 superblock magic."""
+    pre_st = os.lstat(str(path))
+    if stat.S_ISLNK(pre_st.st_mode) or not stat.S_ISREG(pre_st.st_mode):
+        raise ValueError(f"target is not a regular file: {_scrub_user_paths(str(path))}")
+    if (pre_st.st_mode & 0o444) == 0:
+        raise ValueError(f"target is unreadable (mode 0000): {_scrub_user_paths(str(path))}")
     fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         st = os.fstat(fd)
@@ -425,11 +435,12 @@ def probe_runtime_wayland_env(env: dict[str, str] | None = None) -> dict[str, An
             "xdg_runtime_writable": False,
             "socket_present": False,
         }
-    ro_fs = False
+    fl = None
     try:
-        ro_fs = bool(os.statvfs(str(xdg_path)).f_flag & getattr(os, "ST_RDONLY", 1))
+        fl = os.statvfs(str(xdg_path)).f_flag
     except OSError:
-        pass
+        fl = None
+    ro_fs = bool(isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1)))
     writable = (not ro_fs) and os.access(str(xdg_path), os.W_OK | os.X_OK)
     if not writable:
         return {

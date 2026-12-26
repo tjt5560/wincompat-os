@@ -78,11 +78,11 @@ def _assert_safe_path(path, label="path"):
             break
         try:
             if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
-                raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+                raise ValueError(f"{label}: refusing symlinked ancestor {_scrub_user_paths(anc)}")
         except FileNotFoundError:
             continue
     if p.is_symlink():
-        raise ValueError(f"{label}: refusing symlink {path}")
+        raise ValueError(f"{label}: refusing symlink {_scrub_user_paths(path)}")
     return p
 
 
@@ -97,8 +97,16 @@ def _scrub_user_paths(text):
     return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
+_scrub_user_path = _scrub_user_paths
+
+
 def _read_regular_bytes(path, label, max_bytes=_MAX_LOG_BYTES):
     p = _assert_safe_path(path, label)
+    pre_st = os.lstat(str(p))
+    if stat.S_ISLNK(pre_st.st_mode) or not stat.S_ISREG(pre_st.st_mode):
+        raise ValueError(f"{label}: refusing non-regular file {_scrub_user_paths(path)}")
+    if (pre_st.st_mode & 0o444) == 0:
+        raise PermissionError(f"{label}: file is unreadable")
     fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         st = os.fstat(fd)
@@ -125,6 +133,11 @@ def _read_regular_bytes(path, label, max_bytes=_MAX_LOG_BYTES):
 
 def _sha256_regular_file(path, label="pinned", max_bytes=_MAX_PINNED_BYTES):
     p = _assert_safe_path(path, label)
+    pre_st = os.lstat(str(p))
+    if stat.S_ISLNK(pre_st.st_mode) or not stat.S_ISREG(pre_st.st_mode):
+        raise ValueError(f"{label}: refusing non-regular file {_scrub_user_paths(path)}")
+    if (pre_st.st_mode & 0o444) == 0:
+        raise PermissionError(f"{label}: file is unreadable")
     h = hashlib.sha256()
     fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:

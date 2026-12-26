@@ -97,7 +97,7 @@ def _assert_safe_path(path: pathlib.Path | str, *, label: str = "path", allow_us
         except FileNotFoundError:
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"unsafe {label}: symlink refused at {cur}")
+            raise ValueError(f"unsafe {label}: symlink refused at {_scrub_user_paths(cur)}")
     try:
         resolved = os.path.realpath(probe)
     except OSError:
@@ -124,6 +124,11 @@ def _strict_json_loads(text: str) -> Any:
 
 def _read_bounded_text(path: pathlib.Path, *, max_bytes: int = MAX_JSON_BYTES, label: str = "file") -> str:
     p = _assert_safe_path(path, label=label)
+    pre_st = os.lstat(str(p))
+    if stat.S_ISLNK(pre_st.st_mode) or not stat.S_ISREG(pre_st.st_mode):
+        raise ValueError(f"expected regular file for {label}: {_scrub_user_paths(p)}")
+    if (pre_st.st_mode & 0o444) == 0:
+        raise PermissionError(f"{label} is unreadable")
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     fd = os.open(p, flags)
     try:
@@ -170,6 +175,9 @@ def _scrub_user_paths(text: Any) -> str:
     return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
+_scrub_user_path = _scrub_user_paths
+
+
 def _ensure_dir_writable(d: pathlib.Path, *, label: str = "output directory") -> None:
     probe = pathlib.Path(os.path.abspath(str(d)))
     while not os.path.lexists(str(probe)) and probe != probe.parent:
@@ -180,21 +188,22 @@ def _ensure_dir_writable(d: pathlib.Path, *, label: str = "output directory") ->
         return
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise ValueError(f"{label}: parent is not a safe directory")
+    fl = None
+    try:
+        fl = getattr(os.statvfs(str(probe)), "f_flag", None)
+    except OSError:
+        fl = None
+    if isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1)):
+        raise PermissionError(f"{label}: read-only filesystem")
     if (st.st_mode & 0o222) == 0 or not os.access(str(probe), os.W_OK | os.X_OK):
         raise PermissionError(f"{label}: read-only directory")
-    try:
-        vfs = os.statvfs(str(probe))
-        if getattr(vfs, "f_flag", 0) & getattr(os, "ST_RDONLY", 1):
-            raise PermissionError(f"{label}: read-only filesystem")
-    except OSError:
-        pass
 
 
 def _best_effort_fchmod(fd: int, mode: int) -> None:
     try:
         os.fchmod(fd, mode)
     except OSError as exc:
-        if exc.errno not in (1, 22, 95):  # EPERM, EINVAL, EOPNOTSUPP/ENOTSUP (FAT32/exFAT)
+        if exc.errno not in (1, 22, 38, 95):  # EPERM, EINVAL, ENOSYS, EOPNOTSUPP/ENOTSUP (FAT32/exFAT)
             raise
 
 
@@ -202,7 +211,7 @@ def _safe_chmod(path: pathlib.Path | str, mode: int) -> None:
     try:
         os.chmod(path, mode)
     except OSError as exc:
-        if exc.errno not in (1, 22, 95):  # EPERM, EINVAL, EOPNOTSUPP/ENOTSUP (FAT32/exFAT)
+        if exc.errno not in (1, 22, 38, 95):  # EPERM, EINVAL, ENOSYS, EOPNOTSUPP/ENOTSUP (FAT32/exFAT)
             raise
 
 
@@ -242,6 +251,9 @@ def make_eicar_mz_payload() -> bytes:
 def sha256_file(path: pathlib.Path) -> str:
     """Hash a regular file without following symlinks or blocking on FIFOs."""
     p = _assert_safe_path(path, label="installer", allow_final_symlink=True)
+    pre_st = os.lstat(str(p))
+    if stat.S_ISREG(pre_st.st_mode) and (pre_st.st_mode & 0o444) == 0:
+        raise PermissionError("installer file is unreadable")
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     fd = os.open(p, flags)
     try:
