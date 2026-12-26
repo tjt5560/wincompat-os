@@ -202,6 +202,8 @@ class RootfsInspector:
         if stat.S_ISLNK(lst.st_mode):
             raise ValueError(f"refusing symlink target: {target}")
         if stat.S_ISDIR(lst.st_mode):
+            if (lst.st_mode & 0o444) == 0 or not os.access(str(target), os.R_OK | os.X_OK):
+                raise ValueError(f"target directory is unreadable: {_scrub_user_paths(str(target))}")
             self.is_image = False
             self.debugfs_bin = None
         elif stat.S_ISREG(lst.st_mode):
@@ -391,7 +393,7 @@ def audit_rootfs(target: Path, repo_root: Path = REPO_ROOT) -> dict[str, Any]:
 
 
 _USER_PATH_PII_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -449,7 +451,7 @@ def probe_runtime_wayland_env(env: dict[str, str] | None = None) -> dict[str, An
             "xdg_runtime_writable": False,
             "socket_present": False,
         }
-    if not raw_disp or "/" in raw_disp or ".." in raw_disp or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_disp):
+    if not raw_disp or "/" in raw_disp or "\\" in raw_disp or ".." in raw_disp or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_disp):
         return {
             "ok": False,
             "reason": "missing_or_invalid_wayland_display",

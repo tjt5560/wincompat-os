@@ -59,7 +59,7 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -90,6 +90,8 @@ def _reject_readonly_dir(target_dir: Path, label: str = "cache directory") -> No
         st_anc = os.lstat(str(anc))
         if stat.S_ISLNK(st_anc.st_mode):
             raise ShaderCacheError(f"{label} ancestor is a symlink: {_scrub_user_path(anc)}")
+        if not stat.S_ISDIR(st_anc.st_mode):
+            raise ShaderCacheError(f"{label} ancestor is not a directory: {_scrub_user_path(anc)}")
         if (st_anc.st_mode & 0o222) == 0 or not os.access(str(anc), os.W_OK | os.X_OK):
             raise ShaderCacheError(f"{label} is not writable: {_scrub_user_path(anc)}")
 
@@ -113,16 +115,20 @@ def _assert_safe_path(path: Path | str, *, allow_missing: bool = False) -> Path:
             ast_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ShaderCacheError(f"refusing non-directory ancestor: {_scrub_user_path(anc)}") from exc
         if stat.S_ISLNK(ast_st.st_mode):
-            raise ShaderCacheError(f"refusing symlinked ancestor directory: {anc}")
+            raise ShaderCacheError(f"refusing symlinked ancestor directory: {_scrub_user_path(anc)}")
         if not stat.S_ISDIR(ast_st.st_mode):
-            raise ShaderCacheError(f"refusing non-directory ancestor: {anc}")
+            raise ShaderCacheError(f"refusing non-directory ancestor: {_scrub_user_path(anc)}")
     try:
         st = os.lstat(raw)
     except FileNotFoundError:
         if not allow_missing:
-            raise ShaderCacheError(f"path does not exist: {raw}")
+            raise ShaderCacheError(f"path does not exist: {_scrub_user_path(raw)}")
         return p_obj
+    except NotADirectoryError as exc:
+        raise ShaderCacheError(f"refusing non-directory ancestor in path: {_scrub_user_path(raw)}") from exc
     if stat.S_ISLNK(st.st_mode):
         raise ShaderCacheError(f"refusing symlink path: {raw}")
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
@@ -268,8 +274,8 @@ def export_cache_env(
     ensure_dirs: bool = True,
 ) -> dict[str, str]:
     """Return deterministic offline shader cache env vars for `wcos-run`."""
-    if cap_bytes < 1024:
-        raise ShaderCacheError("cap_bytes must be >= 1024")
+    if isinstance(cap_bytes, bool) or not isinstance(cap_bytes, int) or cap_bytes < 1024:
+        raise ShaderCacheError("cap_bytes must be an integer >= 1024")
     app_dir = _app_cache_dir(cache_root, app_id)
     dxvk_dir = app_dir / "dxvk"
     vkd3d_dir = app_dir / "vkd3d"
@@ -295,6 +301,8 @@ def inspect_app_cache(
     cache_root: Path = DEFAULT_CACHE_ROOT,
     cap_bytes: int = DEFAULT_APP_CAP_BYTES,
 ) -> dict[str, Any]:
+    if isinstance(cap_bytes, bool) or not isinstance(cap_bytes, int) or cap_bytes < 0:
+        raise ShaderCacheError("cap_bytes must be an integer >= 0")
     app_dir = _app_cache_dir(cache_root, app_id)
     backends_info: dict[str, dict[str, int]] = {}
     total_files = 0
@@ -328,9 +336,15 @@ def inspect_all(
     app_cap_bytes: int = DEFAULT_APP_CAP_BYTES,
     total_cap_bytes: int = DEFAULT_TOTAL_CAP_BYTES,
 ) -> dict[str, Any]:
+    if isinstance(app_cap_bytes, bool) or not isinstance(app_cap_bytes, int) or app_cap_bytes < 0:
+        raise ShaderCacheError("app_cap_bytes must be an integer >= 0")
+    if isinstance(total_cap_bytes, bool) or not isinstance(total_cap_bytes, int) or total_cap_bytes < 0:
+        raise ShaderCacheError("total_cap_bytes must be an integer >= 0")
     _assert_safe_path(cache_root, allow_missing=True)
     apps: list[dict[str, Any]] = []
     if cache_root.exists():
+        if not cache_root.is_dir():
+            raise ShaderCacheError(f"cache root is not a directory: {_scrub_user_path(cache_root)}")
         for entry in sorted(cache_root.iterdir()):
             if entry.is_symlink():
                 raise ShaderCacheError(f"refusing symlink entry in cache root: {entry}")
@@ -357,8 +371,8 @@ def enforce_budget(
     cap_bytes: int = DEFAULT_APP_CAP_BYTES,
 ) -> dict[str, Any]:
     """Prune oldest cache files for an app until total size <= cap_bytes."""
-    if cap_bytes < 0:
-        raise ShaderCacheError("cap_bytes must be >= 0")
+    if isinstance(cap_bytes, bool) or not isinstance(cap_bytes, int) or cap_bytes < 0:
+        raise ShaderCacheError("cap_bytes must be an integer >= 0")
     app_dir = _app_cache_dir(cache_root, app_id)
     all_files: list[tuple[Path, int, float]] = []
     for b in BACKENDS:

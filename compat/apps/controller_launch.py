@@ -80,7 +80,7 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -360,9 +360,11 @@ def save_controller_config(controller_dir: Path, config: dict[str, Any]) -> Path
 
 def delete_controller_config(controller_dir: Path, app_id: str) -> bool:
     path = config_path(controller_dir, app_id)
+    _assert_safe_storage_path(path)
     if not path.exists():
         return False
-    _assert_safe_storage_path(path)
+    if path.is_dir():
+        raise ControllerLaunchError(f"refusing directory config target: {_scrub_user_path(path)}", code="non-regular-refused")
     path.unlink()
     return True
 
