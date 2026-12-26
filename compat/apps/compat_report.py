@@ -251,7 +251,7 @@ def format_preview_json(payload: dict[str, Any]) -> str:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?:/[^/\s:\x27\x22\)\]]+)?(?=/|$|[\s:\x27\x22\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -398,7 +398,7 @@ def load_and_verify_report_file(
     try:
         st = os.lstat(str(report_path))
     except OSError as exc:
-        return None, [f"cannot access report file: {exc.strerror or exc}"]
+        return None, [f"cannot access report file: {_scrub_user_path(exc.strerror or exc)}"]
     if stat.S_ISLNK(st.st_mode):
         return None, ["refusing symlink report file"]
     if not stat.S_ISREG(st.st_mode):
@@ -411,11 +411,16 @@ def load_and_verify_report_file(
     try:
         fd = os.open(str(report_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except OSError as exc:
-        return None, [f"cannot open report file: {exc.strerror or exc}"]
+        return None, [f"cannot open report file: {_scrub_user_path(exc.strerror or exc)}"]
     try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            return None, ["refusing non-regular report file"]
+        if (fst.st_mode & 0o444) == 0:
+            return None, ["refusing unreadable report file (mode 0000)"]
         raw = os.read(fd, MAX_REPORT_BYTES + 1)
     except OSError as exc:
-        return None, [f"cannot read report file: {exc.strerror or exc}"]
+        return None, [f"cannot read report file: {_scrub_user_path(exc.strerror or exc)}"]
     finally:
         os.close(fd)
     if len(raw) > MAX_REPORT_BYTES:
@@ -439,7 +444,7 @@ def load_and_verify_report_file(
             object_pairs_hook=_strict_pairs,
         )
     except (UnicodeDecodeError, ValueError) as exc:
-        return None, [f"invalid JSON: {exc}"]
+        return None, [f"invalid JSON: {_scrub_user_path(exc)}"]
 
     findings = verify_report_privacy(data, extra_sensitive=extra_sensitive)
     return data, findings

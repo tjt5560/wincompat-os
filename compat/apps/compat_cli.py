@@ -100,7 +100,7 @@ def _raw_cli_path(raw: str) -> pathlib.Path:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?:/[^/\s:\x27\x22\)\]]+)?(?=/|$|[\s:\x27\x22\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -649,7 +649,7 @@ def _load_recent_crashes(crashes_dir: pathlib.Path | None, *, limit: int = 20) -
         return []
     _assert_safe_path_no_symlinks(crashes_dir, "crashes_dir")
     if crashes_dir.is_symlink():
-        raise ValueError(f"refusing symlink crashes dir: {crashes_dir}")
+        raise ValueError(f"refusing symlink crashes dir: {_scrub_user_path(crashes_dir)}")
     if not crashes_dir.exists():
         return []
     entries: list[dict[str, Any]] = []
@@ -657,7 +657,7 @@ def _load_recent_crashes(crashes_dir: pathlib.Path | None, *, limit: int = 20) -
         if len(entries) >= limit:
             break
         if fp.is_symlink():
-            raise ValueError(f"refusing symlink crash report: {fp}")
+            raise ValueError(f"refusing symlink crash report: {_scrub_user_path(fp)}")
         fd = os.open(
             str(fp),
             os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
@@ -666,8 +666,11 @@ def _load_recent_crashes(crashes_dir: pathlib.Path | None, *, limit: int = 20) -
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
                 continue
+            raw_crash = os.read(fd, 65537)
+            if len(raw_crash) > 65536:
+                continue
             parsed = json.loads(
-                os.read(fd, 65537).decode("utf-8"),
+                raw_crash.decode("utf-8"),
                 parse_constant=_reject_json_constant,
                 object_pairs_hook=_strict_json_pairs,
             )
@@ -834,6 +837,8 @@ def main(argv: list[str] | None = None) -> int:
 
     args = ap.parse_args(argv)
     try:
+        if args.compat_center is not None:
+            _assert_safe_path_no_symlinks(args.compat_center, "compat_center")
         if args.cmd == "search":
             hits = search_apps(args.query, compat_center_path=args.compat_center)
             if args.json:
@@ -947,7 +952,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(res["preview_json"])
             if res["saved"]:
-                print(f"Saved redacted report (0600) to {args.save}", file=sys.stderr)
+                print(f"Saved redacted report (0600) to {_scrub_user_path(args.save)}", file=sys.stderr)
             return 0
 
         if args.cmd == "profile":

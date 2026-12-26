@@ -69,7 +69,7 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?:/[^/\s:\x27\x22\)\]]+)?(?=/|$|[\s:\x27\x22\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -477,8 +477,31 @@ def verify_app(
         "desktop_contained": _is_within(desktop_file, desktop_dir),
     }
     if checks["exe_exists"]:
-        actual_sha = hashlib.sha256(installed_exe.read_bytes()).hexdigest()
-        checks["sha256_match"] = actual_sha == rec["source_sha256"]
+        h = hashlib.sha256()
+        total = 0
+        sha_ok = False
+        try:
+            fd = os.open(
+                str(installed_exe),
+                os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
+            )
+            try:
+                fst = os.fstat(fd)
+                if stat.S_ISREG(fst.st_mode) and (fst.st_mode & 0o444) != 0 and fst.st_size <= MAX_EXE_BYTES:
+                    while True:
+                        chunk = os.read(fd, 65536)
+                        if not chunk:
+                            sha_ok = True
+                            break
+                        total += len(chunk)
+                        if total > MAX_EXE_BYTES:
+                            break
+                        h.update(chunk)
+            finally:
+                os.close(fd)
+        except OSError:
+            sha_ok = False
+        checks["sha256_match"] = sha_ok and (h.hexdigest() == rec["source_sha256"])
     else:
         checks["sha256_match"] = False
 
@@ -557,7 +580,7 @@ def list_apps(state_root: Path = DEFAULT_STATE_ROOT) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for entry in sorted(meta_dir.glob("*.json")):
         if entry.is_symlink():
-            raise InstallError(f"refusing symlink in metadata dir: {entry}", code="symlink-refused")
+            raise InstallError(f"refusing symlink in metadata dir: {_scrub_user_path(entry)}", code="symlink-refused")
         out.append(inspect_app(entry.stem, state_root=state_root))
     return out
 

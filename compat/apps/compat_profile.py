@@ -80,7 +80,7 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?:/[^/\s:\x27\x22\)\]]+)?(?=/|$|[\s:\x27\x22\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -258,18 +258,21 @@ def load_profile(profiles_dir: Path, app_id: str) -> dict[str, Any]:
             os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
         )
     except OSError as exc:
-        raise ProfileError(f"cannot open profile {target}: {exc.strerror or exc}") from exc
+        raise ProfileError(f"cannot open profile {_scrub_user_path(target)}: {_scrub_user_path(exc.strerror or exc)}") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ProfileError(f"profile is not a regular file: {target}")
+            raise ProfileError(f"profile is not a regular file: {_scrub_user_path(target)}")
         if (st.st_mode & 0o444) == 0:
-            raise ProfileError(f"profile is unreadable (mode 0000): {target}")
+            raise ProfileError(f"profile is unreadable (mode 0000): {_scrub_user_path(target)}")
         if st.st_size > MAX_PROFILE_BYTES:
-            raise ProfileError(f"profile exceeds {MAX_PROFILE_BYTES} bytes: {target}")
-        raw = os.read(fd, MAX_PROFILE_BYTES + 1).decode("utf-8")
+            raise ProfileError(f"profile exceeds {MAX_PROFILE_BYTES} bytes: {_scrub_user_path(target)}")
+        raw_bytes = os.read(fd, MAX_PROFILE_BYTES + 1)
+        if len(raw_bytes) > MAX_PROFILE_BYTES:
+            raise ProfileError(f"profile exceeds {MAX_PROFILE_BYTES} bytes: {_scrub_user_path(target)}")
+        raw = raw_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise ProfileError(f"invalid UTF-8 in {target}: {exc}") from exc
+        raise ProfileError(f"invalid UTF-8 in {_scrub_user_path(target)}: {_scrub_user_path(exc)}") from exc
     finally:
         os.close(fd)
     try:
@@ -279,7 +282,7 @@ def load_profile(profiles_dir: Path, app_id: str) -> dict[str, Any]:
             object_pairs_hook=_strict_json_pairs,
         )
     except ValueError as exc:
-        raise ProfileError(f"malformed JSON in {target}: {exc}") from exc
+        raise ProfileError(f"malformed JSON in {_scrub_user_path(target)}: {_scrub_user_path(exc)}") from exc
     validated = validate_profile(parsed)
     if validated["app_id"] != app_id:
         raise ProfileError(f"profile app_id mismatch: file={app_id!r}, json={validated['app_id']!r}")
@@ -293,7 +296,7 @@ def save_profile(profiles_dir: Path, profile: dict[str, Any]) -> Path:
     try:
         st_dst = os.lstat(str(target))
         if not stat.S_ISREG(st_dst.st_mode):
-            raise ProfileError(f"refusing non-regular profile target: {target}")
+            raise ProfileError(f"refusing non-regular profile target: {_scrub_user_path(target)}")
     except FileNotFoundError:
         pass
     existing_anc = None
@@ -374,7 +377,7 @@ def list_profiles(profiles_dir: Path) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for entry in sorted(profiles_dir.glob("*.json")):
         if entry.is_symlink():
-            raise ProfileError(f"refusing symlink in profiles dir: {entry}")
+            raise ProfileError(f"refusing symlink in profiles dir: {_scrub_user_path(entry)}")
         out.append(load_profile(profiles_dir, entry.stem))
     return out
 

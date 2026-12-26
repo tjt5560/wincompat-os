@@ -33,7 +33,7 @@ import stat
 import re
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?:/[^/\s:\x27\x22\)\]]+)?(?=/|$|[\s:\x27\x22\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -60,7 +60,7 @@ WORKING_CORPUS_STATUSES = frozenset({"passes-in-guest", "verified"})
 def _load_module(name: str, path: pathlib.Path) -> Any:
     spec = importlib.util.spec_from_file_location(name, str(path))
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load module {name} from {path}")
+        raise RuntimeError(f"cannot load module {name} from {_scrub_user_path(path)}")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -220,12 +220,12 @@ def run_gate(
     try:
         corpus_data = tomllib.loads(corpus_text)
     except Exception as exc:
-        return {"ok": False, "entry_count": 0, "unstable_count": 0, "errors": [f"invalid corpus.toml: {exc}"]}
+        return {"ok": False, "entry_count": 0, "unstable_count": 0, "errors": [f"invalid corpus.toml: {_scrub_user_path(exc)}"]}
 
     try:
         cc_data = json.loads(cc_text, object_pairs_hook=_strict_pairs, parse_constant=_reject_const)
     except Exception as exc:
-        return {"ok": False, "entry_count": 0, "unstable_count": 0, "errors": [f"invalid compat_center.json: {exc}"]}
+        return {"ok": False, "entry_count": 0, "unstable_count": 0, "errors": [f"invalid compat_center.json: {_scrub_user_path(exc)}"]}
 
     status_doc = _parse_status_doc(status_text)
     gpu_tiers_mod = _load_module("gpu_tiers", REPO_ROOT / "compat" / "apps" / "gpu_tiers.py")
