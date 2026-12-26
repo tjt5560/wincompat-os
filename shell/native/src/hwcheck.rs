@@ -210,13 +210,15 @@ pub fn is_safe_hwcheck_path(path: &Path) -> bool {
         || s.contains('\0')
         || s.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return false;
     }
-    !(matches!(s, "/dev" | "/proc" | "/sys")
-        || s.starts_with("/dev/")
-        || s.starts_with("/proc/")
-        || s.starts_with("/sys/"))
+    let vfs = format!("/{}", s.trim_start_matches('/'));
+    !(matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/"))
 }
 
 pub fn read_report_from_path(path: &Path) -> Result<HwcheckReport, io::Error> {
@@ -381,6 +383,15 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
     use std::process::Command;
+
+    #[test]
+    fn is_safe_hwcheck_path_rejects_backslash_traversal_and_repeated_slash_vfs() {
+        assert!(!is_safe_hwcheck_path(Path::new("/run\\..\\etc\\shadow")));
+        assert!(!is_safe_hwcheck_path(Path::new("///proc/self/environ")));
+        assert!(!is_safe_hwcheck_path(Path::new("//dev/null")));
+        assert!(!is_safe_hwcheck_path(Path::new("///sys/class/drm")));
+        assert!(is_safe_hwcheck_path(Path::new("/run/wcos-hwcheck.json")));
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
