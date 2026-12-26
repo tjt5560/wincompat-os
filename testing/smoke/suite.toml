@@ -9111,3 +9111,43 @@ timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.npp-desktop-installer-gate-and-corpus-coverage-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_npp_desktop_installer_gate_and_corpus_coverage_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.gpu-timing-build-image-and-run-uefi-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_gpu_timing_build_image_and_run_uefi_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.ipc-engine-worker-and-wcos-dbus-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_ipc_engine_worker_and_wcos_dbus_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.palette-personalize-settings-theme-wallpaper-safety-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_palette_personalize_settings_theme_wallpaper_safety_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.appdb-commit-guard-and-preview-image-contents-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_appdb_commit_guard_and_preview_image_contents_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
