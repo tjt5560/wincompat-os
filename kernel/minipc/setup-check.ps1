@@ -16,6 +16,7 @@
 param(
   [string]$Qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe'
 )
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Continue'
 function Out-Line([string]$s) { [Console]::Out.WriteLine($s) }
 

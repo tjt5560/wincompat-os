@@ -57,6 +57,7 @@ param(
   [switch]$SkipHash
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $Base      = 'C:\WCOS-VM'
 $BundleDir = Join-Path $Base 'bundle'

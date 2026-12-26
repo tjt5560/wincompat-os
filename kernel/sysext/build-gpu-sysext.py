@@ -112,7 +112,7 @@ def _best_effort_fchmod(fd: int, mode: int) -> None:
     try:
         os.fchmod(fd, mode)
     except OSError as exc:
-        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, errno.ENOSYS):
             raise
 
 
