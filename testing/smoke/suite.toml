@@ -7367,3 +7367,59 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+[[test]]
+name = "shell.shell-error-scrubbing-and-fail-closed-io-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_error_scrubbing_and_fail_closed_io_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.compat-clean-archive-and-readonly-live-usb-e2e-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_clean_archive_and_readonly_live_usb_e2e_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.minipc-and-preview-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/preview/tests/test_minipc_and_preview_baremetal_strict_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.smoke-desktop-and-shell-harness-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_smoke_desktop_and_shell_harness_baremetal_strict_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.systemd-image-shell-scripts-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_systemd_image_shell_scripts_baremetal_strict_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.firewall-and-guest-scripts-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/firewall/tests/test_firewall_and_guest_scripts_baremetal_strict_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.session-and-state-load-baremetal-fail-closed-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_session_and_state_load_baremetal_fail_closed_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]

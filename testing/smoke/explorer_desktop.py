@@ -39,6 +39,21 @@ CRASH_PATTERNS = ("wcos-explorer.*core-dump", "wcos-explorer.*SIGSEGV", "wcos-ex
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
+def _scrub_pii(text: str) -> str:
+    return shot._scrub_pii(text)
+
+
+def _assert_writable_dir(path, label: str = "directory") -> pathlib.Path:
+    return shot._assert_writable_dir(path, label=label)
+
+
+def _safe_chmod(path: pathlib.Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
     if not isinstance(raw, str) or not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
@@ -77,7 +92,9 @@ def _read_regular_bytes_strict(path, max_bytes: int, label: str = "file") -> byt
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: non-regular file refused ({p_obj})")
+            raise ValueError(f"{label}: non-regular file refused ({_scrub_pii(str(p_obj))})")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label}: file has no read permission bits ({_scrub_pii(str(p_obj))})")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
         chunks, total = [], 0
@@ -319,14 +336,17 @@ def main(argv=None):
             raise ValueError(f"image: file not found ({img})")
         ist = os.lstat(img)
         if not stat.S_ISREG(ist.st_mode):
-            raise ValueError(f"image: expected a regular file ({img})")
+            raise ValueError(f"image: expected a regular file ({_scrub_pii(str(img))})")
+        if (stat.S_IMODE(ist.st_mode) & 0o444) == 0:
+            raise PermissionError(f"image: file has no read permission bits ({_scrub_pii(str(img))})")
         out = pathlib.Path("testing/results/explorer-desktop") / time.strftime(f"%Y%m%d-%H%M%S-{os.getpid()}")
+        _assert_writable_dir(out, label="results directory")
         out.mkdir(parents=True, exist_ok=True, mode=0o700)
         boot(img, out, args.timeout)
         print(f"EXPLORER-DESKTOP: pictures and logs in {out}")
         return verdict(out)
     except (ValueError, OSError) as exc:
-        print(f"explorer_desktop: {exc}", file=sys.stderr)
+        print(f"explorer_desktop: {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
 
 

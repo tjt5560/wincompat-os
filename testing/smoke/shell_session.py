@@ -17,12 +17,19 @@ import desktop_screenshot as shot  # noqa: E402
 _SAFE_SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 _PII_PATH_RE = re.compile(
-    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
 )
 
 
 def _scrub_pii(text: str) -> str:
     return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _safe_chmod(path: pathlib.Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "shell/native/src"
@@ -67,7 +74,7 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
 
 def _assert_writable_dir(path, label: str = "directory") -> pathlib.Path:
     p = _assert_safe_path(path, label=label)
-    target = p
+    target = p if p.is_absolute() else (pathlib.Path.cwd() / p)
     while not target.exists() and target != target.parent:
         target = target.parent
     try:
@@ -80,10 +87,10 @@ def _assert_writable_dir(path, label: str = "directory") -> pathlib.Path:
         raise PermissionError(f"{label}: read-only directory ({_scrub_pii(str(target))})")
     try:
         vfs = os.statvfs(target)
-        if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
-            raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
     except OSError:
-        pass
+        vfs = None
+    if vfs is not None and hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+        raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
     return p
 
 
@@ -141,7 +148,7 @@ class Session:
         self.log = self.out / f"{name}.log"
         self.err = self.out / f"{name}.err"
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="wcos-shell-"))
-        os.chmod(self.tmp, 0o700)
+        _safe_chmod(self.tmp, 0o700)
         self.settings = self.tmp / "config/wcos/shell.conf"
         self.data = self.tmp / "data"
         self.procs = []

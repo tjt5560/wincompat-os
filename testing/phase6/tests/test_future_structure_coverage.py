@@ -640,6 +640,13 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase-exits-preview-and-quiet-scripts-baremetal-strict-parity-contract",
         "kernel.baseline-config-and-sysext-baremetal-strict-parity-contract",
         "security.security-clean-archive-and-readonly-live-usb-e2e-parity-contract",
+        "shell.shell-error-scrubbing-and-fail-closed-io-parity-contract",
+        "compat.compat-clean-archive-and-readonly-live-usb-e2e-parity-contract",
+        "kernel.minipc-and-preview-baremetal-strict-parity-contract",
+        "testing.smoke-desktop-and-shell-harness-baremetal-strict-parity-contract",
+        "kernel.systemd-image-shell-scripts-baremetal-strict-parity-contract",
+        "security.firewall-and-guest-scripts-baremetal-strict-parity-contract",
+        "shell.session-and-state-load-baremetal-fail-closed-parity-contract",
         "shell.shell-clean-archive-and-readonly-live-usb-e2e-parity-contract",
     ),
 }

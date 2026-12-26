@@ -405,6 +405,21 @@ def verdict(out):
 
 
 
+def _scrub_pii(text: str) -> str:
+    return shot._scrub_pii(text)
+
+
+def _assert_writable_dir(path, label: str = "directory") -> pathlib.Path:
+    return shot._assert_writable_dir(path, label=label)
+
+
+def _safe_chmod(path: pathlib.Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def _assert_safe_cli_path(raw: str, label: str) -> pathlib.Path:
     if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: empty, whitespace-only, NUL, or control-character path refused")
@@ -460,6 +475,7 @@ def main(argv=None):
             print(f"  problem: missing {', '.join(missing) or 'qemu-system-x86_64'}\nDESKTOP-WINDOW: FAIL")
             return 1
         out = ROOT / "testing/results/desktop-window" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+        _assert_writable_dir(out, label="results directory")
         out.mkdir(parents=True, mode=0o700)
         boot(img.resolve(), out, args.timeout)
         for ppm in out.glob("*.ppm"):
@@ -474,7 +490,7 @@ def main(argv=None):
         print(f"DESKTOP-WINDOW: pictures and logs in {out.relative_to(ROOT)}")
         return verdict(out)
     except (ValueError, OSError) as exc:
-        print(f"desktop_window: {exc}", file=sys.stderr)
+        print(f"desktop_window: {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
 
 

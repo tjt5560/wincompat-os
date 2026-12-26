@@ -46,12 +46,19 @@ MAX_BIN_BYTES = 128 * 1024 * 1024
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
 )
 
 
 def _scrub_pii(text: str) -> str:
     return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _safe_chmod(path: pathlib.Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
 
 
 def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
@@ -78,7 +85,7 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
 
 def _assert_writable_dir(path, label: str = "directory") -> pathlib.Path:
     p = _assert_safe_path(path, label=label)
-    target = p
+    target = p if p.is_absolute() else (pathlib.Path.cwd() / p)
     while not target.exists() and target != target.parent:
         target = target.parent
     try:
@@ -91,10 +98,10 @@ def _assert_writable_dir(path, label: str = "directory") -> pathlib.Path:
         raise PermissionError(f"{label}: read-only directory ({_scrub_pii(str(target))})")
     try:
         vfs = os.statvfs(target)
-        if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
-            raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
     except OSError:
-        pass
+        vfs = None
+    if vfs is not None and hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+        raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
     return p
 
 

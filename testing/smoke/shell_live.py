@@ -44,6 +44,21 @@ MAX_SECONDS = 3600
 
 
 
+def _scrub_pii(text: str) -> str:
+    return shot._scrub_pii(text)
+
+
+def _assert_writable_dir(path, label: str = "directory") -> pathlib.Path:
+    return shot._assert_writable_dir(path, label=label)
+
+
+def _safe_chmod(path: pathlib.Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
     if not isinstance(raw, str) or not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
@@ -82,7 +97,9 @@ def _read_regular_bytes_strict(path, max_bytes: int, label: str = "file") -> byt
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: non-regular file refused ({p_obj})")
+            raise ValueError(f"{label}: non-regular file refused ({_scrub_pii(str(p_obj))})")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label}: file has no read permission bits ({_scrub_pii(str(p_obj))})")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
         chunks, total = [], 0
@@ -423,7 +440,7 @@ def main(argv=None):
                 raise ValueError(f"--verdict-only: not a directory: {vdir}")
             return verdict(vdir)
         except (ValueError, OSError) as e:
-            ap.error(str(e))
+            ap.error(_scrub_pii(str(e)))
     if args.image is None:
         print("SKIP: no desktop image was given, so Phase 3 exits 3 and 4 are not shown")
         return 77
@@ -434,7 +451,7 @@ def main(argv=None):
             if not stat.S_ISREG(st.st_mode):
                 raise ValueError(f"--image: expected a regular file: {img}")
     except (ValueError, OSError) as e:
-        ap.error(str(e))
+        ap.error(_scrub_pii(str(e)))
     problem = None
     if not img.is_file() or not shutil.which("qemu-system-x86_64"):
         problem = f"{img} or qemu-system-x86_64 not found"
@@ -445,8 +462,9 @@ def main(argv=None):
         return 1
     try:
         out = shot.ROOT / "testing/results/shell-live" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+        _assert_writable_dir(out, label="results directory")
         out.mkdir(parents=True, mode=0o700)
-        os.chmod(out, 0o700)
+        _safe_chmod(out, 0o700)
         boot(img.resolve(), out, args.timeout, args.seconds, args.reference)
         for ppm in out.glob("*.ppm"):
             try:
@@ -458,7 +476,7 @@ def main(argv=None):
         print(f"SHELL-LIVE: pictures and logs in {out.relative_to(shot.ROOT)}")
         return verdict(out)
     except (ValueError, OSError) as e:
-        print(f"shell_live: {e}", file=sys.stderr)
+        print(f"shell_live: {_scrub_pii(str(e))}", file=sys.stderr)
         return 2
 
 
