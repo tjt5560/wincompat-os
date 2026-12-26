@@ -53,8 +53,8 @@ HEX_FP_RE = re.compile(r"^[0-9a-f]{64}$")
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
-_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)[^/\s'\"` :;,\)\]]+")
-_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"` :;,\)\]]+")
+_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)[^/\\\s'\"` :;,\)\]]+", re.IGNORECASE)
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"` :;,\)\]]+", re.IGNORECASE)
 
 
 def _scrub_user_path(text: object) -> str:
@@ -88,13 +88,15 @@ def _assert_writable_dir(dir_path: str | Path, label: str = "output directory") 
             pass
         if is_ro:
             raise PermissionError(f"{label} is on a read-only filesystem: {_scrub_user_path(cur)}")
+    if not os.access(cur, os.W_OK | os.X_OK):
+        raise PermissionError(f"{label} is not writable: {_scrub_user_path(cur)}")
 
 
 def _best_effort_fchmod(fd: int, mode: int) -> None:
     try:
         os.fchmod(fd, mode)
     except OSError as exc:
-        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL, getattr(errno, "ENOSYS", errno.EOPNOTSUPP)):
             raise
 
 
@@ -112,7 +114,8 @@ def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
         raise ValueError(f"invalid {label}: empty, whitespace-only, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {_scrub_user_path(raw)}")
-    for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
+    slash_norm = re.sub(r"^/+", "/", raw) if raw.startswith("/") else raw
+    for cand in (slash_norm, os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
                 raise ValueError(f"refusing system path in {label}: {_scrub_user_path(raw)}")

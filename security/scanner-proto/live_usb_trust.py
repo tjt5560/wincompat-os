@@ -125,8 +125,8 @@ _IPV4_RE = re.compile(
     r"\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b"
 )
 _IPV6_RE = re.compile(r"(?<![A-Za-z0-9:])(?:(?:[0-9A-Fa-f]{1,4}:){1,7}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?|(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{1,4})(?:%[A-Za-z0-9_.-]+)?(?![A-Za-z0-9:])")
-_UNIX_HOME_RE = re.compile(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)")
-_WIN_HOME_RE = re.compile(r"([A-Za-z]:\\Users\\)([^\\\s\"']+)")
+_UNIX_HOME_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)([A-Za-z0-9._-]+)", re.IGNORECASE)
+_WIN_HOME_RE = re.compile(r"([A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))([^\\/\s\"']+)", re.IGNORECASE)
 _SERIAL_KV_RE = re.compile(
     r"(?i)\b((?:(?:board|chassis|product|disk|nvme|system|bios|dmi|motherboard|baseboard)[_-]?)?serial(?:[_-]?number)?|machine[_-]?id|(?:product|system)[_-]?uuid|ssid)(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;\"'}]+)"
 )
@@ -147,7 +147,8 @@ import errno
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -174,12 +175,16 @@ def _assert_writable_dir(path: str, label: str = "directory") -> None:
             raise LiveUsbTrustError("io", f"{label} is not a directory: {_scrub_user_path(cur)}")
         if (st.st_mode & 0o222) == 0:
             raise LiveUsbTrustError("io", f"read-only or unwritable {label}: {_scrub_user_path(cur)}")
+        is_ro = False
         try:
             sv = os.statvfs(cur)
-            if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
-                raise LiveUsbTrustError("io", f"read-only filesystem for {label}: {_scrub_user_path(cur)}")
+            f_flag = getattr(sv, "f_flag", None)
+            if isinstance(f_flag, int) and (f_flag & getattr(os, "ST_RDONLY", 1)):
+                is_ro = True
         except OSError:
             pass
+        if is_ro:
+            raise LiveUsbTrustError("io", f"read-only filesystem for {label}: {_scrub_user_path(cur)}")
         if not os.access(cur, os.W_OK | os.X_OK):
             raise LiveUsbTrustError("io", f"unwritable {label}: {_scrub_user_path(cur)}")
         return
@@ -224,7 +229,7 @@ def _best_effort_chmod(path: str, mode: int) -> None:
     try:
         os.chmod(path, mode)
     except OSError as exc:
-        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL, getattr(errno, "ENOSYS", errno.EOPNOTSUPP)):
             raise
 
 

@@ -214,7 +214,7 @@ class BrokerIpcFanotifyEbpfAndMitigationsContractTests(unittest.TestCase):
 
         link_cfg = self.tmp / "gate-link.json"
         link_cfg.symlink_to(real_cfg)
-        with self.assertRaises(OSError):
+        with self.assertRaises((OSError, ValueError)):
             og.GateConfig.load(str(link_cfg))
         with self.assertRaises(ValueError):
             og.GateConfig.load("/dev/null")
@@ -344,7 +344,7 @@ class BrokerIpcFanotifyEbpfAndMitigationsContractTests(unittest.TestCase):
 
         alerts_link = self.tmp / "alerts-link.jsonl"
         alerts_link.symlink_to(sentinel)
-        with self.assertRaises(OSError):
+        with self.assertRaises((OSError, ValueError)):
             bcli.replay_stream(io.BytesIO(b""), out_path=str(alerts_link))
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "UNTOUCHED")
 

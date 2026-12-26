@@ -106,7 +106,8 @@ BUNDLED_COMPONENT_SPECS = (
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -120,6 +121,7 @@ _FAT_CHMOD_ERRNOS = frozenset(
         getattr(errno, "EOPNOTSUPP", errno.EPERM),
         getattr(errno, "ENOTSUP", errno.EPERM),
         errno.EINVAL,
+        getattr(errno, "ENOSYS", errno.EPERM),
     )
 )
 
@@ -148,7 +150,8 @@ def _assert_writable_dir(path: Path, label: str = "out_path.parent") -> None:
     is_ro = False
     try:
         sv = os.statvfs(cur)
-        if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+        f_flag = getattr(sv, "f_flag", None)
+        if isinstance(f_flag, int) and (f_flag & getattr(os, "ST_RDONLY", 1)):
             is_ro = True
     except OSError:
         pass
@@ -183,7 +186,7 @@ def _check_safe_path(path: Path, label: str) -> None:
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
             raise ValueError(f"{label}: special file refused: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"{label}: non-directory ancestor refused: {cur}")
+            raise ValueError(f"{label}: non-directory ancestor refused: {_scrub_user_path(cur)}")
 
 
 def _read_regular_bytes(path: Path, label: str, max_bytes: int = MAX_FILE_BYTES) -> bytes:
@@ -193,11 +196,11 @@ def _read_regular_bytes(path: Path, label: str, max_bytes: int = MAX_FILE_BYTES)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: not a regular file: {path}")
+            raise ValueError(f"{label}: not a regular file: {_scrub_user_path(path)}")
         if (st.st_mode & 0o444) == 0:
             raise PermissionError(f"{label}: file is not readable: {_scrub_user_path(path)}")
         if st.st_size > max_bytes:
-            raise ValueError(f"{label}: file exceeds {max_bytes} bytes: {path}")
+            raise ValueError(f"{label}: file exceeds {max_bytes} bytes: {_scrub_user_path(path)}")
         chunks: list[bytes] = []
         total = 0
         while True:
@@ -206,7 +209,7 @@ def _read_regular_bytes(path: Path, label: str, max_bytes: int = MAX_FILE_BYTES)
                 break
             total += len(buf)
             if total > max_bytes:
-                raise ValueError(f"{label}: read exceeded {max_bytes} bytes: {path}")
+                raise ValueError(f"{label}: read exceeded {max_bytes} bytes: {_scrub_user_path(path)}")
             chunks.append(buf)
         return b"".join(chunks)
     finally:

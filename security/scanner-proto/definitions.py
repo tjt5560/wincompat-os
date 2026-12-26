@@ -68,7 +68,8 @@ FILE_KEYS = {"path", "size", "sha256", "license", "source"}
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
+    re.IGNORECASE,
 )
 _FAT_CHMOD_ERRNOS = frozenset(
     e for e in (
@@ -76,6 +77,7 @@ _FAT_CHMOD_ERRNOS = frozenset(
         getattr(errno, "EOPNOTSUPP", errno.EPERM),
         getattr(errno, "ENOTSUP", errno.EPERM),
         errno.EINVAL,
+        getattr(errno, "ENOSYS", errno.EPERM),
     )
 )
 
@@ -105,7 +107,8 @@ def _is_readonly_dir(path: str) -> bool:
             return True
         try:
             sv = os.statvfs(cur)
-            if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+            f_flag = getattr(sv, "f_flag", None)
+            if isinstance(f_flag, int) and (f_flag & getattr(os, "ST_RDONLY", 1)):
                 return True
         except OSError:
             pass
