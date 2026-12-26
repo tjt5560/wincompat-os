@@ -1,4 +1,5 @@
 # Desktop session: start script and labwc settings
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 For the testing-only desktop image ([DN-0002](../../docs/design-notes/DN-0002-desktop-image.md)). Not in any image yet.
 
