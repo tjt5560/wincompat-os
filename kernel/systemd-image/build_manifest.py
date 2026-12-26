@@ -42,7 +42,7 @@ COMPONENT_SPECS: tuple[tuple[str, str, bool], ...] = (
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+    r"""(?i)(/(?:home|Users|run/media|media|mnt|root)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
 )
 
 
@@ -88,28 +88,29 @@ def _assert_safe_host_path(path: pathlib.Path, label: str) -> None:
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise ManifestError(f"empty, NUL, or control-character path refused for {label}: {raw!r}")
+    safe_p = _redact_user_path(raw)
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ManifestError(f"path traversal refused for {label}: {path}")
+        raise ManifestError(f"path traversal refused for {label}: {safe_p}")
     norm_raw = re.sub(r"/+", "/", raw.replace("\\", "/"))
     for cand in (raw, norm_raw, os.path.normpath(raw), str(path.resolve(strict=False))):
         for pref in FORBIDDEN_VIRTUAL_PREFIXES:
             if cand == pref or cand.startswith(pref + "/"):
-                raise ManifestError(f"virtual/system path refused for {label}: {path}")
+                raise ManifestError(f"virtual/system path refused for {label}: {safe_p}")
     if path.is_symlink():
-        raise ManifestError(f"symlink refused for {label}: {path}")
+        raise ManifestError(f"symlink refused for {label}: {safe_p}")
     cur = path.parent
     while True:
         if cur.is_symlink():
-            raise ManifestError(f"symlinked parent directory refused for {label}: {cur}")
+            raise ManifestError(f"symlinked parent directory refused for {label}: {_redact_user_path(str(cur))}")
         if cur.exists() and not cur.is_dir():
-            raise ManifestError(f"non-directory ancestor refused for {label}: {cur}")
+            raise ManifestError(f"non-directory ancestor refused for {label}: {_redact_user_path(str(cur))}")
         if cur == cur.parent:
             break
         cur = cur.parent
     if os.path.lexists(raw):
         st = os.lstat(raw)
         if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-            raise ManifestError(f"special file refused for {label}: {path}")
+            raise ManifestError(f"special file refused for {label}: {safe_p}")
 
 
 def _strict_json_loads(raw: str, label: str) -> Any:
@@ -211,7 +212,9 @@ def _parse_open_gate_enabled(path: pathlib.Path) -> bool:
     fd, _ = _open_regular_nofollow(path)
     try:
         with os.fdopen(fd, "rb") as fh:
-            raw = fh.read(65536)
+            raw = fh.read(65537)
+            if len(raw) > 65536:
+                raise ManifestError(f"open-gate config exceeds size limit (65536 bytes): {_redact_user_path(str(path))}")
     except OSError as exc:
         raise ManifestError(f"failed reading open-gate config {path}: {exc}") from exc
     try:
@@ -239,7 +242,10 @@ def load_pins(pins_path: pathlib.Path) -> dict[str, Any]:
         raise ManifestError(f"pins file exceeds size limit: {pins_path}")
     try:
         with os.fdopen(fd, "rb") as fh:
-            data = _strict_json_loads(fh.read().decode("utf-8"), str(pins_path))
+            raw_bytes = fh.read(MAX_JSON_BYTES + 1)
+            if len(raw_bytes) > MAX_JSON_BYTES:
+                raise ManifestError(f"pins file exceeds size limit: {_redact_user_path(str(pins_path))}")
+            data = _strict_json_loads(raw_bytes.decode("utf-8"), _redact_user_path(str(pins_path)))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ManifestError(f"cannot parse pins file {pins_path}: {exc}") from exc
     if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION:
@@ -359,7 +365,10 @@ def check_manifest_pins(manifest_path: pathlib.Path, pins_path: pathlib.Path) ->
         raise ManifestError(f"manifest exceeds size limit: {manifest_path}")
     try:
         with os.fdopen(fd, "rb") as fh:
-            recorded = _strict_json_loads(fh.read().decode("utf-8"), str(manifest_path))
+            raw_bytes = fh.read(MAX_JSON_BYTES + 1)
+            if len(raw_bytes) > MAX_JSON_BYTES:
+                raise ManifestError(f"manifest exceeds size limit: {_redact_user_path(str(manifest_path))}")
+            recorded = _strict_json_loads(raw_bytes.decode("utf-8"), _redact_user_path(str(manifest_path)))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ManifestError(f"cannot parse manifest {manifest_path}: {exc}") from exc
 
@@ -535,7 +544,10 @@ def verify_manifest(
         raise ManifestError(f"manifest exceeds size limit: {manifest_path}")
     try:
         with os.fdopen(fd, "rb") as fh:
-            recorded = _strict_json_loads(fh.read().decode("utf-8"), str(manifest_path))
+            raw_bytes = fh.read(MAX_JSON_BYTES + 1)
+            if len(raw_bytes) > MAX_JSON_BYTES:
+                raise ManifestError(f"manifest exceeds size limit: {_redact_user_path(str(manifest_path))}")
+            recorded = _strict_json_loads(raw_bytes.decode("utf-8"), _redact_user_path(str(manifest_path)))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ManifestError(f"cannot parse manifest {manifest_path}: {exc}") from exc
 
@@ -695,7 +707,7 @@ def main(argv: list[str] | None = None) -> int:
             errors = check_manifest_pins(args.check_manifest_pins, args.pins)
             if errors:
                 for err in errors:
-                    print(f"build-manifest: DRIFT: {err}", file=sys.stderr)
+                    print(f"build-manifest: DRIFT: {_redact_user_path(str(err))}", file=sys.stderr)
                 return 1
             print(f"build-manifest: pins OK ({args.check_manifest_pins.name})")
             return 0
@@ -713,7 +725,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             if errors:
                 for err in errors:
-                    print(f"build-manifest: FAIL: {err}", file=sys.stderr)
+                    print(f"build-manifest: FAIL: {_redact_user_path(str(err))}", file=sys.stderr)
                 return 1
             print(f"build-manifest: OK ({args.verify.name})")
             return 0

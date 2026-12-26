@@ -65,7 +65,7 @@ MAX_CONF_BYTES = 256 * 1024
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+    r"""(?i)(/(?:home|Users|run/media|media|mnt|root)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
 )
 
 
@@ -105,26 +105,29 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise ValueError(f"refusing empty, NUL, or control-character path for {label}")
+    safe_raw = _redact_user_path(raw)
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing path traversal for {label}: {path}")
+        raise ValueError(f"refusing path traversal for {label}: {safe_raw}")
     if path.is_symlink():
-        raise ValueError(f"refusing symlink for {label}: {path}")
+        raise ValueError(f"refusing symlink for {label}: {safe_raw}")
     for ancestor in path.parents:
         if ancestor == pathlib.Path("/") or str(ancestor) in ("", "."):
             continue
         if ancestor.is_symlink():
-            raise ValueError(f"refusing symlinked ancestor for {label}: {ancestor}")
+            raise ValueError(f"refusing symlinked ancestor for {label}: {_redact_user_path(str(ancestor))}")
         if ancestor.exists() and not ancestor.is_dir():
-            raise ValueError(f"non-directory ancestor refused for {label}: {ancestor}")
+            raise ValueError(f"non-directory ancestor refused for {label}: {_redact_user_path(str(ancestor))}")
     norm_raw = re.sub(r"/+", "/", raw.replace("\\", "/"))
     for candidate in (raw, norm_raw, str(path.resolve(strict=False)), str(path.parent.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
-                raise ValueError(f"refusing system path for {label}: {path}")
+                raise ValueError(f"refusing system path for {label}: {safe_raw}")
     if os.path.lexists(raw):
         st = os.lstat(raw)
         if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-            raise ValueError(f"refusing special file for {label}: {path}")
+            raise ValueError(f"refusing special file for {label}: {safe_raw}")
+        if label == "esp_dir" and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory {label}: {safe_raw}")
 
 
 def _read_regular_text(path: pathlib.Path, label: str, max_bytes: int = MAX_CONF_BYTES) -> str:
@@ -643,7 +646,7 @@ def _dispatch(args: argparse.Namespace, cmdline: str | None) -> int:
             mode = "DRY-RUN" if r["dry_run"] else "ARMED"
             print(f"AB-ROLLBACK ({mode}): slot {r['from_slot']} -> slot {r['to_slot']} (v{r['to_version']})")
         else:
-            print(f"AB-ROLLBACK: REFUSED - {payload['error']}", file=sys.stderr)
+            print(f"AB-ROLLBACK: REFUSED - {_redact_user_path(str(payload['error']))}", file=sys.stderr)
         return 0 if ok else 1
 
     if args.cmd == "cancel-rollback":

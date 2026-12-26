@@ -37,7 +37,7 @@ MAX_BLOB_BYTES = 256 * 1024 * 1024
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+    r"""(?i)(/(?:home|Users|run/media|media|mnt|root)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
 )
 
 
@@ -81,21 +81,22 @@ def _check_safe_root(path: Path, label: str) -> Path:
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise FirmwareContractError(f"empty, NUL, or control-character path in {label}: {raw!r}")
+    safe_raw = _redact_user_path(raw)
     if ".." in path.parts or ".." in str(path).replace("\\", "/").split("/"):
-        raise FirmwareContractError(f"path traversal in {label} refused: {raw}")
+        raise FirmwareContractError(f"path traversal in {label} refused: {safe_raw}")
     norm_raw = re.sub(r"/+", "/", raw.replace("\\", "/"))
     for cand in (raw, norm_raw, os.path.normpath(raw), str(path.resolve(strict=False))):
         for prefix in UNSAFE_ROOT_PREFIXES:
             if cand == prefix or cand.startswith(prefix + "/"):
-                raise FirmwareContractError(f"unsafe {label} path refused: {raw}")
+                raise FirmwareContractError(f"unsafe {label} path refused: {safe_raw}")
     if path.is_symlink():
-        raise FirmwareContractError(f"symlink {label} refused: {raw}")
+        raise FirmwareContractError(f"symlink {label} refused: {safe_raw}")
     cur = path.parent
     while True:
         if cur.is_symlink():
-            raise FirmwareContractError(f"symlink parent in {label} refused: {cur}")
+            raise FirmwareContractError(f"symlink parent in {label} refused: {_redact_user_path(str(cur))}")
         if cur.exists() and not cur.is_dir():
-            raise FirmwareContractError(f"non-directory ancestor in {label} refused: {cur}")
+            raise FirmwareContractError(f"non-directory ancestor in {label} refused: {_redact_user_path(str(cur))}")
         if cur == cur.parent:
             break
         cur = cur.parent
@@ -107,9 +108,9 @@ def _check_safe_root(path: Path, label: str) -> Path:
             or stat.S_ISBLK(st.st_mode)
             or stat.S_ISCHR(st.st_mode)
         ):
-            raise FirmwareContractError(f"special file {label} refused: {raw}")
+            raise FirmwareContractError(f"special file {label} refused: {safe_raw}")
     if not path.is_dir():
-        raise FirmwareContractError(f"{label} directory not found: {raw}")
+        raise FirmwareContractError(f"{label} directory not found: {safe_raw}")
     return path.resolve()
 
 

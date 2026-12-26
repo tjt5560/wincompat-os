@@ -43,7 +43,7 @@ INTEL_XE_PREFIXES = (0x56, 0x64, 0xE2)
 
 MAX_SYSFS_BYTES = 1 * 1024 * 1024
 USER_PATH_PII_RE = re.compile(
-    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+    r"""(?i)(/(?:home|Users|run/media|media|mnt|root)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
 )
 
 
@@ -451,21 +451,22 @@ def inspect_gpus(sysfs_dir: Path) -> dict[str, Any]:
     }
 
 
-def _assert_safe_probe_root(path: Path, label: str) -> None:
+def _assert_safe_probe_root(path: Path, label: str, *, require_dir_if_exists: bool = False) -> None:
     raw = str(path)
+    safe_raw = _redact_user_path(raw)
     if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
-        raise ValueError(f"{label} is empty or contains NUL/control characters: {raw!r}")
+        raise ValueError(f"{label} is empty or contains NUL/control characters: {safe_raw!r}")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"{label} must not contain '..' traversal: {path}")
+        raise ValueError(f"{label} must not contain '..' traversal: {safe_raw}")
     if path.is_symlink():
-        raise ValueError(f"{label} must not be a symlink: {path}")
+        raise ValueError(f"{label} must not be a symlink: {safe_raw}")
     for ancestor in path.parents:
         if ancestor == Path("/") or str(ancestor) in ("", "."):
             continue
         if ancestor.is_symlink():
-            raise ValueError(f"{label} must not have a symlinked ancestor: {ancestor}")
+            raise ValueError(f"{label} must not have a symlinked ancestor: {_redact_user_path(ancestor)}")
         if ancestor.exists() and not ancestor.is_dir():
-            raise ValueError(f"{label}: non-directory ancestor refused: {ancestor}")
+            raise ValueError(f"{label}: non-directory ancestor refused: {_redact_user_path(ancestor)}")
     if os.path.lexists(raw):
         st = os.lstat(raw)
         if (
@@ -474,9 +475,11 @@ def _assert_safe_probe_root(path: Path, label: str) -> None:
             or stat.S_ISBLK(st.st_mode)
             or stat.S_ISCHR(st.st_mode)
         ):
-            raise ValueError(f"{label} must not be a special file: {path}")
+            raise ValueError(f"{label} must not be a special file: {safe_raw}")
+        if require_dir_if_exists and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"{label} must be a directory: {safe_raw}")
         if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o444) == 0:
-            raise PermissionError(f"{label} directory is unreadable (0o000): {path}")
+            raise PermissionError(f"{label} directory is unreadable (0o000): {safe_raw}")
 
 
 def run_preflight(
@@ -489,9 +492,9 @@ def run_preflight(
     disk_total_gib: float | None = None,
     disk_free_gib: float | None = None,
 ) -> dict[str, Any]:
-    _assert_safe_probe_root(sysfs_dir, "sysfs")
-    _assert_safe_probe_root(proc_dir, "proc")
-    _assert_safe_probe_root(dev_dir, "dev")
+    _assert_safe_probe_root(sysfs_dir, "sysfs", require_dir_if_exists=True)
+    _assert_safe_probe_root(proc_dir, "proc", require_dir_if_exists=True)
+    _assert_safe_probe_root(dev_dir, "dev", require_dir_if_exists=True)
     _assert_safe_probe_root(disk_path, "disk_path")
     if isinstance(min_ram_mib, bool) or min_ram_mib < 0:
         raise ValueError("min_ram_mib must be >= 0")
