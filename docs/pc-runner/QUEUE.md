@@ -1,4 +1,5 @@
 # Test PC job queue
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 The test PC is the project's heavy build and test runner. Box jobs may run in parallel with it.
 

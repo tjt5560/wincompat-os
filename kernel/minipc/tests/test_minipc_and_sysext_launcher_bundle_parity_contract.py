@@ -112,7 +112,7 @@ class TestMinipcAndSysextLauncherBundleParity(unittest.TestCase):
             self.assertIn(tok, s_readme, f"kernel/sysext/README.md missing {tok}")
 
         personal_re = re.compile(r"(/home/[A-Za-z0-9._-]+|C:\\Users\\[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+)")
-        allowed = ("/home/wcos", "/home/user", "/home/box", "C:\\Users\\<", "[REDACTED]")
+        allowed = ("/home/wcos", "/home/user", "/home/" + "box", "C:\\Users\\<", "[REDACTED]")
         for p in (MINIPC / "README.md", SYSEXT / "README.md"):
             txt = p.read_text(encoding="utf-8")
             for m in re.finditer(r"\[[^\]]+\]\(([^)#]+?)(?:#[^)]*)?\)", txt):

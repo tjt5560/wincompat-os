@@ -1,4 +1,5 @@
 # WCOS mini PC bundle and runner (Linux / WSL2)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Transfer bundle and a bash runner so the WCOS boot test (`kernel/boot/boot-test.sh`) and the Wine
 boot test (`kernel/boot/wine-boot-test.sh`) can run on the test mini PC (hostname `test-pc`) inside

@@ -1,4 +1,5 @@
 # Test PC build runner: install log
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 The test PC is the project's heavy build and test runner. Code stays in the box repo; the test PC builds and tests snapshots sent to it (see [QUEUE.md](QUEUE.md)).
 

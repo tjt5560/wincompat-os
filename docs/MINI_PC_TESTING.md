@@ -1,4 +1,5 @@
 # Near-term testing improvement: an accelerated test PC (added Dec 14, 2026)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Plan:** from Dec 15, 2026 a test bot runs on a test PC supplied by the project owner (Windows host) with VM software
 available for WCOS testing. The machine belongs to the project owner. Results come back to
