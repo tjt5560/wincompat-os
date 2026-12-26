@@ -23,7 +23,7 @@ _fw_scrub_path() {
     done
   fi
   if [ -n "$sed_bin" ]; then
-    printf '%s' "$s" | "$sed_bin" -E 's#(/home|/Users|/run/media|/media|/mnt)/[^/[:space:]'\''"`:;,)]+#/<user-dir>#g; s#[A-Za-z]:(\\{1,2}|/)Users(\\{1,2}|/)[^\\/[:space:]'\''"`:;,)]+#/<user-dir>#g; s#[[:cntrl:]]# #g'
+    printf '%s' "$s" | "$sed_bin" -E 's#[A-Za-z]:(\\{1,2}|/)Users(\\{1,2}|/)[^\\/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(/home|/Users|/run/media|/media|/mnt)/[^/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(^|[[:space:]'\''"`:;,(=])/root(/[^/[:space:]'\''"`:;,)]*)?($|[[:space:]'\''"`:;,)/])#\1/<user-dir>\3#gI; s#[[:cntrl:]]# #g'
   else
     printf '%s' "${s//[[:cntrl:]]/ }"
   fi
@@ -102,12 +102,16 @@ while cur and cur not in seen:
         sys.exit(1)
     if (st.st_mode & 0o222) == 0:
         sys.exit(1)
+    is_ro = False
     try:
         sv = os.statvfs(cur)
-        if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
-            sys.exit(1)
+        fl = getattr(sv, "f_flag", None)
+        if isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1)):
+            is_ro = True
     except OSError:
         pass
+    if is_ro:
+        sys.exit(1)
     sys.exit(0 if os.access(cur, os.W_OK | os.X_OK) else 1)
 sys.exit(0)
 PY

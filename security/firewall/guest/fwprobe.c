@@ -31,7 +31,7 @@ _Static_assert(FWPROBE_MAX_DGRAMS >= 1 && FWPROBE_MAX_DGRAMS <= 1000000, "FWPROB
 
 static double now_ms(void) {
   struct timespec t;
-  if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) return 0.0;
+  if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) return -1.0;
   return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
 }
 
@@ -125,11 +125,23 @@ static int udprecv(int port, int secs) {
     close(s);
     return 2;
   }
-  double end = now_ms() + (double)secs * 1000.0;
+  double t0 = now_ms();
+  if (t0 < 0.0) {
+    fprintf(stderr, "udprecv: clock_gettime failed\n");
+    close(s);
+    return 2;
+  }
+  double end = t0 + (double)secs * 1000.0;
   int got = 0;
   char b[FWPROBE_RECV_BUF];
   while (got < FWPROBE_MAX_DGRAMS) {
-    double left = end - now_ms();
+    double now = now_ms();
+    if (now < 0.0) {
+      fprintf(stderr, "udprecv: clock_gettime failed\n");
+      close(s);
+      return 2;
+    }
+    double left = end - now;
     if (left <= 0.0) break;
     int wait_ms = (left > 60000.0) ? 60000 : ((int)left + 1);
     struct pollfd p = {s, POLLIN, 0};
@@ -192,14 +204,25 @@ static int tcpconnect(const char *ip, int port, double secs) {
     return 2;
   }
   double t0 = now_ms();
+  if (t0 < 0.0) {
+    printf("tcpconnect: clock_gettime failed\n");
+    close(s);
+    return 2;
+  }
   double end = t0 + secs * 1000.0;
   int r = connect(s, (struct sockaddr *)&a, sizeof a);
   int e = errno;
   if (r < 0 && e == EINPROGRESS) {
     for (;;) {
-      double left = end - now_ms();
+      double now = now_ms();
+      if (now < 0.0) {
+        printf("tcpconnect: clock_gettime failed\n");
+        close(s);
+        return 2;
+      }
+      double left = end - now;
       if (left <= 0.0) {
-        printf("tcpconnect %s:%d -> timeout after %.0f ms\n", ip, port, now_ms() - t0);
+        printf("tcpconnect %s:%d -> timeout after %.0f ms\n", ip, port, now - t0);
         close(s);
         return 3;
       }

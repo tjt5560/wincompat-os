@@ -27,7 +27,11 @@ _reject_unsafe_path() {
   case "/$norm/" in
     */../*) echo "preflight: refusing '..' traversal in $label: $sp" >&2; return 1 ;;
   esac
-  case "$p" in
+  local norm_lead="$norm"
+  while [[ "$norm_lead" == //* ]]; do
+    norm_lead="${norm_lead#/}"
+  done
+  case "$norm_lead" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       echo "preflight: refusing system path in $label: $sp" >&2; return 1 ;;
   esac
