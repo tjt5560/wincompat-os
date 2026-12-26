@@ -739,7 +739,7 @@ def main():
     if args.score is not None:
         try:
             return score_dir(args.score, args.manual)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, KeyError, TypeError) as exc:
             print(f"error: {_scrub_pii(str(exc))}", file=sys.stderr)
             return 2
     run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -789,8 +789,14 @@ def score_dir(d: str, manual_path: str) -> int:
             raw = _strict_json_loads(_read_regular_text(path, max_bytes=MAX_JSON_BYTES))
             if not isinstance(raw, dict):
                 raise ValueError(f"candidate result JSON must be an object: {_scrub_pii(path)}")
-            m = metrics_from_raw(raw, manual.get(cand, {}))
-            results.append(score_candidate_wrap(cand, m, manual.get(cand, {}).get("gates", {})))
+            cand_manual = manual.get(cand, {})
+            if not isinstance(cand_manual, dict):
+                raise ValueError(f"manual entry for {cand!r} must be an object")
+            m = metrics_from_raw(raw, cand_manual)
+            gates = cand_manual.get("gates", {})
+            if not isinstance(gates, dict):
+                raise ValueError(f"manual gates for {cand!r} must be an object")
+            results.append(score_candidate_wrap(cand, m, gates))
     ranking = scoring.rank(results)
     out = {"results": results, "ranking": ranking}
     _write_json_atomic(os.path.join(safe_dir, "scores.json"), out)
@@ -807,13 +813,36 @@ def score_candidate_wrap(cand, m, gates):
     return r
 
 
+def _require_list_of_dicts(raw: dict, key: str) -> list[dict]:
+    val = raw.get(key, [])
+    if not isinstance(val, list) or not all(isinstance(item, dict) for item in val):
+        raise ValueError(f"raw.{key} must be a list of objects")
+    return val
+
+
 def metrics_from_raw(raw: dict, manual: dict) -> dict:
-    st = scoring.summary([r["startup_ms"] for r in raw.get("startup", [])])
-    pss = scoring.summary([r["pss_mib"] for r in raw.get("mem_idle", [])])
-    rss = scoring.summary([r["rss_mib"] for r in raw.get("mem_idle", [])])
-    cpu = scoring.summary([r["idle_cpu_pct"] for r in raw.get("mem_idle", [])])
-    frames = [v for s in raw.get("scroll", []) for v in s.get("frames_ms", [])]
-    search = [v for s in raw.get("search", []) for v in s.get("search_ms", [])]
+    if not isinstance(raw, dict) or not isinstance(manual, dict):
+        raise ValueError("raw and manual inputs must be objects")
+    startup_rows = _require_list_of_dicts(raw, "startup")
+    mem_rows = _require_list_of_dicts(raw, "mem_idle")
+    scroll_rows = _require_list_of_dicts(raw, "scroll")
+    search_rows = _require_list_of_dicts(raw, "search")
+    st = scoring.summary([r.get("startup_ms") for r in startup_rows])
+    pss = scoring.summary([r.get("pss_mib") for r in mem_rows])
+    rss = scoring.summary([r.get("rss_mib") for r in mem_rows])
+    cpu = scoring.summary([r.get("idle_cpu_pct") for r in mem_rows])
+    frames = []
+    for s in scroll_rows:
+        f_list = s.get("frames_ms", [])
+        if not isinstance(f_list, list):
+            raise ValueError("scroll.frames_ms must be a list")
+        frames.extend(scoring._as_finite_number(v, "frame_ms") for v in f_list)
+    search = []
+    for s in search_rows:
+        s_list = s.get("search_ms", [])
+        if not isinstance(s_list, list):
+            raise ValueError("search.search_ms must be a list")
+        search.extend(scoring._as_finite_number(v, "search_ms") for v in s_list)
     m = {
         "startup_ms_median": st["median"], "startup_ms_p95": st["p95"], "startup_n": st["n"],
         "pss_mib_median": pss["median"], "rss_mib_median": rss["median"],

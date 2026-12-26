@@ -48,13 +48,17 @@ def _has_symlink_component(path: str) -> bool:
         return False
     cur = "/" if norm.startswith("/") else ""
     parts = [p for p in norm.split("/") if p]
-    for part in parts:
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part) if cur else part
         try:
             st = os.lstat(cur)
+        except NotADirectoryError:
+            return True
         except OSError:
             return False
         if stat.S_ISLNK(st.st_mode):
+            return True
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
             return True
     return False
 
