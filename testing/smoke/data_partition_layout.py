@@ -44,7 +44,7 @@ MAX_GPT_ENTRY_SIZE = 4096
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    r"""(?:/root(?=/|$)|/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
     re.IGNORECASE,
 )
 
@@ -74,7 +74,7 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     real_norm = os.path.normpath(os.path.realpath(abs_norm))
     for cand in (raw, abs_norm, real_norm):
         if _is_forbidden_sys_path(cand):
-            raise ValueError(f"{label}: /dev, /proc, and /sys paths are refused ({raw!r})")
+            raise ValueError(f"{label}: /dev, /proc, and /sys paths are refused ({_scrub_pii(repr(raw))})")
     cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
     _USR_MERGE_LINKS = (pathlib.Path("/bin"), pathlib.Path("/sbin"), pathlib.Path("/lib"), pathlib.Path("/lib64"))
     for anc in cur.parents:
@@ -83,27 +83,27 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ValueError(f"{label}: non-directory ancestor refused ({anc})") from exc
+            raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(anc))})") from exc
         if stat.S_ISLNK(ast.st_mode) and anc not in _USR_MERGE_LINKS:
-            raise ValueError(f"{label}: symlinked ancestor directory refused ({anc})")
+            raise ValueError(f"{label}: symlinked ancestor directory refused ({_scrub_pii(str(anc))})")
         if not stat.S_ISLNK(ast.st_mode) and not stat.S_ISDIR(ast.st_mode):
-            raise ValueError(f"{label}: non-directory ancestor refused ({anc})")
+            raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(anc))})")
     try:
         st = os.lstat(cur)
     except FileNotFoundError:
         st = None
     except NotADirectoryError as exc:
-        raise ValueError(f"{label}: non-directory ancestor refused ({cur})") from exc
+        raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(cur))})") from exc
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: symlink refused ({raw!r})")
+            raise ValueError(f"{label}: symlink refused ({_scrub_pii(repr(raw))})")
         if (
             stat.S_ISFIFO(st.st_mode)
             or stat.S_ISSOCK(st.st_mode)
             or stat.S_ISBLK(st.st_mode)
             or stat.S_ISCHR(st.st_mode)
         ):
-            raise ValueError(f"{label}: special file refused ({raw!r})")
+            raise ValueError(f"{label}: special file refused ({_scrub_pii(repr(raw))})")
     return p
 
 
@@ -120,9 +120,9 @@ def _open_regular_ro(path, label: str = "image"):
         fd = os.open(str(p), flags)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise ValueError(f"{label}: symlink refused ({p})") from exc
+            raise ValueError(f"{label}: symlink refused ({_scrub_pii(str(p))})") from exc
         if exc.errno in (errno.ENXIO, errno.EAGAIN, errno.EWOULDBLOCK):
-            raise ValueError(f"{label}: non-regular file or FIFO refused ({p})") from exc
+            raise ValueError(f"{label}: non-regular file or FIFO refused ({_scrub_pii(str(p))})") from exc
         raise
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode):
@@ -321,8 +321,10 @@ def main(argv=None):
             print("SKIP: no WCOS_DATA=1 image given (set --image or WCOS_DATA_IMAGE)")
             return 77
         img = _assert_safe_path(args.image, label="image")
+        if img.exists() and not img.is_file():
+            raise ValueError(f"image: not a regular file ({_scrub_pii(str(img))})")
         if not img.is_file():
-            print(f"  problem: image not found: {img}\nDATA-LAYOUT: FAIL")
+            print(f"  problem: image not found: {_scrub_pii(str(img))}\nDATA-LAYOUT: FAIL")
             return 1
         problems, info = check_layout(img, data_uuid=args.data_uuid, min_free_mib=args.min_free_mib)
     except (ValueError, OSError) as exc:

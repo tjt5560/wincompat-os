@@ -182,7 +182,7 @@ def stage_guest_unit(stage_dir, case_name):
     if case_name not in STAGEABLE_CASES:
         raise ValueError(f"unsupported stageable case {case_name!r}; expected one of {sorted(STAGEABLE_CASES)}")
     guest_args, after_data = STAGEABLE_CASES[case_name]
-    stage_dir = pathlib.Path(stage_dir)
+    stage_dir = _assert_safe_cli_path(os.fspath(stage_dir), label="stage_dir")
     sbin = stage_dir / "usr" / "local" / "sbin"
     sysd = stage_dir / "etc" / "systemd" / "system"
     wants = sysd / "multi-user.target.wants"
@@ -319,7 +319,10 @@ def _write_json_atomic_0600(path, payload: dict, label: str = "facts.json") -> N
 def verdict(out, require_gate=False):
     out = shot._assert_safe_path(out, label="verdict dir")
     if not out.is_dir():
-        raise ValueError(f"verdict dir: not a directory ({out})")
+        raise ValueError(f"verdict dir: not a directory ({_scrub_pii(str(out))})")
+    st = os.lstat(out)
+    if (stat.S_IMODE(st.st_mode) & 0o555) == 0 or not os.access(out, os.R_OK | os.X_OK):
+        raise PermissionError(f"verdict dir: unreadable directory ({_scrub_pii(str(out))})")
     log_bytes = shot._read_regular_bytes(out / "serial.log", shot.MAX_LOG_BYTES, label="serial.log")
     log = log_bytes.decode("utf-8", errors="replace") if log_bytes is not None else ""
     facts_bytes = shot._read_regular_bytes(out / "facts.json", MAX_JSON_BYTES, label="facts.json")
@@ -444,25 +447,25 @@ def _assert_safe_cli_path(raw: str, label: str) -> pathlib.Path:
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ValueError(f"{label}: non-directory ancestor refused ({anc})") from exc
+            raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(anc))})") from exc
         if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
-            raise ValueError(f"{label}: symlink or non-directory ancestor refused ({anc})")
+            raise ValueError(f"{label}: symlink or non-directory ancestor refused ({_scrub_pii(str(anc))})")
     try:
         st = os.lstat(cur)
     except FileNotFoundError:
         st = None
     except NotADirectoryError as exc:
-        raise ValueError(f"{label}: non-directory ancestor refused ({cur})") from exc
+        raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(cur))})") from exc
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: symlink refused ({cur})")
+            raise ValueError(f"{label}: symlink refused ({_scrub_pii(str(cur))})")
         if (
             stat.S_ISFIFO(st.st_mode)
             or stat.S_ISSOCK(st.st_mode)
             or stat.S_ISBLK(st.st_mode)
             or stat.S_ISCHR(st.st_mode)
         ):
-            raise ValueError(f"{label}: special file refused ({cur})")
+            raise ValueError(f"{label}: special file refused ({_scrub_pii(str(cur))})")
     return p
 
 

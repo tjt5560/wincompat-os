@@ -126,17 +126,17 @@ def _assert_safe_path(raw, label="path"):
     except FileNotFoundError:
         st = None
     except NotADirectoryError as exc:
-        raise ValueError(f"{label} has non-directory ancestor: {cur}") from exc
+        raise ValueError(f"{label} has non-directory ancestor: {_scrub_pii(repr(str(cur)))}") from exc
     if st is not None:
         if stat.S_ISLNK(st.st_mode) and str(cur) not in _USR_MERGE_DIRS:
-            raise ValueError(f"{label} must not be a symlink: {cur}")
+            raise ValueError(f"{label} must not be a symlink: {_scrub_pii(repr(str(cur)))}")
         if (
             stat.S_ISFIFO(st.st_mode)
             or stat.S_ISSOCK(st.st_mode)
             or stat.S_ISBLK(st.st_mode)
             or stat.S_ISCHR(st.st_mode)
         ):
-            raise ValueError(f"{label} must not be a special file: {cur}")
+            raise ValueError(f"{label} must not be a special file: {_scrub_pii(repr(str(cur)))}")
     return p
 
 
