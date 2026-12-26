@@ -9191,3 +9191,43 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.compat-cli-report-and-system-check-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_cli_report_and_system_check_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.ensure-pkgs-install-security-and-install-desktop-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_ensure_pkgs_install_security_and_install_desktop_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.pstore-service-supervision-systemd-boot-and-virtio-gpu-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_pstore_service_supervision_systemd_boot_and_virtio_gpu_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.wcos-scan-and-guest-status-update-privacy-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_wcos_scan_and_guest_status_update_privacy_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.ci-local-fuzz-and-tsan-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_ci_local_fuzz_and_tsan_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
