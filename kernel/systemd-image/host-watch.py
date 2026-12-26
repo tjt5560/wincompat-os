@@ -45,7 +45,7 @@ FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_PROC_READ_BYTES = 256 * 1024
 MAX_HMP_BYTES = 1024 * 1024
 USER_PATH_PII_RE = re.compile(
-    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+|(?<![A-Za-z0-9_])/root(?:/[^/\s'"\\,;]*|(?=$|[\s'"\\,;:]))"""
+    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+|(?<![A-Za-z0-9_])/root(?:/[^/\s'"\\,;]*|(?=$|[\s'"\\,;:.)\]]))"""
 )
 _FAT_FCHMOD_ERRNOS = frozenset(
     e

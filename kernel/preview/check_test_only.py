@@ -38,7 +38,7 @@ MAX_GPT_ENTRIES = 1024
 MIN_GPT_ENTRY_SIZE = 128
 MAX_GPT_ENTRY_SIZE = 4096
 USER_PATH_PII_RE = re.compile(
-    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+|(?<![A-Za-z0-9_])/root(?:/[^/\\\s'"\,;]*|(?=$|[\s'"\\,;:]))""",
+    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+|(?<![A-Za-z0-9_])/root(?:/[^/\\\s'"\,;]*|(?=$|[\s'"\\,;:.)\]]))""",
     re.IGNORECASE,
 )
 _FAT_CHMOD_ERRNOS = frozenset(
