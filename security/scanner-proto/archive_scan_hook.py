@@ -45,7 +45,7 @@ MAX_TOTAL_UNCOMPRESSED = 512 * 1024 * 1024  # 512 MiB
 MAX_MEMBER_BYTES = 128 * 1024 * 1024  # 128 MiB
 MAX_COMPRESSION_RATIO = 100.0
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024  # 512 MiB cap on raw archive file size
-_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+", re.IGNORECASE)
+_USER_PATH_RE = re.compile(r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+|/root(?:/[^/\\\s'\"`:;,)\]]+)?)", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)\]]+", re.IGNORECASE)
 _FAT_CHMOD_ERRNOS = frozenset(
     e for e in (
@@ -109,15 +109,15 @@ def _best_effort_fchmod(fd: int, mode: int) -> None:
 
 def validate_member_name(name: str) -> str:
     if not isinstance(name, str) or not name or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name):
-        raise ValueError(f"invalid archive member name: {name!r}")
+        raise ValueError(f"invalid archive member name: {_scrub_user_path(name)!r}")
     norm = name.replace("\\", "/")
     if len(norm) >= 2 and norm[0].isalpha() and norm[1] == ":":
-        raise ValueError(f"drive-prefixed path rejected in archive member: {name!r}")
+        raise ValueError(f"drive-prefixed path rejected in archive member: {_scrub_user_path(name)!r}")
     if norm.startswith("/") or norm.startswith("../") or "/../" in norm or norm == "..":
-        raise ValueError(f"path traversal rejected in archive member: {name!r}")
+        raise ValueError(f"path traversal rejected in archive member: {_scrub_user_path(name)!r}")
     cleaned = posixpath.normpath(norm)
     if cleaned.startswith("/") or cleaned == ".." or cleaned.startswith("../"):
-        raise ValueError(f"normalized path traversal rejected: {name!r}")
+        raise ValueError(f"normalized path traversal rejected: {_scrub_user_path(name)!r}")
     return cleaned
 
 
@@ -139,7 +139,8 @@ def _reject_system_path(path: Path) -> None:
         raise ValueError(f"invalid path: {_scrub_user_path(path)!r}")
     if ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal path: {_scrub_user_path(path)}")
-    slash_norm = re.sub(r"^/+", "/", raw) if raw.startswith("/") else raw
+    raw_norm = raw.replace("\\", "/")
+    slash_norm = re.sub(r"^/+", "/", raw_norm) if raw_norm.startswith("/") else raw_norm
     for candidate in (slash_norm, os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
             raise ValueError(f"refusing system path: {_scrub_user_path(path)}")
@@ -289,6 +290,8 @@ def extract_and_scan_member(
     scanner_fn: Callable[[Path], str],
 ) -> dict[str, Any]:
     """Extract one validated member to an isolated 0700 dir and enforce fail-closed scan before open."""
+    if not callable(scanner_fn):
+        raise TypeError("scanner_fn must be callable")
     arc_path = _parse_cli_path(archive_path)
     stage_path = _parse_cli_path(staging_root)
     report = inspect_archive_readonly(arc_path)
@@ -296,6 +299,8 @@ def extract_and_scan_member(
     _reject_system_path(stage_path)
     if stage_path.is_symlink() or stage_path.parent.is_symlink():
         raise ValueError(f"refusing symlinked staging_root: {_scrub_user_path(stage_path)}")
+    if os.path.lexists(str(stage_path)) and not stat.S_ISDIR(os.lstat(str(stage_path)).st_mode):
+        raise ValueError(f"staging_root must be a directory: {_scrub_user_path(stage_path)}")
     if _is_readonly_dir(stage_path):
         raise OSError(errno.EROFS, f"staging_root is read-only or unwritable: {_scrub_user_path(stage_path)}")
     stage_path.mkdir(mode=0o700, parents=True, exist_ok=True)

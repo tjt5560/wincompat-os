@@ -57,7 +57,7 @@ def amsi_result_is_blocked(result: int) -> bool:
     )
 
 
-_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s\'\"`:;,)\]]+", re.IGNORECASE)
+_USER_PATH_RE = re.compile(r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s\'\"`:;,)\]]+|/root(?:/[^/\\\s\'\"`:;,)\]]+)?)", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+", re.IGNORECASE)
 _FAT_CHMOD_ERRNOS = frozenset(
     e for e in (
@@ -190,6 +190,8 @@ class AmsiBrokerStub:
             or max_buffer_bytes > MAX_CONFIGURABLE_BUFFER_BYTES
         ):
             raise ValueError(f"max_buffer_bytes must be an int in 1..{MAX_CONFIGURABLE_BUFFER_BYTES}")
+        if scan_fn is not None and not callable(scan_fn):
+            raise TypeError("scan_fn must be callable or None")
         self._scan_fn = scan_fn
         self.max_buffer_bytes = max_buffer_bytes
         self.degraded = False
@@ -197,7 +199,10 @@ class AmsiBrokerStub:
 
     @classmethod
     def from_broker(cls, broker, max_buffer_bytes: int = MAX_AMSI_BUFFER_BYTES) -> "AmsiBrokerStub":
-        return cls(scan_fn=broker.scan_client_fd, max_buffer_bytes=max_buffer_bytes)
+        scan_fn = getattr(broker, "scan_client_fd", None)
+        if not callable(scan_fn):
+            raise TypeError("broker must provide a callable scan_client_fd")
+        return cls(scan_fn=scan_fn, max_buffer_bytes=max_buffer_bytes)
 
     def _fail_closed(
         self,
@@ -249,14 +254,15 @@ class AmsiBrokerStub:
         norm_dets: list[str] = []
         for item in raw_dets:
             if isinstance(item, str) and item:
-                norm_dets.append(item)
+                norm_dets.append(_sanitize_label(item, "detection"))
             elif isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"]:
                 eng = item.get("engine")
                 if eng is not None and not isinstance(eng, str):
                     return self._fail_closed(
                         "protocol_error", app_name, content_name, session_id, sealed_memfd=sealed_memfd
                     )
-                norm_dets.append(f"{eng}:{item['name']}" if eng else item["name"])
+                det_str = f"{eng}:{item['name']}" if eng else item["name"]
+                norm_dets.append(_sanitize_label(det_str, "detection"))
             else:
                 return self._fail_closed(
                     "protocol_error", app_name, content_name, session_id, sealed_memfd=sealed_memfd

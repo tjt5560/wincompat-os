@@ -185,12 +185,12 @@ def _reject_constant(tok: str) -> Any:
     raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
 
 
-_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)[^/\\\s'\"` :;,\)\]]+", re.IGNORECASE)
+_USER_PATH_RE = re.compile(r"(?:(/(?:home|Users|run/media|media|mnt)/)[^/\\\s'\"` :;,\)\]]+|/root(?:/[^/\\\s'\"` :;,\)\]]+)?)", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"` :;,\)\]]+", re.IGNORECASE)
 
 
 def _scrub_user_path(text: object) -> str:
-    s = _USER_PATH_RE.sub(r"\1<redacted>", str(text))
+    s = _USER_PATH_RE.sub(lambda m: (m.group(1) + "<redacted>") if m.group(1) else "/<user-dir>", str(text))
     return _WIN_USER_PATH_RE.sub("<user-path>", s)
 
 
@@ -240,7 +240,8 @@ def _assert_safe_path(path: str, *, label: str = "path") -> str:
             "invalid_path",
             f"refusing '..' traversal in {label}: {_scrub_user_path(path)}",
         )
-    slash_norm = re.sub(r"^/+", "/", path) if path.startswith("/") else path
+    raw_norm = path.replace("\\", "/")
+    slash_norm = re.sub(r"^/+", "/", raw_norm) if raw_norm.startswith("/") else raw_norm
     for cand in (slash_norm, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
@@ -286,13 +287,13 @@ def _open_dir_nofollow(path: str) -> int:
         fd = os.open(path, flags)
     except OSError as exc:
         raise InstallerSecurityGateError(
-            "io_error", f"cannot open directory safely: {path}: {exc}"
+            "io_error", f"cannot open directory safely: {_scrub_user_path(path)}: {_scrub_user_path(exc)}"
         ) from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISDIR(st.st_mode):
             raise InstallerSecurityGateError(
-                "not_a_directory", f"path is not a directory: {path}"
+                "not_a_directory", f"path is not a directory: {_scrub_user_path(path)}"
             )
     except Exception:
         os.close(fd)
@@ -306,7 +307,7 @@ def _read_regular_file_nofollow(path: str, max_bytes: int) -> bytes:
     parent = os.path.dirname(abs_path)
     name = os.path.basename(abs_path)
     if not name or name in (".", ".."):
-        raise InstallerSecurityGateError("invalid_path", f"invalid file path: {path}")
+        raise InstallerSecurityGateError("invalid_path", f"invalid file path: {_scrub_user_path(path)}")
     dfd = _open_dir_nofollow(parent)
     try:
         flags = os.O_RDONLY | _NOFOLLOW | _CLOEXEC | _NONBLOCK | _NOCTTY
@@ -314,7 +315,7 @@ def _read_regular_file_nofollow(path: str, max_bytes: int) -> bytes:
             fd = os.open(name, flags, dir_fd=dfd)
         except OSError as exc:
             raise InstallerSecurityGateError(
-                "io_error", f"cannot open file safely: {path}: {exc}"
+                "io_error", f"cannot open file safely: {_scrub_user_path(path)}: {_scrub_user_path(exc)}"
             ) from exc
         try:
             st = os.fstat(fd)
@@ -329,7 +330,7 @@ def _read_regular_file_nofollow(path: str, max_bytes: int) -> bytes:
             if st.st_size > max_bytes:
                 raise InstallerSecurityGateError(
                     "file_too_large",
-                    f"file exceeds {max_bytes} byte cap: {path}",
+                    f"file exceeds {max_bytes} byte cap: {_scrub_user_path(path)}",
                 )
             chunks: list[bytes] = []
             total = 0
@@ -341,7 +342,7 @@ def _read_regular_file_nofollow(path: str, max_bytes: int) -> bytes:
                 if total > max_bytes:
                     raise InstallerSecurityGateError(
                         "file_too_large",
-                        f"file exceeds {max_bytes} byte cap while reading: {path}",
+                        f"file exceeds {max_bytes} byte cap while reading: {_scrub_user_path(path)}",
                     )
                 chunks.append(buf)
             return b"".join(chunks)
@@ -1317,11 +1318,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.func(args)
     except InstallerSecurityGateError as exc:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        msg = _scrub_user_path(exc)
         print(f"INSTALLER-SECURITY-GATE: FAIL ({msg})", file=sys.stderr)
         return 2
     except Exception as exc:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        msg = _scrub_user_path(exc)
         print(f"INSTALLER-SECURITY-GATE: FAIL (unexpected: {msg})", file=sys.stderr)
         return 2
 

@@ -132,12 +132,12 @@ def validate_privacy_defaults(privacy: Any) -> dict[str, Any]:
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
-_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)[^/\\\s'\"` :;,\)\]]+", re.IGNORECASE)
+_USER_PATH_RE = re.compile(r"(?:(/(?:home|Users|run/media|media|mnt)/)[^/\\\s'\"` :;,\)\]]+|/root(?:/[^/\\\s'\"` :;,\)\]]+)?)", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"` :;,\)\]]+", re.IGNORECASE)
 
 
 def _scrub_user_path(text: object) -> str:
-    s = _USER_PATH_RE.sub(r"\1<redacted>", str(text))
+    s = _USER_PATH_RE.sub(lambda m: (m.group(1) + "<redacted>") if m.group(1) else "/<user-dir>", str(text))
     return _WIN_USER_PATH_RE.sub("<user-path>", s)
 
 
@@ -181,7 +181,8 @@ def _check_safe_path(path: str, label: str = "path") -> str:
         raise InstallerTrustError("io", f"invalid {label}")
     if ".." in path.replace("\\", "/").split("/"):
         raise InstallerTrustError("io", f"refusing '..' traversal in {label}: {_scrub_user_path(path)}")
-    slash_norm = re.sub(r"^/+", "/", path) if path.startswith("/") else path
+    raw_norm = path.replace("\\", "/")
+    slash_norm = re.sub(r"^/+", "/", raw_norm) if raw_norm.startswith("/") else raw_norm
     for cand in (slash_norm, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
@@ -211,11 +212,11 @@ def _reject_forbidden_system_path(path: str) -> None:
 def _open_dir_nofollow(path: str) -> int:
     path = _check_safe_path(path, "directory")
     if os.path.islink(path):
-        raise InstallerTrustError("io", f"directory must not be a symlink: {path}")
+        raise InstallerTrustError("io", f"directory must not be a symlink: {_scrub_user_path(path)}")
     try:
         return os.open(path, os.O_RDONLY | os.O_DIRECTORY | _NOFOLLOW | _CLOEXEC)
     except OSError as e:
-        raise InstallerTrustError("io", f"cannot open directory {path}: {e.strerror or e}") from None
+        raise InstallerTrustError("io", f"cannot open directory {_scrub_user_path(path)}: {_scrub_user_path(e.strerror or e)}") from None
 
 
 def _read_regular_at(dfd: int, name: str, max_bytes: int) -> bytes:
@@ -629,6 +630,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     try:
         if args.cmd == "verify":
+            _check_safe_path(args.keys, "keys")
             try:
                 keys = defs.load_keys(args.keys)
             except defs.DefinitionsError as e:
@@ -668,7 +670,7 @@ def main(argv: list[str] | None = None) -> int:
             print("INSTALLER-PRIVACY-DEFAULTS: OK")
             return 0
     except (InstallerTrustError, OSError, ValueError) as e:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e))
+        msg = _scrub_user_path(e)
         print(f"INSTALLER-IMAGE-VERIFY: FAIL ({msg})", file=sys.stderr)
         return 2
     return 2
