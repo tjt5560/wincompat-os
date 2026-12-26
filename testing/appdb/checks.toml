@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Which guest CHECK names (kernel/boot/guest/wcos-wine-tests.sh, "WCOS-WINE: CHECK <name> <PASS|FAIL|SKIP>")
 # belong to which corpus app (compat/apps/corpus.toml id). Interim map owned by Testing; if a corpus
 # entry gains a `checks = [...]` field, that field wins over this file.

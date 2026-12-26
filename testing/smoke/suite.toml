@@ -7927,3 +7927,35 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.hooks-contracts-appdb-phase5-and-preview-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/contracts/test_hooks_contracts_appdb_phase5_and_preview_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.desktop-gate-installer-and-manifests-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_desktop_gate_installer_and_manifests_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.minipc-and-sysext-launcher-bundle-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/minipc/tests/test_minipc_and_sysext_launcher_bundle_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.shell-session-and-docs-shell-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_shell_session_and_docs_shell_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
