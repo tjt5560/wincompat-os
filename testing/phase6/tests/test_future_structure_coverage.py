@@ -628,6 +628,11 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.appdb-ci-docs-and-hooks-baremetal-strict-parity-contract",
         "shell.build-scroll-and-tray-flyout-baremetal-strict-parity-contract",
         "testing.ci-shell-scripts-and-privacy-lint-baremetal-strict-parity-contract",
+        "compat.launcher-and-peloader-baremetal-strict-parity-contract",
+        "compat.gen-manifest-bundle-and-watch-opens-baremetal-strict-parity-contract",
+        "kernel.boot-core-scripts-baremetal-strict-parity-contract",
+        "security.ab-amsi-perms-receipts-archive-hook-and-behavioural-baremetal-strict-parity-contract",
+        "shell.mockup-and-spike-harness-baremetal-strict-parity-contract",
     ),
 }
 
