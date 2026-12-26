@@ -377,11 +377,13 @@ def verify_phase5_security_chain(
 
 
 _USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)[^/\\\s'\"` :;,\)\]]+", re.IGNORECASE)
+_ROOT_PATH_RE = re.compile(r"/root(?:/[^/\\\s'\"` :;,\)\]]+)?(?=$|[/\\\s'\"` :;,\)\]])", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"` :;,\)\]]+", re.IGNORECASE)
 
 
 def _scrub_user_path(text: object) -> str:
     s = _USER_PATH_RE.sub(r"\1<redacted>", str(text))
+    s = _ROOT_PATH_RE.sub("/<user-dir>", s)
     return _WIN_USER_PATH_RE.sub("<user-path>", s)
 
 
