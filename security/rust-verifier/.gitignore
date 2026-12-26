@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Build output stays out of git (rust_check.py builds in a temp dir; local builds land here).
 /target/
 /fuzz/target/
