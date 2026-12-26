@@ -1,4 +1,5 @@
 # Next actions and blockers (as of Dec 14, 2026)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 ## Phase 2 plan for Thu Dec 17, 2026 (late afternoon and evening) *(Updated 2026-12-16 20:45 EST)*
 

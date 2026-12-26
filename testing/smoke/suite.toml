@@ -8247,3 +8247,43 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.compat-json-corpus-terms-and-triage-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_json_corpus_terms_and_triage_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.sysext-minipc-and-systemd-image-python-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_sysext_minipc_and_systemd_image_python_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.gitignore-fuzz-corpus-and-golden-nft-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/rust-verifier/tests/test_gitignore_fuzz_corpus_and_golden_nft_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.wallpapers-metadata-and-theme-references-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_wallpapers_metadata_and_theme_references_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.root-gitignore-makefile-ci-and-ops-docs-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_root_gitignore_makefile_ci_and_ops_docs_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
