@@ -116,13 +116,15 @@ pub fn is_safe_registry_path(path: &Path) -> bool {
         || s.contains('\0')
         || s.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return false;
     }
-    if matches!(s, "/dev" | "/proc" | "/sys")
-        || s.starts_with("/dev/")
-        || s.starts_with("/proc/")
-        || s.starts_with("/sys/")
+    let vfs = format!("/{}", s.trim_start_matches('/'));
+    if matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return false;
     }
@@ -571,8 +573,12 @@ pub fn check_registry_dir_writable(apps_dir: &Path) -> Result<(), &'static str> 
     let Ok(meta) = fs::symlink_metadata(apps_dir) else {
         return Err("Applications folder is unavailable.");
     };
+    use std::os::unix::fs::PermissionsExt;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err("Applications folder must be a regular directory.");
+    }
+    if (meta.permissions().mode() & 0o222) == 0 {
+        return Err("Live USB session is read-only; app associations are read-only.");
     }
     let probe = apps_dir.join(format!(".wcos-reg-probe-{}.tmp", std::process::id()));
     match OpenOptions::new()
