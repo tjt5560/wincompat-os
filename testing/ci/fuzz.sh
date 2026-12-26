@@ -18,22 +18,53 @@ umask 077
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 
 _scrub_pii() {
-  printf '%s' "$*" | sed -E \
-    -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]"'"'"'):]+#/<user-dir>#g' \
-    -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#g' \
-    -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#g'
+  local _sed=""
+  if command -v sed >/dev/null 2>&1; then _sed="$(command -v sed)"
+  elif [ -x /usr/bin/sed ]; then _sed=/usr/bin/sed
+  elif [ -x /bin/sed ]; then _sed=/bin/sed
+  fi
+  if [ -n "$_sed" ]; then
+    printf '%s' "$*" | "$_sed" -E \
+      -e 's#/root(/|$)#/<user-dir>\1#g' \
+      -e 's#/(home|Users|run/media|media|mnt)/[^/\\[:space:]"'"'"'):]+#/<user-dir>#g' \
+      -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#g' \
+      -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#g'
+  else
+    printf '%s' "$*"
+  fi
 }
 _reject_readonly_dir() {
-  local label="$1" cur="$2" mode=""
-  while [ ! -e "$cur" ]; do
-    local parent; parent="$(dirname -- "$cur")"
+  local label="$1" cur="$2" mode="" ro_rc=0
+  while [ ! -e "$cur" ] && [ ! -L "$cur" ]; do
+    local parent="${cur%/*}"
     [ "$parent" = "$cur" ] && break
-    cur="$parent"
+    cur="${parent:-/}"
   done
-  [ -d "$cur" ] || _die_usage "$label: parent is not a directory ($cur)"
+  [ ! -L "$cur" ] && [ -d "$cur" ] || _die_usage "$label: parent is not a directory or is a symlink ($cur)"
   mode="$(stat -c '%a' -- "$cur" 2>/dev/null || echo 700)"
-  if (( (8#$mode & 0222) == 0 )) || [ ! -w "$cur" ]; then
+  if (( (8#$mode & 8#222) == 0 )) || [ ! -w "$cur" ]; then
     _die_usage "$label: directory is read-only / not writable ($cur)"
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$cur" <<'RO_PY' || ro_rc=$?
+import os, stat, sys
+d = sys.argv[1]
+try:
+    st = os.lstat(d)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        sys.exit(2)
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+        sys.exit(3)
+    vfs = os.statvfs(d)
+    fl = getattr(vfs, "f_flag", None)
+    if isinstance(fl, int) and hasattr(os, "ST_RDONLY") and (fl & os.ST_RDONLY):
+        sys.exit(4)
+except OSError:
+    sys.exit(5)
+RO_PY
+    if [ "$ro_rc" -ne 0 ]; then
+      _die_usage "$label: directory is read-only or inaccessible ($cur)"
+    fi
   fi
 }
 _die_usage() {
@@ -46,6 +77,11 @@ _reject_unsafe_path() {
     _die_usage "$label must not be empty"
   fi
   local norm="${raw//\\//}"
+  local collapsed="$norm"
+  while [[ "$collapsed" == //* ]]; do collapsed="/${collapsed#//}"; done
+  case "$collapsed" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) _die_usage "$label must not point into /dev, /proc, or /sys: $raw" ;;
+  esac
   case "$norm" in
     ".."|"../"*|*"/.."|*"/../"*) _die_usage "$label must not contain '..' traversal: $raw" ;;
   esac

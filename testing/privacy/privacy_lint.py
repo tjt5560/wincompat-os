@@ -30,7 +30,8 @@ def _scrub_pii(text: str) -> str:
 
 
 def _is_forbidden_sys_path(raw: str) -> bool:
-    norm = os.path.normpath(raw)
+    collapsed = "/" + raw.lstrip("/") if raw.startswith("/") else raw
+    norm = os.path.normpath(collapsed)
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
@@ -65,7 +66,7 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: refusing parent traversal in {_scrub_pii(str(path))}")
     if _is_forbidden_sys_path(raw):
-        raise ValueError(f"{label}: refusing system path {path}")
+        raise ValueError(f"{label}: refusing system path {_scrub_pii(str(path))}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
     for node in (cur, *cur.parents):
         try:
@@ -78,7 +79,7 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
             raise ValueError(f"{label}: refusing special file {node}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
-        raise ValueError(f"{label}: refusing resolved system path {resolved}")
+        raise ValueError(f"{label}: refusing resolved system path {_scrub_pii(str(resolved))}")
     return path
 
 
