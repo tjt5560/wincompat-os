@@ -264,6 +264,7 @@ try {
         "-m", "$Mem",
         "-smp", "$Smp",
         "-nographic",
+        "-nic", "none",
         "-device", "i6300esb,id=wdt0",
         "-watchdog-action", "reset",
         "-drive", "if=pflash,format=raw,readonly=on,file=$($Ovmf.Code)"
