@@ -416,7 +416,7 @@ def main(argv=None):
             raise ValueError("--image-sha256 must be a 64-character hex SHA-256 digest")
         args.image = _assert_safe_path(args.image, label="--image")
     except (OSError, ValueError, tomllib.TOMLDecodeError) as e:
-        print(f"CORPUS-SIGNOFF: ERROR {e}", file=sys.stderr)
+        print(f"CORPUS-SIGNOFF: ERROR {_scrub_pii(str(e))}", file=sys.stderr)
         return 2
     for path in (args.image, DONOR, pathlib.Path("/usr/share/OVMF/OVMF_CODE_4M.fd")):
         if not path.is_file():
@@ -439,7 +439,7 @@ def main(argv=None):
         _assert_writable_dir(out, label="output directory")
         out.mkdir(parents=True, mode=0o700)
     except OSError as e:
-        print(f"CORPUS-SIGNOFF: ERROR cannot create output directory {out}: {e}", file=sys.stderr)
+        print(f"CORPUS-SIGNOFF: ERROR cannot create output directory {_scrub_pii(str(out))}: {_scrub_pii(str(e))}", file=sys.stderr)
         return 2
     git = subprocess.run(["git", "describe", "--always", "--dirty", "--abbrev=12"], cwd=ROOT, capture_output=True, text=True)
     info = {"image_sha256": before, "accel": os.environ.get("QEMU_ACCEL", "tcg"),
