@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # The desktop's automatic sign-in (testing-only image, DN-0002). No password step exists here: systemd starts
 # the session for wcos-user directly. pam_systemd registers it with logind and creates /run/user/<uid>.
 auth     requisite pam_deny.so

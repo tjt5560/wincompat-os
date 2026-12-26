@@ -12,7 +12,7 @@
 #define TICKER_MAX_ARG_LEN 16U
 #define TICKER_ERR_SENTINEL 0xffffffffUL
 
-static ULONGLONG end;
+static volatile ULONGLONG end;
 
 static int parse_seconds(const char *s, unsigned long *out)
 {
@@ -56,7 +56,7 @@ int main(int argc, char **argv)
 {
     DWORD id = 0, asks = TICKER_ERR_SENTINEL, sleeps;
     unsigned long seconds = TICKER_DEFAULT_SECONDS;
-    if (!argv || argc < 0) {
+    if (!argv || argc < 1) {
         fprintf(stderr, "usage: ticker.exe [SECONDS (1..%lu)]\n", TICKER_MAX_SECONDS);
         return 2;
     }

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # WCOS app slice (system manager). Every Windows app runs in a transient scope named exactly
 # app-<id>.scope directly below this slice (no nested slice), started by the launcher with
 # systemd-run --scope --slice=wcos.slice --unit=app-<id>. The firewall matches
