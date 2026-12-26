@@ -68,7 +68,8 @@ def _has_control_chars(raw: str) -> bool:
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)",
+    re.IGNORECASE,
 )
 
 
@@ -91,10 +92,14 @@ def _assert_safe_path(path: Path | str, label: str = "path") -> Path:
             st = os.lstat(node)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_pii(str(node))}") from exc
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: refusing symlink {node}")
+            raise ValueError(f"{label}: refusing symlink {_scrub_pii(str(node))}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"{label}: refusing special file {node}")
+            raise ValueError(f"{label}: refusing special file {_scrub_pii(str(node))}")
+        if node != cur and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_pii(str(node))}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
         raise ValueError(f"{label}: refusing resolved system path {resolved}")
@@ -217,8 +222,8 @@ def verify_live_iso_artifact(iso_path: Path, expected_sha256: str | None = None)
     if sidecar.exists() or sidecar.is_symlink():
         try:
             text = _read_regular_text(sidecar, max_bytes=4096).strip()
-        except ValueError as exc:
-            return False, f"ISO sha256 sidecar invalid: {exc}", digest
+        except (ValueError, OSError) as exc:
+            return False, f"ISO sha256 sidecar invalid: {_scrub_pii(str(exc))}", digest
         first_tok = text.split()[0].lower() if text.split() else ""
         if not HEX64_RE.match(first_tok):
             return False, f"ISO sha256 sidecar malformed: {sidecar.name}", digest

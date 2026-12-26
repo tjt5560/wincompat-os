@@ -59,12 +59,16 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
             ast = os.lstat(anc)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_pii(str(anc))}") from exc
         if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
-            raise ValueError(f"{label}: refusing non-directory or symlinked ancestor {anc}")
+            raise ValueError(f"{label}: refusing non-directory or symlinked ancestor {_scrub_pii(str(anc))}")
     try:
         st = os.lstat(cur)
     except FileNotFoundError:
         st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_pii(str(cur))}") from exc
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"{label}: refusing symlink {p}")
@@ -219,9 +223,22 @@ def eval_exit6(text):
         s = _strict_json_loads(m[-1])
     except (json.JSONDecodeError, ValueError):
         return {"passed": False, "detail": "invalid UPDATE-PRIVACY: SUMMARY JSON"}
-    passed_n = int(s.get("passed", 0))
-    failed_n = int(s.get("failed", 0))
-    ok = bool(s.get("phase4_exit6")) and failed_n == 0 and passed_n >= 7
+    if not isinstance(s, dict):
+        return {"passed": False, "detail": "invalid UPDATE-PRIVACY: SUMMARY JSON"}
+    raw_passed = s.get("passed", 0)
+    raw_failed = s.get("failed", 0)
+    if (
+        isinstance(raw_passed, bool)
+        or isinstance(raw_failed, bool)
+        or not isinstance(raw_passed, int)
+        or not isinstance(raw_failed, int)
+        or raw_passed < 0
+        or raw_failed < 0
+    ):
+        return {"passed": False, "detail": "invalid UPDATE-PRIVACY: SUMMARY counts"}
+    passed_n = raw_passed
+    failed_n = raw_failed
+    ok = (s.get("phase4_exit6") is True) and failed_n == 0 and passed_n >= 7
     return {
         "passed": ok,
         "count": f"{passed_n}/{passed_n + failed_n}",
@@ -237,11 +254,20 @@ def eval_exit7(text):
         obj = _strict_json_loads(text)
     except (json.JSONDecodeError, ValueError):
         return {"passed": False, "detail": "invalid smoke summary.json"}
-    counts = obj.get("counts") or obj
-    passed_n = int(counts.get("pass", counts.get("passed", 0)))
-    failed_n = int(counts.get("fail", counts.get("failed", 0)))
-    skipped_n = int(counts.get("skip", counts.get("skipped", 0)))
-    timeout_n = int(counts.get("timeout", 0))
+    if not isinstance(obj, dict):
+        return {"passed": False, "detail": "invalid smoke summary.json"}
+    counts = obj.get("counts") if isinstance(obj.get("counts"), dict) else obj
+    vals = []
+    for raw_v in (
+        counts.get("pass", counts.get("passed", 0)),
+        counts.get("fail", counts.get("failed", 0)),
+        counts.get("skip", counts.get("skipped", 0)),
+        counts.get("timeout", 0),
+    ):
+        if isinstance(raw_v, bool) or not isinstance(raw_v, int) or raw_v < 0:
+            return {"passed": False, "detail": "invalid smoke summary.json counts"}
+        vals.append(raw_v)
+    passed_n, failed_n, skipped_n, timeout_n = vals
     ok = passed_n > 0 and failed_n == 0 and skipped_n == 0 and timeout_n == 0
     return {
         "passed": ok,
@@ -297,7 +323,7 @@ def main(argv=None):
         run_dir = _assert_safe_path(args.run_dir, label="--run-dir")
         res = evaluate_run_dir(run_dir)
     except (ValueError, OSError) as exc:
-        print(f"phase4_signoff_check: ERROR {exc}", file=sys.stderr)
+        print(f"phase4_signoff_check: ERROR {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
     if args.as_json:
         print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))

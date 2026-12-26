@@ -80,10 +80,14 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
             st = os.lstat(node)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(node))})") from exc
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: symlink refused ({node})")
+            raise ValueError(f"{label}: symlink refused ({_scrub_pii(str(node))})")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"{label}: special file refused ({node})")
+            raise ValueError(f"{label}: special file refused ({_scrub_pii(str(node))})")
+        if node != cur and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(node))})")
     return p
 
 
@@ -355,7 +359,7 @@ def main(argv=None):
     try:
         result = evaluate_ref_dir(args.ref_dir, args.network_log) if args.ref_dir is not None else evaluate_box_dir(args.box_dir)
     except (ValueError, OSError) as exc:
-        print(f"phase3_signoff_check: {exc}", file=sys.stderr)
+        print(f"phase3_signoff_check: {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
 
     if args.json:
