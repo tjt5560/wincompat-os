@@ -110,9 +110,8 @@ fn scrub_user_path(raw: &str) -> String {
         let is_win = b[idx].is_ascii_alphabetic()
             && b[idx + 1] == b':'
             && (b[idx + 2] == b'\\' || b[idx + 2] == b'/')
-            && out[idx + 3..].len() >= 6
-            && (out[idx + 3..idx + 9].eq_ignore_ascii_case("Users\\")
-                || out[idx + 3..idx + 9].eq_ignore_ascii_case("Users/"));
+            && (b[idx + 3..idx + 9].eq_ignore_ascii_case(b"Users\\")
+                || b[idx + 3..idx + 9].eq_ignore_ascii_case(b"Users/"));
         if is_win {
             let after = idx + 9;
             let end = out[after..]
@@ -727,5 +726,14 @@ mod tests {
             "/<user-dir>\\Desktop\\m.json"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scrub_user_path_handles_multibyte_utf8_after_windows_drive_without_panic() {
+        let non_user = scrub_user_path("C:\\aaaa\u{00e9}\\manifest.json");
+        assert_eq!(non_user, "C:\\aaaa\u{00e9}\\manifest.json");
+        let user = scrub_user_path("C:\\Users\\alice\\Desktop\\m.json");
+        assert!(!user.contains("alice"));
+        assert!(user.contains("/<user-dir>"));
     }
 }

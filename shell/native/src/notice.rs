@@ -98,9 +98,8 @@ pub fn scrub_notice_user_path(s: &str) -> String {
         let is_win = b[idx].is_ascii_alphabetic()
             && b[idx + 1] == b':'
             && (b[idx + 2] == b'\\' || b[idx + 2] == b'/')
-            && out[idx + 3..].len() >= 6
-            && (out[idx + 3..idx + 9].eq_ignore_ascii_case("Users\\")
-                || out[idx + 3..idx + 9].eq_ignore_ascii_case("Users/"));
+            && (b[idx + 3..idx + 9].eq_ignore_ascii_case(b"Users\\")
+                || b[idx + 3..idx + 9].eq_ignore_ascii_case(b"Users/"));
         if is_win {
             let after = idx + 9;
             let end = out[after..]
@@ -387,5 +386,18 @@ mod tests {
         assert!(!notice_queue_has_room(usize::MAX));
         assert_eq!(notice_width_for_screen(-320), 1);
         assert_eq!(notice_width_for_screen(i32::MIN), 1);
+    }
+
+    #[test]
+    fn scrub_notice_handles_multibyte_utf8_after_windows_drive_without_panic() {
+        let card = Card {
+            title: "Read C:\\aaaa\u{00e9}\\doc.txt".into(),
+            lines: vec!["Also C:\\Users\\alice\\Desktop\\a.txt".into()],
+            actions: vec![Action::Dismiss],
+        };
+        let clean = sanitize_card_for_offline_display(&card);
+        assert!(clean.title.contains("C:\\aaaa\u{00e9}\\doc.txt"));
+        assert!(!clean.lines[0].contains("alice"));
+        assert!(clean.lines[0].contains("<user-path>"));
     }
 }

@@ -185,8 +185,7 @@ fn redact_windows_paths(s: &str) -> String {
             && bytes[i].is_ascii_alphabetic()
             && bytes[i + 1] == b':'
             && bytes[i + 2] == b'\\'
-            && s[i + 3..].len() >= 6
-            && s[i + 3..i + 9].eq_ignore_ascii_case("Users\\");
+            && bytes[i + 3..i + 9].eq_ignore_ascii_case(b"Users\\");
         let unc = i + 3 < bytes.len()
             && bytes[i] == b'\\'
             && bytes[i + 1] == b'\\'
@@ -1027,5 +1026,14 @@ mod tests {
             entries.is_empty(),
             "must leave zero subdirs or .tmp residue"
         );
+    }
+
+    #[test]
+    fn redact_comment_handles_multibyte_utf8_after_windows_drive_without_panic() {
+        let raw = "Opened C:\\aaaa\u{00e9}\\file.txt and C:\\Users\\alice\\report.log";
+        let out = redact_comment(raw);
+        assert!(out.contains("C:\\aaaa\u{00e9}\\file.txt"));
+        assert!(!out.contains("alice"));
+        assert!(out.contains("[REDACTED-PATH]"));
     }
 }

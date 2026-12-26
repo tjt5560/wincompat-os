@@ -8,10 +8,9 @@ Locks across every non-test production Rust file under shell/native/src/:
      unimplemented!( calls outside #[cfg(test)] (60/60 modules).
   2. Strictly zero unsafe blocks or unsafe fn declarations, and MPL-2.0 SPDX
      headers on every shell/native/src/**/*.rs file.
-  3. Slice-indexing safety audit: zero new fixed-offset &str range slices
-     ([expr + N..expr + M]) beyond the 3 audited Windows-prefix UTF-8 slice
-     sites queued for byte-slice conversion (compat_report.rs, notice.rs,
-     setup_migration.rs), and zero raw `..` slices on unchecked user input.
+  3. Slice-indexing safety audit: strictly zero fixed-offset UTF-8 &str
+     range slices ([expr + N..expr + M].eq_ignore_ascii_case(...)) across all
+     60 production modules.
   4. Byte-identical json.rs parity with security/rust-verifier/src/json.rs,
      zero forbidden network/telemetry tokens, zero hardcoded host paths, and
      zero PYTHONPATH= entries in testing/smoke/suite.toml.
@@ -38,13 +37,6 @@ UNSAFE_RE = re.compile(r"\bunsafe\s*(?:\{|fn\b)")
 # Fixed-offset UTF-8 &str slice like `s[i + 3..i + 9].eq_ignore_ascii_case(...)`
 STR_OFFSET_SLICE_RE = re.compile(
     r"\b(?:s|out)\s*\[\s*[a-zA-Z_][a-zA-Z0-9_]*\s*\+\s*\d+\s*\.\.\s*[a-zA-Z_][a-zA-Z0-9_]*\s*\+\s*\d+\s*\]\.eq_ignore_ascii_case\("
-)
-AUDITED_STR_OFFSET_FILES = frozenset(
-    {
-        "shell/native/src/compat_report.rs",
-        "shell/native/src/notice.rs",
-        "shell/native/src/setup_migration.rs",
-    }
 )
 FORBIDDEN_HOST_TOKENS = (
     "/" + "workspace/wincompat-os",
@@ -123,27 +115,20 @@ class ShellNativeZeroProdPanicsAndSliceSafetyTests(unittest.TestCase):
 
     def test_slice_indexing_utf8_offset_audit_ratchet(self) -> None:
         files = _iter_rs_files()
-        offset_hits_by_file: dict[str, list[tuple[int, str]]] = {}
+        offset_hits: list[str] = []
         for path in files:
             rel = path.relative_to(ROOT).as_posix()
             text = path.read_text(encoding="utf-8")
             for ln, code in _prod_code_lines(text):
                 if STR_OFFSET_SLICE_RE.search(code):
-                    offset_hits_by_file.setdefault(rel, []).append((ln, code.strip()))
+                    offset_hits.append(f"{rel}:{ln}: {code.strip()}")
 
-        unexpected_files = sorted(set(offset_hits_by_file) - AUDITED_STR_OFFSET_FILES)
         self.assertEqual(
-            unexpected_files,
+            offset_hits,
             [],
-            f"New fixed-offset &str slice indexing introduced outside audited files: {unexpected_files}",
-        )
-        # Ratchet ceiling: at most 5 lines across the 3 audited files (shrinks to 0
-        # once converted to byte-slice eq_ignore_ascii_case(b"Users\\")).
-        total_hits = sum(len(v) for v in offset_hits_by_file.values())
-        self.assertLessEqual(
-            total_hits,
-            5,
-            f"Fixed-offset &str slice count grew above audited ceiling (5): {offset_hits_by_file}",
+            "Fixed-offset UTF-8 &str slice indexing forbidden in prod code "
+            "(use byte slices b[..].eq_ignore_ascii_case(b\"...\") instead):\n"
+            + "\n".join(offset_hits),
         )
 
     def test_zero_network_tokens_host_paths_and_json_rs_parity(self) -> None:
