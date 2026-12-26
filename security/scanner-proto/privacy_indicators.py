@@ -104,7 +104,8 @@ def _parse_cli_path(raw: str | Path | None, label: str = "path") -> Path | None:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -288,7 +289,7 @@ def _classify_pipewire_node(obj: dict[str, Any]) -> ActiveSession | None:
     binary_raw = props.get("application.process.binary") or node_name or "unknown"
     pid_raw = props.get("application.process.id")
     pid: int | None = None
-    if isinstance(pid_raw, int) and pid_raw > 0:
+    if isinstance(pid_raw, int) and not isinstance(pid_raw, bool) and pid_raw > 0:
         pid = pid_raw
     elif isinstance(pid_raw, str) and pid_raw.isdigit() and int(pid_raw) > 0:
         pid = int(pid_raw)
@@ -412,7 +413,7 @@ def probe_portal_sessions(portal_dir: Path | None) -> ProbeResult:
             degraded_reasons.append(f"{entry.name}: unknown channel")
             continue
         pid_raw = obj.get("pid")
-        pid = pid_raw if isinstance(pid_raw, int) and pid_raw > 0 else None
+        pid = pid_raw if isinstance(pid_raw, int) and not isinstance(pid_raw, bool) and pid_raw > 0 else None
         sessions.append(
             ActiveSession(
                 channel=channel,
@@ -493,7 +494,7 @@ def validate_snapshot(obj: Any) -> list[str]:
         return ["snapshot root must be a JSON object"]
     if obj.get("schema") != SCHEMA_ID:
         errors.append(f"schema must be {SCHEMA_ID!r}")
-    if obj.get("schema_version") != SCHEMA_VERSION:
+    if isinstance(obj.get("schema_version"), bool) or obj.get("schema_version") != SCHEMA_VERSION:
         errors.append(f"schema_version must be {SCHEMA_VERSION}")
     if obj.get("telemetry_enabled") is not False:
         errors.append("telemetry_enabled must be false")
@@ -513,7 +514,7 @@ def validate_snapshot(obj: Any) -> list[str]:
             sessions = entry.get("sessions")
             if not isinstance(sessions, list):
                 errors.append(f"{ch}.sessions must be list")
-            elif entry.get("count") != len(sessions):
+            elif isinstance(entry.get("count"), bool) or entry.get("count") != len(sessions):
                 errors.append(f"{ch}.count must equal len(sessions)")
     return errors
 
@@ -522,7 +523,7 @@ def write_snapshot_atomic(out_path: Path, snapshot: dict[str, Any], mode: int = 
     """Atomically write snapshot JSON without following symlinks on parent or target."""
     _check_safe_path(out_path, "snapshot path")
     if out_path.is_dir():
-        raise ValueError(f"refusing to overwrite directory: {out_path}")
+        raise ValueError(f"refusing to overwrite directory: {_scrub_user_path(out_path)}")
     parent = out_path.parent
     _assert_writable_dir(parent, "snapshot directory")
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -565,7 +566,7 @@ def serve_unix_snapshot(
     if socket_path.exists():
         st = os.lstat(str(socket_path))
         if not stat.S_ISSOCK(st.st_mode):
-            raise ValueError(f"refusing to unlink non-socket path: {socket_path}")
+            raise ValueError(f"refusing to unlink non-socket path: {_scrub_user_path(socket_path)}")
         socket_path.unlink()
 
     _assert_writable_dir(socket_path.parent, "socket directory")

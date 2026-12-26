@@ -361,7 +361,11 @@ def audit_vendored_crates(repo_root: Path) -> dict[str, Any]:
                 ok, reason = validate_spdx_expression(lic)
                 license_histogram[lic] = license_histogram.get(lic, 0) + 1
             elif isinstance(lic_file, str) and lic_file.strip():
-                lf_path = (entry / lic_file).resolve()
+                raw_lf = entry / lic_file
+                if raw_lf.is_symlink():
+                    findings.append(f"symlink refused for license-file in {rel_dir}/{entry.name}")
+                    continue
+                lf_path = raw_lf.resolve()
                 try:
                     lf_path.relative_to(entry.resolve())
                 except ValueError:

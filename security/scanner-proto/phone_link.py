@@ -452,7 +452,7 @@ def main(argv: list[str] | None = None) -> int:
             save_state_atomic(state_path, st)
             print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
             return 0
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, KeyError) as exc:
         print(f"ERROR: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
     return 2
