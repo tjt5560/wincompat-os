@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import errno
 import json
 import os
 import re
@@ -105,12 +106,30 @@ BUNDLED_COMPONENT_SPECS = (
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+|(?:[A-Za-z]:\\Users\\)[^\\\s'\"`:;,)\]]+"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
 )
 
 
 def _scrub_user_path(text: object) -> str:
     return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
+_FAT_CHMOD_ERRNOS = frozenset(
+    e for e in (
+        errno.EPERM,
+        getattr(errno, "EOPNOTSUPP", errno.EPERM),
+        getattr(errno, "ENOTSUP", errno.EPERM),
+        errno.EINVAL,
+    )
+)
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT_CHMOD_ERRNOS:
+            raise
 
 
 def _assert_writable_dir(path: Path, label: str = "out_path.parent") -> None:
@@ -126,12 +145,15 @@ def _assert_writable_dir(path: Path, label: str = "out_path.parent") -> None:
             cur = nxt
     if not stat.S_ISDIR(st.st_mode) or (st.st_mode & 0o222) == 0:
         raise PermissionError(f"{label}: read-only or unwritable directory: {_scrub_user_path(cur)}")
+    is_ro = False
     try:
         sv = os.statvfs(cur)
-        if sv.f_flag & getattr(os, "ST_RDONLY", 1):
-            raise PermissionError(f"{label}: read-only filesystem: {_scrub_user_path(cur)}")
+        if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+            is_ro = True
     except OSError:
         pass
+    if is_ro:
+        raise PermissionError(f"{label}: read-only filesystem: {_scrub_user_path(cur)}")
     if not os.access(cur, os.W_OK | os.X_OK):
         raise PermissionError(f"{label}: read-only or unwritable directory: {_scrub_user_path(cur)}")
 
@@ -140,11 +162,13 @@ def _check_safe_path(path: Path, label: str) -> None:
     s = os.fspath(path)
     if not isinstance(s, str) or not s.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in s):
         raise ValueError(f"{label}: empty, whitespace-only, or control character refused")
-    if ".." in s.replace("\\", "/").split("/"):
-        raise ValueError(f"{label}: '..' traversal refused: {s}")
-    for cand in (os.path.normpath(os.path.abspath(s)), os.path.realpath(s)):
+    norm_raw = s.replace("\\", "/")
+    if ".." in norm_raw.split("/"):
+        raise ValueError(f"{label}: '..' traversal refused: {_scrub_user_path(s)}")
+    lead_norm = "/" + norm_raw.lstrip("/") if norm_raw.startswith("/") else norm_raw
+    for cand in (lead_norm, os.path.normpath(os.path.abspath(s)), os.path.realpath(s)):
         if any(cand == p.rstrip("/") or cand.startswith(p) for p in UNSAFE_PREFIXES):
-            raise ValueError(f"{label}: unsafe device/pseudo-fs path refused: {s}")
+            raise ValueError(f"{label}: unsafe device/pseudo-fs path refused: {_scrub_user_path(s)}")
     abs_p = Path(os.path.abspath(s))
     cur = Path(abs_p.anchor)
     parts = abs_p.parts[1:]
@@ -155,9 +179,9 @@ def _check_safe_path(path: Path, label: str) -> None:
         except FileNotFoundError:
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: symlink refused: {cur}")
+            raise ValueError(f"{label}: symlink refused: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"{label}: special file refused: {cur}")
+            raise ValueError(f"{label}: special file refused: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
             raise ValueError(f"{label}: non-directory ancestor refused: {cur}")
 
@@ -194,9 +218,9 @@ def _atomic_write_json_0600(out_path: Path, payload: dict[str, Any]) -> None:
     parent = out_path.parent
     _check_safe_path(parent, "out_path.parent")
     if parent.exists() and not parent.is_dir():
-        raise ValueError(f"out_path parent is not a directory: {parent}")
+        raise ValueError(f"out_path parent is not a directory: {_scrub_user_path(parent)}")
     if out_path.exists() and out_path.is_dir():
-        raise ValueError(f"out_path is a directory: {out_path}")
+        raise ValueError(f"out_path is a directory: {_scrub_user_path(out_path)}")
     _assert_writable_dir(parent, "out_path.parent")
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     raw = (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
@@ -204,10 +228,7 @@ def _atomic_write_json_0600(out_path: Path, payload: dict[str, Any]) -> None:
     wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(tmp_name, wflags, 0o600)
     try:
-        try:
-            os.fchmod(fd, 0o600)
-        except OSError:
-            pass
+        _best_effort_fchmod(fd, 0o600)
         view = memoryview(raw)
         written = 0
         while written < len(view):

@@ -147,7 +147,7 @@ import errno
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+|[A-Za-z]:\\Users\\[^\\/\s'\"`:;,)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
 )
 
 
@@ -176,7 +176,7 @@ def _assert_writable_dir(path: str, label: str = "directory") -> None:
             raise LiveUsbTrustError("io", f"read-only or unwritable {label}: {_scrub_user_path(cur)}")
         try:
             sv = os.statvfs(cur)
-            if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+            if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
                 raise LiveUsbTrustError("io", f"read-only filesystem for {label}: {_scrub_user_path(cur)}")
         except OSError:
             pass
@@ -231,9 +231,11 @@ def _best_effort_chmod(path: str, mode: int) -> None:
 def _reject_forbidden_system_path(path: str) -> None:
     if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
         raise LiveUsbTrustError("io", "invalid path")
-    if ".." in path.replace("\\", "/").split("/"):
+    norm_raw = path.replace("\\", "/")
+    if ".." in norm_raw.split("/"):
         raise LiveUsbTrustError("io", f"refusing '..' traversal in path: {_scrub_user_path(path)}")
-    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+    lead_norm = "/" + norm_raw.lstrip("/") if norm_raw.startswith("/") else norm_raw
+    for cand in (lead_norm, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + "/"):
                 raise LiveUsbTrustError("io", f"refusing to access system path: {_scrub_user_path(path)}")
@@ -861,7 +863,7 @@ def save_redacted_log_to_usb(
             os.unlink(tmp)
         except OSError:
             pass
-        raise LiveUsbTrustError("io", f"cannot write redacted log to usb_dir: {exc}") from None
+        raise LiveUsbTrustError("io", f"cannot write redacted log to usb_dir: {_scrub_user_path(exc)}") from None
     except Exception:
         try:
             os.unlink(tmp)

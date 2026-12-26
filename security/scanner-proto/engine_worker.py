@@ -33,7 +33,7 @@ import wcos_scan as ws  # noqa: E402
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 _USER_PATH_RE = re.compile(
-    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
 )
 
 
@@ -45,9 +45,11 @@ def _validate_worker_path(path: str, label: str = "path") -> str:
     if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
         raise ValueError(f"invalid {label}: empty, whitespace-only, or control character")
     sp = _scrub_user_path(path)
-    if ".." in path.replace("\\", "/").split("/"):
+    norm_raw = path.replace("\\", "/")
+    if ".." in norm_raw.split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {sp}")
-    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+    lead_norm = "/" + norm_raw.lstrip("/") if norm_raw.startswith("/") else norm_raw
+    for cand in (lead_norm, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
                 raise ValueError(f"refusing system path in {label}: {sp}")
@@ -81,6 +83,8 @@ def read_fd(fd: int, max_bytes: int):
         return None, f"cannot stat file descriptor: {e.strerror or type(e).__name__}"
     if not stat.S_ISREG(st.st_mode):
         return None, "not a regular file"
+    if (st.st_mode & 0o444) == 0:
+        return None, "file is not readable"
     if st.st_size > max_bytes:
         return None, "larger than size limit"
     chunks, total = [], 0

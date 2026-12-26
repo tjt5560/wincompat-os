@@ -25,7 +25,7 @@ import behavioural_cli as bcli
 import behavioural_rules as br
 
 _PII_PATH_RE = re.compile(
-    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+|(?:[A-Za-z]:\\Users\\)[^\\\s'\"`:;,)\]]+"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
 )
 
 
@@ -47,12 +47,15 @@ def _assert_writable_parent(path: str) -> None:
             cur = nxt
     if not stat.S_ISDIR(st.st_mode) or (st.st_mode & 0o222) == 0:
         raise PermissionError(f"read-only or unwritable output directory: {_scrub_user_path(cur)}")
+    is_ro = False
     try:
         sv = os.statvfs(cur)
-        if sv.f_flag & getattr(os, "ST_RDONLY", 1):
-            raise PermissionError(f"read-only filesystem for output directory: {_scrub_user_path(cur)}")
+        if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+            is_ro = True
     except OSError:
         pass
+    if is_ro:
+        raise PermissionError(f"read-only filesystem for output directory: {_scrub_user_path(cur)}")
     if not os.access(cur, os.W_OK | os.X_OK):
         raise PermissionError(f"read-only or unwritable output directory: {_scrub_user_path(cur)}")
 

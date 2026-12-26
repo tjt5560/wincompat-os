@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import stat
 import struct
@@ -23,6 +24,15 @@ import struct
 PROTO = 1
 MAX_MSG = 1 << 20       # 1 MiB per message
 MAX_FDS = 1
+
+
+_USER_PATH_RE = re.compile(
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
 class IpcError(Exception):
@@ -53,7 +63,7 @@ def encode(obj: dict) -> bytes:
     try:
         body = json.dumps(obj, separators=(",", ":"), allow_nan=False).encode("utf-8")
     except (TypeError, ValueError) as e:
-        raise IpcError(f"cannot encode message: {e}") from None
+        raise IpcError(f"cannot encode message: {_scrub_user_path(e)}") from None
     if not 0 < len(body) <= MAX_MSG:
         raise IpcError(f"message of {len(body)} bytes not allowed")
     return struct.pack(">I", len(body)) + body

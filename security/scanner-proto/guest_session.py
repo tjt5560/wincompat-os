@@ -23,6 +23,7 @@ Design invariants:
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -45,7 +46,7 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+|(?:[A-Za-z]:\\Users\\)[^\\\s'\"`:;,)\]]+"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
 )
 
 
@@ -66,14 +67,43 @@ def _assert_writable_dir(path: Path, *, label: str = "directory") -> None:
             cur = nxt
     if not stat.S_ISDIR(st.st_mode) or (st.st_mode & 0o222) == 0:
         raise PermissionError(f"read-only or unwritable {label}: {_scrub_user_path(cur)}")
+    is_ro = False
     try:
         sv = os.statvfs(cur)
-        if sv.f_flag & getattr(os, "ST_RDONLY", 1):
-            raise PermissionError(f"read-only filesystem for {label}: {_scrub_user_path(cur)}")
+        if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+            is_ro = True
     except OSError:
         pass
+    if is_ro:
+        raise PermissionError(f"read-only filesystem for {label}: {_scrub_user_path(cur)}")
     if not os.access(cur, os.W_OK | os.X_OK):
         raise PermissionError(f"read-only or unwritable {label}: {_scrub_user_path(cur)}")
+
+
+_FAT_CHMOD_ERRNOS = frozenset(
+    e for e in (
+        errno.EPERM,
+        getattr(errno, "EOPNOTSUPP", errno.EPERM),
+        getattr(errno, "ENOTSUP", errno.EPERM),
+        errno.EINVAL,
+    )
+)
+
+
+def _best_effort_chmod(path: Path | str, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT_CHMOD_ERRNOS:
+            raise
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT_CHMOD_ERRNOS:
+            raise
 
 
 def _parse_cli_path(raw: str | Path, *, label: str = "path") -> Path:
@@ -204,7 +234,7 @@ def _populate_guest_session(
     for sub in ("Desktop", "Downloads", ".config", ".cache", ".local/share"):
         p = home_dir / sub
         p.mkdir(parents=True, exist_ok=True)
-        os.chmod(p, 0o700)
+        _best_effort_chmod(p, 0o700)
 
     if timestamp_unix is not None and isinstance(timestamp_unix, bool):
         raise ValueError("timestamp_unix must not be a bool")
@@ -250,10 +280,7 @@ def _populate_guest_session(
         0o600,
     )
     try:
-        try:
-            os.fchmod(fd, 0o600)
-        except OSError:
-            pass
+        _best_effort_fchmod(fd, 0o600)
         view = memoryview(payload)
         written = 0
         while written < len(payload):
@@ -285,15 +312,15 @@ def reset_guest_session(home_dir: Path, *, sessions_root: Path) -> dict[str, Any
         raise ValueError(f"refusing guest reset outside sessions_root: {home_dir}")
     if home_dir.exists():
         for cur, dirs, files in os.walk(str(home_dir), topdown=True):
-            os.chmod(cur, 0o700)
+            _best_effort_chmod(cur, 0o700)
             for d in dirs:
                 dp = os.path.join(cur, d)
                 if not os.path.islink(dp):
-                    os.chmod(dp, 0o700)
+                    _best_effort_chmod(dp, 0o700)
             for f in files:
                 fp = os.path.join(cur, f)
                 if not os.path.islink(fp):
-                    os.chmod(fp, 0o600)
+                    _best_effort_chmod(fp, 0o600)
         shutil.rmtree(str(home_dir))
     residual = [str(home_dir)] if home_dir.exists() else []
     return {

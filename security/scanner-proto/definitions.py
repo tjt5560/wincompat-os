@@ -68,7 +68,7 @@ FILE_KEYS = {"path", "size", "sha256", "license", "source"}
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
 )
 _FAT_CHMOD_ERRNOS = frozenset(
     e for e in (
@@ -105,7 +105,7 @@ def _is_readonly_dir(path: str) -> bool:
             return True
         try:
             sv = os.statvfs(cur)
-            if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+            if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
                 return True
         except OSError:
             pass
@@ -288,11 +288,13 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 
 def _check_safe_path(path: str, label: str = "path") -> str:
-    if not isinstance(path, str) or not path or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
-        raise DefinitionsError("io", f"invalid {label}: empty or control character")
-    if ".." in path.replace("\\", "/").split("/"):
+    if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+        raise DefinitionsError("io", f"invalid {label}: empty, whitespace-only, or control character")
+    norm_raw = path.replace("\\", "/")
+    if ".." in norm_raw.split("/"):
         raise DefinitionsError("io", f"refusing '..' traversal in {label}: {_scrub_user_path(path)}")
-    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+    lead_norm = "/" + norm_raw.lstrip("/") if norm_raw.startswith("/") else norm_raw
+    for cand in (lead_norm, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
                 raise DefinitionsError("io", f"refusing system path in {label}: {_scrub_user_path(path)}")
@@ -303,10 +305,12 @@ def _check_safe_path(path: str, label: str = "path") -> str:
         cur = os.path.join(cur, part)
         try:
             st = os.lstat(cur)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
             raise DefinitionsError("io", f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise DefinitionsError("io", f"refusing special file component in {label}: {_scrub_user_path(cur)}")
     return abs_p
 
 
@@ -555,7 +559,7 @@ def _write_file(path: str, data: bytes, mode: int = 0o644):
     try:
         fd = os.open(path, wflags, mode)
     except OSError as e:
-        raise DefinitionsError("io", f"cannot write {_scrub_user_path(path)}: {e.strerror or e}") from None
+        raise DefinitionsError("io", f"cannot write {_scrub_user_path(path)}: {_scrub_user_path(e.strerror or e)}") from None
     with os.fdopen(fd, "wb") as f:
         _best_effort_fchmod(f.fileno(), mode)      # whatever the caller's umask is: the update check must be able to read state.json
         f.write(data)
@@ -773,7 +777,7 @@ class DefinitionStore:
         try:
             os.makedirs(self.root, mode=0o755, exist_ok=True)
         except OSError as e:
-            raise DefinitionsError("io", f"cannot create store root {_scrub_user_path(self.root)}: {e.strerror or e}") from None
+            raise DefinitionsError("io", f"cannot create store root {_scrub_user_path(self.root)}: {_scrub_user_path(e.strerror or e)}") from None
         lflags = (
             os.O_RDWR
             | os.O_CREAT

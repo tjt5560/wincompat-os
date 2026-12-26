@@ -49,7 +49,7 @@ CHUNK = 64 * 1024
 MAX_ARCHIVE_FILE_BYTES = 256 * 1024 * 1024
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 _USER_PATH_RE = re.compile(
-    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+|(?:[A-Za-z]:\\Users\\)[^\\\s'\"`:;,)\]]+"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
 )
 
 
@@ -381,11 +381,13 @@ def scan_archive(data: bytes, scan_blob, limits: Limits | None = None) -> dict |
 
 
 def _check_safe_archive_path(path: str) -> str:
-    if not isinstance(path, str) or not path or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
-        raise ValueError("invalid archive path: empty or control character")
-    if ".." in path.replace("\\", "/").split("/"):
+    if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+        raise ValueError("invalid archive path: empty, whitespace-only, or control character")
+    norm_raw = path.replace("\\", "/")
+    if ".." in norm_raw.split("/"):
         raise ValueError(f"refusing '..' traversal in archive path: {_scrub_user_path(path)}")
-    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+    lead_norm = "/" + norm_raw.lstrip("/") if norm_raw.startswith("/") else norm_raw
+    for cand in (lead_norm, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
                 raise ValueError(f"refusing system path: {_scrub_user_path(path)}")
@@ -396,10 +398,12 @@ def _check_safe_archive_path(path: str) -> str:
         cur = os.path.join(cur, part)
         try:
             st = os.lstat(cur)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink component: {_scrub_user_path(cur)}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file component: {_scrub_user_path(cur)}")
     return abs_p
 
 
