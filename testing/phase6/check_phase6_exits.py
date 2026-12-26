@@ -34,7 +34,8 @@ EXCLUDED_PREFIXES = (
 FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)",
+    re.IGNORECASE,
 )
 
 
@@ -65,10 +66,14 @@ def _reject_special_or_symlink(path: Path | str) -> Path:
             st = os.lstat(node)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"refusing non-directory ancestor: {_scrub_pii(str(node))}") from exc
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink: {node}")
+            raise ValueError(f"refusing symlink: {_scrub_pii(str(node))}")
+        if node != cur and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor: {_scrub_pii(str(node))}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"refusing special file: {node}")
+            raise ValueError(f"refusing special file: {_scrub_pii(str(node))}")
     return path
 
 
@@ -407,7 +412,7 @@ def check_exit4_tester_feedback(
             "exit": 4,
             "name": "outside_tester_guide_and_feedback",
             "passed": False,
-            "detail": f"invalid --feedback-evidence file (fail-closed): {exc}",
+            "detail": f"invalid --feedback-evidence file (fail-closed): {_scrub_pii(str(exc))}",
         }
 
     schema = ev.get("schema")
@@ -423,18 +428,28 @@ def check_exit4_tester_feedback(
                     + ", ".join(unredacted[:5])
                 ),
             }
-        counts = ev.get("counts") if isinstance(ev.get("counts"), dict) else {}
-        try:
-            total = int(ev.get("total_reports", counts.get("total", 0)))
-            regressions = int(counts.get("new_regression", ev.get("new_regression", 0)))
-            confirmed = int(counts.get("confirmed_works", ev.get("confirmed_works", 0)))
-        except (TypeError, ValueError):
+        raw_counts = ev.get("counts", {})
+        if not isinstance(raw_counts, dict):
             return {
                 "exit": 4,
                 "name": "outside_tester_guide_and_feedback",
                 "passed": False,
-                "detail": "incomplete --feedback-evidence counts (fail-closed)",
+                "detail": "invalid --feedback-evidence counts object (fail-closed)",
             }
+        counts = raw_counts
+        raw_total = ev.get("total_reports", counts.get("total", 0))
+        raw_reg = counts.get("new_regression", ev.get("new_regression", 0))
+        raw_conf = counts.get("confirmed_works", ev.get("confirmed_works", 0))
+        if (
+            any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in (raw_total, raw_reg, raw_conf))
+        ):
+            return {
+                "exit": 4,
+                "name": "outside_tester_guide_and_feedback",
+                "passed": False,
+                "detail": "incomplete or non-integer --feedback-evidence counts (fail-closed)",
+            }
+        total, regressions, confirmed = raw_total, raw_reg, raw_conf
         desktop_ok = ev.get("outside_tester_desktop_reached") is True
         ok = guides_ok and total >= 1 and confirmed >= 1 and regressions == 0 and desktop_ok
         return {

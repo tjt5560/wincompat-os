@@ -25,7 +25,8 @@ DEFAULT_OUT = REPO_ROOT / "docs" / "roadmap" / "PHASE7_SIGNOFF.md"
 MAX_EVIDENCE_BYTES = 2 * 1024 * 1024
 FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
 _USER_PATH_PII_RE = re.compile(
-    r'''(?:/home/[^/\s'":]+|/Users/[^/\s'":]+|/run/media/[^/\s'":]+|/media/[^/\s'":]+|/mnt/[^/\s'":]+|[A-Za-z]:\\+Users\\+[^\\\s'":]+|[A-Za-z]:/Users/[^/\s'":]+)'''
+    r'''(?:/home/[^/\s'":]+|/Users/[^/\s'":]+|/run/media/[^/\s'":]+|/media/[^/\s'":]+|/mnt/[^/\s'":]+|[A-Za-z]:\\+Users\\+[^\\\s'":]+|[A-Za-z]:/Users/[^/\s'":]+)''',
+    re.IGNORECASE,
 )
 
 
@@ -139,8 +140,8 @@ def load_evidence(path: Path) -> dict:
     if not isinstance(data, dict) or data.get("schema") != "wcos-phase7-exit-evidence-v1":
         raise ValueError("Evidence JSON must have schema 'wcos-phase7-exit-evidence-v1'")
     exits = data.get("exits")
-    if not isinstance(exits, list) or len(exits) != 5:
-        raise ValueError("Evidence JSON must contain exactly 5 exits")
+    if not isinstance(exits, list) or len(exits) != 5 or not all(isinstance(ex, dict) for ex in exits):
+        raise ValueError("Evidence JSON must contain exactly 5 exit objects")
     return data
 
 
@@ -194,7 +195,7 @@ def render_signoff_markdown(evidence: dict, *, allow_pending: bool = False) -> s
     ]
     for ex in evidence["exits"]:
         badge = "PASS" if ex.get("passed") else "FAIL"
-        detail = _scrub_user_path(ex.get("detail", "")).replace("|", "\\|")
+        detail = " ".join(_scrub_user_path(ex.get("detail", "")).splitlines()).replace("|", "\\|")
         lines.append(f"| {ex.get('number')} | `{ex.get('id')}` | {badge} | {detail} |")
     lines.extend(
         [

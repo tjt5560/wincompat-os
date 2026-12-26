@@ -36,7 +36,8 @@ EXCLUDED_PREFIXES = (
 FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)",
+    re.IGNORECASE,
 )
 
 
@@ -92,10 +93,14 @@ def _reject_special_or_symlink(path: Path | str) -> Path:
             st = os.lstat(node)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"refusing non-directory ancestor: {_scrub_pii(str(node))}") from exc
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink: {node}")
+            raise ValueError(f"refusing symlink: {_scrub_pii(str(node))}")
+        if node != cur and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor: {_scrub_pii(str(node))}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"refusing special file: {node}")
+            raise ValueError(f"refusing special file: {_scrub_pii(str(node))}")
     return path
 
 
