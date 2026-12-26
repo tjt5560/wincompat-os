@@ -17,7 +17,7 @@ DEFAULT_EXAMPLES = 200
 
 
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    r"""(?:/root(?:/[^/\\\s'"\):]+)?(?=/|$)|/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
     re.IGNORECASE,
 )
 
@@ -33,7 +33,7 @@ def _has_control_chars(raw: str) -> bool:
 def _validate_max_examples(value: int | str) -> int:
     if isinstance(value, str):
         if not value or not value.strip() or _has_control_chars(value) or not value.isascii() or not value.isdigit():
-            raise ValueError(f"max-examples must be an ASCII integer ({MIN_EXAMPLES}..{MAX_EXAMPLES}), got {value!r}")
+            raise ValueError(f"max-examples must be an ASCII integer ({MIN_EXAMPLES}..{MAX_EXAMPLES}), got {_scrub_pii(repr(value))}")
         value = int(value, 10)
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError("max-examples must be an integer")

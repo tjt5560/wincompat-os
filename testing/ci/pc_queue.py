@@ -40,8 +40,8 @@ MAX_CELL_LEN = 256
 MAX_PRUNE_DAYS = 3650
 
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
-    , re.IGNORECASE,
+    r"""(?:/root(?:/[^/\\\s'"\):]+)?(?=/|$)|/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    re.IGNORECASE,
 )
 
 
@@ -80,7 +80,7 @@ def _assert_safe_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
         or _is_forbidden_system_path(abs_norm)
         or _is_forbidden_system_path(resolved)
     ):
-        raise ValueError(f"invalid {label}: /dev, /proc, and /sys paths are refused ({raw!r})")
+        raise ValueError(f"invalid {label}: /dev, /proc, and /sys paths are refused ({_scrub_pii(repr(raw))})")
     cur = pathlib.Path(abs_norm)
     for anc in cur.parents:
         try:
@@ -99,9 +99,9 @@ def _assert_safe_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
         raise ValueError(f"invalid {label}: non-directory ancestor refused ({_scrub_pii(str(cur))})") from exc
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"invalid {label}: symlink refused ({cur})")
+            raise ValueError(f"invalid {label}: symlink refused ({_scrub_pii(str(cur))})")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"invalid {label}: special file refused ({cur})")
+            raise ValueError(f"invalid {label}: special file refused ({_scrub_pii(str(cur))})")
     return p
 
 
@@ -112,9 +112,9 @@ def _read_regular_text(path: pathlib.Path | str, label: str, max_bytes: int = MA
         fd = os.open(str(p), flags)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise ValueError(f"invalid {label}: symlink refused ({p})") from exc
+            raise ValueError(f"invalid {label}: symlink refused ({_scrub_pii(str(p))})") from exc
         if exc.errno in (errno.ENXIO, errno.EAGAIN, errno.EWOULDBLOCK):
-            raise ValueError(f"invalid {label}: non-regular file or FIFO refused ({p})") from exc
+            raise ValueError(f"invalid {label}: non-regular file or FIFO refused ({_scrub_pii(str(p))})") from exc
         raise
     try:
         st = os.fstat(fd)
@@ -123,12 +123,12 @@ def _read_regular_text(path: pathlib.Path | str, label: str, max_bytes: int = MA
         if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
             raise PermissionError(f"invalid {label}: file has no read permission bits ({_scrub_pii(str(p))})")
         if st.st_size > max_bytes:
-            raise ValueError(f"invalid {label}: file exceeds {max_bytes} byte limit ({p})")
+            raise ValueError(f"invalid {label}: file exceeds {max_bytes} byte limit ({_scrub_pii(str(p))})")
         with os.fdopen(fd, "rb") as fh:
             fd = -1
             data = fh.read(max_bytes + 1)
         if len(data) > max_bytes:
-            raise ValueError(f"invalid {label}: file exceeds {max_bytes} byte limit ({p})")
+            raise ValueError(f"invalid {label}: file exceeds {max_bytes} byte limit ({_scrub_pii(str(p))})")
         return data.decode("utf-8")
     finally:
         if fd >= 0:
@@ -220,12 +220,12 @@ def queue_lock(qpath):
     key = hashlib.sha256(str(qpath.resolve()).encode()).hexdigest()[:16]
     lock_path = pathlib.Path(tempfile.gettempdir()) / f"wcos-pc-queue-{key}.lock"
     if lock_path.is_symlink():
-        raise ValueError(f"invalid queue lock: symlink refused ({lock_path})")
+        raise ValueError(f"invalid queue lock: symlink refused ({_scrub_pii(str(lock_path))})")
     flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(str(lock_path), flags, 0o600)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
-        raise ValueError(f"invalid queue lock: not a regular file ({lock_path})")
+        raise ValueError(f"invalid queue lock: not a regular file ({_scrub_pii(str(lock_path))})")
     with os.fdopen(fd, "a+") as lf:
         fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
         try:
@@ -382,14 +382,14 @@ def sha256_file(path):
         fd = os.open(str(p), flags)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise ValueError(f"invalid bundle: symlink refused ({p})") from exc
+            raise ValueError(f"invalid bundle: symlink refused ({_scrub_pii(str(p))})") from exc
         if exc.errno in (errno.ENXIO, errno.EAGAIN, errno.EWOULDBLOCK):
-            raise ValueError(f"invalid bundle: non-regular file or FIFO refused ({p})") from exc
+            raise ValueError(f"invalid bundle: non-regular file or FIFO refused ({_scrub_pii(str(p))})") from exc
         raise
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"invalid bundle: not a regular file ({p})")
+            raise ValueError(f"invalid bundle: not a regular file ({_scrub_pii(str(p))})")
         h = hashlib.sha256()
         with os.fdopen(fd, "rb") as f:
             fd = -1
@@ -426,7 +426,7 @@ def cmd_prepare(args):
     if not args.out_dir:
         ig = subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", str(out_dir / "x")], timeout=60)
         if ig.returncode != 0:
-            print(f"pc-queue: {out_dir} is not git-ignored", file=sys.stderr)
+            print(f"pc-queue: {_scrub_pii(str(out_dir))} is not git-ignored", file=sys.stderr)
             return 2
 
     bundle = out_dir / f"wcos-{s12}.bundle"
@@ -492,13 +492,13 @@ def cmd_record(args):
         or not isinstance(manifest.get("team"), str)
         or not isinstance(manifest.get("job"), str)
     ):
-        print(f"pc-queue: manifest lacks required string fields ('commit'/'short_sha'/'team'/'job'): {mpath}", file=sys.stderr)
+        print(f"pc-queue: manifest lacks required string fields ('commit'/'short_sha'/'team'/'job'): {_scrub_pii(str(mpath))}", file=sys.stderr)
         return 2
     if args.results_dir is not None:
         rdir = _assert_safe_path(args.results_dir, "results-dir")
         if not rdir.is_dir():
             # Warning only: results are sometimes copied back after record runs, so keep exit codes unchanged.
-            print(f"pc-queue: warning: results dir not found: {args.results_dir}", file=sys.stderr)
+            print(f"pc-queue: warning: results dir not found: {_scrub_pii(str(args.results_dir))}", file=sys.stderr)
     commit = manifest["commit"]
     if args.commit and args.commit != commit:
         print(f"pc-queue: commit mismatch: --commit {args.commit} != manifest {commit}", file=sys.stderr)
@@ -528,7 +528,7 @@ def build_prune_command(jobs_dir, days=7, apply=False):
     if not isinstance(jobs_dir, str) or not jobs_dir.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in jobs_dir):
         raise ValueError("invalid jobs_dir: empty or control characters refused")
     if ".." in jobs_dir.replace("\\", "/").split("/") or _is_forbidden_system_path(jobs_dir):
-        raise ValueError(f"invalid jobs_dir: unsafe path refused ({jobs_dir!r})")
+        raise ValueError(f"invalid jobs_dir: unsafe path refused ({_scrub_pii(repr(jobs_dir))})")
     base = (
         f"find {shlex.quote(jobs_dir)} -mindepth 1 -maxdepth 1 -type d "
         f"! -name 'ci-local-cache' -mtime +{days}"

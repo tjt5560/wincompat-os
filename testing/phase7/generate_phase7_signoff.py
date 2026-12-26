@@ -25,7 +25,7 @@ DEFAULT_OUT = REPO_ROOT / "docs" / "roadmap" / "PHASE7_SIGNOFF.md"
 MAX_EVIDENCE_BYTES = 2 * 1024 * 1024
 FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
 _USER_PATH_PII_RE = re.compile(
-    r'''(?:/home/[^/\s'":]+|/Users/[^/\s'":]+|/run/media/[^/\s'":]+|/media/[^/\s'":]+|/mnt/[^/\s'":]+|[A-Za-z]:\\+Users\\+[^\\\s'":]+|[A-Za-z]:/Users/[^/\s'":]+)''',
+    r"""(?:/root(?:/[^/\\\s'"\):]+)?(?=/|$)|/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
     re.IGNORECASE,
 )
 
@@ -41,7 +41,7 @@ def _has_control_chars(raw: str) -> bool:
 def _reject_symlink(path: Path | str, label: str) -> Path:
     raw = os.fspath(path)
     if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
-        raise ValueError(f"Refusing invalid path for {label}: {path!r}")
+        raise ValueError(f"Refusing invalid path for {label}: {_scrub_user_path(repr(path))}")
     p = Path(raw)
     if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"Refusing parent traversal for {label}: {_scrub_user_path(path)}")
@@ -50,7 +50,7 @@ def _reject_symlink(path: Path | str, label: str) -> Path:
     real_norm = os.path.normpath(os.path.realpath(abs_norm))
     for cand in (raw, abs_norm, real_norm):
         if any(cand == pref.rstrip("/") or cand.startswith(pref) for pref in FORBIDDEN_PREFIXES):
-            raise ValueError(f"Refusing special system path for {label}: {path}")
+            raise ValueError(f"Refusing special system path for {label}: {_scrub_user_path(path)}")
     cur = Path(abs_norm)
     for anc in cur.parents:
         try:
@@ -58,25 +58,25 @@ def _reject_symlink(path: Path | str, label: str) -> Path:
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ValueError(f"Refusing non-directory ancestor for {label}: {anc}") from exc
+            raise ValueError(f"Refusing non-directory ancestor for {label}: {_scrub_user_path(anc)}") from exc
         if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
-            raise ValueError(f"Refusing symlink or non-directory ancestor for {label}: {anc}")
+            raise ValueError(f"Refusing symlink or non-directory ancestor for {label}: {_scrub_user_path(anc)}")
     try:
         st = os.lstat(cur)
     except FileNotFoundError:
         st = None
     except NotADirectoryError as exc:
-        raise ValueError(f"Refusing non-directory ancestor for {label}: {cur}") from exc
+        raise ValueError(f"Refusing non-directory ancestor for {label}: {_scrub_user_path(cur)}") from exc
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"Refusing symlink for {label}: {cur}")
+            raise ValueError(f"Refusing symlink for {label}: {_scrub_user_path(cur)}")
         if (
             stat.S_ISFIFO(st.st_mode)
             or stat.S_ISSOCK(st.st_mode)
             or stat.S_ISBLK(st.st_mode)
             or stat.S_ISCHR(st.st_mode)
         ):
-            raise ValueError(f"Refusing special file for {label}: {cur}")
+            raise ValueError(f"Refusing special file for {label}: {_scrub_user_path(cur)}")
     return p
 
 
@@ -108,9 +108,9 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_EVIDENCE_BYTES) -> str:
         fd = os.open(str(path), flags)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise ValueError(f"Refusing symlink evidence file: {path}") from exc
+            raise ValueError(f"Refusing symlink evidence file: {_scrub_user_path(path)}") from exc
         if exc.errno in (errno.ENXIO, errno.EAGAIN, errno.EWOULDBLOCK):
-            raise ValueError(f"Refusing non-regular or FIFO evidence file: {path}") from exc
+            raise ValueError(f"Refusing non-regular or FIFO evidence file: {_scrub_user_path(path)}") from exc
         raise
     try:
         st = os.fstat(fd)
@@ -119,7 +119,7 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_EVIDENCE_BYTES) -> str:
         if (st.st_mode & 0o444) == 0:
             raise PermissionError(f"Refusing unreadable (0o000) evidence file: {_scrub_user_path(path)}")
         if st.st_size > max_bytes:
-            raise ValueError(f"Evidence file exceeds {max_bytes} byte cap: {path}")
+            raise ValueError(f"Evidence file exceeds {max_bytes} byte cap: {_scrub_user_path(path)}")
         chunks: list[bytes] = []
         total = 0
         while True:
@@ -128,7 +128,7 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_EVIDENCE_BYTES) -> str:
                 break
             total += len(buf)
             if total > max_bytes:
-                raise ValueError(f"Evidence file exceeds {max_bytes} byte cap: {path}")
+                raise ValueError(f"Evidence file exceeds {max_bytes} byte cap: {_scrub_user_path(path)}")
             chunks.append(buf)
         return b"".join(chunks).decode("utf-8")
     finally:
@@ -240,7 +240,7 @@ def write_signoff_file(dest: Path | str, content: str) -> Path:
     except FileNotFoundError:
         st = None
     if st is not None and not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"Refusing non-regular target for sign-off output: {dest_p}")
+        raise ValueError(f"Refusing non-regular target for sign-off output: {_scrub_user_path(dest_p)}")
     _assert_writable_dir(dest_p.parent, "sign-off output parent")
     dest_p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _reject_symlink(dest_p.parent, "sign-off output parent")
