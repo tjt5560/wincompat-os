@@ -662,6 +662,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.shell-seven-v2-batch6-modules-baremetal-strict-parity-contract",
         "security.installer-phase5-and-firewall-strict-v2-parity-contract",
         "kernel.sysext-and-minipc-strict-v2-parity-contract",
+        "kernel.kernel-repo-wide-strict-v2-closure-contract",
         "shell.shell-seven-v2-batch5-modules-baremetal-strict-parity-contract",
         "kernel.kconfig-baremetal-integrity-and-merge-conflict-contract",
         "compat.apps-final-five-modules-strict-v2-parity-contract",
