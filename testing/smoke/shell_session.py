@@ -17,7 +17,8 @@ import desktop_screenshot as shot  # noqa: E402
 _SAFE_SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+    r"""(?:/root(?=/|$)|/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    re.IGNORECASE,
 )
 
 
@@ -61,12 +62,16 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
             ast = os.lstat(anc)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(anc))})") from exc
         if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
             raise ValueError(f"{label}: non-directory or symlinked ancestor refused ({_scrub_pii(str(anc))})")
     try:
         st = os.lstat(cur)
     except FileNotFoundError:
         st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(cur))})") from exc
     if st is not None and (stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode)):
         raise ValueError(f"{label}: special file refused ({_scrub_pii(repr(raw))})")
     return p_obj
@@ -116,7 +121,7 @@ def _read_regular_bytes_strict(path, max_bytes: int, label: str = "file") -> byt
         if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
             raise PermissionError(f"{label}: file has no read permission bits ({_scrub_pii(str(p_obj))})")
         if st.st_size > max_bytes:
-            raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({_scrub_pii(str(p_obj))})")
         chunks, total = [], 0
         while True:
             chunk = os.read(fd, 65536)
@@ -124,7 +129,7 @@ def _read_regular_bytes_strict(path, max_bytes: int, label: str = "file") -> byt
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
+                raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({_scrub_pii(str(p_obj))})")
             chunks.append(chunk)
         return b"".join(chunks)
     finally:
@@ -143,7 +148,7 @@ class Session:
 
     def __init__(self, binary, out, name="session", settings="", env=None, display=None):
         if not isinstance(name, str) or not _SAFE_SESSION_NAME_RE.match(name) or ".." in name:
-            raise ValueError(f"session name: unsafe session name refused ({name!r})")
+            raise ValueError(f"session name: unsafe session name refused ({_scrub_pii(repr(name))})")
         self.binary = _assert_safe_path(binary, label="binary")
         self.out = _assert_writable_dir(out, label="out")
         self.name = name

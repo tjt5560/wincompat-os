@@ -58,7 +58,8 @@ EVENT = re.compile(
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+    r"""(?:/root(?=/|$)|/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    re.IGNORECASE,
 )
 
 
@@ -84,12 +85,16 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
             ast = os.lstat(anc)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(anc))})") from exc
         if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
             raise ValueError(f"{label}: non-directory or symlinked ancestor refused ({_scrub_pii(str(anc))})")
     try:
         st = os.lstat(cur)
     except FileNotFoundError:
         st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(cur))})") from exc
     if st is not None and (stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode)):
         raise ValueError(f"{label}: special file refused ({_scrub_pii(repr(raw))})")
     return p_obj
@@ -139,7 +144,7 @@ def _read_regular_bytes_strict(path, max_bytes: int, label: str = "file") -> byt
         if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
             raise PermissionError(f"{label}: file has no read permission bits ({_scrub_pii(str(p_obj))})")
         if st.st_size > max_bytes:
-            raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({_scrub_pii(str(p_obj))})")
         chunks, total = [], 0
         while True:
             chunk = os.read(fd, 65536)
@@ -147,7 +152,7 @@ def _read_regular_bytes_strict(path, max_bytes: int, label: str = "file") -> byt
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
+                raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({_scrub_pii(str(p_obj))})")
             chunks.append(chunk)
         return b"".join(chunks)
     finally:
@@ -373,7 +378,10 @@ def run(binary, out, seconds, real_display):
 def verdict(out):
     out = _assert_safe_path(out, label="verdict dir")
     if not out.is_dir():
-        raise ValueError(f"verdict dir: not a directory ({out})")
+        raise ValueError(f"verdict dir: not a directory ({_scrub_pii(str(out))})")
+    vst = os.lstat(out)
+    if (stat.S_IMODE(vst.st_mode) & 0o555) == 0 or not os.access(out, os.R_OK | os.X_OK):
+        raise PermissionError(f"verdict dir: unreadable directory ({_scrub_pii(str(out))})")
     res_bytes = _read_regular_bytes_strict(out / "results.json", themes.MAX_JSON_BYTES, label="results.json")
     if res_bytes is not None:
         facts = themes._strict_json_loads(res_bytes.decode("utf-8"), label="results.json")
@@ -416,7 +424,9 @@ def main(argv=None):
             if args.out is not None
             else session.ROOT / "testing/results/shell-scroll" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
         )
-        lacks = session.missing("grim") + ([] if os.access(bin_path, os.X_OK) else [f"a built shell at {bin_path}"])
+        if bin_path.exists() and not bin_path.is_file():
+            raise ValueError(f"bin: not a regular file ({_scrub_pii(str(bin_path))})")
+        lacks = session.missing("grim") + ([] if os.access(bin_path, os.X_OK) else [f"a built shell at {_scrub_pii(str(bin_path))}"])
         if lacks:
             print(f"SKIP: missing {', '.join(lacks)}, so Phase 3 exit 4 is not shown")
             return 77

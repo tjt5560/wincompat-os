@@ -70,12 +70,16 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
             ast = os.lstat(anc)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(anc))})") from exc
         if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
             raise ValueError(f"{label}: non-directory or symlinked ancestor refused ({_scrub_pii(str(anc))})")
     try:
         st = os.lstat(cur)
     except FileNotFoundError:
         st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: non-directory ancestor refused ({_scrub_pii(str(cur))})") from exc
     if st is not None and (stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode)):
         raise ValueError(f"{label}: special file refused ({_scrub_pii(repr(raw))})")
     return p_obj
@@ -101,7 +105,7 @@ def _read_regular_bytes_strict(path, max_bytes: int, label: str = "file") -> byt
         if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
             raise PermissionError(f"{label}: file has no read permission bits ({_scrub_pii(str(p_obj))})")
         if st.st_size > max_bytes:
-            raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({_scrub_pii(str(p_obj))})")
         chunks, total = [], 0
         while True:
             chunk = os.read(fd, 65536)
@@ -109,7 +113,7 @@ def _read_regular_bytes_strict(path, max_bytes: int, label: str = "file") -> byt
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
+                raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({_scrub_pii(str(p_obj))})")
             chunks.append(chunk)
         return b"".join(chunks)
     finally:
@@ -354,7 +358,10 @@ def graphics(facts):
 def verdict(out):
     out = shot._assert_safe_path(out, label="verdict dir")
     if not out.is_dir():
-        raise ValueError(f"verdict dir: not a directory: {out}")
+        raise ValueError(f"verdict dir: not a directory: {_scrub_pii(str(out))}")
+    vst = os.lstat(out)
+    if (stat.S_IMODE(vst.st_mode) & 0o555) == 0 or not os.access(out, os.R_OK | os.X_OK):
+        raise PermissionError(f"verdict dir: unreadable directory: {_scrub_pii(str(out))}")
     facts = {}
     facts_err = None
     facts_path = out / "facts.json"
@@ -437,7 +444,7 @@ def main(argv=None):
         try:
             vdir = _assert_safe_path(args.verdict_only, label="--verdict-only")
             if not vdir.is_dir():
-                raise ValueError(f"--verdict-only: not a directory: {vdir}")
+                raise ValueError(f"--verdict-only: not a directory: {_scrub_pii(str(vdir))}")
             return verdict(vdir)
         except (ValueError, OSError) as e:
             ap.error(_scrub_pii(str(e)))
@@ -449,12 +456,12 @@ def main(argv=None):
         if img.exists():
             st = os.lstat(img)
             if not stat.S_ISREG(st.st_mode):
-                raise ValueError(f"--image: expected a regular file: {img}")
+                raise ValueError(f"--image: expected a regular file: {_scrub_pii(str(img))}")
     except (ValueError, OSError) as e:
         ap.error(_scrub_pii(str(e)))
     problem = None
     if not img.is_file() or not shutil.which("qemu-system-x86_64"):
-        problem = f"{img} or qemu-system-x86_64 not found"
+        problem = f"{_scrub_pii(str(img))} or qemu-system-x86_64 not found"
     elif args.reference and (os.environ.get("QEMU_ACCEL") != "kvm" or not os.access("/dev/kvm", os.R_OK | os.W_OK)):
         problem = "--reference needs QEMU_ACCEL=kvm and /dev/kvm"
     if problem:
