@@ -729,6 +729,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.config-fragments-and-preview-scripts-spdx-merge-safety-contract",
         "security.scanner-guest-suites-spdx-units-and-offline-privacy-contract",
         "shell.mockup-and-spike-offline-self-containment-and-hygiene-contract",
+        "kernel.baseline-and-sysext-spdx-offline-nonroot-parity-contract",
+        "testing.phase5-privacy-and-regression-parity-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",

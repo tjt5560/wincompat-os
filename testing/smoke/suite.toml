@@ -8407,3 +8407,19 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.baseline-and-sysext-spdx-offline-nonroot-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/baseline/tests/test_baseline_and_sysext_spdx_offline_nonroot_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.phase5-privacy-and-regression-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/privacy/tests/test_phase5_privacy_and_regression_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
