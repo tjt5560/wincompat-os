@@ -700,15 +700,38 @@ pub fn save_report_opt_in(path: &Path, json_text: &str, opt_in: bool) -> Result<
     if is_forbidden_system_path(parent) {
         return Err("Refusing to write inside a system directory.".into());
     }
-    if let Ok(meta) = fs::symlink_metadata(parent) {
-        if meta.file_type().is_symlink() {
-            return Err("Refusing to write through a symbolic link folder.".into());
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut anc = parent;
+        while !anc.exists() {
+            let Some(p) = anc.parent() else {
+                break;
+            };
+            if p.as_os_str().is_empty() {
+                break;
+            }
+            anc = p;
         }
-        if !meta.file_type().is_dir() {
-            return Err("Report folder path is not a directory.".into());
+        if let Ok(meta) = fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() {
+                return Err("Refusing to write through a symbolic link folder.".into());
+            }
+            if !meta.file_type().is_dir() {
+                return Err("Report folder path is not a directory.".into());
+            }
+            if (meta.permissions().mode() & 0o222) == 0 {
+                return Err(
+                    "Could not create report folder: target directory is read-only.".into(),
+                );
+            }
         }
     }
-    fs::create_dir_all(parent).map_err(|e| format!("Could not create report folder: {e}"))?;
+    fs::create_dir_all(parent).map_err(|e| {
+        format!(
+            "Could not create report folder: {}",
+            crate::text::scrub_user_path(&e.to_string())
+        )
+    })?;
     if let Ok(meta) = fs::symlink_metadata(parent) {
         if meta.file_type().is_symlink() {
             return Err("Refusing to write through a symbolic link folder.".into());
@@ -728,12 +751,20 @@ pub fn save_report_opt_in(path: &Path, json_text: &str, opt_in: bool) -> Result<
         .mode(0o600)
         .custom_flags(0x20000) // O_NOFOLLOW (Rust OpenOptions sets O_CLOEXEC + create_new sets O_EXCL)
         .open(&tmp_path)
-        .map_err(|e| format!("Could not open temporary report file: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "Could not open temporary report file: {}",
+                crate::text::scrub_user_path(&e.to_string())
+            )
+        })?;
     f.write_all(json_text.as_bytes())
         .and_then(|()| f.sync_all())
         .map_err(|e| {
             let _ = fs::remove_file(&tmp_path);
-            format!("Could not write report file: {e}")
+            format!(
+                "Could not write report file: {}",
+                crate::text::scrub_user_path(&e.to_string())
+            )
         })?;
     drop(f);
 
@@ -945,5 +976,25 @@ mod tests {
         assert!(!out.contains("/run/media/"));
         assert!(!out.contains("/media/"));
         assert!(out.contains("[REDACTED-PATH]"));
+    }
+
+    #[test]
+    fn write_report_refuses_0o555_ancestor_with_zero_residue() {
+        use std::os::unix::fs::PermissionsExt;
+        let base =
+            std::env::temp_dir().join(format!("wcos-compat-report-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o555)).unwrap();
+        let target = base.join("nested").join("sub").join("report.json");
+        let res = save_report_opt_in(&target, "{\"ok\":true}", true);
+        let entries: Vec<_> = fs::read_dir(&base).unwrap().collect();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = fs::remove_dir_all(&base);
+        assert!(res.is_err());
+        assert!(
+            entries.is_empty(),
+            "must leave zero subdirs or .tmp residue"
+        );
     }
 }

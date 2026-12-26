@@ -103,7 +103,7 @@ pub fn window_label(title: &str, app_id: &str) -> String {
 /// and logs never expose usernames or personal paths.
 pub fn scrub_user_path(raw: &str) -> String {
     let mut out = raw.to_string();
-    for prefix in ["/home/", "/Users/", "/run/media/", "/media/"] {
+    for prefix in ["/home/", "/Users/", "/run/media/", "/media/", "/mnt/"] {
         while let Some(idx) = out.find(prefix) {
             let after = idx + prefix.len();
             let end = out[after..]
@@ -207,5 +207,12 @@ mod tests {
             scrub_user_path("c:\\Users\\dave\\file"),
             "/<user-dir>\\file"
         );
+    }
+
+    #[test]
+    fn scrub_user_path_redacts_mnt_paths() {
+        let out = scrub_user_path("read failed on /mnt/usb-alice/config.conf");
+        assert!(!out.contains("usb-alice"));
+        assert!(out.contains("/<user-dir>/config.conf"));
     }
 }

@@ -272,8 +272,8 @@ pub fn read_current_report() -> Option<HwcheckReport> {
         Err(err) => {
             eprintln!(
                 "wcos-shell: hwcheck report unreadable, failing closed to Unsupported ({}): {}",
-                path.display(),
-                err
+                crate::text::scrub_user_path(&path.display().to_string()),
+                crate::text::scrub_user_path(&err.to_string())
             );
             Some(HwcheckReport::unsupported())
         }

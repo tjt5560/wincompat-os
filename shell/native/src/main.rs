@@ -1739,7 +1739,7 @@ fn main() -> glib::ExitCode {
             let shortcuts_cheatsheet = args.iter().any(|a| a == "--shortcuts-cheatsheet");
             let big_screen = args.iter().any(|a| a == "--big-screen");
             if let Err(msg) = validate_cli_args(&args) {
-                eprintln!("wcos-shell: {msg}");
+                eprintln!("wcos-shell: {}", crate::text::scrub_user_path(&msg));
                 eprintln!(
                     "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts | --snap-picker | --clipboard-history | --screenshot | --window-overview | --zone-editor | --toggle-auto-tile | --new-desktop | --color-picker | --shortcuts-cheatsheet | --big-screen]"
                 );

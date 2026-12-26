@@ -346,6 +346,7 @@ pub fn should_auto_launch(shell_conf_path: &Path) -> Option<(PathBuf, FirstBootF
     if let Ok(meta) = fs::symlink_metadata(&priv_path) {
         if !meta.file_type().is_symlink()
             && meta.is_file()
+            && (meta.permissions().mode() & 0o444) != 0
             && (meta.len() as usize) <= MAX_PRIVACY_BYTES
         {
             if let Ok(raw) = fs::read_to_string(&priv_path) {

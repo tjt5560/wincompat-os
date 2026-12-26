@@ -178,7 +178,11 @@ impl Launcher {
             open_entry(app)
         };
         if let Err(e) = &result {
-            eprintln!("wcos-shell: can't open {:?}: {e}", app.id);
+            eprintln!(
+                "wcos-shell: can't open {:?}: {}",
+                app.id,
+                scrub_launch_error_for_log(&e.to_string())
+            );
             self.show(0, events::could_not_open(&app.name), None);
         }
         result.is_ok()
@@ -202,7 +206,11 @@ impl Launcher {
             None => Err("its desktop entry is gone".into()),
         };
         if let Err(e) = &result {
-            eprintln!("wcos-shell: can't open pinned {:?}: {e}", pinned.id);
+            eprintln!(
+                "wcos-shell: can't open pinned {:?}: {}",
+                pinned.id,
+                scrub_launch_error_for_log(&e.to_string())
+            );
             self.show(0, events::could_not_open(&pinned.label), None);
         }
         result.is_ok()
@@ -323,7 +331,11 @@ impl Launcher {
         match (action, app) {
             (Action::TryAnyway, Some(app)) => {
                 if let Err(e) = self.open_windows(app, true) {
-                    eprintln!("wcos-shell: can't open {:?}: {e}", app.id);
+                    eprintln!(
+                        "wcos-shell: can't open {:?}: {}",
+                        app.id,
+                        scrub_launch_error_for_log(&e.to_string())
+                    );
                     self.show(0, events::could_not_open(&app.name), None);
                 }
             }
@@ -405,7 +417,10 @@ impl Launcher {
         let argv = [program, command.into(), exe.clone()];
         let argv: Vec<&OsStr> = argv.iter().map(OsStr::new).collect();
         if let Err(e) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_SILENCE) {
-            eprintln!("wcos-shell: can't save the answer: {e}");
+            eprintln!(
+                "wcos-shell: can't save the answer: {}",
+                scrub_launch_error_for_log(&e.to_string())
+            );
         }
     }
 

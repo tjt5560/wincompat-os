@@ -38,19 +38,7 @@ fn has_control_bytes(os: &OsStr) -> bool {
 }
 
 fn scrub_user_path(raw: &str) -> String {
-    let mut out = raw.to_string();
-    for prefix in ["/home/", "/Users/", "/run/media/", "/media/", "C:\\Users\\"] {
-        while let Some(idx) = out.find(prefix) {
-            let after = idx + prefix.len();
-            let sep = if prefix.contains('\\') { '\\' } else { '/' };
-            let end = out[after..]
-                .find(|c: char| c == sep || c.is_whitespace() || c == '\'' || c == '\x22')
-                .map(|off| after + off)
-                .unwrap_or(out.len());
-            out.replace_range(idx..end, "<user-path>");
-        }
-    }
-    out
+    wcos_shell::text::scrub_user_path(raw)
 }
 
 fn is_safe_folder_path(path: &Path) -> bool {
@@ -204,11 +192,15 @@ mod tests {
     fn scrub_user_path_redacts_home_and_usb_mount_usernames() {
         assert_eq!(
             scrub_user_path("cannot open /home/alice/Desktop"),
-            "cannot open <user-path>/Desktop"
+            "cannot open /<user-dir>/Desktop"
         );
         assert_eq!(
             scrub_user_path("cannot open /run/media/bob/WCOS-USB"),
-            "cannot open <user-path>/WCOS-USB"
+            "cannot open /<user-dir>/WCOS-USB"
+        );
+        assert_eq!(
+            scrub_user_path("cannot open /mnt/usb-carol/Docs"),
+            "cannot open /<user-dir>/Docs"
         );
     }
 }
