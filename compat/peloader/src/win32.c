@@ -151,7 +151,7 @@ static void win32_scrub_text(const char *src, char *out, size_t outsz)
             }
             for (size_t k = 0; !matched && k < sizeof(prefixes) / sizeof(prefixes[0]); k++) {
                 size_t plen = strlen(prefixes[k]);
-                if (strncmp(s, prefixes[k], plen) == 0) {
+                if (strncasecmp(s, prefixes[k], plen) == 0) {
                     const char *u = s + plen;
                     if (*u && !win32_is_path_delim((unsigned char)*u)) {
                         while (*u && !win32_is_path_delim((unsigned char)*u)) u++;
@@ -164,6 +164,15 @@ static void win32_scrub_text(const char *src, char *out, size_t outsz)
                         matched = 1;
                     }
                 }
+            }
+            if (!matched && strncasecmp(s, "/root", 5) == 0 && (s[5] == '\0' || win32_is_path_delim((unsigned char)s[5]))) {
+                const char *rep = "/<user-dir>";
+                size_t rlen = strlen(rep);
+                if (pos + rlen >= outsz) rlen = outsz - 1 - pos;
+                memcpy(out + pos, rep, rlen);
+                pos += rlen;
+                s += 5;
+                matched = 1;
             }
         }
         if (matched) continue;

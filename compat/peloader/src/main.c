@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -40,10 +41,18 @@ static int is_forbidden_sys_path(const char *p)
 {
     if (!p) return 1;
     while (p[0] == '/' && p[1] == '/') p++;
+    char norm[PATH_MAX];
+    size_t n = 0;
+    for (const char *q = p; *q && n + 1 < sizeof norm; q++) {
+        char ch = (*q == '\\') ? '/' : *q;
+        if (ch == '/' && n > 0 && norm[n - 1] == '/') continue;
+        norm[n++] = ch;
+    }
+    norm[n] = '\0';
     static const char *const prefixes[] = {"/dev", "/proc", "/sys"};
     for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
         size_t len = strlen(prefixes[i]);
-        if (strncmp(p, prefixes[i], len) == 0 && (p[len] == '\0' || p[len] == '/'))
+        if (strncmp(norm, prefixes[i], len) == 0 && (norm[len] == '\0' || norm[len] == '/'))
             return 1;
     }
     return 0;
@@ -487,7 +496,7 @@ static void scrub_user_path(const char *path, char *out, size_t outsz)
             }
             for (size_t k = 0; !matched && k < sizeof(prefixes) / sizeof(prefixes[0]); k++) {
                 size_t plen = strlen(prefixes[k]);
-                if (strncmp(s, prefixes[k], plen) == 0) {
+                if (strncasecmp(s, prefixes[k], plen) == 0) {
                     const char *u = s + plen;
                     if (*u && !is_path_sep_or_delim((unsigned char)*u)) {
                         while (*u && !is_path_sep_or_delim((unsigned char)*u)) u++;
@@ -500,6 +509,15 @@ static void scrub_user_path(const char *path, char *out, size_t outsz)
                         matched = 1;
                     }
                 }
+            }
+            if (!matched && strncasecmp(s, "/root", 5) == 0 && (s[5] == '\0' || is_path_sep_or_delim((unsigned char)s[5]))) {
+                const char *rep = "/<user-dir>";
+                size_t rlen = strlen(rep);
+                if (pos + rlen >= outsz) rlen = outsz - 1 - pos;
+                memcpy(out + pos, rep, rlen);
+                pos += rlen;
+                s += 5;
+                matched = 1;
             }
         }
         if (matched) continue;

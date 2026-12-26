@@ -8,11 +8,13 @@ IFS=$'\n\t'
 umask 077
 
 _reject_unsafe_path() {
-  local label="$1" p="$2" cur=""
+  local label="$1" p="$2" cur="" norm=""
   if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]] || [[ "$p" =~ [[:cntrl:]] ]]; then
     echo "error: unsafe $label path" >&2; exit 2
   fi
-  case "$p" in
+  norm="${p//\\//}"
+  while [[ "$norm" == *//* ]]; do norm="${norm//\/\///}"; done
+  case "$norm" in
     ..|../*|*/..|*/../*|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       echo "error: unsafe $label path" >&2; exit 2 ;;
   esac
@@ -33,7 +35,7 @@ _reject_unsafe_path() {
 
 _scrub_path() {
   local s="${1:-}"
-  s="$(printf '%s' "$s" | sed -E 's#/(home|Users)/[^/[:space:]]+#/<user-dir>#g; s#([A-Za-z]:\\Users\\)[^\\[:space:]]+#\1<user-dir>#g')"
+  s="$(printf '%s' "$s" | sed -E 's#/(home|Users|run/media|media|mnt)/[^/[:space:]]+#/<user-dir>#Ig; s#/root(/|$)#/<user-dir>\1#Ig; s#[A-Za-z]:[\\/]+Users[\\/]+[^\\/[:space:]]+#/<user-dir>#Ig')"
   printf '%s' "$s"
 }
 
@@ -58,14 +60,18 @@ import os, stat, sys
 p = sys.argv[1]
 try:
     st = os.lstat(p)
-    sv = os.statvfs(p)
 except OSError:
     sys.exit(1)
-if not stat.S_ISDIR(st.st_mode):
+if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
     sys.exit(1)
-if (st.st_mode & 0o222) == 0:
+fl = None
+try:
+    fl = getattr(os.statvfs(p), "f_flag", None)
+except OSError:
+    fl = None
+if isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1)):
     sys.exit(1)
-if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+if (st.st_mode & 0o222) == 0 or not os.access(p, os.W_OK | os.X_OK):
     sys.exit(1)
 sys.exit(0)
 PYEOF

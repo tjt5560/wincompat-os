@@ -21,7 +21,7 @@ import errno
 import re
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?=/|$|[\s:\x27\x22\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -78,11 +78,12 @@ def _assert_safe_path(path, label="path"):
         raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw)
     if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"{label}: refusing parent traversal {raw}")
-    for cand in (raw, os.path.abspath(raw), str(p.resolve(strict=False))):
+        raise ValueError(f"{label}: refusing parent traversal {_scrub_user_path(raw)}")
+    norm_raw = re.sub(r"/+", "/", raw.replace("\\", "/"))
+    for cand in (raw, norm_raw, os.path.abspath(raw), str(p.resolve(strict=False))):
         for pref in _FORBIDDEN_SYS_PREFIXES:
             if cand == pref or cand.startswith(pref + "/"):
-                raise ValueError(f"{label}: refusing system path {raw}")
+                raise ValueError(f"{label}: refusing system path {_scrub_user_path(raw)}")
     cur = pathlib.Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
@@ -92,22 +93,27 @@ def _assert_safe_path(path, label="path"):
         except FileNotFoundError:
             continue
         if stat.S_ISLNK(ast_st.st_mode):
-            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+            raise ValueError(f"{label}: refusing symlinked ancestor {_scrub_user_path(anc)}")
         if not stat.S_ISDIR(ast_st.st_mode):
-            raise ValueError(f"{label}: refusing non-directory ancestor {anc}")
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}")
     try:
         st = os.lstat(raw)
     except FileNotFoundError:
         return p
     if stat.S_ISLNK(st.st_mode):
-        raise ValueError(f"{label}: refusing symlink {raw}")
+        raise ValueError(f"{label}: refusing symlink {_scrub_user_path(raw)}")
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-        raise ValueError(f"{label}: refusing special file {raw}")
+        raise ValueError(f"{label}: refusing special file {_scrub_user_path(raw)}")
     return p
 
 
 def _read_regular_bytes(path, label, max_bytes=_MAX_TEXT_BYTES):
     p = _assert_safe_path(path, label)
+    pre_st = os.lstat(str(p))
+    if stat.S_ISLNK(pre_st.st_mode) or not stat.S_ISREG(pre_st.st_mode):
+        raise ValueError(f"{label}: refusing non-regular file {_scrub_user_path(path)}")
+    if (pre_st.st_mode & 0o444) == 0:
+        raise ValueError(f"{label}: refusing unreadable file (mode 0000) {_scrub_user_path(path)}")
     fd = os.open(
         str(p),
         os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
@@ -138,12 +144,13 @@ def _atomic_write_text(path, text, mode=0o644):
             existing_anc = cand
             break
     if existing_anc is not None:
+        fl = None
         try:
-            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(existing_anc))
-        except OSError as exc:
-            if exc.errno == errno.EROFS:
-                raise
+            fl = getattr(os.statvfs(str(existing_anc)), "f_flag", None)
+        except OSError:
+            fl = None
+        if isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1)):
+            raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(existing_anc))
         st_par = os.lstat(str(existing_anc))
         if (st_par.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
             raise PermissionError(errno.EACCES, "output directory is not writable", _scrub_user_path(existing_anc))
@@ -159,7 +166,7 @@ def _atomic_write_text(path, text, mode=0o644):
         try:
             os.fchmod(fd, mode)
         except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, errno.ENOSYS):
                 raise
         view = memoryview(text.encode("utf-8"))
         while view:
@@ -186,6 +193,11 @@ def _atomic_write_text(path, text, mode=0o644):
 
 def sha256(path):
     p = _assert_safe_path(path, "binary")
+    pre_st = os.lstat(str(p))
+    if stat.S_ISLNK(pre_st.st_mode) or not stat.S_ISREG(pre_st.st_mode):
+        raise ValueError(f"binary: refusing non-regular file {_scrub_user_path(path)}")
+    if (pre_st.st_mode & 0o444) == 0:
+        raise ValueError(f"binary: refusing unreadable file (mode 0000) {_scrub_user_path(path)}")
     h = hashlib.sha256()
     fd = os.open(
         str(p),
