@@ -253,7 +253,7 @@ def validate_target_file(target: Path, max_bytes: int = MAX_TARGET_BYTES) -> tup
         if (st.st_mode & 0o444) == 0:
             raise PermissionError(f"target file is unreadable (mode 000): {_scrub_user_path(str(target))}")
         if st.st_size <= 0:
-            raise ValueError(f"target file is empty: {target}")
+            raise ValueError(f"target file is empty: {_scrub_user_path(str(target))}")
         if st.st_size > max_bytes:
             raise ValueError(f"target exceeds {max_bytes} byte sandbox cap: {st.st_size}")
         h = hashlib.sha256()
@@ -610,7 +610,7 @@ def teardown_disposable_sandbox(stage_dir: Path, *, stage_root: Path) -> dict[st
     root_res = stage_root.resolve()
     target_res = stage_dir.resolve()
     if root_res == target_res or root_res not in target_res.parents:
-        raise ValueError(f"refusing teardown outside stage_root: {stage_dir}")
+        raise ValueError(f"refusing teardown outside stage_root: {_scrub_user_path(str(stage_dir))}")
     if stage_dir.exists():
         # Restore owner rwx on read-only staged dirs/files so rmtree succeeds cleanly.
         for cur, dirs, files in os.walk(str(stage_dir), topdown=True):

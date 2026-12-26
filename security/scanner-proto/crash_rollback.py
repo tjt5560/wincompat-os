@@ -168,7 +168,7 @@ def _write_json_atomic(path: str, data: dict[str, Any]) -> None:
     try:
         abs_path = _check_safe_path(path, "state path")
     except ValueError as exc:
-        raise OSError(errno.ELOOP if "symlink" in str(exc) else errno.EPERM, str(exc), path) from None
+        raise OSError(errno.ELOOP if "symlink" in str(exc) else errno.EPERM, str(exc), _scrub_user_path(path)) from None
     parent = os.path.dirname(abs_path)
     _assert_writable_dir(parent, "state directory")
     os.makedirs(parent, mode=0o700, exist_ok=True)
@@ -216,7 +216,7 @@ def _write_json_atomic(path: str, data: dict[str, Any]) -> None:
         finally:
             os.close(fd)
         if os.path.islink(abs_path):
-            raise OSError(errno.ELOOP, "state file must not be a symlink", abs_path)
+            raise OSError(errno.ELOOP, "state file must not be a symlink", _scrub_user_path(abs_path))
         os.replace(tmp, abs_path)
         defs._fsync_dir(parent)
     except BaseException:
@@ -534,7 +534,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             res = guard.status()
     except (OSError, ValueError, defs.DefinitionsError) as exc:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        msg = _scrub_user_path(exc)
         print(f"crash-rollback: {msg}", file=sys.stderr)
         return 2
     print(json.dumps(res, sort_keys=True, allow_nan=False))

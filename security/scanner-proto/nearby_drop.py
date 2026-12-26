@@ -303,7 +303,16 @@ def accept_staged_transfer(
     rec = pending.get(transfer_id)
     if not isinstance(rec, dict):
         raise KeyError(f"unknown transfer_id: {transfer_id}")
-    staged = Path(rec["staged_path"])
+    raw_staged = rec.get("staged_path")
+    if not isinstance(raw_staged, str) or not raw_staged.strip():
+        pending.pop(transfer_id, None)
+        raise ValueError("invalid staged_path in transfer record")
+    staged = Path(raw_staged)
+    try:
+        _assert_safe_path(staged, label="staged_path")
+    except ValueError:
+        pending.pop(transfer_id, None)
+        raise
 
     def _cleanup() -> None:
         staged.unlink(missing_ok=True)
@@ -329,14 +338,58 @@ def accept_staged_transfer(
     _assert_writable_dir(dest_dir, label="dest_dir")
     dest_dir.mkdir(parents=True, exist_ok=True)
 
+    expected_sha = rec.get("sha256")
+    expected_size = rec.get("byte_size")
+    if (
+        not isinstance(expected_sha, str)
+        or len(expected_sha) != 64
+        or isinstance(expected_size, bool)
+        or not isinstance(expected_size, int)
+        or expected_size <= 0
+    ):
+        _cleanup()
+        raise ValueError("invalid transfer integrity metadata — aborted and purged")
+    max_bytes = int(state.get("max_file_bytes", DEFAULT_MAX_FILE_BYTES))
+    rflags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
+    try:
+        rfd = os.open(str(staged), rflags)
+    except OSError:
+        _cleanup()
+        raise ValueError(f"staged transfer missing or unreadable: {_scrub_user_path(staged)}") from None
+    try:
+        rst = os.fstat(rfd)
+        if not stat.S_ISREG(rst.st_mode) or (rst.st_mode & 0o444) == 0 or rst.st_size > max_bytes:
+            _cleanup()
+            raise ValueError("staged transfer is not a readable regular file within size cap")
+        h = hashlib.sha256()
+        total = 0
+        while True:
+            buf = os.read(rfd, 65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                _cleanup()
+                raise ValueError("staged transfer exceeds max_file_bytes cap")
+            h.update(buf)
+        actual_sha = h.hexdigest()
+    finally:
+        os.close(rfd)
+    if total != expected_size or not secrets.compare_digest(actual_sha, expected_sha):
+        _cleanup()
+        raise ValueError("staged transfer payload integrity mismatch — aborted and purged")
+
     final_path = dest_dir / rec["filename"]
     if final_path.is_symlink():
         _cleanup()
-        raise ValueError(f"refusing symlinked destination file: {final_path}")
+        raise ValueError(f"refusing symlinked destination file: {_scrub_user_path(final_path)}")
     if final_path.exists():
         stem = final_path.stem
         suf = final_path.suffix
         final_path = dest_dir / f"{stem}-{transfer_id[-6:]}{suf}"
+        if final_path.is_symlink():
+            _cleanup()
+            raise ValueError(f"refusing symlinked destination file: {_scrub_user_path(final_path)}")
     dest_res = dest_dir.resolve()
     final_res = final_path.resolve(strict=False)
     if dest_res not in final_res.parents:
