@@ -184,14 +184,14 @@ class SharingSessionAndSandboxBoundaryContractTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=str(bad_root)):
                 gs.create_guest_session(sessions_root=bad_root)
 
-        # CLI validate rejects duplicate keys, NaN, symlinks, and /dev/null.
+        # CLI validate rejects duplicate keys, NaN, symlinks, and /dev/null with exit 2.
         dup = self.tmp / "gs-dup.json"
         dup.write_text('{"schema":"wcos-guest-session-v1","a":1,"a":2}\n', encoding="utf-8")
-        self.assertEqual(gs.main(["validate", str(dup)]), 1)
+        self.assertEqual(gs.main(["validate", str(dup)]), 2)
         nan = self.tmp / "gs-nan.json"
         nan.write_text('{"schema":"wcos-guest-session-v1","x":NaN}\n', encoding="utf-8")
-        self.assertEqual(gs.main(["validate", str(nan)]), 1)
-        self.assertEqual(gs.main(["validate", "/dev/null"]), 1)
+        self.assertEqual(gs.main(["validate", str(nan)]), 2)
+        self.assertEqual(gs.main(["validate", "/dev/null"]), 2)
 
         # Zero-residue reset.
         res = gs.reset_guest_session(home_dir, sessions_root=sessions_root)

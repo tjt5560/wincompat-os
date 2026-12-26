@@ -49,8 +49,11 @@ REQUIRED_SANDBOX = ("rlimits", "no_new_privs", "seccomp")
 STDERR_LINES_LOGGED = 50        # per engine process: a worker that spews cannot flood the journal
 STDERR_LINE_MAX = 300
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
-_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media|mnt)/[^/\s\'\"\):,]+", re.IGNORECASE)
-_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s\'\"\):,]+", re.IGNORECASE)
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s\'\"\):,\]]+|/root(?:/[^/\\\s\'\"`:;,\)\]]+)?(?=$|[/\\\s\'\"`:;,\)\]]))",
+    re.IGNORECASE,
+)
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"\):,\]]+", re.IGNORECASE)
 
 
 def _scrub_user_path(text: object) -> str:

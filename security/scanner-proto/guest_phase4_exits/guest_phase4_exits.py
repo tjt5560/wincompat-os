@@ -55,13 +55,15 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 MAX_PROC_STATUS_BYTES = 1 * 1024 * 1024
 
 
-_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)([^/\s'\"\):,]+)")
-_WIN_USER_PATH_RE = re.compile(r"([A-Za-z]:\\{1,2}Users\\{1,2})([^\\\s'\"\):,]+)")
+_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)([^/\s'\"\):,\]]+)", re.IGNORECASE)
+_ROOT_PATH_RE = re.compile(r"/root(?:/[^/\\\s'\"`:;,\)\]]+)?(?=$|[/\\\s'\"`:;,\)\]])", re.IGNORECASE)
+_WIN_USER_PATH_RE = re.compile(r"([A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))([^\\/\s'\"\):,\]]+)", re.IGNORECASE)
 
 
 def _scrub_user_path(text: str) -> str:
     """Scrub POSIX and Windows user-home/removable-media path PII from diagnostics."""
     out = _USER_PATH_RE.sub(r"\1<user>", str(text))
+    out = _ROOT_PATH_RE.sub("/<user>", out)
     return _WIN_USER_PATH_RE.sub(r"\1<user>", out)
 
 
