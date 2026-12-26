@@ -838,6 +838,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.data-partition-and-guest-desktop-fail-closed-negative-contract",
         "kernel.manifest-firmware-hwcheck-and-ab-rollback-fail-closed-negative-contract",
         "security.fw-policy-wcos-fw-and-guest-boot-build-fail-closed-negative-contract",
+        "compat.crash-explainer-desktop-metadata-feedback-triage-and-prefix-undo-fail-closed-negative-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
