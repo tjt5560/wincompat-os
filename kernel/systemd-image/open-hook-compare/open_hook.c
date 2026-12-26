@@ -83,7 +83,7 @@ static void scrub_user_path(const char *in, char *out, size_t outsz)
             }
         }
         if (matched) continue;
-        if (strncmp(p, "/root", 5) == 0 && (p == in || p[-1] == ' ' || p[-1] == '\t' || p[-1] == ':') &&
+        if (strncasecmp(p, "/root", 5) == 0 && (p == in || p[-1] == ' ' || p[-1] == '\t' || p[-1] == ':') &&
             (p[5] == '\0' || p[5] == '/')) {
             for (size_t r = 0; r < rep_len && j + 1 < outsz; r++) out[j++] = rep[r];
             p += 5;

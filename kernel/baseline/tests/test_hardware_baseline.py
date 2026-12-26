@@ -328,7 +328,7 @@ class CompareBaselinesTests(unittest.TestCase):
                 json.dump(self._make_baseline("systemd", "box", "tcg", 11.4, 103.7), f)
             rc = self.CMP.main([f"Box Base={p1}", "--out", out])
             self.assertEqual(rc, 0)
-            self.assertIn("| Box Base |", open(out).read())
+            self.assertIn("| Box Base |", Path(out).read_text(encoding="utf-8"))
             self.assertEqual(self.CMP.main([f"Box Base={p1}", "--check", out]), 0)
             # Mutate report -> --check must fail with exit 1
             with open(out, "a") as f:

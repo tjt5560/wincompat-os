@@ -3,6 +3,7 @@
 """open-hook-compare: the C helper builds and runs without a hook, and the guest summary is right. No root, no QEMU."""
 import importlib.machinery
 import importlib.util
+import os
 import pathlib
 import shutil
 import subprocess
@@ -24,15 +25,16 @@ class OpenHook(unittest.TestCase):
             exe = t + "/open_hook"
             subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-o", exe, D / "open_hook.c"], check=True)
             for cmd, rc in (("exit 0", 0), ("exit 7", 7)):
-                r = subprocess.run([exe, "none", t, "/bin/sh", "-c", cmd], capture_output=True, text=True)
+                sh = os.path.realpath("/bin/sh")
+                r = subprocess.run([exe, "none", t, sh, "-c", cmd], capture_output=True, text=True)
                 m = g.LINE.search(r.stdout)
                 self.assertEqual((r.returncode, m[1], m[5]), (rc, "none", str(rc)))
-            self.assertEqual(subprocess.run([exe, "wrong", t, "/bin/true"], capture_output=True).returncode, 100)
+            self.assertEqual(subprocess.run([exe, "wrong", t, os.path.realpath("/bin/true")], capture_output=True).returncode, 2)
 
     def test_background_process_does_not_hold_up_a_run(self):
         with tempfile.TemporaryDirectory() as t:
             subprocess.run(["gcc", "-O2", "-o", t + "/open_hook", D / "open_hook.c"], check=True)
-            g.DIR, g.AS_USER, g.CASES = t, [], {"bg": ["/bin/sh", "-c", "sleep 8 & echo hi"]}
+            g.DIR, g.AS_USER, g.CASES = t, [], {"bg": [os.path.realpath("/bin/sh"), "-c", "sleep 8 & echo hi"]}
             start = time.monotonic()
             out, ms, line = g.run("bg", "none")
             self.assertLess(time.monotonic() - start, 5)

@@ -64,6 +64,7 @@ def second_app(mode):
         finally:
             if p.poll() is None:
                 p.kill()
+                p.wait(timeout=10)
         done = re.search(r"^TICK DONE .*$", text(), re.M)
         held = re.search(r"^HOOK-HELD .*$", out, re.M)
         if not done or (mode == "hold" and (not held or held[0].endswith("=-1"))):
