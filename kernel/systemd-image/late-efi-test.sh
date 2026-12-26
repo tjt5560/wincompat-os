@@ -170,6 +170,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -185,6 +189,14 @@ _reject_unsafe_path() {
     esac
   fi
 }
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "usage: late-efi-test.sh [IMAGE]"
+  exit 0
+fi
+if [ "$#" -eq 1 ] && [[ "$1" == -* ]]; then
+  echo "error: unknown option: $(_scrub_path "$1")" >&2
+  exit 2
+fi
 if [ "$#" -gt 1 ]; then
   echo "usage: late-efi-test.sh [IMAGE]" >&2
   exit 2
@@ -202,12 +214,17 @@ if [ -L "$IMG" ] || [ -p "$IMG" ] || [ -d "$IMG" ]; then
 fi
 _reject_unreadable_file "image" "$IMG"
 _reject_unsafe_path "WORK" "$WORK"
+if [ -e "$WORK" ] && [ ! -d "$WORK" ]; then echo "error: refusing non-directory WORK: $(_scrub_path "$WORK")" >&2; exit 2; fi
 _reject_readonly_dir "WORK" "$WORK"
 if ! [[ "${QEMU_TIMEOUT:-1200}" =~ ^[1-9][0-9]*$ ]] || [ "${QEMU_TIMEOUT:-1200}" -gt 86400 ]; then
   echo "error: QEMU_TIMEOUT must be an integer 1..86400 (got '$(_scrub_path "${QEMU_TIMEOUT:-}")')" >&2
   exit 2
 fi
 IFS=' ' read -r -a _modes <<< "${MODES:-late never freeze}"
+if [ "${#_modes[@]}" -eq 0 ]; then
+  echo "error: MODES must not be empty (allowed: late, never, freeze)" >&2
+  exit 2
+fi
 for _m in "${_modes[@]}"; do
   case "$_m" in
     late|never|freeze) ;;
@@ -218,7 +235,7 @@ ESP=c12a7328-0000-4000-8000-00000000e5b0
 OFFSET=$((264192 * 512))   # root partition, after the 128 MiB EFI partition (build-image.sh)
 PATH="$PATH:/usr/sbin:/sbin"
 for t in debugfs qemu-system-x86_64 qemu-img; do command -v $t >/dev/null || { echo "SKIP: missing $t"; exit 77; }; done
-[ -r "$IMG" ] || { echo "SKIP: no image at $IMG"; exit 77; }
+[ -r "$IMG" ] || { echo "SKIP: no image at $(_scrub_path "$IMG")"; exit 77; }
 mkdir -p "$WORK"
 T=$(mktemp -d "$WORK/late-efi.XXXXXX")
 chmod 700 "$T" 2>/dev/null || true

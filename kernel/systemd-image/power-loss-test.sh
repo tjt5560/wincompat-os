@@ -179,6 +179,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -251,9 +255,15 @@ if ! [[ "$TIMEOUT_S" =~ ^[1-9][0-9]*$ ]] || [ "$TIMEOUT_S" -gt 86400 ]; then
 fi
 if [ -n "$LOG_DIR" ]; then
   _reject_unsafe_path "--log-dir" "$LOG_DIR"
+  if [ -e "$LOG_DIR" ] && [ ! -d "$LOG_DIR" ]; then
+    echo "power-loss-test: refusing non-directory --log-dir: $(_scrub_path "$LOG_DIR")" >&2; exit 2
+  fi
   _reject_readonly_dir "--log-dir" "$LOG_DIR"
 fi
 _reject_unsafe_path "POWER_LOSS_FAIL_DIR" "$FAIL_DIR"
+if [ -e "$FAIL_DIR" ] && [ ! -d "$FAIL_DIR" ]; then
+  echo "power-loss-test: refusing non-directory POWER_LOSS_FAIL_DIR: $(_scrub_path "$FAIL_DIR")" >&2; exit 2
+fi
 if [ -n "${OVMF_CODE:-}" ]; then _reject_unsafe_path "OVMF_CODE" "$OVMF_CODE"; fi
 if [ -n "${OVMF_VARS:-}" ]; then _reject_unsafe_path "OVMF_VARS" "$OVMF_VARS"; fi
 MAX_LOG_BYTES=16777216
@@ -350,7 +360,7 @@ if [ -L "$IMG" ] || [ -p "$IMG" ] || [ -d "$IMG" ]; then
 fi
 _reject_unreadable_file "--image" "$IMG"
 if [ ! -r "$IMG" ]; then
-  echo "SKIP: prebuilt systemd image not found or unreadable ($IMG)"
+  echo "SKIP: prebuilt systemd image not found or unreadable ($(_scrub_path "$IMG"))"
   exit 77
 fi
 

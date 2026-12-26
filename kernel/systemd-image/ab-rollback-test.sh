@@ -178,6 +178,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -228,11 +232,12 @@ _reject_unsafe_path "ABTEST_IMG" "$IMG"
 if [ -p "$IMG" ] || [ -d "$IMG" ]; then echo "refusing non-regular ABTEST_IMG: $(_scrub_path "$IMG")" >&2; exit 2; fi
 _reject_unreadable_file "ABTEST_IMG" "$IMG"
 _reject_unsafe_path "WORK" "$WORK"
+if [ -e "$WORK" ] && [ ! -d "$WORK" ]; then echo "error: refusing non-directory WORK: $(_scrub_path "$WORK")" >&2; exit 2; fi
 _reject_readonly_dir "WORK" "$WORK"
 if [ "${AB_REBUILD:-0}" = 1 ]; then
   _reject_readonly_dir "ABTEST_IMG parent" "$(dirname -- "$IMG")"
 fi
-if ! [ -r "$OVMF_CODE" ] || ! [ -r "$OVMF_VARS" ]; then skip "OVMF firmware missing ($OVMF_CODE, $OVMF_VARS)"; fi
+if ! [ -r "$OVMF_CODE" ] || ! [ -r "$OVMF_VARS" ]; then skip "OVMF firmware missing ($(_scrub_path "$OVMF_CODE"), $(_scrub_path "$OVMF_VARS"))"; fi
 for tool in qemu-system-x86_64 qemu-img; do
   command -v "$tool" >/dev/null 2>&1 || skip "missing host tool: $tool"
 done
@@ -240,7 +245,7 @@ mkdir -p "$WORK"
 if [ "${AB_REBUILD:-0}" != 1 ] && [ -r "$IMG" ]; then
   echo "ab-rollback-test: using prebuilt image $IMG (no sudo needed)"
 else
-  [ -e "$KERNEL" ] || skip "kernel missing at $KERNEL (run kernel/boot/build-kernel.sh)"
+  [ -e "$KERNEL" ] || skip "kernel missing at $(_scrub_path "$KERNEL") (run kernel/boot/build-kernel.sh)"
   for tool in mmdebstrap sudo; do
     command -v "$tool" >/dev/null 2>&1 || skip "missing host tool: $tool (and no prebuilt $IMG)"
   done
