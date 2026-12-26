@@ -14,7 +14,10 @@ import sys
 MAX_TEXT_BYTES = 256
 MAX_RETITLE_SECS = 3600.0
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
-_USER_PATH_RE = re.compile(r"(?:/home/[^/\s:,)]+|/Users/[^/\s:,)]+|[A-Za-z]:\\Users\\[^\\\s:,)]+)")
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)",
+    re.IGNORECASE,
+)
 
 
 def _scrub_pii(text: str) -> str:
@@ -33,7 +36,12 @@ def _validate_args(args) -> tuple[str, str, str | None, tuple[str, float] | None
     title = _validate_text(args.title, "--title")
     if not _HEX_COLOR_RE.fullmatch(args.color or ""):
         raise ValueError("--color must be a 6-digit hex value like #ff8800")
-    app_id = _validate_text(args.app_id, "--app-id") if args.app_id is not None else None
+    if args.app_id is not None:
+        if not args.app_id.strip():
+            raise ValueError("--app-id must not be empty")
+        app_id = _validate_text(args.app_id, "--app-id")
+    else:
+        app_id = None
     retitle = None
     if args.retitle is not None:
         new_title = _validate_text(args.retitle[0], "--retitle title")

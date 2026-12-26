@@ -42,7 +42,10 @@ CLOSE = re.compile(r"WCOS-SHELL-CLOSE-ITEM (\d+) (\d+) (\d+) (\d+)")
 MAX_PATH_BYTES = 4096
 MAX_PNG_BYTES = 32 * 1024 * 1024
 _VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
-_USER_PATH_RE = re.compile(r"(?:/home/[^/\s:,)]+|/Users/[^/\s:,)]+|[A-Za-z]:\\\\Users\\\\[^\\\\\s:,)]+)")
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)",
+    re.IGNORECASE,
+)
 
 
 def _scrub_pii(text):
@@ -584,6 +587,7 @@ def window_area_pixel(img):
 
 
 def main():
+    os.umask(0o077)
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(NATIVE, "target", "release", "wcos-shell"))
     ap.add_argument("--out", default=os.path.join(SHELL_DIR, "spike", "results", "native-live"))
@@ -598,7 +602,7 @@ def main():
     binary = os.path.abspath(args.bin)
     miss = missing(binary)
     if miss:
-        print("SKIP: live wcos-shell test not run; missing: " + ", ".join(miss))
+        print("SKIP: live wcos-shell test not run; missing: " + _scrub_pii(", ".join(miss)))
         return SKIP
     os.makedirs(args.out, exist_ok=True)
     failures = []

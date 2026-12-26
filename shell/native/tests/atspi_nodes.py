@@ -7,26 +7,27 @@ live check has its own bus. With --press it presses the first button of that nam
 exits with 1 if there is none.    atspi_nodes.py APP-NAME [--press BUTTON]
 """
 import json
+import re
 import sys
 
 MAX_DEPTH = 14
 MAX_NODES = 4096
 MAX_ARG_BYTES = 256
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)",
+    re.IGNORECASE,
+)
+
+
 def _scrub_pii(text: str) -> str:
-    out = str(text)
-    for prefix in ("/home/", "/Users/"):
-        while prefix in out:
-            pos = out.find(prefix)
-            idx = pos + len(prefix)
-            while idx < len(out) and not out[idx].isspace() and out[idx] not in "/:,)":
-                idx += 1
-            out = out[:pos] + "<user-path>" + out[idx:]
-    return out
+    return _USER_PATH_RE.sub("<user-path>", str(text))
 
 
 def _validate_arg(value: str, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{label} must not be empty")
+    if label == "APP-NAME" and value.startswith("-"):
+        raise ValueError(f"unknown option or invalid {label}")
     if len(value.encode("utf-8", errors="surrogateescape")) > MAX_ARG_BYTES:
         raise ValueError(f"{label} exceeds {MAX_ARG_BYTES} bytes")
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):

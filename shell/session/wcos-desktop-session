@@ -94,6 +94,10 @@ validate_safe_path() {
             say "$_name must not traverse symlinks ($_cur)"
             exit 2
         fi
+        if [ "$_cur" != "$_val" ] && [ -e "$_cur" ] && [ ! -d "$_cur" ]; then
+            say "$_name has non-directory ancestor ($_cur)"
+            exit 2
+        fi
         _parent="${_cur%/*}"
         [ -z "$_parent" ] && _parent="/"
         [ "$_parent" = "$_cur" ] && break
@@ -136,6 +140,14 @@ validate_safe_path() {
     fi
 }
 
+if [ "${WCOS_APP_DISPLAY_CMD+set}" = "set" ] && [ -z "$WCOS_APP_DISPLAY_CMD" ]; then
+    say "WCOS_APP_DISPLAY_CMD must not be empty"
+    exit 2
+fi
+if [ "${WCOS_SHELL_CMD+set}" = "set" ] && [ -z "$WCOS_SHELL_CMD" ]; then
+    say "WCOS_SHELL_CMD must not be empty"
+    exit 2
+fi
 APP_DISPLAY_CMD=${WCOS_APP_DISPLAY_CMD:-/usr/libexec/wcos/wcos-app-display}
 SHELL_CMD=${WCOS_SHELL_CMD:-/usr/libexec/wcos/wcos-shell}
 MAX_CRASHES=3
@@ -182,7 +194,7 @@ case "$WAYLAND_DISPLAY" in
         ;;
 esac
 
-if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+if [ "${XDG_RUNTIME_DIR+set}" = "set" ]; then
     validate_safe_path "XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR" "dir"
 fi
 validate_safe_path "WCOS_APP_DISPLAY_CMD" "$APP_DISPLAY_CMD" "file"
