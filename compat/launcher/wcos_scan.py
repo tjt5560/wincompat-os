@@ -61,7 +61,7 @@ class NotAllowed(Exception):
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?=/|$|[\s:\x27\x22\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -127,9 +127,10 @@ def _check_safe_exe_path(path):
     norm = os.path.normpath(os.path.abspath(raw))
     resolved = str(p_obj.resolve(strict=False))
     for candidate in (raw, norm, resolved):
+        cand_norm = re.sub(r"/+", "/", candidate.replace("\\", "/"))
         for pref in ("/dev", "/proc", "/sys"):
-            if candidate == pref or candidate.startswith(pref + "/"):
-                raise Blocked("scan failed", "refusing system path: %s" % printable(raw))
+            if cand_norm == pref or cand_norm.startswith(pref + "/"):
+                raise Blocked("scan failed", "refusing system path: %s" % _scrub_user_path(printable(raw)))
     cur = pathlib.Path(norm)
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
@@ -141,9 +142,9 @@ def _check_safe_exe_path(path):
         except OSError as e:
             raise Blocked("scan failed", "cannot inspect ancestor path: %s" % (e.strerror or e))
         if stat.S_ISLNK(ast_st.st_mode):
-            raise Blocked("scan failed", "refusing symlinked ancestor path: %s" % printable(str(anc)))
+            raise Blocked("scan failed", "refusing symlinked ancestor path: %s" % _scrub_user_path(printable(str(anc))))
         if not stat.S_ISDIR(ast_st.st_mode):
-            raise Blocked("scan failed", "refusing non-directory ancestor path: %s" % printable(str(anc)))
+            raise Blocked("scan failed", "refusing non-directory ancestor path: %s" % _scrub_user_path(printable(str(anc))))
     try:
         st = os.lstat(raw)
     except FileNotFoundError:
@@ -151,7 +152,7 @@ def _check_safe_exe_path(path):
     except OSError as e:
         raise Blocked("scan failed", "cannot inspect target path: %s" % (e.strerror or e))
     if stat.S_ISLNK(st.st_mode):
-        raise Blocked("scan failed", "refusing symlink path: %s" % printable(raw))
+        raise Blocked("scan failed", "refusing symlink path: %s" % _scrub_user_path(printable(raw)))
     if not stat.S_ISREG(st.st_mode):
         raise Blocked("scan failed", "not a regular file: %s" % _scrub_user_path(printable(raw)))
     if (st.st_mode & 0o444) == 0:

@@ -105,7 +105,8 @@ def _bounded_read_windows(fd: int, file_size: int) -> bytes:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|/root(?=/|$|[\s'\")])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s'\")]+)",
+    re.IGNORECASE,
 )
 
 
@@ -144,8 +145,9 @@ def _has_unsafe_path_boundary(path: str) -> str | None:
     if ".." in p.parts or ".." in path.replace("\\", "/").split("/"):
         return "Refusing parent traversal in target path."
     for cand in (path, os.path.abspath(path), str(p.resolve(strict=False))):
+        cand_norm = re.sub(r"/+", "/", cand.replace("\\", "/"))
         for pref in ("/dev", "/proc", "/sys"):
-            if cand == pref or cand.startswith(pref + "/"):
+            if cand_norm == pref or cand_norm.startswith(pref + "/"):
                 return "Refusing system device path."
     cur = pathlib.Path(os.path.abspath(path))
     for anc in cur.parents:

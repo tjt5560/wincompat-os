@@ -25,7 +25,10 @@ META = struct.Struct("=IBBHQii")
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 _MAX_WATCH_FILES = 256
 _MAX_DRAIN_READS = 4096
-_USER_PATH_RE = re.compile(r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s:'"\)\]]+|[A-Za-z]:\\+Users\\+[^\\/\s:'"\)\]]+)""")
+_USER_PATH_RE = re.compile(
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s:'"\)\]]+|/root(?=/|$|[\s:'"\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:'"\)\]]+)""",
+    re.IGNORECASE,
+)
 
 
 def _scrub_user_paths(text) -> str:
@@ -39,34 +42,41 @@ def _assert_safe_watch_path(raw: str) -> str:
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError("watch path: empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw)
+    safe_raw = _scrub_user_paths(raw)
     if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"watch path: refusing parent traversal {raw}")
+        raise ValueError(f"watch path: refusing parent traversal {safe_raw}")
     for cand in (raw, os.path.abspath(raw), str(p.resolve(strict=False))):
+        cand_norm = re.sub(r"/+", "/", cand.replace("\\", "/"))
         for pref in _FORBIDDEN_SYS_PREFIXES:
-            if cand == pref or cand.startswith(pref + "/"):
-                raise ValueError(f"watch path: refusing system path {raw}")
+            if cand_norm == pref or cand_norm.startswith(pref + "/"):
+                raise ValueError(f"watch path: refusing system path {safe_raw}")
     cur = pathlib.Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
             break
+        safe_anc = _scrub_user_paths(anc)
         try:
             anc_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
         except OSError as exc:
-            raise ValueError(f"watch path: refusing inaccessible ancestor {anc}") from exc
+            raise ValueError(f"watch path: refusing inaccessible ancestor {safe_anc}") from exc
         if stat.S_ISLNK(anc_st.st_mode):
-            raise ValueError(f"watch path: refusing symlinked ancestor {anc}")
+            raise ValueError(f"watch path: refusing symlinked ancestor {safe_anc}")
         if not stat.S_ISDIR(anc_st.st_mode):
-            raise ValueError(f"watch path: refusing non-directory ancestor {anc}")
+            raise ValueError(f"watch path: refusing non-directory ancestor {safe_anc}")
     try:
         t_st = os.lstat(raw)
     except NotADirectoryError as exc:
-        raise ValueError(f"watch path: refusing non-directory ancestor in {raw}") from exc
+        raise ValueError(f"watch path: refusing non-directory ancestor in {safe_raw}") from exc
     if stat.S_ISLNK(t_st.st_mode):
-        raise ValueError(f"watch path: refusing symlink {raw}")
+        raise ValueError(f"watch path: refusing symlink {safe_raw}")
     if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
-        raise ValueError(f"watch path: refusing special file {raw}")
+        raise ValueError(f"watch path: refusing special file {safe_raw}")
+    if not stat.S_ISREG(t_st.st_mode):
+        raise ValueError(f"watch path: refusing non-regular file {safe_raw}")
+    if (t_st.st_mode & 0o444) == 0:
+        raise PermissionError(f"watch path: file is unreadable {safe_raw}")
     fd = os.open(
         raw,
         os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
