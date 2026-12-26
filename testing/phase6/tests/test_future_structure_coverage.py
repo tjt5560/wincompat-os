@@ -784,6 +784,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.desktop-metadata-compat-profile-and-gen-compat-center-fail-closed-contract",
         "kernel.host-watch-status-gids-and-stall-watch-fail-closed-negative-contract",
         "security.crash-rollback-disposable-sandbox-and-nearby-drop-fail-closed-negative-contract",
+        "shell.address-center-explorer-geometry-notice-ready-safety-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
