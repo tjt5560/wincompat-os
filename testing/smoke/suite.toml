@@ -7895,3 +7895,19 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.boot-initramfs-live-iso-and-docs-kernel-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_boot_initramfs_live_iso_and_docs_kernel_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.firewall-quarantine-and-archive-scan-fail-closed-boundary-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/firewall/tests/test_firewall_quarantine_and_archive_scan_fail_closed_boundary_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]

@@ -665,6 +665,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.corpus-appdb-docs-and-launcher-parity-contract",
         "shell.shell-seven-v2-batch9-modules-baremetal-strict-parity-contract",
         "testing.phase6-phase7-signoff-evidence-and-privacy-reproducibility-contract",
+        "kernel.boot-initramfs-live-iso-and-docs-kernel-parity-contract",
+        "security.firewall-quarantine-and-archive-scan-fail-closed-boundary-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
