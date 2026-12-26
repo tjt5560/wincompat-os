@@ -361,7 +361,7 @@ if [ "$TEST" = wine ]; then
 fi
 
 SERIAL="$RESULTS/$TEST-$STAMP.serial.log"
-QARGS=(-machine "q35,accel=$USED_ACCEL" -cpu "$CPU" -smp "$SMP" -m "$MEM" -nographic -no-reboot)
+QARGS=(-machine "q35,accel=$USED_ACCEL" -cpu "$CPU" -smp "$SMP" -m "$MEM" -nic none -nographic -no-reboot)
 if [ "$TEST" = boot ]; then
   QARGS+=(-kernel bzImage-wcos -initrd initramfs.cpio.gz -append "console=ttyS0 panic=-1 loglevel=4")
 else

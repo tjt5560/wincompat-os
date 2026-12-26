@@ -211,7 +211,7 @@ if ($Test -eq 'wine') {
 
 function Get-QemuArgs([string]$A, [string]$C, [string]$SerialLog) {
   $a = @('-machine', 'q35', '-accel', $A, '-cpu', $C, '-smp', "$Smp", '-m', $Mem,
-         '-display', 'none', '-serial', "file:$SerialLog", '-monitor', 'none', '-no-reboot')
+         '-nic', 'none', '-display', 'none', '-serial', "file:$SerialLog", '-monitor', 'none', '-no-reboot')
   if ($Test -eq 'boot') {
     $a += @('-kernel', 'bzImage-wcos', '-initrd', 'initramfs.cpio.gz',
             '-append', 'console=ttyS0 panic=-1 loglevel=4')
