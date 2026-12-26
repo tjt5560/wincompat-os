@@ -360,7 +360,8 @@ def verify_phase5_security_chain(
         )
 
     if out_receipt_path is not None:
-        abs_out = os.path.abspath(out_receipt_path)
+        abs_out = _reject_unsafe_path(out_receipt_path, "write_receipt")
+        _assert_writable_dir(os.path.dirname(abs_out), "write_receipt")
         try:
             gate._atomic_write_nofollow(
                 os.path.dirname(abs_out),

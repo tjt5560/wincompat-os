@@ -49,8 +49,8 @@ REQUIRED_SANDBOX = ("rlimits", "no_new_privs", "seccomp")
 STDERR_LINES_LOGGED = 50        # per engine process: a worker that spews cannot flood the journal
 STDERR_LINE_MAX = 300
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
-_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media|mnt)/[^/\s\'\"\):,]+")
-_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s\'\"\):,]+")
+_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media|mnt)/[^/\s\'\"\):,]+", re.IGNORECASE)
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s\'\"\):,]+", re.IGNORECASE)
 
 
 def _scrub_user_path(text: object) -> str:
@@ -99,7 +99,7 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
     if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         raise BrokerError(f"invalid {label}: empty, whitespace-only, or control character")
     if ".." in path.replace("\\", "/").split("/"):
-        raise BrokerError(f"refusing '..' traversal in {label}: {path}")
+        raise BrokerError(f"refusing '..' traversal in {label}: {_scrub_user_path(path)}")
     absp = os.path.abspath(path)
     for cand in (os.path.normpath(absp), os.path.realpath(absp)):
         for root in _FORBIDDEN_ROOTS:
@@ -115,12 +115,12 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
         except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
-            raise BrokerError(f"refusing symlink component in {label}: {cur}")
+            raise BrokerError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         is_final = idx == len(parts) - 1
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode) or (stat.S_ISSOCK(st.st_mode) and not (allow_socket and is_final)):
-            raise BrokerError(f"refusing special file component in {label}: {cur}")
+            raise BrokerError(f"refusing special file component in {label}: {_scrub_user_path(cur)}")
         if not is_final and not stat.S_ISDIR(st.st_mode):
-            raise BrokerError(f"refusing non-directory ancestor in {label}: {cur}")
+            raise BrokerError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return absp
 
 
@@ -215,7 +215,7 @@ def validate_result(res, label: str) -> dict:
                              for p in probs[:100] if isinstance(p, dict)]
         out["archive"] = a
     pe = res.get("pe")
-    if isinstance(pe, dict) and isinstance(pe.get("machine"), str) and isinstance(pe.get("sections"), int):
+    if isinstance(pe, dict) and isinstance(pe.get("machine"), str) and isinstance(pe.get("sections"), int) and not isinstance(pe.get("sections"), bool) and pe.get("sections") >= 0:
         out["pe"] = {"machine": _s(pe["machine"], 16), "sections": pe["sections"]}
     return out
 
