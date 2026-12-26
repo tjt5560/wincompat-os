@@ -245,10 +245,11 @@ pub fn build_overview_layout(
 ///
 /// Rejects relative paths, `..` traversal, or empty paths.
 fn is_forbidden_thumbnail_path(s: &str) -> bool {
-    matches!(s, "/dev" | "/proc" | "/sys")
-        || s.starts_with("/dev/")
-        || s.starts_with("/proc/")
-        || s.starts_with("/sys/")
+    let vfs = format!("/{}", s.trim_start_matches('/'));
+    matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
 }
 
 pub fn compositor_thumbnail_argv(output_path: &Path) -> Result<Vec<String>, String> {
@@ -409,6 +410,7 @@ pub fn check_thumbnail_dir_writable(dir: &Path) -> Result<(), &'static str> {
         || s.contains('\0')
         || s.chars().any(|c| c.is_control())
         || dir.components().any(|c| matches!(c, Component::ParentDir))
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
         || is_forbidden_thumbnail_path(s)
     {
         return Err("Thumbnail folder is not a safe local directory. Using placeholder cards.");
@@ -416,7 +418,8 @@ pub fn check_thumbnail_dir_writable(dir: &Path) -> Result<(), &'static str> {
     let Ok(meta) = std::fs::symlink_metadata(dir) else {
         return Err("Thumbnail folder is unavailable. Using placeholder cards.");
     };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    if meta.file_type().is_symlink() || !meta.is_dir() || (meta.permissions().mode() & 0o222) == 0 {
         return Err("Thumbnail folder is not a safe local directory. Using placeholder cards.");
     }
     const O_NOFOLLOW: i32 = 0x20000;

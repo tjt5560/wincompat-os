@@ -25,12 +25,13 @@ const MAX_PATH_BYTES: usize = 4096;
 
 fn is_forbidden_virtual_fs(path: &Path) -> bool {
     let s = path.to_string_lossy();
-    s == "/dev"
-        || s.starts_with("/dev/")
-        || s == "/proc"
-        || s.starts_with("/proc/")
-        || s == "/sys"
-        || s.starts_with("/sys/")
+    let vfs = format!("/{}", s.trim_start_matches('/'));
+    vfs == "/dev"
+        || vfs.starts_with("/dev/")
+        || vfs == "/proc"
+        || vfs.starts_with("/proc/")
+        || vfs == "/sys"
+        || vfs.starts_with("/sys/")
 }
 
 fn has_control_bytes(os: &OsStr) -> bool {
@@ -46,7 +47,13 @@ fn is_safe_folder_path(path: &Path) -> bool {
     if os.is_empty() || os.as_bytes().len() > MAX_PATH_BYTES || has_control_bytes(os) {
         return false;
     }
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+    if path.components().any(|c| matches!(c, Component::ParentDir))
+        || path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .split('/')
+            .any(|seg| seg == "..")
+    {
         return false;
     }
     if is_forbidden_virtual_fs(path) {

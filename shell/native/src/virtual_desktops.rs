@@ -371,8 +371,15 @@ pub fn save_desktop_names_atomic(
         || raw.contains('\0')
         || raw.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return Err("Desktop state path is invalid.");
+    }
+    let vfs = format!("/{}", raw.trim_start_matches('/'));
+    for sys in ["/dev/", "/proc/", "/sys/"] {
+        if vfs.starts_with(sys) || vfs == sys[..sys.len() - 1] {
+            return Err("Desktop state path is invalid.");
+        }
     }
     let Some(parent) = path.parent() else {
         return Err("Desktop state folder is unavailable.");
@@ -390,6 +397,14 @@ pub fn save_desktop_names_atomic(
     if let Ok(m) = std::fs::symlink_metadata(path) {
         if m.file_type().is_symlink() || !m.is_file() {
             return Err("Desktop state file is not a regular local file.");
+        }
+    }
+    if let Ok(pm) = std::fs::symlink_metadata(parent) {
+        use std::os::unix::fs::PermissionsExt;
+        if pm.file_type().is_symlink() || !pm.is_dir() || (pm.permissions().mode() & 0o222) == 0 {
+            return Err(
+                "Desktop state folder is read-only; desktop names stay for this session only.",
+            );
         }
     }
     const O_NOFOLLOW: i32 = 0x20000;

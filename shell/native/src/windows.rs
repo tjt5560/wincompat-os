@@ -333,8 +333,15 @@ pub fn load_pinned_top_ids_from_file(path: &std::path::Path) -> Vec<u64> {
         || raw.contains('\0')
         || raw.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return Vec::new();
+    }
+    let vfs = format!("/{}", raw.trim_start_matches('/'));
+    for sys in ["/dev/", "/proc/", "/sys/"] {
+        if vfs.starts_with(sys) || vfs == sys[..sys.len() - 1] {
+            return Vec::new();
+        }
     }
     for anc in path.ancestors().skip(1) {
         if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
@@ -366,7 +373,11 @@ pub fn load_pinned_top_ids_from_file(path: &std::path::Path) -> Vec<u64> {
     let Ok(fmeta) = file.metadata() else {
         return Vec::new();
     };
+    use std::os::unix::fs::PermissionsExt;
     if !fmeta.is_file() || fmeta.len() > MAX_PINNED_TOP_BYTES {
+        return Vec::new();
+    }
+    if (fmeta.permissions().mode() & 0o444) == 0 {
         return Vec::new();
     }
     let mut buf = Vec::new();

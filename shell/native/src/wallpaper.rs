@@ -154,11 +154,14 @@ fn parse_path_syntax(raw: &str) -> Result<PathBuf, WallpaperError> {
     if !path.is_absolute() {
         return Err(WallpaperError::RelativePath);
     }
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+    if path.components().any(|c| matches!(c, Component::ParentDir))
+        || trimmed.replace('\\', "/").split('/').any(|seg| seg == "..")
+    {
         return Err(WallpaperError::ParentTraversal);
     }
+    let vfs = format!("/{}", trimmed.trim_start_matches('/'));
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if trimmed.starts_with(sys_prefix) || trimmed == &sys_prefix[..sys_prefix.len() - 1] {
+        if vfs.starts_with(sys_prefix) || vfs == sys_prefix[..sys_prefix.len() - 1] {
             return Err(WallpaperError::NotRegularFile);
         }
     }
@@ -221,8 +224,14 @@ pub fn validate_custom_path(raw: &str) -> Result<(PathBuf, ImageFormat), Wallpap
     let fmeta = file
         .metadata()
         .map_err(|e| WallpaperError::Unreadable(e.to_string()))?;
+    use std::os::unix::fs::PermissionsExt;
     if !fmeta.file_type().is_file() {
         return Err(WallpaperError::NotRegularFile);
+    }
+    if (fmeta.permissions().mode() & 0o444) == 0 {
+        return Err(WallpaperError::Unreadable(
+            "wallpaper file is not readable".into(),
+        ));
     }
     if fmeta.len() == 0 {
         return Err(WallpaperError::UnsupportedFormat);
