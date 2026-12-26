@@ -9527,3 +9527,11 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.rootfs-preservation-and-shell-root-punctuation-pii-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_testing_rootfs_preservation_and_shell_root_punctuation_pii_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
