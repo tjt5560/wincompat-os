@@ -1,4 +1,5 @@
 # WCOS Offline First-Boot Wine Prefix & File-Association Handoff
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 This document specifies the clean-room, offline-first session initialization contract
 for fresh user sessions (Phase 5 bootable live ISO and fresh installs) implemented in

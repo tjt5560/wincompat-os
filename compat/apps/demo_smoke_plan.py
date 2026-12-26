@@ -536,6 +536,7 @@ def render_compatibility_list_markdown(
 
     lines: list[str] = [
         "# WCOS Windows App Compatibility List",
+        "<!-- SPDX-License-Identifier: MPL-2.0 -->",
         "",
         "<!-- Generated directly from compat/apps/compat_center.json via compat/apps/demo_smoke_plan.py --write-compat-list -->",
         "",

@@ -1,4 +1,5 @@
 # Wine bring-up on the WCOS kernel (QEMU)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Status: **working**, Dec 14, 2026, 21:08 America/Toronto. Real Windows applications run under Wine
 on our own **Linux 7.3.9-wcos** kernel inside QEMU (TCG software emulation, no KVM): the 32-bit

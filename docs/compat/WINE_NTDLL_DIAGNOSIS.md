@@ -1,4 +1,5 @@
 # Wine bring-up failures on the WCOS kernel: diagnosis (Dec 14, 2026)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Author: the compatibility layer. Read-only review of the coordinator's Wine bring-up runs (kernel/boot/work/boot-wine.log,
 kernel/boot/work/wine-results/, /tmp/diag1-3.log). No claimed files or images were changed.

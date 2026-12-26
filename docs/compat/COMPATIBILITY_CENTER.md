@@ -1,4 +1,5 @@
 # WCOS App Compatibility Center: the graceful-alternative flow
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 > **Design document.** It makes the "graceful alternative" flow an official part of the App
 > Compatibility Center design. It describes intended behaviour. **Only the

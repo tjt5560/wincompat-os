@@ -1,4 +1,5 @@
 # WCOS GPU-Tier Compatibility: DXVK vs WineD3D
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Owner:** Compat  
 **Aligned with:** `kernel/systemd-image/wcos-hwcheck.py` (`TIER_RANK`), [docs/kernel/GPU_DRIVER_PACKAGING.md](../kernel/GPU_DRIVER_PACKAGING.md), [docs/compat/COMPATIBILITY_CENTER.md](COMPATIBILITY_CENTER.md)  

@@ -1,4 +1,5 @@
 # WCOS app launcher (`wcos-run`)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Owner: the compatibility layer. Status: **prototype, tested only through `--dry-run` / `--plan` and the gate script**. The real
 path (systemd scopes, sudo, firewall apply, wineserver scope) has **never been executed**: the box has no systemd

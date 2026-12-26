@@ -1,4 +1,5 @@
 # Phase 7 Compatibility Handoff Contract — Setup Manifest (`P7-38`) & Controller Launch (`P7-36`)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Status:** Locked for Shell Tier 3 integration (offline-first, zero telemetry, zero network).
 **Owners:** Compat (producers & CLI), Shell (Tier 3 UI consumers), Kernel (`P7-DRV` gaming HID udev rules).

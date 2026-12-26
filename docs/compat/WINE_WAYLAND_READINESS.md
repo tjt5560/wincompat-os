@@ -1,4 +1,5 @@
 # Wine Wayland & Compositor Readiness Audit (Phase 3)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 This document audits our current Wine 10 installation and guest rootfs images against
 Phase 3's goal of running Windows GUI apps under a real Wayland compositor on `virtio-gpu`

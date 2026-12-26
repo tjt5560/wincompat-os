@@ -1,4 +1,5 @@
 # Reusing Wine in WCOS
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Status: design notes for Compat M1, Dec 14, 2026. Claims about upstream projects describe their
 public documentation and source as of late 2025/2026; re-verify version-specific details before

@@ -1,4 +1,5 @@
 # Feasibility Note: Windows PDF Reader and Web Browser in the WCOS Corpus
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 ## Summary
 

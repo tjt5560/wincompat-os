@@ -1,4 +1,5 @@
 # age 1.4.0 (x64, Go) guest run, 2026-12-16 15:50-15:57 ET (Compat)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Tracked summary of the QEMU guest run that exercised age 1.4.0 as the sixth corpus app. The full logs are
 git-ignored and kept on the shared box under `testing/evidence/20261216-155041-box-compat-age/`

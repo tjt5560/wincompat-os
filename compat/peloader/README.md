@@ -1,4 +1,5 @@
 # wcos-peload — clean-room PE/COFF loader prototype
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Written from the public PE Format specification only (see docs/LEGAL_CLEANROOM.md).
 

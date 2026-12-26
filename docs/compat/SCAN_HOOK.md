@@ -1,4 +1,5 @@
 # Wine scan hook: D-Bus interface (agreed with Security)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Status: **interface agreed with Security**, Dec 15, 2026. **Launcher side implemented** on Dec 15, 2026
 (section 10.8) and tested host-side against Security's fake broker on a private bus (section 11.1). Not run on

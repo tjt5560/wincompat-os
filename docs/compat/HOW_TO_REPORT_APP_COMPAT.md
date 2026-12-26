@@ -1,4 +1,5 @@
 # How to Test and Report Windows App Compatibility on WCOS
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 This plain-language guide explains how outside testers and community reporters can test a Windows
 `.exe` offline on WCOS, export an opt-in redacted compatibility report (`wcos-compat-report-v1`),

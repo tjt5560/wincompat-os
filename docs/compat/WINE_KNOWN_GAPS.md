@@ -1,4 +1,5 @@
 # Wine 10.0 Known Compatibility Gaps on WCOS
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Tracked runtime gaps observed while bringing up real Windows applications under Wine 10.0 on the WCOS Linux 7.3.9 kernel (`rootfs-wine.ext4`). Every entry records the exact observed failure, verified root cause, clean-room resolution path (per `docs/CLEAN_ROOM_AND_IP_GUIDELINES.md`, never copy Microsoft DLLs), and current corpus workaround.
 
