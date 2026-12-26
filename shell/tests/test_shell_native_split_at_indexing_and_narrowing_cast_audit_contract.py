@@ -6,10 +6,10 @@ code across all 60 shell/native/src/**/*.rs modules:
   1. Strictly zero `.split_at(...)` / `.split_at_mut(...)` calls in production
      code outside #[cfg(test)].
   2. Strict per-file and total ratchet on direct `[idx]` element indexing
-     (<= 57 audited bounds-checked sites across 10 files; zero new files or
+     (<= 13 audited bounds-checked sites across 3 files; zero new files or
      unchecked indexing sites may enter).
   3. Strict audit & ratchet on lossy integer narrowing `as` casts
-     (`as u8|u16|u32|i8|i16|i32|usize|isize` <= 43 total), plus a strictly-zero
+     (`as u8|u16|u32|i8|i16|i32|usize|isize` <= 36 total), plus a strictly-zero
      invariant on `meta.len() as usize` / `fmeta.len() as usize` file-size
      narrowing casts across all 60 modules (all 27 widened to `as u64`).
   4. Byte-identical json.rs parity with security/rust-verifier/src/json.rs,
@@ -71,15 +71,8 @@ NON_INDEX_KEYWORDS = frozenset(
 
 AUDITED_DIRECT_IDX_CAPS: dict[str, int] = {
     "shell/native/src/auto_tiling.rs": 5,
-    "shell/native/src/compat_report.rs": 10,
     "shell/native/src/explorer.rs": 6,
-    "shell/native/src/files_polish.rs": 5,
     "shell/native/src/files_tabs_archive.rs": 2,
-    "shell/native/src/fsops.rs": 2,
-    "shell/native/src/install_handoff.rs": 9,
-    "shell/native/src/notice.rs": 5,
-    "shell/native/src/phone_link_ui.rs": 9,
-    "shell/native/src/setup_migration.rs": 4,
 }
 
 
@@ -158,7 +151,7 @@ class ShellNativeSplitAtIndexingAndNarrowingCastAuditTests(unittest.TestCase):
                 cap,
                 f"{rel} direct [idx] count grew from {cap} to {got}; prefer .get()/.first()/.last()",
             )
-        self.assertLessEqual(sum(counts.values()), 57)
+        self.assertLessEqual(sum(counts.values()), 13)
 
     def test_narrowing_as_casts_and_zero_meta_len_as_usize_ratchet(self) -> None:
         total_narrow = 0
@@ -172,8 +165,8 @@ class ShellNativeSplitAtIndexingAndNarrowingCastAuditTests(unittest.TestCase):
 
         self.assertLessEqual(
             total_narrow,
-            43,
-            f"Narrowing `as` integer cast count regressed above audited ceiling (43): {total_narrow}",
+            36,
+            f"Narrowing `as` integer cast count regressed above audited ceiling (36): {total_narrow}",
         )
         self.assertEqual(
             meta_len_hits,

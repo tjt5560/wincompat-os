@@ -1973,18 +1973,20 @@ fn percent_encode(bytes: &[u8]) -> String {
 fn percent_decode(s: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut i = 0;
-    while i < s.len() {
-        if s[i] == b'%' && i + 2 < s.len() {
-            let h = std::str::from_utf8(&s[i + 1..i + 3])
-                .ok()
-                .and_then(|h| u8::from_str_radix(h, 16).ok());
-            if let Some(v) = h {
-                out.push(v);
-                i += 3;
-                continue;
+    while let Some(&cur) = s.get(i) {
+        if cur == b'%' {
+            if let Some(hex_bytes) = s.get(i + 1..i + 3) {
+                let h = std::str::from_utf8(hex_bytes)
+                    .ok()
+                    .and_then(|h| u8::from_str_radix(h, 16).ok());
+                if let Some(v) = h {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
             }
         }
-        out.push(s[i]);
+        out.push(cur);
         i += 1;
     }
     out
@@ -2079,7 +2081,7 @@ fn tzif_offset(d: &[u8], secs: i64) -> Option<i64> {
     fn header(d: &[u8], at: usize) -> Option<[usize; 6]> {
         let mut h = [0; 6];
         for (i, v) in h.iter_mut().enumerate() {
-            *v = be32(d, at + 20 + i * 4)?.max(0) as usize;
+            *v = usize::try_from(be32(d, at + 20 + i * 4)?.max(0)).unwrap_or(0);
         }
         Some(h)
     }
@@ -2115,7 +2117,7 @@ fn tzif_offset(d: &[u8], secs: i64) -> Option<i64> {
     let mut chosen = None;
     for i in 0..timecnt {
         if read_time(i)? <= secs {
-            chosen = Some(*d.get(idx_at + i)? as usize);
+            chosen = Some(usize::from(*d.get(idx_at + i)?));
         } else {
             break;
         }

@@ -241,24 +241,24 @@ fn percent_decode_file_uri(uri: &str) -> Option<PathBuf> {
     let bytes = path_part.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
+            let (Some(&b1), Some(&b2)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
                 return None;
-            }
-            let hi = (bytes[i + 1] as char).to_digit(16)?;
-            let lo = (bytes[i + 2] as char).to_digit(16)?;
-            let val = ((hi << 4) | lo) as u8;
+            };
+            let hi = char::from(b1).to_digit(16)?;
+            let lo = char::from(b2).to_digit(16)?;
+            let val = u8::try_from((hi << 4) | lo).ok()?;
             if val == 0 {
                 return None;
             }
             decoded.push(val);
             i += 3;
         } else {
-            if bytes[i] == 0 {
+            if b == 0 {
                 return None;
             }
-            decoded.push(bytes[i]);
+            decoded.push(b);
             i += 1;
         }
     }
@@ -581,5 +581,15 @@ mod tests {
         let _ = std::os::unix::fs::symlink(&img, &link);
         assert!(open_thumbnailable_source(&link).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn percent_decode_file_uri_rejects_truncated_and_nul_percent_escapes() {
+        assert_eq!(percent_decode_file_uri("file:///tmp/bad%2"), None);
+        assert_eq!(percent_decode_file_uri("file:///tmp/bad%00name"), None);
+        assert_eq!(
+            percent_decode_file_uri("file:///tmp/ok%20name.txt"),
+            Some(PathBuf::from("/tmp/ok name.txt"))
+        );
     }
 }

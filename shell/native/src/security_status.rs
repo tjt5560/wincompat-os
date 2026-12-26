@@ -788,7 +788,7 @@ impl SecurityClient {
             None,
             None,
             flags,
-            CALL_TIMEOUT_MS as i32,
+            i32::try_from(CALL_TIMEOUT_MS).unwrap_or(i32::MAX),
             gio::Cancellable::NONE,
             move |res| {
                 if let Some(c) = weak.upgrade() {

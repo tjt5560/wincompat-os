@@ -106,14 +106,15 @@ fn redact_emails(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'@' && i > 0 {
+        if bytes.get(i) == Some(&b'@') && i > 0 {
             let mut start = i;
-            while start > 0 && is_token_char(bytes[start - 1]) {
+            while start > 0 && bytes.get(start - 1).copied().is_some_and(is_token_char) {
                 start -= 1;
             }
             let mut end = i + 1;
-            while end < bytes.len()
-                && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'.' | b'-'))
+            while bytes
+                .get(end)
+                .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
             {
                 end += 1;
             }
@@ -182,14 +183,16 @@ fn redact_windows_paths(s: &str) -> String {
     let bytes = s.as_bytes();
     while i < bytes.len() {
         let win_user = i + 9 < bytes.len()
-            && bytes[i].is_ascii_alphabetic()
-            && bytes[i + 1] == b':'
-            && bytes[i + 2] == b'\\'
-            && bytes[i + 3..i + 9].eq_ignore_ascii_case(b"Users\\");
+            && matches!(
+                bytes.get(i..i + 9),
+                Some([d, b':', b'\\', rest @ ..])
+                    if d.is_ascii_alphabetic() && rest.eq_ignore_ascii_case(b"Users\\")
+            );
         let unc = i + 3 < bytes.len()
-            && bytes[i] == b'\\'
-            && bytes[i + 1] == b'\\'
-            && bytes[i + 2].is_ascii_alphanumeric();
+            && matches!(
+                bytes.get(i..i + 3),
+                Some([b'\\', b'\\', host]) if host.is_ascii_alphanumeric()
+            );
         if win_user || unc {
             let mut end = i + if win_user { 9 } else { 2 };
             while end < s.len() {
@@ -383,8 +386,8 @@ fn json_escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
+            c if u32::from(c) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", u32::from(c)));
             }
             c => out.push(c),
         }

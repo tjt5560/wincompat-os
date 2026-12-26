@@ -107,11 +107,13 @@ fn scrub_user_path(raw: &str) -> String {
     let mut idx = 0;
     while idx + 9 <= out.len() {
         let b = out.as_bytes();
-        let is_win = b[idx].is_ascii_alphabetic()
-            && b[idx + 1] == b':'
-            && (b[idx + 2] == b'\\' || b[idx + 2] == b'/')
-            && (b[idx + 3..idx + 9].eq_ignore_ascii_case(b"Users\\")
-                || b[idx + 3..idx + 9].eq_ignore_ascii_case(b"Users/"));
+        let is_win = matches!(
+            b.get(idx..idx + 9),
+            Some([d, b':', b'\\' | b'/', rest @ ..])
+                if d.is_ascii_alphabetic()
+                    && (rest.eq_ignore_ascii_case(b"Users\\")
+                        || rest.eq_ignore_ascii_case(b"Users/"))
+        );
         if is_win {
             let after = idx + 9;
             let end = out[after..]

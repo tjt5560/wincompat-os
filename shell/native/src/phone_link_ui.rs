@@ -151,19 +151,18 @@ pub fn is_lan_only_bind_address(addr: &str) -> bool {
             let Ok(v) = p.parse::<u8>() else {
                 return false;
             };
-            o[i] = v;
+            if let Some(slot) = o.get_mut(i) {
+                *slot = v;
+            }
         }
-        if o == [0, 0, 0, 0]
-            || o == [255, 255, 255, 255]
-            || o[0] == 127
-            || (224..=239).contains(&o[0])
+        let [o0, o1, _, _] = o;
+        if o == [0, 0, 0, 0] || o == [255, 255, 255, 255] || o0 == 127 || (224..=239).contains(&o0)
         {
             return false;
         }
-        let rfc1918 = o[0] == 10
-            || (o[0] == 172 && (16..=31).contains(&o[1]))
-            || (o[0] == 192 && o[1] == 168);
-        let link_local = o[0] == 169 && o[1] == 254;
+        let rfc1918 =
+            o0 == 10 || (o0 == 172 && (16..=31).contains(&o1)) || (o0 == 192 && o1 == 168);
+        let link_local = o0 == 169 && o1 == 254;
         return rfc1918 || link_local;
     }
     if s.contains(':') {
@@ -513,7 +512,10 @@ impl PhoneLinkFocusState {
     }
 
     pub fn focused_capability(&self) -> PhoneLinkCapability {
-        ALL_CAPABILITIES[self.selected_capability % ALL_CAPABILITIES.len()]
+        ALL_CAPABILITIES
+            .get(self.selected_capability % ALL_CAPABILITIES.len())
+            .copied()
+            .unwrap_or(PhoneLinkCapability::Notifications)
     }
 
     pub fn handle_key(&mut self, key: PhoneLinkNavKey, state: &PhoneLinkUiState) {
@@ -650,7 +652,7 @@ pub fn clamp_phone_link_qr_px(screen_w: i32, screen_h: i32, scale_percent: u16) 
     {
         return base.clamp(128, 384);
     }
-    let min_dim = (screen_w.min(screen_h) as u32) / 3;
+    let min_dim = u32::try_from(screen_w.min(screen_h)).unwrap_or(0) / 3;
     base.min(min_dim.max(128)).clamp(128, 384)
 }
 

@@ -531,26 +531,21 @@ impl InstallHandoffWindow {
             "wcos-center-note",
             "All data-sharing switches start off. No search engine is preselected.",
         ));
-        let (diag_row, diag_sw) = switch_row(
-            DATA_SHARING_ITEMS[0].title,
-            DATA_SHARING_ITEMS[0].summary,
-            DATA_SHARING_ITEMS[0].what_is_sent,
-        );
-        let (cloud_row, cloud_sw) = switch_row(
-            DATA_SHARING_ITEMS[1].title,
-            DATA_SHARING_ITEMS[1].summary,
-            DATA_SHARING_ITEMS[1].what_is_sent,
-        );
+        let switch_for_item = |idx: usize| {
+            let (title, summary, what) = DATA_SHARING_ITEMS
+                .get(idx)
+                .map(|item| (item.title, item.summary, item.what_is_sent))
+                .unwrap_or(("", "", ""));
+            switch_row(title, summary, what)
+        };
+        let (diag_row, diag_sw) = switch_for_item(0);
+        let (cloud_row, cloud_sw) = switch_for_item(1);
         let (sample_row, sample_sw) = switch_row(
             "Security sample upload",
             "Off by default. Unknown files are never uploaded automatically.",
             "When off, nothing is sent. When on, only files you explicitly submit are uploaded.",
         );
-        let (loc_row, loc_sw) = switch_row(
-            DATA_SHARING_ITEMS[2].title,
-            DATA_SHARING_ITEMS[2].summary,
-            DATA_SHARING_ITEMS[2].what_is_sent,
-        );
+        let (loc_row, loc_sw) = switch_for_item(2);
         s3.append(&diag_row);
         s3.append(&cloud_row);
         s3.append(&sample_row);
