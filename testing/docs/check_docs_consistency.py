@@ -55,6 +55,7 @@ def _has_control_chars(value: str) -> bool:
 
 _PII_PATH_RE = re.compile(
     r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+    , re.IGNORECASE,
 )
 
 
@@ -80,10 +81,14 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
             st = os.lstat(node)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_pii(str(node))}") from exc
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink in {label}: {node}")
+            raise ValueError(f"refusing symlink in {label}: {_scrub_pii(str(node))}")
+        if node != cur and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_pii(str(node))}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"refusing special file in {label}: {node}")
+            raise ValueError(f"refusing special file in {label}: {_scrub_pii(str(node))}")
 
 
 def _read_regular_text(path: Path, max_bytes: int = MAX_DOC_BYTES) -> str:
@@ -261,6 +266,9 @@ def main(argv: list[str] | None = None) -> int:
         _assert_safe_path(root, "repo")
         if not root.exists() or not root.is_dir():
             raise ValueError(f"repo is not an existing directory: {root}")
+        rst = os.lstat(root)
+        if (stat.S_IMODE(rst.st_mode) & 0o444) == 0 or not os.access(root, os.R_OK | os.X_OK):
+            raise PermissionError(f"repo directory is not readable/searchable: {_scrub_pii(str(root))}")
     except (ValueError, OSError) as e:
         print(f"docs-consistency: error ({_scrub_pii(str(e))})", file=sys.stderr)
         return 2
@@ -273,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.strict:
             print(f"docs-consistency: error ({_scrub_pii(str(e))})", file=sys.stderr)
             return 2
-        print(f"docs-consistency: skipped ({e})")
+        print(f"docs-consistency: skipped ({_scrub_pii(str(e))})")
         return 0
     for check, loc, msg in found:
         print(f"docs-consistency: {loc}: [{check}] {msg}")

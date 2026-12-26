@@ -41,6 +41,7 @@ MAX_PRUNE_DAYS = 3650
 
 _PII_PATH_RE = re.compile(
     r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+    , re.IGNORECASE,
 )
 
 
@@ -86,12 +87,16 @@ def _assert_safe_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
             ast = os.lstat(anc)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"invalid {label}: non-directory ancestor refused ({_scrub_pii(str(anc))})") from exc
         if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
-            raise ValueError(f"invalid {label}: non-directory or symlinked ancestor refused ({anc})")
+            raise ValueError(f"invalid {label}: non-directory or symlinked ancestor refused ({_scrub_pii(str(anc))})")
     try:
         st = os.lstat(cur)
     except FileNotFoundError:
         st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"invalid {label}: non-directory ancestor refused ({_scrub_pii(str(cur))})") from exc
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"invalid {label}: symlink refused ({cur})")
@@ -473,12 +478,12 @@ def cmd_prepare(args):
 def cmd_record(args):
     mpath = _assert_safe_path(args.manifest, "manifest")
     if not mpath.is_file():
-        print(f"pc-queue: manifest not found: {mpath}", file=sys.stderr)
+        print(f"pc-queue: manifest not found: {_scrub_pii(str(mpath))}", file=sys.stderr)
         return 2
     try:
         manifest = _strict_json_loads(_read_regular_text(mpath, "manifest"), "manifest")
     except (OSError, ValueError) as e:
-        print(f"pc-queue: manifest is not valid JSON: {mpath} ({e})", file=sys.stderr)
+        print(f"pc-queue: manifest is not valid JSON: {_scrub_pii(str(mpath))} ({_scrub_pii(str(e))})", file=sys.stderr)
         return 2
     if (
         not isinstance(manifest, dict)
@@ -520,7 +525,7 @@ def cmd_record(args):
 def build_prune_command(jobs_dir, days=7, apply=False):
     if isinstance(days, bool) or not isinstance(days, int) or days < 1 or days > MAX_PRUNE_DAYS:
         raise ValueError(f"days must be an integer between 1 and {MAX_PRUNE_DAYS}")
-    if not isinstance(jobs_dir, str) or not jobs_dir.strip() or any(ord(ch) < 32 for ch in jobs_dir):
+    if not isinstance(jobs_dir, str) or not jobs_dir.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in jobs_dir):
         raise ValueError("invalid jobs_dir: empty or control characters refused")
     if ".." in jobs_dir.replace("\\", "/").split("/") or _is_forbidden_system_path(jobs_dir):
         raise ValueError(f"invalid jobs_dir: unsafe path refused ({jobs_dir!r})")
