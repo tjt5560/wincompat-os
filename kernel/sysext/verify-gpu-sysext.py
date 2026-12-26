@@ -45,12 +45,12 @@ MAX_HASH_BYTES = 1024 * 1024 * 1024
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(?:(/(?:home|Users|run/media|media)/)[^/\s'"\\,;]+|([A-Za-z]:\\Users\\)[^\\\s'",;]+)"""
+    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+"""
 )
 
 
 def _redact_user_path(text: str) -> str:
-    return USER_PATH_PII_RE.sub(lambda m: f"{m.group(1) or m.group(2)}[REDACTED]", text)
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", str(text))
 
 
 def _assert_safe_path(path: Path, label: str = "path") -> None:
@@ -484,7 +484,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         for c in report["checks"]:
             tag = "ok  " if c["ok"] else "FAIL"
-            print(f"  {tag} {c['name']}: {c['detail']}")
+            print(f"  {tag} {c['name']}: {_redact_user_path(c['detail'])}")
     return 0 if report["status"] == "pass" else 1
 
 

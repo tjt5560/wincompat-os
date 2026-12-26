@@ -35,7 +35,9 @@ def infer_variant(data):
 
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\\\s'"\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+"""
+)
 
 
 def _redact_user_path(text):
@@ -44,7 +46,7 @@ def _redact_user_path(text):
 
 def _is_readonly_target(directory):
     cur = Path(directory)
-    while not cur.exists() and cur != cur.parent:
+    while not cur.exists() and not cur.is_symlink() and cur != cur.parent:
         cur = cur.parent
     try:
         st_vfs = os.statvfs(str(cur))
@@ -398,7 +400,7 @@ def main(argv=None):
             )
             sys.stdout.writelines(diff)
             return 1
-        print(f"compare-baselines: OK ({args.check} is up to date)")
+        print(f"compare-baselines: OK ({_redact_user_path(args.check)} is up to date)")
         return 0
 
     if args.out:
@@ -407,7 +409,7 @@ def main(argv=None):
         except (ValueError, OSError) as exc:
             sys.stderr.write(f"compare-baselines: {_redact_user_path(exc)}\n")
             return 2
-        print(f"compare-baselines: wrote {args.out}")
+        print(f"compare-baselines: wrote {_redact_user_path(args.out)}")
     else:
         sys.stdout.write(report)
     return 0

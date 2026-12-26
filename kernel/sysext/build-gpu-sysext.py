@@ -62,17 +62,17 @@ MAX_HASH_BYTES = 1024 * 1024 * 1024
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(?:(/(?:home|Users|run/media|media)/)[^/\s'"\\,;]+|([A-Za-z]:\\Users\\)[^\\\s'",;]+)"""
+    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+"""
 )
 
 
 def _redact_user_path(text: str) -> str:
-    return USER_PATH_PII_RE.sub(lambda m: f"{m.group(1) or m.group(2)}[REDACTED]", text)
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", str(text))
 
 
 def _is_readonly_fs(path: Path) -> bool:
     probe = path
-    while not probe.exists() and probe != probe.parent:
+    while not probe.exists() and not probe.is_symlink() and probe != probe.parent:
         probe = probe.parent
     try:
         st = os.statvfs(probe)
@@ -83,7 +83,7 @@ def _is_readonly_fs(path: Path) -> bool:
 
 def _assert_writable_dir(path: Path, label: str = "output-dir") -> None:
     probe = path
-    while not probe.exists() and probe != probe.parent:
+    while not probe.exists() and not probe.is_symlink() and probe != probe.parent:
         probe = probe.parent
     if probe.exists():
         st = os.stat(probe)
@@ -632,7 +632,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
     else:
-        print(f"BUILT: {result['artifact_path']} (format={result['format']}, kver={kver})")
+        print(f"BUILT: {_redact_user_path(result['artifact_path'])} (format={result['format']}, kver={kver})")
         if "sha256" in result:
             print(f"SHA256: {result['sha256']}")
     return 0

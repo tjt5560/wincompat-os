@@ -239,7 +239,9 @@ def compare_pair(
 
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\\\s'"\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+"""
+)
 
 
 def _redact_user_path(text: Any) -> str:
@@ -248,7 +250,7 @@ def _redact_user_path(text: Any) -> str:
 
 def _is_readonly_target(directory: Path) -> bool:
     cur = directory
-    while not cur.exists() and cur != cur.parent:
+    while not cur.exists() and not cur.is_symlink() and cur != cur.parent:
         cur = cur.parent
     try:
         st_vfs = os.statvfs(str(cur))

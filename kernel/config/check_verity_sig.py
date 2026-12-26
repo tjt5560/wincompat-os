@@ -30,7 +30,9 @@ FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_CONFIG_BYTES = 8 * 1024 * 1024
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\\\s'"\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+"""
+)
 
 
 def _redact_user_path(text: str) -> str:
@@ -150,9 +152,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     errors, warnings = check(want, kconfig, got)
     for w in warnings:
-        print(f"verity-sig-check: WARN: {w}")
+        print(f"verity-sig-check: WARN: {_redact_user_path(w)}")
     for e in errors:
-        print(f"verity-sig-check: FAIL: {e}")
+        print(f"verity-sig-check: FAIL: {_redact_user_path(e)}")
     if not errors:
         print("verity-sig-check: ok" + ("" if got is not None else " (fragments only; resolved .config not checked)"))
     return 1 if errors else 0

@@ -62,7 +62,9 @@ FORBIDDEN_PREFIXES: tuple[str, ...] = ("/dev", "/proc", "/sys")
 MAX_FRAGMENT_BYTES: int = 8 * 1024 * 1024
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\\\s'"\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+"""
+)
 
 
 def _redact_user_path(text: str) -> str:
@@ -71,7 +73,7 @@ def _redact_user_path(text: str) -> str:
 
 def _is_readonly_fs(path: pathlib.Path) -> bool:
     probe = path
-    while not probe.exists() and probe != probe.parent:
+    while not probe.exists() and not probe.is_symlink() and probe != probe.parent:
         probe = probe.parent
     try:
         lst = os.stat(probe)
@@ -364,12 +366,13 @@ def main(argv: list[str] | None = None) -> int:
 
     merged, errors, stats = validate_and_merge(args.base, frags)
     if errors:
-        payload = {"ok": False, "errors": errors, "stats": stats}
+        scrubbed_errors = [_redact_user_path(err) for err in errors]
+        payload = {"ok": False, "errors": scrubbed_errors, "stats": stats}
         if args.json:
             print(json.dumps(payload, indent=2, allow_nan=False))
         else:
-            print(f"HARDWARE-CONFIG: FAIL ({len(errors)} error(s))", file=sys.stderr)
-            for err in errors:
+            print(f"HARDWARE-CONFIG: FAIL ({len(scrubbed_errors)} error(s))", file=sys.stderr)
+            for err in scrubbed_errors:
                 print(f"  - {err}", file=sys.stderr)
         return 1
 

@@ -155,7 +155,9 @@ def parse_serial_log(log_text: str) -> dict[str, Any]:
 
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\\\s'"\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+"""
+)
 
 
 def _redact_user_path(text: Any) -> str:
@@ -164,7 +166,7 @@ def _redact_user_path(text: Any) -> str:
 
 def _is_readonly_target(directory: Path) -> bool:
     cur = directory
-    while not cur.exists() and cur != cur.parent:
+    while not cur.exists() and not cur.is_symlink() and cur != cur.parent:
         cur = cur.parent
     try:
         st_vfs = os.statvfs(str(cur))
@@ -769,6 +771,11 @@ def main(argv: list[str] | None = None) -> int:
 
         with tempfile.TemporaryDirectory(prefix="wcos-baseline-") as td:
             serial_path = args.serial_log_out or (Path(td) / "serial.log")
+            if _is_readonly_target(serial_path.parent):
+                sys.stderr.write(
+                    f"error: refusing write to read-only directory: {_redact_user_path(serial_path.parent)}\n"
+                )
+                return 2
             serial_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             live_stats = run_live_vm(
                 launcher=launcher,
