@@ -78,22 +78,23 @@ pub fn month_name(month: u8) -> &'static str {
 /// Uses Sakamoto's algorithm.
 pub fn weekday_sunday0(year: i32, month: u8, day: u8) -> u8 {
     const OFFSETS: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-    let m = month.clamp(1, 12) as usize;
+    let m = usize::from(month.clamp(1, 12));
     let y = if month < 3 { year - 1 } else { year };
-    let w = (y + y / 4 - y / 100 + y / 400 + OFFSETS[m - 1] + day as i32).rem_euclid(7);
-    w as u8
+    let offset = OFFSETS.get(m - 1).copied().unwrap_or(0);
+    let w = (y + y / 4 - y / 100 + y / 400 + offset + i32::from(day)).rem_euclid(7);
+    u8::try_from(w).unwrap_or(0)
 }
 
 /// Shift `(year, month)` by `delta` months (`-1` for previous, `+1` for next), clamped to 1..=9999.
 pub fn shift_month(year: i32, month: u8, delta: i32) -> (i32, u8) {
     let total = year
         .saturating_mul(12)
-        .saturating_add(month.clamp(1, 12) as i32 - 1)
+        .saturating_add(i32::from(month.clamp(1, 12)) - 1)
         .saturating_add(delta);
     let min_total = 12; // 0001-01
     let max_total = 9999 * 12 + 11; // 9999-12
     let clamped = total.clamp(min_total, max_total);
-    (clamped / 12, (clamped % 12 + 1) as u8)
+    (clamped / 12, u8::try_from(clamped % 12 + 1).unwrap_or(1))
 }
 
 /// 6-week (42-cell) calendar grid for a single month.
@@ -109,13 +110,13 @@ pub struct MonthGrid {
 impl MonthGrid {
     pub fn build(year: i32, month: u8, today: Option<CalendarDate>) -> Self {
         let m = month.clamp(1, 12);
-        let first_w = weekday_sunday0(year, m, 1) as usize;
+        let first_w = usize::from(weekday_sunday0(year, m, 1));
         let days = days_in_month(year, m);
         let mut cells = [None; 42];
         for d in 1..=days {
-            let idx = first_w + (d as usize - 1);
-            if idx < 42 {
-                cells[idx] = Some(d);
+            let idx = first_w + (usize::from(d) - 1);
+            if let Some(cell) = cells.get_mut(idx) {
+                *cell = Some(d);
             }
         }
         let today_day = today.and_then(|t| {
@@ -347,5 +348,13 @@ mod tests {
         assert_eq!(h.push("Title", "ok", "12:00\n", TraySource::Notice), None);
         assert_eq!(shift_month(i32::MAX, 12, 100), (9999, 12));
         assert_eq!(shift_month(i32::MIN, 1, -100), (1, 1));
+    }
+
+    #[test]
+    fn shift_month_and_weekday_handle_boundaries_without_panicking() {
+        assert_eq!(shift_month(2026, 12, 1), (2027, 1));
+        assert_eq!(shift_month(2026, 1, -1), (2025, 12));
+        assert!(weekday_sunday0(2026, 12, 26) < 7);
+        assert!(weekday_sunday0(2026, 0, 1) < 7);
     }
 }

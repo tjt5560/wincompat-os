@@ -94,16 +94,17 @@ impl ZoneCell {
         }
         let gap = i32::from(gap_px.min(MAX_ZONE_GAP_PX));
         let half_gap = gap / 2;
-        let x0 =
-            area.x + ((i64::from(area.width) * i64::from(self.x_bp)) / i64::from(BP_FULL)) as i32;
-        let y0 =
-            area.y + ((i64::from(area.height) * i64::from(self.y_bp)) / i64::from(BP_FULL)) as i32;
-        let x1 = area.x
-            + ((i64::from(area.width) * i64::from(self.x_bp.saturating_add(self.w_bp)))
-                / i64::from(BP_FULL)) as i32;
-        let y1 = area.y
-            + ((i64::from(area.height) * i64::from(self.y_bp.saturating_add(self.h_bp)))
-                / i64::from(BP_FULL)) as i32;
+        let scale_px = |dim: i32, bp: u16| -> i32 {
+            i32::try_from((i64::from(dim) * i64::from(bp)) / i64::from(BP_FULL)).unwrap_or(0)
+        };
+        let x0 = area.x.saturating_add(scale_px(area.width, self.x_bp));
+        let y0 = area.y.saturating_add(scale_px(area.height, self.y_bp));
+        let x1 = area
+            .x
+            .saturating_add(scale_px(area.width, self.x_bp.saturating_add(self.w_bp)));
+        let y1 = area
+            .y
+            .saturating_add(scale_px(area.height, self.y_bp.saturating_add(self.h_bp)));
 
         let left_inset = if self.x_bp == 0 { gap } else { half_gap };
         let right_inset = if self.x_bp.saturating_add(self.w_bp) >= BP_FULL {
@@ -177,12 +178,16 @@ impl CustomZoneTemplate {
             return Err(format!("grid exceeds max {MAX_ZONES_PER_TEMPLATE} zones"));
         }
         let mut zones = Vec::with_capacity(total);
+        let grid_bp = |step: u8, total: u8| -> u16 {
+            u16::try_from((u32::from(BP_FULL) * u32::from(step)) / u32::from(total))
+                .unwrap_or(BP_FULL)
+        };
         for r in 0..rows {
-            let y0 = ((u32::from(BP_FULL) * u32::from(r)) / u32::from(rows)) as u16;
-            let y1 = ((u32::from(BP_FULL) * u32::from(r + 1)) / u32::from(rows)) as u16;
+            let y0 = grid_bp(r, rows);
+            let y1 = grid_bp(r + 1, rows);
             for c in 0..cols {
-                let x0 = ((u32::from(BP_FULL) * u32::from(c)) / u32::from(cols)) as u16;
-                let x1 = ((u32::from(BP_FULL) * u32::from(c + 1)) / u32::from(cols)) as u16;
+                let x0 = grid_bp(c, cols);
+                let x1 = grid_bp(c + 1, cols);
                 let idx = zones.len() + 1;
                 zones.push(ZoneCell {
                     x_bp: x0,
@@ -288,7 +293,9 @@ impl CustomZoneTemplate {
                 },
             )
         };
-        self.zones[zone_index] = first;
+        if let Some(slot) = self.zones.get_mut(zone_index) {
+            *slot = first;
+        }
         self.zones.insert(zone_index + 1, second);
         Ok(())
     }
@@ -299,8 +306,9 @@ impl CustomZoneTemplate {
             return Err("invalid zone indices for merge".into());
         }
         let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-        let za = &self.zones[lo];
-        let zb = &self.zones[hi];
+        let (Some(za), Some(zb)) = (self.zones.get(lo), self.zones.get(hi)) else {
+            return Err("zone index out of range".to_string());
+        };
 
         let horiz_adjacent = za.y_bp == zb.y_bp
             && za.h_bp == zb.h_bp
@@ -325,7 +333,9 @@ impl CustomZoneTemplate {
             label: za.label.clone(),
         };
         self.zones.remove(hi);
-        self.zones[lo] = merged;
+        if let Some(slot) = self.zones.get_mut(lo) {
+            *slot = merged;
+        }
         Ok(())
     }
 

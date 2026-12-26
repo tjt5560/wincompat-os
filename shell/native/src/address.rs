@@ -150,11 +150,12 @@ impl Locations {
 
 /// Windows drive path? Returns (letter, rest).
 fn windows_drive(input: &str) -> Option<(char, &str)> {
-    let b = input.as_bytes();
-    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
-        let rest = &input[2..];
-        if rest.is_empty() || rest.starts_with(['\\', '/']) {
-            return Some((b[0] as char, rest));
+    if let [drive, b':', ..] = input.as_bytes() {
+        if drive.is_ascii_alphabetic() {
+            let rest = &input[2..];
+            if rest.is_empty() || rest.starts_with(['\\', '/']) {
+                return Some((*drive as char, rest));
+            }
         }
     }
     None

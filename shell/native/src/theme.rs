@@ -198,8 +198,13 @@ fn parse_rgb_hex(hex: &str) -> Option<[f64; 3]> {
     ])
 }
 
-fn mix_rgb(top: [f64; 3], under: [f64; 3], share: f64) -> [f64; 3] {
-    [0, 1, 2].map(|i| top[i] * share + under[i] * (1.0 - share))
+fn mix_rgb([tr, tg, tb]: [f64; 3], [ur, ug, ub]: [f64; 3], share: f64) -> [f64; 3] {
+    let inv = 1.0 - share;
+    [
+        tr * share + ur * inv,
+        tg * share + ug * inv,
+        tb * share + ub * inv,
+    ]
 }
 
 fn relative_luminance(c: [f64; 3]) -> f64 {
@@ -210,7 +215,8 @@ fn relative_luminance(c: [f64; 3]) -> f64 {
             ((v + 0.055) / 1.055).powf(2.4)
         }
     });
-    0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+    let [r, g, b] = l;
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 fn contrast_ratio(a: [f64; 3], b: [f64; 3]) -> f64 {

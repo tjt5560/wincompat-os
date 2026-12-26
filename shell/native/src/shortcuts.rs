@@ -243,8 +243,9 @@ impl ShortcutsOverlay {
             let ctx_c = context.clone();
             list.set_filter_func(move |row| {
                 let query = search_c.text();
-                SHORTCUTS
-                    .get(row.index() as usize)
+                usize::try_from(row.index())
+                    .ok()
+                    .and_then(|i| SHORTCUTS.get(i))
                     .is_some_and(|item| matches_shortcut(item, ctx_c.get(), &query))
             });
         }

@@ -223,7 +223,8 @@ fn show_report_preview_window(app: &gtk::Application, r: &CenterRow) {
     let initial_idx = status_keys
         .iter()
         .position(|k| *k == default_status_key(r.status))
-        .unwrap_or(1) as u32;
+        .and_then(|i| u32::try_from(i).ok())
+        .unwrap_or(1);
     status_dropdown.set_selected(initial_idx);
 
     let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -331,7 +332,7 @@ fn show_report_preview_window(app: &gtk::Application, r: &CenterRow) {
         let comment_entry = comment_entry.clone();
         let preview_buf = preview_buf.clone();
         Rc::new(move || {
-            let idx = status_dropdown.selected() as usize;
+            let idx = usize::try_from(status_dropdown.selected()).unwrap_or(usize::MAX);
             let status_key = ALLOWED_STATUSES
                 .get(idx)
                 .map(|(k, _)| *k)
@@ -532,9 +533,14 @@ impl Center {
             let (rows, search, filter) = (rows.clone(), search.clone(), filter.clone());
             list.set_filter_func(move |row| {
                 let query = sanitize_center_query(&search.text());
-                rows.borrow()
-                    .get(row.index() as usize)
-                    .is_some_and(|r| matches_center_row(r, filter.get(), &query))
+                usize::try_from(row.index())
+                    .ok()
+                    .and_then(|i| {
+                        rows.borrow()
+                            .get(i)
+                            .map(|r| matches_center_row(r, filter.get(), &query))
+                    })
+                    .unwrap_or(false)
             });
         }
 
@@ -894,7 +900,10 @@ impl Center {
             let rows = self.rows.borrow();
             rows.iter().position(|r| r.compat_id.as_deref() == Some(id))
         });
-        match at.and_then(|i| self.list.row_at_index(i as i32)) {
+        match at
+            .and_then(|i| i32::try_from(i).ok())
+            .and_then(|i| self.list.row_at_index(i))
+        {
             Some(row) => {
                 self.list.select_row(Some(&row));
                 row.grab_focus();

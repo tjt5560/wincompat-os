@@ -65,7 +65,7 @@ pub fn provider_dropdown_labels() -> Vec<&'static str> {
 }
 
 pub fn custom_dropdown_index() -> u32 {
-    (BUILTIN_PROVIDERS.len() + 1) as u32
+    u32::try_from(BUILTIN_PROVIDERS.len() + 1).unwrap_or(u32::MAX)
 }
 
 pub fn provider_to_dropdown_index(provider: &SearchProvider) -> u32 {
@@ -74,7 +74,7 @@ pub fn provider_to_dropdown_index(provider: &SearchProvider) -> u32 {
         SearchProvider::Builtin(id) => BUILTIN_PROVIDERS
             .iter()
             .position(|p| p.id == *id)
-            .map(|i| (i + 1) as u32)
+            .and_then(|i| u32::try_from(i + 1).ok())
             .unwrap_or(0),
         SearchProvider::Custom(_) => custom_dropdown_index(),
     }
@@ -84,7 +84,7 @@ pub fn dropdown_index_to_builtin(idx: u32) -> Option<SearchProvider> {
     if idx == 0 {
         return Some(SearchProvider::None);
     }
-    let bi = (idx as usize).checked_sub(1)?;
+    let bi = usize::try_from(idx).ok()?.checked_sub(1)?;
     BUILTIN_PROVIDERS
         .get(bi)
         .map(|p| SearchProvider::Builtin(p.id))

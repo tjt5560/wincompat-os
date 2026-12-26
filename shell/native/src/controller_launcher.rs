@@ -413,7 +413,9 @@ impl ControllerGridLayout {
         } else {
             scale_percent.clamp(100, 300)
         };
-        let logical_width = ((width_px.max(640) as u64) * 100 / u64::from(clamped_scale)) as u32;
+        let logical_width =
+            u32::try_from((width_px.max(640) as u64) * 100 / u64::from(clamped_scale))
+                .unwrap_or(u32::MAX);
         let columns = if logical_width >= 1600 {
             4
         } else if logical_width >= 1000 {
@@ -467,7 +469,9 @@ pub fn launcher_columns_for_monitor(monitor_w: i32, monitor_h: i32) -> usize {
     if monitor_w <= 0 || monitor_h <= 0 || monitor_w > 32_768 || monitor_h > 32_768 {
         return 3;
     }
-    ((monitor_w / 320).max(1) as usize).min(MAX_LAUNCHER_COLUMNS)
+    usize::try_from((monitor_w / 320).max(1))
+        .unwrap_or(MAX_LAUNCHER_COLUMNS)
+        .min(MAX_LAUNCHER_COLUMNS)
 }
 
 /// TOCTOU-safe read of a local `wcos-controller-launch-v1` catalog JSON file

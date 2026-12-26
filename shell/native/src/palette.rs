@@ -334,7 +334,11 @@ impl<'a> MathParser<'a> {
     }
 
     fn skip_ws(&mut self) {
-        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+        while self
+            .bytes
+            .get(self.pos)
+            .is_some_and(u8::is_ascii_whitespace)
+        {
             self.pos += 1;
         }
     }
@@ -443,8 +447,7 @@ impl<'a> MathParser<'a> {
         if b.is_ascii_digit() || b == b'.' {
             let start = self.pos;
             let mut dot = false;
-            while self.pos < self.bytes.len() {
-                let c = self.bytes[self.pos];
+            while let Some(&c) = self.bytes.get(self.pos) {
                 if c.is_ascii_digit() {
                     self.pos += 1;
                 } else if c == b'.' && !dot {
@@ -459,7 +462,11 @@ impl<'a> MathParser<'a> {
         }
         if b.is_ascii_alphabetic() {
             let start = self.pos;
-            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_alphabetic() {
+            while self
+                .bytes
+                .get(self.pos)
+                .is_some_and(u8::is_ascii_alphabetic)
+            {
                 self.pos += 1;
             }
             let ident = std::str::from_utf8(&self.bytes[start..self.pos])
@@ -593,13 +600,16 @@ pub fn eval_unit_conversion(raw: &str) -> Option<(String, String)> {
     if parts.len() != 4 {
         return None;
     }
-    let connector = parts[2].to_ascii_lowercase();
+    let [amount_s, from_s, conn_s, to_s] = parts.as_slice() else {
+        return None;
+    };
+    let connector = conn_s.to_ascii_lowercase();
     if connector != "to" && connector != "in" && connector != "->" {
         return None;
     }
-    let amount: f64 = parts[0].parse().ok().filter(|v: &f64| v.is_finite())?;
-    let (from_kind, from_factor, from_sym) = unit_info(parts[1])?;
-    let (to_kind, to_factor, to_sym) = unit_info(parts[3])?;
+    let amount: f64 = amount_s.parse().ok().filter(|v: &f64| v.is_finite())?;
+    let (from_kind, from_factor, from_sym) = unit_info(from_s)?;
+    let (to_kind, to_factor, to_sym) = unit_info(to_s)?;
     if from_kind != to_kind {
         return None;
     }
