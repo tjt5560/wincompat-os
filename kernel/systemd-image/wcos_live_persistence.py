@@ -55,20 +55,27 @@ FORBIDDEN_SYSTEM_ROOTS: frozenset[str] = frozenset({
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(?:(/(?:home|Users|run/media|media|mnt)/)[^/\s'"\\,;]+|([A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'",;]+)"""
+    r"""(?:(/(?:home|Users|run/media|media|mnt)/)[^/\\\s'"\,;]+|([A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'",;]+|(?<![A-Za-z0-9_])(/root)(?=/|$))""",
+    re.IGNORECASE,
 )
 
 
 def _redact_user_path(text: str) -> str:
-    return USER_PATH_PII_RE.sub(lambda m: f"{m.group(1) or m.group(2)}[REDACTED]", text)
+    def _sub(m: re.Match[str]) -> str:
+        if m.group(3):
+            return "/<user-dir>"
+        return f"{m.group(1) or m.group(2)}[REDACTED]"
+    return USER_PATH_PII_RE.sub(_sub, text)
 
 
 def _is_readonly_fs(path: pathlib.Path) -> bool:
     probe = path
-    while not probe.exists() and probe != probe.parent:
+    while not probe.exists() and not probe.is_symlink() and probe != probe.parent:
         probe = probe.parent
     try:
-        st_mode = os.stat(probe).st_mode
+        st_mode = os.lstat(probe).st_mode
+        if stat.S_ISLNK(st_mode):
+            return False
         if stat.S_ISDIR(st_mode) and (stat.S_IMODE(st_mode) & 0o222) == 0:
             return True
     except OSError:
@@ -77,7 +84,8 @@ def _is_readonly_fs(path: pathlib.Path) -> bool:
         st = os.statvfs(probe)
     except OSError:
         return False
-    return bool(st.f_flag & getattr(os, "ST_RDONLY", 1))
+    fl = getattr(st, "f_flag", None)
+    return isinstance(fl, int) and bool(fl & getattr(os, "ST_RDONLY", 1))
 
 
 def _best_effort_chmod(target: pathlib.Path | int, mode: int) -> None:
@@ -87,19 +95,23 @@ def _best_effort_chmod(target: pathlib.Path | int, mode: int) -> None:
         else:
             os.chmod(target, mode)
     except OSError as exc:
-        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, errno.ENOSYS):
             raise
 
 
 def _is_forbidden_virtual_path(path: pathlib.Path) -> bool:
+    raw = str(path).replace("\\", "/")
     candidates = (
-        str(path),
-        os.path.normpath(str(path)),
+        raw,
+        os.path.normpath(raw),
         str(path.resolve(strict=False)),
     )
     for cand in candidates:
+        c = cand
+        while c.startswith("//"):
+            c = c[1:]
         for pref in FORBIDDEN_VIRTUAL_PREFIXES:
-            if cand == pref or cand.startswith(pref + "/"):
+            if c == pref or c.startswith(pref + "/"):
                 return True
     return False
 
@@ -125,7 +137,7 @@ def _strict_json_loads(raw: str) -> dict:
 def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
     _validate_persist_root(path)
     if path.exists() and path.is_dir():
-        raise ValueError(f"refusing to overwrite directory: {path}")
+        raise ValueError(f"refusing to overwrite directory: {_redact_user_path(str(path))}")
     if _is_readonly_fs(path.parent):
         raise PermissionError(f"read-only directory refused: {path.parent}")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

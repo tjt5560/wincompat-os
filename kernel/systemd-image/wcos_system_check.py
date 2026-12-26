@@ -92,9 +92,10 @@ IPV6_RE = re.compile(
 SERIAL_KV_RE = re.compile(r"(?i)\b(serial(?:[_\s-]*number)?|s/n)\s*([:=])\s*[A-Za-z0-9._-]+")
 HOST_KV_RE = re.compile(r"(?i)\b(hostname|host_name|user|username)\s*([:=])\s*[A-Za-z0-9._-]+")
 SSID_KV_RE = re.compile(r'(?i)\b(e?ssid)\s*([:=])\s*(?:"[^"]*"|\'[^\']*\'|[^\s,;]+)')
-LINUX_HOME_RE = re.compile(r"/(?:var/)?home/[^/\s\"']+")
-MEDIA_USER_RE = re.compile(r"/(?:(?:run/)?media|mnt)/[^/\\\s\"']+")
-MACOS_HOME_RE = re.compile(r"/Users/[^/\s\"']+")
+LINUX_HOME_RE = re.compile(r"(?i)/(?:var/)?home/[^/\\\s\"']+")
+MEDIA_USER_RE = re.compile(r"(?i)/(?:(?:run/)?media|mnt)/[^/\\\s\"']+")
+MACOS_HOME_RE = re.compile(r"(?i)/Users/[^/\\\s\"']+")
+ROOT_HOME_RE = re.compile(r"(?<![A-Za-z0-9_])/root(?=/|$)")
 WIN_HOME_RE = re.compile(r"(?i)([A-Z]:[/\\]+Users[/\\]+)[^/\\\s\"']+")
 SAFE_GENERIC_TOKENS = frozenset({"root", "wcos", "live", "user", "localhost", "linux", "box"})
 
@@ -125,15 +126,19 @@ def _assert_no_traversal_or_symlink(path: Path, label: str, *, allow_virtual: bo
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise SystemCheckError(f"empty, NUL, or control-character path refused for {label}: {raw!r}")
-    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise SystemCheckError(f"path traversal refused for {label}: {path}")
+    norm_raw = raw.replace("\\", "/")
+    if ".." in path.parts or ".." in norm_raw.split("/"):
+        raise SystemCheckError(f"path traversal refused for {label}: {scrub_text(raw)}")
     if not allow_virtual:
-        for cand in (raw, os.path.normpath(raw), str(path.resolve(strict=False))):
+        for cand in (norm_raw, os.path.normpath(norm_raw), str(path.resolve(strict=False))):
+            c = cand
+            while c.startswith("//"):
+                c = c[1:]
             for pref in UNSAFE_PREFIXES:
-                if cand == pref or cand.startswith(pref + "/"):
-                    raise SystemCheckError(f"virtual/system path refused for {label}: {path}")
+                if c == pref or c.startswith(pref + "/"):
+                    raise SystemCheckError(f"virtual/system path refused for {label}: {scrub_text(raw)}")
     if path.is_symlink():
-        raise SystemCheckError(f"symlink refused for {label}: {path}")
+        raise SystemCheckError(f"symlink refused for {label}: {scrub_text(raw)}")
     cur = path.parent
     while True:
         if cur.is_symlink():
@@ -229,6 +234,7 @@ def scrub_text(text: str, *, extra_tokens: tuple[str, ...] = ()) -> str:
     out = LINUX_HOME_RE.sub("/home/[REDACTED:USER]", out)
     out = MEDIA_USER_RE.sub("/media/[REDACTED:USER]", out)
     out = MACOS_HOME_RE.sub("/Users/[REDACTED:USER]", out)
+    out = ROOT_HOME_RE.sub("/<user-dir>", out)
     out = WIN_HOME_RE.sub(r"\1[REDACTED:USER]", out)
     for tok in extra_tokens:
         cleaned = tok.strip()
@@ -256,21 +262,22 @@ def scrub_obj(obj: Any, *, extra_tokens: tuple[str, ...] = ()) -> Any:
 
 def _is_readonly_target(directory: Path) -> bool:
     cur = directory
-    while not cur.exists() and cur != cur.parent:
+    while not cur.exists() and not cur.is_symlink() and cur != cur.parent:
         cur = cur.parent
     try:
-        st_vfs = os.statvfs(str(cur))
-        if bool(st_vfs.f_flag & getattr(os, "ST_RDONLY", 1)):
-            return True
-    except OSError:
-        pass
-    try:
-        st = os.stat(str(cur))
+        st = os.lstat(str(cur))
+        if stat.S_ISLNK(st.st_mode):
+            return False
         if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
             return True
     except OSError:
         pass
-    return False
+    try:
+        st_vfs = os.statvfs(str(cur))
+    except OSError:
+        return False
+    fl = getattr(st_vfs, "f_flag", None)
+    return isinstance(fl, int) and bool(fl & getattr(os, "ST_RDONLY", 1))
 
 
 def _read_small_text(path: Path, max_bytes: int = 65536) -> str:
@@ -846,12 +853,12 @@ def choose_output_base(
     if out_dir is not None:
         _assert_no_traversal_or_symlink(out_dir, "out_dir")
         if out_dir.exists() and not out_dir.is_dir():
-            raise SystemCheckError(f"out_dir is not a directory: {out_dir}")
+            raise SystemCheckError(f"out_dir is not a directory: {scrub_text(str(out_dir))}")
         if _is_readonly_target(out_dir):
-            raise SystemCheckError(f"out_dir is read-only: {out_dir}")
+            raise SystemCheckError(f"out_dir is read-only: {scrub_text(str(out_dir))}")
         out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         if _is_readonly_target(out_dir):
-            raise SystemCheckError(f"out_dir is read-only: {out_dir}")
+            raise SystemCheckError(f"out_dir is read-only: {scrub_text(str(out_dir))}")
         return out_dir, "explicit"
 
     for mount in usb_mounts:
@@ -1081,7 +1088,7 @@ def run_system_check(
     try:
         os.chmod(bundle_dir, 0o700)
     except OSError as exc:
-        if not (persistence == "usb" and exc.errno in _NON_POSIX_CHMOD_ERRNOS):
+        if exc.errno not in _NON_POSIX_CHMOD_ERRNOS and exc.errno != errno.ENOSYS:
             raise
 
     overall_status = _derive_overall_status(checks)

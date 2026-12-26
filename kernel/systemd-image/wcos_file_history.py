@@ -52,20 +52,27 @@ FORBIDDEN_SYSTEM_ROOTS: frozenset[str] = frozenset({
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(?:(/(?:home|Users|run/media|media|mnt)/)[^/\s'"\\,;]+|([A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'",;]+)"""
+    r"""(?:(/(?:home|Users|run/media|media|mnt)/)[^/\\\s'"\,;]+|([A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'",;]+|(?<![A-Za-z0-9_])(/root)(?=/|$))""",
+    re.IGNORECASE,
 )
 
 
 def _redact_user_path(text: str) -> str:
-    return USER_PATH_PII_RE.sub(lambda m: f"{m.group(1) or m.group(2)}[REDACTED]", text)
+    def _sub(m: re.Match[str]) -> str:
+        if m.group(3):
+            return "/<user-dir>"
+        return f"{m.group(1) or m.group(2)}[REDACTED]"
+    return USER_PATH_PII_RE.sub(_sub, text)
 
 
 def _is_readonly_fs(path: pathlib.Path) -> bool:
     probe = path
-    while not probe.exists() and probe != probe.parent:
+    while not probe.exists() and not probe.is_symlink() and probe != probe.parent:
         probe = probe.parent
     try:
-        st_mode = os.stat(probe).st_mode
+        st_mode = os.lstat(probe).st_mode
+        if stat.S_ISLNK(st_mode):
+            return False
         if stat.S_ISDIR(st_mode) and (stat.S_IMODE(st_mode) & 0o222) == 0:
             return True
     except OSError:
@@ -74,7 +81,8 @@ def _is_readonly_fs(path: pathlib.Path) -> bool:
         st = os.statvfs(probe)
     except OSError:
         return False
-    return bool(st.f_flag & getattr(os, "ST_RDONLY", 1))
+    fl = getattr(st, "f_flag", None)
+    return isinstance(fl, int) and bool(fl & getattr(os, "ST_RDONLY", 1))
 
 
 def _best_effort_chmod(target: pathlib.Path | int, mode: int) -> None:
@@ -84,7 +92,7 @@ def _best_effort_chmod(target: pathlib.Path | int, mode: int) -> None:
         else:
             os.chmod(target, mode)
     except OSError as exc:
-        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, errno.ENOSYS):
             raise
 
 
@@ -92,19 +100,23 @@ def _best_effort_copystat(src: pathlib.Path, dst: pathlib.Path) -> None:
     try:
         shutil.copystat(src, dst, follow_symlinks=False)
     except OSError as exc:
-        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, errno.ENOSYS):
             raise
 
 
 def _is_forbidden_virtual_path(path: pathlib.Path) -> bool:
+    raw = str(path).replace("\\", "/")
     candidates = (
-        str(path),
-        os.path.normpath(str(path)),
+        raw,
+        os.path.normpath(raw),
         str(path.resolve(strict=False)),
     )
     for cand in candidates:
+        c = cand
+        while c.startswith("//"):
+            c = c[1:]
         for pref in FORBIDDEN_VIRTUAL_PREFIXES:
-            if cand == pref or cand.startswith(pref + "/"):
+            if c == pref or c.startswith(pref + "/"):
                 return True
     return False
 
@@ -114,11 +126,11 @@ def _assert_safe_root(path: pathlib.Path, label: str) -> pathlib.Path:
     if not raw_s.strip() or "\x00" in raw_s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_s):
         raise ValueError(f"{label} must not be empty or contain NUL/control characters")
     if ".." in path.parts or ".." in raw_s.replace("\\", "/").split("/"):
-        raise ValueError(f"{label} must not contain '..' traversal: {path}")
+        raise ValueError(f"{label} must not contain '..' traversal: {_redact_user_path(str(path))}")
     if _is_forbidden_virtual_path(path):
-        raise ValueError(f"refusing to operate on a protected system root: {path}")
+        raise ValueError(f"refusing to operate on a protected system root: {_redact_user_path(str(path))}")
     if path.is_symlink():
-        raise ValueError(f"{label} must not be a symlink: {path}")
+        raise ValueError(f"{label} must not be a symlink: {_redact_user_path(str(path))}")
     cur = path.parent
     while True:
         if cur.is_symlink():
@@ -134,7 +146,7 @@ def _assert_safe_root(path: pathlib.Path, label: str) -> pathlib.Path:
     if os.path.lexists(raw_s):
         st = os.lstat(raw_s)
         if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-            raise ValueError(f"{label} must not be a special file: {path}")
+            raise ValueError(f"{label} must not be a special file: {_redact_user_path(str(path))}")
     return res
 
 
@@ -162,9 +174,9 @@ def _sha256_file(path: pathlib.Path) -> str:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"not a regular file: {path}")
+            raise ValueError(f"not a regular file: {_redact_user_path(str(path))}")
         if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
-            raise PermissionError(f"unreadable file refused: {path}")
+            raise PermissionError(f"unreadable file refused: {_redact_user_path(str(path))}")
         h = hashlib.sha256()
         with os.fdopen(fd, "rb") as fh:
             fd = -1
@@ -182,7 +194,7 @@ def _sha256_file(path: pathlib.Path) -> str:
 def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
     _assert_safe_root(path, "output")
     if path.exists() and path.is_dir():
-        raise ValueError(f"refusing to overwrite directory: {path}")
+        raise ValueError(f"refusing to overwrite directory: {_redact_user_path(str(path))}")
     if _is_readonly_fs(path.parent):
         raise PermissionError(f"read-only directory refused: {path.parent}")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

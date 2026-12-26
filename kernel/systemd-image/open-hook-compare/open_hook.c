@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/fanotify.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -72,7 +73,7 @@ static void scrub_user_path(const char *in, char *out, size_t outsz)
         int matched = 0;
         for (size_t k = 0; k < sizeof(posix_prefixes) / sizeof(posix_prefixes[0]); k++) {
             size_t plen = strlen(posix_prefixes[k]);
-            if (strncmp(p, posix_prefixes[k], plen) == 0) {
+            if (strncasecmp(p, posix_prefixes[k], plen) == 0) {
                 const char *q = p + plen;
                 while (*q && *q != '/' && *q != '\\' && *q != ' ' && *q != '\t' && *q != ':' && *q != '"' && *q != '\'') q++;
                 for (size_t r = 0; r < rep_len && j + 1 < outsz; r++) out[j++] = rep[r];
@@ -92,7 +93,7 @@ static void scrub_user_path(const char *in, char *out, size_t outsz)
             (p[2] == '\\' || p[2] == '/')) {
             const char *q = p + 2;
             while (*q == '\\' || *q == '/') q++;
-            if (strncmp(q, "Users", 5) == 0 && (q[5] == '\\' || q[5] == '/')) {
+            if (strncasecmp(q, "Users", 5) == 0 && (q[5] == '\\' || q[5] == '/')) {
                 q += 5;
                 while (*q == '\\' || *q == '/') q++;
                 while (*q && *q != '\\' && *q != '/' && *q != ' ' && *q != '\t' && *q != ':' && *q != '"' && *q != '\'') q++;
@@ -122,8 +123,8 @@ static int has_dotdot_component(const char *path)
 
 static int is_virtual_sys_path(const char *path)
 {
-    if (!path || path[0] != '/') return 0;
-    while (path[0] == '/' && path[1] == '/') path++;
+    if (!path || (path[0] != '/' && path[0] != '\\')) return 0;
+    while ((path[0] == '/' || path[0] == '\\') && (path[1] == '/' || path[1] == '\\')) path++;
     static const char *const prefixes[] = { "/dev", "/proc", "/sys" };
     for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
         size_t len = strlen(prefixes[i]);
