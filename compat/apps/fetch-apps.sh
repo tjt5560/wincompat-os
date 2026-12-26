@@ -14,6 +14,12 @@ if [ "$#" -gt 0 ]; then
   exit 2
 fi
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+if [ "${WCOS_APPS_DIR+set}" = "set" ] && [ -z "${WCOS_APPS_DIR}" ]; then
+  echo "fetch-apps: WCOS_APPS_DIR: empty path" >&2; exit 2
+fi
+if [ "${WCOS_APPS_CACHE+set}" = "set" ] && [ -z "${WCOS_APPS_CACHE}" ]; then
+  echo "fetch-apps: WCOS_APPS_CACHE: empty path" >&2; exit 2
+fi
 DEST="${WCOS_APPS_DIR:-$ROOT/kernel/boot/work/apps}"
 CACHE="${WCOS_APPS_CACHE:-$ROOT/kernel/boot/work/app-cache}"
 
@@ -26,26 +32,35 @@ scrub_path() {
 check_safe_dir() {
   local label="$1" p="$2" cur sp perm
   sp="$(scrub_path "$p")"
-  [ -n "$p" ] || { echo "fetch-apps: $label: empty path" >&2; exit 2; }
+  [ -n "$p" ] && [[ "$p" =~ [^[:space:]] ]] || { echo "fetch-apps: $label: empty path" >&2; exit 2; }
   case "$p" in *[[:cntrl:]]*) echo "fetch-apps: $label: refusing control characters" >&2; exit 2;; esac
   case "/${p//\\//}/" in */../*) echo "fetch-apps: $label: refusing parent traversal: $sp" >&2; exit 2;; esac
   local _norm="${p//\\//}"
   while [[ "$_norm" == //* ]]; do _norm="${_norm#/}"; done
   for cand in "$p" "$_norm" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in
-      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      /|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
         echo "fetch-apps: $label: refusing system path: $sp" >&2; exit 2;;
     esac
   done
   [ ! -L "$p" ] || { echo "fetch-apps: $label: refusing symlink: $sp" >&2; exit 2; }
   [ ! -e "$p" ] || [ -d "$p" ] || { echo "fetch-apps: $label: refusing non-directory path: $sp" >&2; exit 2; }
+  cur="$p"
+  while [ "$cur" != "/" ] && [ "$cur" != "." ]; do
+    cur="$(dirname -- "$cur")"
+    [ ! -L "$cur" ] || { echo "fetch-apps: $label: refusing symlinked ancestor: $(scrub_path "$cur")" >&2; exit 2; }
+    [ ! -e "$cur" ] || [ -d "$cur" ] || { echo "fetch-apps: $label: refusing non-directory ancestor: $(scrub_path "$cur")" >&2; exit 2; }
+  done
   local probe="$p"
   while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
     probe="$(dirname -- "$probe")"
   done
+  if [ -e "$probe" ] && [ ! -d "$probe" ]; then
+    echo "fetch-apps: $label: refusing non-directory ancestor: $(scrub_path "$probe")" >&2; exit 2
+  fi
   if [ -d "$probe" ]; then
     perm="$(stat -c %a -- "$probe" 2>/dev/null || echo 0)"
-    if [ $(( 8#$perm & 0222 )) -eq 0 ] || [ ! -w "$probe" ] || ! python3 -c 'import os,sys; fl=os.statvfs(sys.argv[1]).f_flag; sys.exit(1 if (isinstance(fl,int) and (fl & getattr(os,"ST_RDONLY",1))) else 0)' "$probe" 2>/dev/null; then
+    if [ $(( 8#$perm & 0222 )) -eq 0 ] || [ ! -w "$probe" ] || (command -v python3 >/dev/null 2>&1 && ! python3 -c 'import os,sys; fl=os.statvfs(sys.argv[1]).f_flag; sys.exit(1 if (isinstance(fl,int) and (fl & getattr(os,"ST_RDONLY",1))) else 0)' "$probe" 2>/dev/null); then
       echo "fetch-apps: $label: refusing read-only directory: $sp" >&2; exit 2
     fi
   fi
@@ -56,6 +71,7 @@ check_safe_dir() {
   done
 }
 
+command -v python3 >/dev/null 2>&1 || { echo "fetch-apps: missing required tool: python3" >&2; exit 2; }
 check_safe_dir "WCOS_APPS_DIR" "$DEST"
 check_safe_dir "WCOS_APPS_CACHE" "$CACHE"
 mkdir -p "$DEST" "$CACHE"

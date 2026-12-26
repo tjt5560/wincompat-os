@@ -13,6 +13,8 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+if [ "${WCOS_KERNEL+set}" = "set" ] && [ -z "${WCOS_KERNEL}" ]; then echo "OVERLAY-BOOT: INVALID empty kernel"; exit 2; fi
+if [ "${WINE_IMG+set}" = "set" ] && [ -z "${WINE_IMG}" ]; then echo "OVERLAY-BOOT: INVALID empty image"; exit 2; fi
 KERNEL="${WCOS_KERNEL:-$ROOT/kernel/boot/work/bzImage-wcos}"; IMG="${WINE_IMG:-$ROOT/kernel/boot/work/rootfs-wine.ext4}"
 CPU=max; OVERLAY=; OUT=; LIMIT=2400; KIND=suite; JUDGE=; JUDGE_SET=0
 while [ $# -gt 0 ]; do
@@ -37,14 +39,14 @@ scrub_path() {
 check_safe_path() {  # LABEL PATH MODE(file|newdir)
   local label="$1" p="$2" mode="$3" cur sp par perm
   sp="$(scrub_path "$p")"
-  [ -n "$p" ] || { echo "OVERLAY-BOOT: INVALID empty $label"; exit 2; }
+  [ -n "$p" ] && [[ "$p" =~ [^[:space:]] ]] || { echo "OVERLAY-BOOT: INVALID empty $label"; exit 2; }
   case "$p" in *[[:cntrl:]]*) echo "OVERLAY-BOOT: INVALID control characters in $label"; exit 2;; esac
   case "/${p//\\//}/" in */../*) echo "OVERLAY-BOOT: INVALID parent traversal in $label: $sp"; exit 2;; esac
   local _norm="${p//\\//}"
   while [[ "$_norm" == //* ]]; do _norm="${_norm#/}"; done
   for cand in "$p" "$_norm" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in
-      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      /|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
         echo "OVERLAY-BOOT: INVALID system path in $label: $sp"; exit 2;;
     esac
   done
@@ -53,6 +55,7 @@ check_safe_path() {  # LABEL PATH MODE(file|newdir)
   while [ "$cur" != "/" ] && [ "$cur" != "." ]; do
     cur="$(dirname -- "$cur")"
     [ ! -L "$cur" ] || { echo "OVERLAY-BOOT: INVALID symlinked ancestor in $label: $(scrub_path "$cur")"; exit 2; }
+    [ ! -e "$cur" ] || [ -d "$cur" ] || { echo "OVERLAY-BOOT: INVALID non-directory ancestor in $label: $(scrub_path "$cur")"; exit 2; }
   done
   if [ "$mode" = file ]; then
     [ -f "$p" ] && [ ! -p "$p" ] && [ ! -S "$p" ] && [ ! -c "$p" ] && [ ! -b "$p" ] && [ ! -d "$p" ] || { echo "OVERLAY-BOOT: INVALID non-regular $label: $sp"; exit 2; }
@@ -63,9 +66,12 @@ check_safe_path() {  # LABEL PATH MODE(file|newdir)
     while [ ! -e "$par" ] && [ "$par" != "/" ] && [ "$par" != "." ]; do
       par="$(dirname -- "$par")"
     done
+    if [ -e "$par" ] && [ ! -d "$par" ]; then
+      echo "OVERLAY-BOOT: INVALID non-directory ancestor for $label: $(scrub_path "$par")"; exit 2
+    fi
     if [ -d "$par" ]; then
       perm="$(stat -c %a -- "$par" 2>/dev/null || echo 0)"
-      if [ $(( 8#$perm & 0222 )) -eq 0 ] || [ ! -w "$par" ] || ! python3 -c 'import os,sys; fl=os.statvfs(sys.argv[1]).f_flag; sys.exit(1 if (isinstance(fl,int) and (fl & getattr(os,"ST_RDONLY",1))) else 0)' "$par" 2>/dev/null; then
+      if [ $(( 8#$perm & 0222 )) -eq 0 ] || [ ! -w "$par" ] || (command -v python3 >/dev/null 2>&1 && ! python3 -c 'import os,sys; fl=os.statvfs(sys.argv[1]).f_flag; sys.exit(1 if (isinstance(fl,int) and (fl & getattr(os,"ST_RDONLY",1))) else 0)' "$par" 2>/dev/null); then
         echo "OVERLAY-BOOT: INVALID read-only parent for $label: $(scrub_path "$par")"; exit 2
       fi
     fi
@@ -104,6 +110,9 @@ check_safe_path "overlay" "$OVERLAY" file
 check_safe_path "out" "$OUT" newdir
 [ ! -e "$OUT" ] || { echo "$(scrub_path "$OUT") already exists; use a new directory" >&2; exit 64; }
 PATH="$PATH:/usr/sbin:/sbin"
+for tool in truncate mkfs.ext4 sha256sum timeout tar qemu-system-x86_64; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "OVERLAY-BOOT: INVALID missing required tool: $tool"; exit 2; }
+done
 mkdir -p "$OUT/results"; RES="$OUT/results.disk"
 if ! truncate -s 64M "$RES" || ! mkfs.ext4 -q -F "$RES"; then echo "OVERLAY-BOOT: INVALID cannot make results disk"; exit 2; fi
 sums() { sha256sum "$KERNEL" "$IMG" "$OVERLAY"; }
