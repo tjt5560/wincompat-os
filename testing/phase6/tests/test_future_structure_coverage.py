@@ -847,6 +847,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.profile-bridge-d3d-firstboot-and-wcos-scan-fail-closed-negative-contract",
         "shell.native-split-at-indexing-and-narrowing-cast-audit-contract",
         "testing.network-quiet-and-shell-smoke-scripts-fail-closed-negative-contract",
+        "kernel.history-hwreport-persistence-sleep-and-syschk-fail-closed-negative-contract",
+        "security.ab-slot-app-perms-receipts-and-archive-scan-fail-closed-negative-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
