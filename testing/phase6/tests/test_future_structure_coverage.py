@@ -724,6 +724,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.minipc-and-boot-scripts-spdx-offline-nonroot-parity-contract",
         "security.firewall-guest-examples-and-rust-verifier-tools-parity-contract",
         "shell.build-rs-docs-and-session-labwc-applications-parity-contract",
+        "testing.appdb-container-and-contracts-parity-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
