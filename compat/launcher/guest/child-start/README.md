@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # child-start
 
 A small Windows program for one question: when a Windows program starts another one or loads a DLL inside Wine, which
