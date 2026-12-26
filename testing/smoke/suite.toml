@@ -9535,3 +9535,19 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.python-bare-root-punct-pii-scrub-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_kernel_python_bare_root_punct_pii_scrub_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.all-scrubbers-rootfs-and-period-root-pii-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_all_scrubbers_rootfs_and_period_root_pii_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
