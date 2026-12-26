@@ -8959,3 +8959,35 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.fetch-apps-and-overlay-boot-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/tests/test_fetch_apps_and_overlay_boot_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.build-kernel-wine-template-and-fetch-distro-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_build_kernel_wine_template_and_fetch_distro_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.firewall-guest-scripts-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/tests/test_firewall_guest_scripts_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.session-and-live-probe-helpers-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_session_and_live_probe_helpers_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
