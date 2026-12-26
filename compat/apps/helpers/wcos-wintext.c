@@ -101,18 +101,116 @@ static int valid_arg_wstr(const wchar_t *s)
     return len <= WINTEXT_MAX_ARG_WCHARS;
 }
 
+static int is_whitespace_only_wstr(const wchar_t *s)
+{
+    if (!s || !s[0]) return 1;
+    for (const wchar_t *p = s; *p; p++) {
+        if (*p != L' ' && *p != L'\t' && *p != L'\r' && *p != L'\n' && *p != L'\v' && *p != L'\f')
+            return 0;
+    }
+    return 1;
+}
+
+static int has_dotdot_wpath(const wchar_t *p)
+{
+    if (!p || !p[0]) return 1;
+    const wchar_t *s = p;
+    while (*s) {
+        while (*s == L'/' || *s == L'\\') s++;
+        if (!*s) break;
+        const wchar_t *e = s;
+        while (*e && *e != L'/' && *e != L'\\') e++;
+        if ((e - s) == 2 && s[0] == L'.' && s[1] == L'.') return 1;
+        s = e;
+    }
+    return 0;
+}
+
 static int valid_safe_arg_wstr(const wchar_t *s)
 {
-    if (!s || !s[0] || !valid_arg_wstr(s)) return 0;
+    if (!s || !s[0] || !valid_arg_wstr(s) || is_whitespace_only_wstr(s)) return 0;
     for (const wchar_t *p = s; *p; p++) {
         if (*p < 0x20 || *p == 0x7f) return 0;
     }
     return 1;
 }
 
-static void sanitize_utf8_inplace(char *s)
+static int wt_is_path_delim(unsigned char c)
 {
-    if (!s) return;
+    return c == '/' || c == '\\' || c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
+           c == '\'' || c == '"' || c == ')';
+}
+
+static void scrub_user_path_utf8(const char *src, char *out, size_t outsz)
+{
+    if (!out || outsz == 0) return;
+    out[0] = '\0';
+    if (!src) return;
+    static const char *const prefixes[] = {"/home/", "/Users/", "/run/media/", "/media/", "/mnt/"};
+    const char *s = src;
+    size_t pos = 0;
+    while (*s && pos + 1 < outsz) {
+        int matched = 0;
+        if (s == src || wt_is_path_delim((unsigned char)s[-1]) || s[-1] == '(' || s[-1] == ':') {
+            unsigned char d0 = (unsigned char)s[0];
+            if (((d0 >= 'A' && d0 <= 'Z') || (d0 >= 'a' && d0 <= 'z')) && s[1] == ':' &&
+                (s[2] == '\\' || s[2] == '/')) {
+                const char *q = s + 2;
+                while (*q == '\\' || *q == '/') q++;
+                static const char users[] = "users";
+                int uok = 1;
+                for (size_t i = 0; i < 5; i++) {
+                    unsigned char c = (unsigned char)q[i];
+                    if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+                    if (c != (unsigned char)users[i]) { uok = 0; break; }
+                }
+                if (uok && (q[5] == '\\' || q[5] == '/')) {
+                    q += 5;
+                    while (*q == '\\' || *q == '/') q++;
+                    if (*q && !wt_is_path_delim((unsigned char)*q)) {
+                        while (*q && !wt_is_path_delim((unsigned char)*q)) q++;
+                        const char *rep = "/<user-dir>";
+                        size_t rlen = strlen(rep);
+                        if (pos + rlen >= outsz) rlen = outsz - 1 - pos;
+                        memcpy(out + pos, rep, rlen);
+                        pos += rlen;
+                        s = q;
+                        matched = 1;
+                    }
+                }
+            }
+            for (size_t k = 0; !matched && k < sizeof(prefixes) / sizeof(prefixes[0]); k++) {
+                size_t plen = strlen(prefixes[k]);
+                if (strncmp(s, prefixes[k], plen) == 0) {
+                    const char *u = s + plen;
+                    if (*u && !wt_is_path_delim((unsigned char)*u)) {
+                        while (*u && !wt_is_path_delim((unsigned char)*u)) u++;
+                        const char *rep = "/<user-dir>";
+                        size_t rlen = strlen(rep);
+                        if (pos + rlen >= outsz) rlen = outsz - 1 - pos;
+                        memcpy(out + pos, rep, rlen);
+                        pos += rlen;
+                        s = u;
+                        matched = 1;
+                    }
+                }
+            }
+        }
+        if (matched) continue;
+        out[pos++] = *s++;
+    }
+    out[pos] = '\0';
+}
+
+static void sanitize_utf8_inplace(char *s, size_t cap)
+{
+    if (!s || cap == 0) return;
+    char tmp[1024];
+    scrub_user_path_utf8(s, tmp, sizeof tmp);
+    size_t n = strlen(tmp);
+    if (n >= cap) n = cap - 1;
+    memcpy(s, tmp, n);
+    s[n] = '\0';
     for (unsigned char *p = (unsigned char *)s; *p; p++) {
         if (*p < 0x20 || *p == 0x7f) *p = ' ';
     }
@@ -130,14 +228,21 @@ static void put_utf8(const char *label, const wchar_t *w)
     if (!s) return;
     if (WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL) <= 0) s[0] = 0;
     s[n - 1] = 0;
+    size_t scrubbed_cap = (size_t)n + 32;
+    char *scrubbed = malloc(scrubbed_cap);
+    if (scrubbed) {
+        scrub_user_path_utf8(s, scrubbed, scrubbed_cap);
+    }
+    const unsigned char *src_p = (const unsigned char *)(scrubbed ? scrubbed : s);
     printf("WINTEXT %s=", label);
-    for (unsigned char *p = (unsigned char *)s; *p; p++) {
+    for (const unsigned char *p = src_p; *p; p++) {
         if (*p == '\r') continue;
         if (*p == '\n') { fputs("\\n", stdout); continue; }
         if (*p < 0x20 || *p == 0x7f) { printf("\\x%02x", *p); continue; }
         putchar(*p);
     }
     putchar('\n');
+    free(scrubbed);
     free(s);
 }
 
@@ -255,7 +360,7 @@ static BOOL CALLBACK dump_cb(HWND h, LPARAM lp)
     u[0] = 0;
     WideCharToMultiByte(CP_UTF8, 0, title, -1, u, (int)sizeof u, NULL, NULL);
     u[sizeof u - 1] = 0;
-    sanitize_utf8_inplace(u);
+    sanitize_utf8_inplace(u, sizeof u);
     printf("WINTEXT window hwnd=%p owner=%p title=%s\n", (void *)h, (void *)GetWindow(h, GW_OWNER), u);
     put_utf8("window-class", cls);
     return TRUE;
@@ -276,8 +381,8 @@ static BOOL CALLBACK dump_all_cb(HWND h, LPARAM lp)
     WideCharToMultiByte(CP_UTF8, 0, title, -1, ut, (int)sizeof ut, NULL, NULL);
     WideCharToMultiByte(CP_UTF8, 0, cls, -1, uc, (int)sizeof uc, NULL, NULL);
     ut[sizeof ut - 1] = uc[sizeof uc - 1] = 0;
-    sanitize_utf8_inplace(ut);
-    sanitize_utf8_inplace(uc);
+    sanitize_utf8_inplace(ut, sizeof ut);
+    sanitize_utf8_inplace(uc, sizeof uc);
     printf("WINTEXT win hwnd=%p owner=%p pid=%lu vis=%d en=%d class=%s title=%s\n", (void *)h,
            (void *)GetWindow(h, GW_OWNER), (unsigned long)pid, IsWindowVisible(h) ? 1 : 0,
            IsWindowEnabled(h) ? 1 : 0, uc, ut);
@@ -374,7 +479,7 @@ int wmain(int argc, wchar_t **argv)
         else if (wcscmp(argv[i], L"--save") == 0) g_save = 1;
         else if (wcscmp(argv[i], L"--noedit") == 0) g_noedit = 1;
         else if (wcscmp(argv[i], L"--class") == 0 && i + 1 < argc) { g_cls = argv[++i]; if (!valid_safe_arg_wstr(g_cls)) { fprintf(stderr, "wcos-wintext: invalid --class\n"); return 2; } }
-        else if (wcscmp(argv[i], L"--saveas") == 0 && i + 1 < argc) { g_saveas = argv[++i]; if (!valid_safe_arg_wstr(g_saveas)) { fprintf(stderr, "wcos-wintext: invalid --saveas\n"); return 2; } }
+        else if (wcscmp(argv[i], L"--saveas") == 0 && i + 1 < argc) { g_saveas = argv[++i]; if (!valid_safe_arg_wstr(g_saveas) || has_dotdot_wpath(g_saveas)) { fprintf(stderr, "wcos-wintext: invalid --saveas\n"); return 2; } }
         else if (wcscmp(argv[i], L"--type") == 0 && i + 1 < argc) { g_type = argv[++i]; if (!valid_arg_wstr(g_type)) { fprintf(stderr, "wcos-wintext: invalid --type\n"); return 2; } }
         else if (wcscmp(argv[i], L"--sci-type") == 0 && i + 1 < argc) { g_scitype = argv[++i]; if (!valid_arg_wstr(g_scitype)) { fprintf(stderr, "wcos-wintext: invalid --sci-type\n"); return 2; } }
         else if (wcscmp(argv[i], L"--cmd") == 0 && i + 1 < argc) { if (!parse_bounded_int(argv[++i], 1, WINTEXT_MAX_CMD_ID, &g_cmd)) { fprintf(stderr, "wcos-wintext: invalid --cmd\n"); return 2; } }
@@ -387,7 +492,7 @@ int wmain(int argc, wchar_t **argv)
             g_dialog_act = argv[++i];
             if (wcscmp(g_dialog_act, L"close") != 0 && wcscmp(g_dialog_act, L"ok") != 0) { fprintf(stderr, "wcos-wintext: --dialog needs close or ok\n"); return 2; }
         }
-        else if (wcscmp(argv[i], L"--dialog-file") == 0 && i + 1 < argc) { g_dlgfile = argv[++i]; if (!valid_safe_arg_wstr(g_dlgfile)) { fprintf(stderr, "wcos-wintext: invalid --dialog-file\n"); return 2; } }
+        else if (wcscmp(argv[i], L"--dialog-file") == 0 && i + 1 < argc) { g_dlgfile = argv[++i]; if (!valid_safe_arg_wstr(g_dlgfile) || has_dotdot_wpath(g_dlgfile)) { fprintf(stderr, "wcos-wintext: invalid --dialog-file\n"); return 2; } }
         else { fprintf(stderr, "wcos-wintext: bad option\n"); return 2; }
     }
     if (i >= argc) { fprintf(stderr, "usage: wcos-wintext [--class CLASS|*] [--noedit] [--type TEXT] [--saveas FILE] [--save] [--dump] [--dump-all] [--dialog close|ok] [--dialog-wait N] [--wait-enabled N] [--close] [--close-retry] TITLE-SUBSTRING [TIMEOUT-SECONDS]\n"); return 2; }

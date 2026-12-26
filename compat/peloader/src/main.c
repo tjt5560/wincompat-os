@@ -39,6 +39,7 @@ static int is_whitespace_only(const char *p)
 static int is_forbidden_sys_path(const char *p)
 {
     if (!p) return 1;
+    while (p[0] == '/' && p[1] == '/') p++;
     static const char *const prefixes[] = {"/dev", "/proc", "/sys"};
     for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
         size_t len = strlen(prefixes[i]);
@@ -53,10 +54,10 @@ static int has_dotdot_component(const char *p)
     if (!p || !*p) return 1;
     const char *s = p;
     while (*s) {
-        while (*s == '/') s++;
+        while (*s == '/' || *s == '\\') s++;
         if (!*s) break;
         const char *e = s;
-        while (*e && *e != '/') e++;
+        while (*e && *e != '/' && *e != '\\') e++;
         if ((e - s) == 2 && s[0] == '.' && s[1] == '.') return 1;
         s = e;
     }
@@ -95,6 +96,7 @@ static uint8_t *slurp(const char *path, size_t *n)
     if (lstat(path, &lst) != 0) return NULL;
     if (S_ISLNK(lst.st_mode)) { errno = ELOOP; return NULL; }
     if (!S_ISREG(lst.st_mode)) { errno = S_ISDIR(lst.st_mode) ? EISDIR : EINVAL; return NULL; }
+    if ((lst.st_mode & 0444) == 0) { errno = EACCES; return NULL; }
     char resolved[PATH_MAX];
     if (realpath(path, resolved) != NULL && is_forbidden_sys_path(resolved)) {
         errno = EACCES;
@@ -354,11 +356,15 @@ static void json_dirs(const pe_image *img, int coverage, json_ctx *dj)
     (void)coverage;
 }
 
+static void scrub_user_path(const char *path, char *out, size_t outsz);
+
 static void report_json(const pe_image *img, const char *path, int coverage)
 {
     char err[256];
+    char safe_path[PATH_MAX];
+    scrub_user_path(path, safe_path, sizeof safe_path);
     printf("{\n  \"schema\": \"wcos-peload/report-v1\",\n  \"schema_revision\": 2,\n  \"file\": ");
-    json_str(path);
+    json_str(safe_path);
     printf(",\n  \"format\": \"%s\", \"is64\": %s, \"machine\": ", img->is64 ? "PE32+" : "PE32", img->is64 ? "true" : "false");
     json_str(pe_machine_name(img->machine));
     printf(", \"machine_id\": %u,\n  \"subsystem\": ", img->machine);
@@ -418,29 +424,82 @@ static void report_json(const pe_image *img, const char *path, int coverage)
     printf("}\n}\n");
 }
 
+static int is_ascii_alpha(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+static int is_path_sep_or_delim(unsigned char c)
+{
+    return c == '/' || c == '\\' || c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
+           c == '\'' || c == '"' || c == ')';
+}
+
+static int is_prefix_boundary(const char *base, const char *s)
+{
+    if (s == base) return 1;
+    unsigned char prev = (unsigned char)s[-1];
+    return prev == '/' || prev == '\\' || prev == ' ' || prev == '\t' || prev == '\'' ||
+           prev == '"' || prev == '(' || prev == ':';
+}
+
+static int match_win_users_prefix(const char *s, const char **after_user)
+{
+    if (!is_ascii_alpha((unsigned char)s[0]) || s[1] != ':') return 0;
+    const char *q = s + 2;
+    if (*q != '\\' && *q != '/') return 0;
+    while (*q == '\\' || *q == '/') q++;
+    static const char users[] = "users";
+    for (size_t i = 0; i < 5; i++) {
+        unsigned char c = (unsigned char)q[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        if (c != (unsigned char)users[i]) return 0;
+    }
+    q += 5;
+    if (*q != '\\' && *q != '/') return 0;
+    while (*q == '\\' || *q == '/') q++;
+    if (!*q || is_path_sep_or_delim((unsigned char)*q)) return 0;
+    while (*q && !is_path_sep_or_delim((unsigned char)*q)) q++;
+    *after_user = q;
+    return 1;
+}
+
 static void scrub_user_path(const char *path, char *out, size_t outsz)
 {
     if (!out || outsz == 0) return;
     out[0] = '\0';
     if (!path) return;
-    static const char *const prefixes[] = {"/home/", "/Users/", "/run/media/", "/media/"};
+    static const char *const prefixes[] = {"/home/", "/Users/", "/run/media/", "/media/", "/mnt/"};
     const char *s = path;
     size_t pos = 0;
     while (*s && pos + 1 < outsz) {
         int matched = 0;
-        for (size_t k = 0; k < sizeof(prefixes) / sizeof(prefixes[0]); k++) {
-            size_t plen = strlen(prefixes[k]);
-            if (strncmp(s, prefixes[k], plen) == 0 && (s == path || s[-1] == '/' || s[-1] == ' ')) {
-                const char *u = s + plen;
-                while (*u && *u != '/') u++;
+        if (is_prefix_boundary(path, s)) {
+            const char *after = NULL;
+            if (match_win_users_prefix(s, &after)) {
                 const char *rep = "/<user-dir>";
                 size_t rlen = strlen(rep);
                 if (pos + rlen >= outsz) rlen = outsz - 1 - pos;
                 memcpy(out + pos, rep, rlen);
                 pos += rlen;
-                s = u;
+                s = after;
                 matched = 1;
-                break;
+            }
+            for (size_t k = 0; !matched && k < sizeof(prefixes) / sizeof(prefixes[0]); k++) {
+                size_t plen = strlen(prefixes[k]);
+                if (strncmp(s, prefixes[k], plen) == 0) {
+                    const char *u = s + plen;
+                    if (*u && !is_path_sep_or_delim((unsigned char)*u)) {
+                        while (*u && !is_path_sep_or_delim((unsigned char)*u)) u++;
+                        const char *rep = "/<user-dir>";
+                        size_t rlen = strlen(rep);
+                        if (pos + rlen >= outsz) rlen = outsz - 1 - pos;
+                        memcpy(out + pos, rep, rlen);
+                        pos += rlen;
+                        s = u;
+                        matched = 1;
+                    }
+                }
             }
         }
         if (matched) continue;
@@ -478,7 +537,9 @@ int main(int argc, char **argv)
     if (!path || !*path || is_whitespace_only(path) || has_control_chars(path)) {
         const char *m = "invalid file path";
         fprintf(stderr, "wcos-peload: %s\n", m);
-        if (json) { printf("{\"schema\": \"wcos-peload/report-v1\", \"file\": "); json_str(path ? path : ""); printf(", \"error\": "); json_str(m); printf("}\n"); }
+        char safe_path[PATH_MAX];
+        scrub_user_path(path ? path : "", safe_path, sizeof safe_path);
+        if (json) { printf("{\"schema\": \"wcos-peload/report-v1\", \"file\": "); json_str(safe_path); printf(", \"error\": "); json_str(m); printf("}\n"); }
         return 2;
     }
     size_t n = 0;
@@ -488,7 +549,7 @@ int main(int argc, char **argv)
         char safe_path[PATH_MAX];
         scrub_user_path(path, safe_path, sizeof safe_path);
         fprintf(stderr, "wcos-peload: %s: %s\n", safe_path, m);
-        if (json) { printf("{\"schema\": \"wcos-peload/report-v1\", \"file\": "); json_str(path); printf(", \"error\": "); json_str(m); printf("}\n"); }
+        if (json) { printf("{\"schema\": \"wcos-peload/report-v1\", \"file\": "); json_str(safe_path); printf(", \"error\": "); json_str(m); printf("}\n"); }
         return 2;
     }
     pe_image img;
@@ -497,7 +558,7 @@ int main(int argc, char **argv)
         char safe_path[PATH_MAX];
         scrub_user_path(path, safe_path, sizeof safe_path);
         fprintf(stderr, "wcos-peload: %s: %s\n", safe_path, err);
-        if (json) { printf("{\"schema\": \"wcos-peload/report-v1\", \"file\": "); json_str(path); printf(", \"error\": "); json_str(err); printf("}\n"); }
+        if (json) { printf("{\"schema\": \"wcos-peload/report-v1\", \"file\": "); json_str(safe_path); printf(", \"error\": "); json_str(err); printf("}\n"); }
         free(buf);
         return 2;
     }
@@ -508,7 +569,7 @@ int main(int argc, char **argv)
     pe_load_opts o = {.force_relocate = force_reloc, .lenient = lenient, .resolve = win32_resolve,
                       .unimplemented_stub = win32_unimplemented_stub()};
     pe_loaded l;
-    if (pe_load(&img, &o, &l, err, sizeof err) != 0) { fprintf(stderr, "wcos-peload: load failed: %s\n", err); free(buf); return 2; }
+    if (pe_load(&img, &o, &l, err, sizeof err) != 0) { char safe_err[256]; scrub_user_path(err, safe_err, sizeof safe_err); fprintf(stderr, "wcos-peload: load failed: %s\n", safe_err); free(buf); return 2; }
     if (getenv("WCOS_PELOAD_VERBOSE"))
         fprintf(stderr, "wcos-peload: mapped at %p (delta %+lld, %ld relocs, %ld imports bound)\n", (void *)l.base,
                 (long long)l.delta, l.relocs_applied, l.imports_bound);

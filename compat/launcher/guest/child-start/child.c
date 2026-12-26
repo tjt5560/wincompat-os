@@ -14,6 +14,21 @@ _Static_assert(CHILDSTART_SLEEP_MS > 0U && CHILDSTART_SLEEP_MS <= CHILDSTART_MAX
 _Static_assert(CHILDSTART_EXIT_CODE == 7, "CHILDSTART_EXIT_CODE must stay 7");
 #endif
 
+static int has_dotdot_component(const char *p)
+{
+    if (!p || !*p) return 1;
+    const char *s = p;
+    while (*s) {
+        while (*s == '/' || *s == '\\') s++;
+        if (!*s) break;
+        const char *e = s;
+        while (*e && *e != '/' && *e != '\\') e++;
+        if ((e - s) == 2 && s[0] == '.' && s[1] == '.') return 1;
+        s = e;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 1 || !argv || !argv[0]) return 2;
@@ -22,6 +37,7 @@ int main(int argc, char **argv)
         unsigned char ch = (unsigned char)argv[0][i];
         if (ch < 0x20U || ch == 0x7fU) return 2;
     }
+    if (has_dotdot_component(argv[0])) return 2;
     if (printf("CHILDSTART child pid=%lu\n", (unsigned long)GetCurrentProcessId()) < 0) return 1;
     if (fflush(stdout) != 0) return 1;
     Sleep(CHILDSTART_SLEEP_MS);

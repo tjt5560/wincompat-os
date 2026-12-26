@@ -19,11 +19,14 @@ static int valid_exe_name(const wchar_t *s)
 {
     if (!s || !s[0]) return 0;
     size_t len = 0;
+    int all_ws = 1;
     for (; s[len]; len++) {
         wchar_t ch = s[len];
         if (len >= WCOS_HUNG_MAX_NAME) return 0;
         if (ch < 0x20 || ch == 0x7f || ch == L'\\' || ch == L'/' || ch == L':') return 0;
+        if (ch != L' ') all_ws = 0;
     }
+    if (all_ws) return 0;
     if (wcscmp(s, L".") == 0 || wcscmp(s, L"..") == 0) return 0;
     return 1;
 }

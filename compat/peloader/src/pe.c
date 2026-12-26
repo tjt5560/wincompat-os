@@ -21,6 +21,11 @@ static int fail(char *err, size_t n, const char *fmt, ...)
         va_start(ap, fmt);
         vsnprintf(err, n, fmt, ap);
         va_end(ap);
+        err[n - 1] = '\0';
+        for (size_t i = 0; err[i] != '\0'; i++) {
+            unsigned char c = (unsigned char)err[i];
+            if (c < 0x20U || c == 0x7fU) err[i] = '?';
+        }
     }
     return -1;
 }

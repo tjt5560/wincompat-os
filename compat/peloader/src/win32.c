@@ -112,12 +112,77 @@ static WINAPI void k32_Sleep(DWORD ms)
     nanosleep(&req, NULL);
 }
 
+static int win32_is_path_delim(unsigned char c)
+{
+    return c == '/' || c == '\\' || c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
+           c == '\'' || c == '"' || c == ')';
+}
+
+static void win32_scrub_text(const char *src, char *out, size_t outsz)
+{
+    if (!out || outsz == 0) return;
+    out[0] = '\0';
+    if (!src) return;
+    static const char *const prefixes[] = {"/home/", "/Users/", "/run/media/", "/media/", "/mnt/"};
+    const char *s = src;
+    size_t pos = 0;
+    while (*s && pos + 1 < outsz) {
+        int matched = 0;
+        if (s == src || win32_is_path_delim((unsigned char)s[-1]) || s[-1] == '(' || s[-1] == ':') {
+            unsigned char d0 = (unsigned char)s[0];
+            if (((d0 >= 'A' && d0 <= 'Z') || (d0 >= 'a' && d0 <= 'z')) && s[1] == ':' &&
+                (s[2] == '\\' || s[2] == '/')) {
+                const char *q = s + 2;
+                while (*q == '\\' || *q == '/') q++;
+                if (strncasecmp(q, "users", 5) == 0 && (q[5] == '\\' || q[5] == '/')) {
+                    q += 5;
+                    while (*q == '\\' || *q == '/') q++;
+                    if (*q && !win32_is_path_delim((unsigned char)*q)) {
+                        while (*q && !win32_is_path_delim((unsigned char)*q)) q++;
+                        const char *rep = "/<user-dir>";
+                        size_t rlen = strlen(rep);
+                        if (pos + rlen >= outsz) rlen = outsz - 1 - pos;
+                        memcpy(out + pos, rep, rlen);
+                        pos += rlen;
+                        s = q;
+                        matched = 1;
+                    }
+                }
+            }
+            for (size_t k = 0; !matched && k < sizeof(prefixes) / sizeof(prefixes[0]); k++) {
+                size_t plen = strlen(prefixes[k]);
+                if (strncmp(s, prefixes[k], plen) == 0) {
+                    const char *u = s + plen;
+                    if (*u && !win32_is_path_delim((unsigned char)*u)) {
+                        while (*u && !win32_is_path_delim((unsigned char)*u)) u++;
+                        const char *rep = "/<user-dir>";
+                        size_t rlen = strlen(rep);
+                        if (pos + rlen >= outsz) rlen = outsz - 1 - pos;
+                        memcpy(out + pos, rep, rlen);
+                        pos += rlen;
+                        s = u;
+                        matched = 1;
+                    }
+                }
+            }
+        }
+        if (matched) continue;
+        unsigned char c = (unsigned char)*s++;
+        out[pos++] = (c < 0x20U || c == 0x7fU) ? ' ' : (char)c;
+    }
+    out[pos] = '\0';
+}
+
 /* user32!MessageBoxA has no display yet (Graphics M1): log it headlessly and return IDOK. */
 static WINAPI int u32_MessageBoxA(HANDLE hwnd, const char *text, const char *caption, unsigned type)
 {
     (void)hwnd; (void)type;
+    char safe_cap[257];
+    char safe_txt[1025];
+    win32_scrub_text(caption ? caption : "Error", safe_cap, sizeof safe_cap);
+    win32_scrub_text(text ? text : "", safe_txt, sizeof safe_txt);
     fflush(stdout);
-    dprintf(1, "[MessageBoxA] %.256s: %.1024s\n", caption ? caption : "Error", text ? text : "");
+    dprintf(1, "[MessageBoxA] %s: %s\n", safe_cap, safe_txt);
     return 1; /* IDOK */
 }
 

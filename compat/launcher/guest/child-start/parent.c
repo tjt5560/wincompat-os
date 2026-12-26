@@ -31,13 +31,59 @@ static int valid_sibling_name(const wchar_t *name)
     return 1;
 }
 
+static int has_dotdot_component(const char *p)
+{
+    if (!p || !*p) return 1;
+    const char *s = p;
+    while (*s) {
+        while (*s == '/' || *s == '\\') s++;
+        if (!*s) break;
+        const char *e = s;
+        while (*e && *e != '/' && *e != '\\') e++;
+        if ((e - s) == 2 && s[0] == '.' && s[1] == '.') return 1;
+        s = e;
+    }
+    return 0;
+}
+
+static int has_dotdot_wpath(const wchar_t *p)
+{
+    if (!p || !p[0]) return 1;
+    const wchar_t *s = p;
+    while (*s) {
+        while (*s == L'/' || *s == L'\\') s++;
+        if (!*s) break;
+        const wchar_t *e = s;
+        while (*e && *e != L'/' && *e != L'\\') e++;
+        if ((e - s) == 2 && s[0] == L'.' && s[1] == L'.') return 1;
+        s = e;
+    }
+    return 0;
+}
+
 static int is_safe_regular_win_file(const wchar_t *path)
 {
-    if (!path || !path[0]) return 0;
+    if (!path || !path[0] || has_dotdot_wpath(path)) return 0;
 #ifdef INVALID_FILE_ATTRIBUTES
     DWORD attrs = GetFileAttributesW(path);
     if (attrs == INVALID_FILE_ATTRIBUTES) return 0;
     if ((attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0U) return 0;
+#endif
+#ifdef FILE_FLAG_OPEN_REPARSE_POINT
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (GetFileType(h) != FILE_TYPE_DISK) {
+        CloseHandle(h);
+        return 0;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0U) {
+        CloseHandle(h);
+        return 0;
+    }
+    CloseHandle(h);
 #endif
     return 1;
 }
@@ -50,13 +96,14 @@ static int sibling(wchar_t *out, size_t out_cap, const wchar_t *name)
     for (DWORD i = 0; i < n; i++) {
         if (out[i] < 0x20 || out[i] == 0x7f) return 0;
     }
+    if (has_dotdot_wpath(out)) return 0;
     while (n > 0 && out[n - 1] != L'\\' && out[n - 1] != L'/') n--;
     if (n == 0) return 0;
     size_t nlen = wcslen(name);
     if (nlen >= out_cap || (size_t)n > out_cap - 1 - nlen) return 0;
     wmemcpy(out + n, name, nlen);
     out[(size_t)n + nlen] = L'\0';
-    return 1;
+    return !has_dotdot_wpath(out);
 }
 
 int main(int argc, char **argv)
@@ -75,6 +122,7 @@ int main(int argc, char **argv)
         unsigned char ch = (unsigned char)argv[0][i];
         if (ch < 0x20U || ch == 0x7fU) return 2;
     }
+    if (has_dotdot_component(argv[0])) return 2;
 
     printf("CHILDSTART parent pid=%lu\n", (unsigned long)GetCurrentProcessId());
     fflush(stdout);
