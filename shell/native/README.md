@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # wcos-shell: native taskbar (Rust, GTK 4)
 
 Product code for the first real taskbar, installed later as `/usr/libexec/wcos/wcos-shell`.

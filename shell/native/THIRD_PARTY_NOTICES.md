@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Third-party notices for shell/native
 
 Licence notices for vendored crates in `shell/native/vendor/` that do not ship their own licence
