@@ -78,15 +78,26 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
-    for node in (cur, *cur.parents):
+    for anc in cur.parents:
         try:
-            st = os.lstat(node)
+            ast = os.lstat(anc)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: non-directory ancestor in {_scrub_pii(str(anc))}") from exc
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label}: refusing non-directory or symlinked ancestor {_scrub_pii(str(anc))}")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: non-directory ancestor in {_scrub_pii(str(cur))}") from exc
+    if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: refusing symlink {node}")
+            raise ValueError(f"{label}: refusing symlink {_scrub_pii(str(cur))}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"{label}: refusing special file {node}")
+            raise ValueError(f"{label}: refusing special file {_scrub_pii(str(cur))}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
         raise ValueError(f"{label}: refusing resolved system path {resolved}")
@@ -142,7 +153,7 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
 
 
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|/root(?:/[^/\s'"\):]+)?|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
     re.IGNORECASE,
 )
 _FAT_FCHMOD_ERRNOS = frozenset(
@@ -1129,7 +1140,7 @@ def main(argv=None):
             _assert_safe_path(args.json_out, label="--json-out")
         if args.md_out is not None:
             _assert_safe_path(args.md_out, label="--md-out")
-        if args.runner is not None and (not args.runner or _has_control_chars(args.runner)):
+        if args.runner is not None and (not args.runner.strip() or _has_control_chars(args.runner)):
             raise ValueError("--runner: empty or control-character runner name")
     except (ValueError, OSError) as e:
         print(f"trend_report: ERROR {_scrub_pii(str(e))}", file=sys.stderr)

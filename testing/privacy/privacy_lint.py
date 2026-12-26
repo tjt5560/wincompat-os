@@ -21,7 +21,8 @@ MAX_REPORT_BYTES = 16 * 1024 * 1024
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|/root(?:/[^/\s'"\):]+)?|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+    , re.IGNORECASE,
 )
 
 
@@ -68,15 +69,26 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {_scrub_pii(str(path))}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
-    for node in (cur, *cur.parents):
+    for anc in cur.parents:
         try:
-            st = os.lstat(node)
+            ast = os.lstat(anc)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: non-directory ancestor in {_scrub_pii(str(anc))}") from exc
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label}: refusing non-directory or symlinked ancestor {_scrub_pii(str(anc))}")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: non-directory ancestor in {_scrub_pii(str(cur))}") from exc
+    if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: refusing symlink {node}")
+            raise ValueError(f"{label}: refusing symlink {_scrub_pii(str(cur))}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"{label}: refusing special file {node}")
+            raise ValueError(f"{label}: refusing special file {_scrub_pii(str(cur))}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
         raise ValueError(f"{label}: refusing resolved system path {_scrub_pii(str(resolved))}")
@@ -151,7 +163,7 @@ def load_patterns(path):
     try:
         text = _read_regular_text(pathlib.Path(path), MAX_PATTERNS_BYTES, label="--patterns")
     except (OSError, ValueError) as e:
-        print(f"privacy-lint: ERROR {e}", file=sys.stderr)
+        print(f"privacy-lint: ERROR {_scrub_pii(str(e))}", file=sys.stderr)
         sys.exit(2)
     for n, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
@@ -328,6 +340,8 @@ def main():
         else:
             repo = str(HERE.parents[1])
             _assert_safe_path(pathlib.Path(repo), label="--repo")
+        if not pathlib.Path(repo).is_dir():
+            raise ValueError(f"--repo: not a directory ({_scrub_pii(str(repo))})")
         _assert_safe_raw_path(a.patterns, label="--patterns")
         if a.gitleaks is not None and a.gitleaks != "":
             if _has_control_chars(a.gitleaks) or "\x00" in a.gitleaks:

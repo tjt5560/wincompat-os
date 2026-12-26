@@ -96,7 +96,7 @@ _USR_MERGE_SYMLINKS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
 _TEST_NAME_BAD_RE = re.compile(r"[/\\\x00-\x1f\x7f]")
 
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|/root(?:/[^/\s'"\):]+)?|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
     re.IGNORECASE,
 )
 
@@ -130,25 +130,31 @@ def _assert_safe_path(path, *, label="path", allow_missing=False, expect_dir=Fal
             anc_st = os.lstat(cur)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: non-directory ancestor is forbidden: {_scrub_pii(str(cur))}") from exc
         if stat.S_ISLNK(anc_st.st_mode):
             if str(cur) in _USR_MERGE_SYMLINKS:
                 continue
-            raise ValueError(f"{label}: symlinked ancestor is forbidden: {cur}")
+            raise ValueError(f"{label}: symlinked ancestor is forbidden: {_scrub_pii(str(cur))}")
         if stat.S_ISFIFO(anc_st.st_mode) or stat.S_ISSOCK(anc_st.st_mode) or stat.S_ISBLK(anc_st.st_mode) or stat.S_ISCHR(anc_st.st_mode):
-            raise ValueError(f"{label}: special-file ancestor is forbidden: {cur}")
+            raise ValueError(f"{label}: special-file ancestor is forbidden: {_scrub_pii(str(cur))}")
+        if not stat.S_ISDIR(anc_st.st_mode):
+            raise ValueError(f"{label}: non-directory ancestor is forbidden: {_scrub_pii(str(cur))}")
     try:
         st = os.lstat(abs_p)
     except FileNotFoundError:
         if allow_missing:
             resolved = os.path.realpath(str(abs_p))
             if _is_virtual_fs_path(resolved):
-                raise ValueError(f"{label}: resolved virtual filesystem path is forbidden: {resolved!r}")
+                raise ValueError(f"{label}: resolved virtual filesystem path is forbidden: {_scrub_pii(repr(resolved))}")
             return abs_p
-        raise ValueError(f"{label}: path does not exist: {raw!r}")
+        raise ValueError(f"{label}: path does not exist: {_scrub_pii(repr(raw))}")
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: non-directory ancestor is forbidden: {_scrub_pii(repr(raw))}") from exc
     if stat.S_ISLNK(st.st_mode):
-        raise ValueError(f"{label}: symlink is forbidden: {raw!r}")
+        raise ValueError(f"{label}: symlink is forbidden: {_scrub_pii(repr(raw))}")
     if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-        raise ValueError(f"{label}: special file is forbidden: {raw!r}")
+        raise ValueError(f"{label}: special file is forbidden: {_scrub_pii(repr(raw))}")
     resolved = os.path.realpath(str(abs_p))
     if _is_virtual_fs_path(resolved):
         raise ValueError(f"{label}: resolved virtual filesystem path is forbidden: {resolved!r}")
@@ -996,7 +1002,7 @@ def main():
                   file=sys.stderr)
             return 2
     if a.only and not tests and not importing:
-        print(f"smoke: ERROR: --only {a.only!r} matched 0 tests in {a.suite}", file=sys.stderr)
+        print(f"smoke: ERROR: --only {a.only!r} matched 0 tests in {_scrub_pii(str(a.suite))}", file=sys.stderr)
         return 2
     results_root = pathlib.Path(a.results_dir).resolve()
     try:
@@ -1012,7 +1018,7 @@ def main():
         for e in a.entry:
             if e not in by_name:
                 shutil.rmtree(outdir)
-                sys.exit(f"smoke: --entry {e!r} is not a suite entry in {a.suite}")
+                sys.exit(f"smoke: --entry {e!r} is not a suite entry in {_scrub_pii(str(a.suite))}")
         tests = [by_name[e] for e in a.entry]
         used = set()
         for t, lp, ec in zip(tests, a.import_log, a.exit_code):
