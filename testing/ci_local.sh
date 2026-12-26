@@ -36,9 +36,11 @@ _scrub_pii() {
   fi
   if [ -n "$_sed" ]; then
     printf '%s' "$*" | "$_sed" -E \
-      -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]"'"'"'):]+#/<user-dir>#g' \
-      -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#g' \
-      -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#g'
+      -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]"'"'"'):]+#/<user-dir>#gI' \
+      -e 's#/[Rr][Oo][Oo][Tt]/[^/[:space:]"'"'"'):]+#/<user-dir>#g' \
+      -e 's#/[Rr][Oo][Oo][Tt]([^A-Za-z0-9_.-]|$)#/<user-dir>\1#g' \
+      -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#gI' \
+      -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#gI'
   else
     printf '%s' "$*"
   fi
