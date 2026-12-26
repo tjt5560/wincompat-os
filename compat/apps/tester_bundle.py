@@ -23,7 +23,7 @@ import argparse
 import re
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s'\")]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:'\"\)\]]+|/root(?:/[^/\s:'\"\)\]]*)?(?=$|[/\s:'\"\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:'\"\)\]]+)",
     re.IGNORECASE,
 )
 
