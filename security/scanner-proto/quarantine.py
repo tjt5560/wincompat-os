@@ -37,8 +37,8 @@ KEEP_FREE = 200 << 20            # left on the disk for updates
 
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
-_USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media|mnt)/[^/\s\'\"\):,]+")
-_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"\):,]+")
+_USER_PATH_RE = re.compile(r"(?:/(?:home|Users|run/media|media|mnt)/[^/\\\s\'\"\):,]+|/root(?:/[^/\\\s\'\"\):,]+)?)", re.IGNORECASE)
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"\):,]+", re.IGNORECASE)
 
 
 def _scrub_user_path(text: object) -> str:
