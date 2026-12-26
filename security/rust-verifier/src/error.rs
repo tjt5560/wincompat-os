@@ -93,10 +93,24 @@ pub fn scrub_user_paths(raw: &str) -> String {
         }
         let mut matched_posix: Option<&str> = None;
         for prefix in POSIX_USER_PREFIXES {
-            if rest.starts_with(prefix) {
+            if rest
+                .get(..prefix.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+            {
                 matched_posix = Some(prefix);
                 break;
             }
+        }
+        if matched_posix.is_none()
+            && rest
+                .get(..6)
+                .is_some_and(|s| s.eq_ignore_ascii_case("/root/"))
+            && (i == 0
+                || bytes
+                    .get(i.saturating_sub(1))
+                    .is_none_or(|&b| is_path_sep_or_delim(b, b'/')))
+        {
+            matched_posix = Some("/root/");
         }
         if let Some(prefix) = matched_posix {
             out.push_str(prefix);
@@ -241,5 +255,15 @@ mod tests {
         assert!(text.contains("/mnt/<user>/disk"));
         assert!(text.contains("C:\\Users\\<user>\\defs"));
         assert!(text.contains("c:\\Users\\<user>\\m"));
+        let fake2 = format!("{}{}", "sample", "user88");
+        let mixed = VerifyError::new(
+            Code::Io,
+            format!("err /HOME/{fake2}/a /ROOT/{fake2}/b /rootfs-wine/bin/w"),
+        );
+        let mt = mixed.message();
+        assert!(!mt.contains(&fake2));
+        assert!(mt.contains("/home/<user>/a"));
+        assert!(mt.contains("/root/<user>/b"));
+        assert!(mt.contains("/rootfs-wine/bin/w"));
     }
 }

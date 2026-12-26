@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import errno
 import os
 import pathlib
 import re
@@ -70,21 +71,83 @@ def _reject_constant(tok: str) -> Any:
     raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
 
 
+_PII_PATH_RE = re.compile(
+    r"(?:[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))[^\\/\s'\"`:;,\)\]]+"
+    r"|(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+"
+    r"|(?<![A-Za-z0-9_.-])/root(?:/[^/\s'\"`:;,\)\]]*)?(?=$|[\s'\"`:;,)/\]])",
+    re.IGNORECASE,
+)
+_FAT_CHMOD_ERRNOS = frozenset(
+    e
+    for e in (
+        errno.EPERM,
+        errno.EINVAL,
+        getattr(errno, "EOPNOTSUPP", errno.EPERM),
+        getattr(errno, "ENOTSUP", errno.EPERM),
+        getattr(errno, "ENOSYS", errno.EPERM),
+    )
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _safe_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT_CHMOD_ERRNOS:
+            raise
+
+
+def _assert_writable_dir(path: pathlib.Path, *, label: str = "directory") -> None:
+    cur = path
+    while True:
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            parent = cur.parent
+            if parent == cur:
+                raise PermissionError(f"no existing ancestor for {label}: {_scrub_user_path(path)}") from None
+            cur = parent
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink ancestor in {label}: {_scrub_user_path(cur)}")
+        if not stat.S_ISDIR(st.st_mode) or (st.st_mode & 0o222) == 0:
+            raise PermissionError(f"read-only {label}: {_scrub_user_path(cur)}")
+        is_ro = False
+        if hasattr(os, "statvfs"):
+            try:
+                sv = os.statvfs(cur)
+                fl = getattr(sv, "f_flag", None)
+                if isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1)):
+                    is_ro = True
+            except OSError:
+                pass
+        if is_ro:
+            raise PermissionError(f"read-only filesystem for {label}: {_scrub_user_path(cur)}")
+        if not os.access(str(cur), os.W_OK | os.X_OK):
+            raise PermissionError(f"{label} is not writable: {_scrub_user_path(cur)}")
+        return
+
+
 def _assert_safe_host_path(path: str | os.PathLike[str], *, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path)
     if (
         not isinstance(raw, str)
-        or not raw
+        or not raw.strip()
         or "\x00" in raw
         or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw)
     ):
         raise ValueError(f"invalid {label}: empty, NUL, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing '..' traversal in {label}: {raw}")
-    for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
+        raise ValueError(f"refusing '..' traversal in {label}: {_scrub_user_path(raw)}")
+    norm_lead = re.sub(r"/+", "/", raw.replace("\\", "/"))
+    for cand in (norm_lead, os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise ValueError(f"refusing system path in {label}: {raw}")
+                raise ValueError(f"refusing system path in {label}: {_scrub_user_path(raw)}")
     p = pathlib.Path(os.path.abspath(raw))
     cur = pathlib.Path(p.anchor)
     for part in p.parts[1:]:
@@ -94,19 +157,24 @@ def _assert_safe_host_path(path: str | os.PathLike[str], *, label: str = "path")
         except FileNotFoundError:
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink component in {label}: {cur}")
+            raise ValueError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         if cur == p and not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-            raise ValueError(f"refusing special file in {label}: {cur}")
+            raise ValueError(f"refusing special file in {label}: {_scrub_user_path(cur)}")
     return p
 
 
 def _read_regular_bytes_bounded(path: pathlib.Path, *, max_bytes: int, label: str = "file") -> bytes:
     safe = _assert_safe_host_path(path, label=label)
+    lst = os.lstat(str(safe))
+    if not stat.S_ISREG(lst.st_mode):
+        raise ValueError(f"{label} must be a regular file: {_scrub_user_path(safe)}")
+    if (lst.st_mode & 0o444) == 0:
+        raise PermissionError(f"{label} is not readable: {_scrub_user_path(safe)}")
     fd = os.open(str(safe), _OPEN_RO_FLAGS)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label} must be a regular file: {safe}")
+            raise ValueError(f"{label} must be a regular file: {_scrub_user_path(safe)}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label} exceeds {max_bytes} byte cap: {safe}")
         chunks: list[bytes] = []
@@ -130,11 +198,12 @@ def _read_regular_text_bounded(path: pathlib.Path, *, max_bytes: int = MAX_SERIA
 
 def _write_bytes_atomic(path: pathlib.Path, data: bytes, *, mode: int = 0o600, label: str = "output") -> None:
     safe = _assert_safe_host_path(path, label=label)
+    _assert_writable_dir(safe.parent, label=f"{label} parent")
     safe.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = safe.parent / f".{safe.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     fd = os.open(str(tmp), _OPEN_WO_EXCL_FLAGS, mode)
     try:
-        os.fchmod(fd, mode)
+        _safe_fchmod(fd, mode)
         view = memoryview(data)
         written = 0
         while written < len(data):

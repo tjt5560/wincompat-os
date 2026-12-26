@@ -26,6 +26,7 @@ import argparse
 import base64
 import hashlib
 import json
+import errno
 import os
 import re
 import pathlib
@@ -71,14 +72,43 @@ def _loads_strict(raw: str) -> Any:
     return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_reject_constant)
 
 
-_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)([^/\s'\"\):,]+)")
-_WIN_USER_PATH_RE = re.compile(r"([A-Za-z]:\\{1,2}Users\\{1,2})([^\\\s'\"\):,]+)")
+_USER_PATH_RE = re.compile(
+    r"(/(?:home|Users|run/media|media|mnt)/)([^/\s'\"\):,]+)",
+    re.IGNORECASE,
+)
+_ROOT_PATH_RE = re.compile(
+    r"(^|[\s'\"`:;,(=])(/root)(?:/[^/\s'\"`:;,)]*)?(?=$|[\s'\"`:;,)/])",
+    re.IGNORECASE,
+)
+_WIN_USER_PATH_RE = re.compile(
+    r"([A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))([^\\/\s'\"\):,]+)",
+    re.IGNORECASE,
+)
+_FAT_CHMOD_ERRNOS = frozenset(
+    e
+    for e in (
+        errno.EPERM,
+        errno.EINVAL,
+        getattr(errno, "EOPNOTSUPP", errno.EPERM),
+        getattr(errno, "ENOTSUP", errno.EPERM),
+        getattr(errno, "ENOSYS", errno.EPERM),
+    )
+)
+
+
+def _safe_chmod(path: pathlib.Path | str, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT_CHMOD_ERRNOS:
+            raise
 
 
 def _scrub_user_path(text: str) -> str:
     """Scrub POSIX and Windows user-home/removable-media path PII from diagnostics."""
-    out = _USER_PATH_RE.sub(r"\1<user>", str(text))
-    return _WIN_USER_PATH_RE.sub(r"\1<user>", out)
+    out = _WIN_USER_PATH_RE.sub(r"\1<user>", str(text))
+    out = _USER_PATH_RE.sub(r"\1<user>", out)
+    return _ROOT_PATH_RE.sub(r"\1/<user-dir>", out)
 
 
 def _assert_writable_dir(path: pathlib.Path | str, label: str = "directory") -> pathlib.Path:
@@ -123,8 +153,9 @@ def _check_safe_path(path: pathlib.Path | str, label: str = "path") -> pathlib.P
         raise ValueError(f"invalid {label}: empty, NUL, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {_scrub_user_path(raw)}")
+    norm_lead = re.sub(r"/+", "/", raw.replace("\\", "/"))
     absp = os.path.abspath(raw)
-    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+    for cand in (norm_lead, os.path.normpath(absp), os.path.realpath(absp)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
                 raise ValueError(f"refusing system path in {label}: {_scrub_user_path(cand)}")
@@ -389,8 +420,8 @@ def prepare_fixtures(dest: pathlib.Path, prog: str) -> pathlib.Path:
         tp = dest / tmp_name
         if tp.exists():
             tp.unlink()
-    os.chmod(cert, 0o644)
-    os.chmod(key, 0o600)
+    _safe_chmod(cert, 0o644)
+    _safe_chmod(key, 0o600)
     return dest
 
 

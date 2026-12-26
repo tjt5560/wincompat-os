@@ -28,11 +28,20 @@ STUB_LIB = (
 import errno
 
 _PII_RE = re.compile(
-    r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+"
-    r"|(?:[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))[^\\/\s'\"`:;,\)\]]+"
+    r"(?:[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))[^\\/\s'\"`:;,\)\]]+"
+    r"|(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+"
+    r"|(?<![A-Za-z0-9_.-])/root(?:/[^/\s'\"`:;,\)\]]*)?(?=$|[\s'\"`:;,)/\]])",
+    re.IGNORECASE,
 )
 _FAT32_CHMOD_ERRNOS = frozenset(
-    e for e in (errno.EPERM, errno.EINVAL, getattr(errno, "EOPNOTSUPP", errno.EPERM), getattr(errno, "ENOTSUP", errno.EPERM))
+    e
+    for e in (
+        errno.EPERM,
+        errno.EINVAL,
+        getattr(errno, "EOPNOTSUPP", errno.EPERM),
+        getattr(errno, "ENOTSUP", errno.EPERM),
+        getattr(errno, "ENOSYS", errno.EPERM),
+    )
 )
 
 
@@ -66,7 +75,8 @@ def _assert_writable_dir(path: str) -> None:
     is_ro = False
     try:
         sv = os.statvfs(cur)
-        if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+        fl = getattr(sv, "f_flag", None)
+        if isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1)):
             is_ro = True
     except OSError:
         pass
@@ -103,8 +113,9 @@ def _assert_safe_crate_dir(path: str) -> str:
         raise ValueError("crate path must be a non-empty string without control characters")
     if ".." in path.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in crate path: {_scrub_pii(path)}")
+    norm_lead = re.sub(r"/+", "/", path.replace("\\", "/"))
     absp = os.path.abspath(path)
-    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+    for cand in (norm_lead, os.path.normpath(absp), os.path.realpath(absp)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
                 raise ValueError(f"refusing system path: {_scrub_pii(cand)}")

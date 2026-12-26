@@ -223,10 +223,25 @@ pub fn scrub_user_path(text: &str) -> String {
         }
         let mut matched_posix: Option<usize> = None;
         for pfx in PREFIXES {
-            if rest.starts_with(pfx) {
+            if rest
+                .get(..pfx.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(pfx))
+            {
                 matched_posix = Some(pfx.len());
                 break;
             }
+        }
+        if matched_posix.is_none()
+            && rest
+                .get(..6)
+                .is_some_and(|s| s.eq_ignore_ascii_case("/root/"))
+            && (i == 0
+                || bytes.get(i.saturating_sub(1)).is_none_or(|&b| {
+                    b.is_ascii_whitespace()
+                        || matches!(b, b'\'' | b'"' | b'`' | b':' | b';' | b',' | b'(' | b'=')
+                }))
+        {
+            matched_posix = Some(6);
         }
         if let Some(pfx_len) = matched_posix {
             out.push_str("/<user-dir>");
@@ -341,5 +356,12 @@ mod boundary_tests {
         assert!(s.contains("/<user-dir>/iso"));
         assert!(s.contains("/<user-dir>\\defs"));
         assert!(s.contains("/<user-dir>/k"));
+        let mixed = scrub_user_path(&format!(
+            "err /HOME/{fake}/x /ROOT/{fake}/y /rootfs-wine/bin/wine"
+        ));
+        assert!(!mixed.contains(&fake));
+        assert!(mixed.contains("/<user-dir>/x"));
+        assert!(mixed.contains("/<user-dir>/y"));
+        assert!(mixed.contains("/rootfs-wine/bin/wine"));
     }
 }
