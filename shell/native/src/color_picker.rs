@@ -107,9 +107,15 @@ impl RgbColor {
         if h < 0.0 {
             h += 360.0;
         }
-        let h_int = (h.round() as u16) % 360;
-        let s_int = (s * 100.0).round().clamp(0.0, 100.0) as u8;
-        let l_int = (l * 100.0).round().clamp(0.0, 100.0) as u8;
+        let h_int = crate::geometry::round_f64_to_u16(h) % 360;
+        let s_int = u8::try_from(crate::geometry::round_f64_to_u16(
+            (s * 100.0).clamp(0.0, 100.0),
+        ))
+        .unwrap_or(100);
+        let l_int = u8::try_from(crate::geometry::round_f64_to_u16(
+            (l * 100.0).clamp(0.0, 100.0),
+        ))
+        .unwrap_or(100);
         (h_int, s_int, l_int)
     }
 

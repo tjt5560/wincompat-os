@@ -154,13 +154,14 @@ impl PaneState {
         }
     }
 
-    pub fn active(&self) -> &FilesTab {
-        &self.tabs[self.active_tab.min(self.tabs.len() - 1)]
+    pub fn active(&self) -> Option<&FilesTab> {
+        let last = self.tabs.len().checked_sub(1)?;
+        self.tabs.get(self.active_tab.min(last))
     }
 
-    pub fn active_mut(&mut self) -> &mut FilesTab {
-        let idx = self.active_tab.min(self.tabs.len() - 1);
-        &mut self.tabs[idx]
+    pub fn active_mut(&mut self) -> Option<&mut FilesTab> {
+        let last = self.tabs.len().checked_sub(1)?;
+        self.tabs.get_mut(self.active_tab.min(last))
     }
 
     pub fn open_tab(&mut self, dir: PathBuf) -> Option<u64> {
@@ -222,7 +223,11 @@ impl SplitViewState {
             self.right = None;
             self.active_pane = PaneId::Left;
         } else {
-            let dir = self.left.active().location.clone();
+            let dir = self
+                .left
+                .active()
+                .map(|t| t.location.clone())
+                .unwrap_or_else(|| PathBuf::from("/"));
             self.right = Some(PaneState::new(dir));
             self.split_enabled = true;
             self.active_pane = PaneId::Right;
@@ -259,8 +264,11 @@ impl SplitViewState {
             return None;
         }
         match self.active_pane {
-            PaneId::Left => self.right.as_ref().map(|p| p.active().location.as_path()),
-            PaneId::Right => Some(self.left.active().location.as_path()),
+            PaneId::Left => self
+                .right
+                .as_ref()
+                .and_then(|p| p.active().map(|t| t.location.as_path())),
+            PaneId::Right => self.left.active().map(|t| t.location.as_path()),
         }
     }
 }
@@ -465,7 +473,7 @@ mod tests {
             .open_tab(PathBuf::from("/home/user/Downloads"))
             .unwrap();
         assert_eq!(sv.left.tabs.len(), 2);
-        assert_eq!(sv.left.active().title, "Downloads");
+        assert_eq!(sv.left.active().unwrap().title, "Downloads");
 
         assert!(sv.toggle_split());
         assert_eq!(sv.active_pane, PaneId::Right);
@@ -476,11 +484,12 @@ mod tests {
 
         sv.active_pane_mut()
             .active_mut()
+            .unwrap()
             .enter_archive(PathBuf::from("/home/user/Downloads/photos.zip"))
             .unwrap();
-        assert!(sv.active_pane_mut().active().is_browsing_archive());
-        sv.active_pane_mut().active_mut().exit_archive();
-        assert!(!sv.active_pane_mut().active().is_browsing_archive());
+        assert!(sv.active_pane_mut().active().unwrap().is_browsing_archive());
+        sv.active_pane_mut().active_mut().unwrap().exit_archive();
+        assert!(!sv.active_pane_mut().active().unwrap().is_browsing_archive());
     }
 
     #[test]

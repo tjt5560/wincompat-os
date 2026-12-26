@@ -216,7 +216,7 @@ impl NightLightConfig {
                     1.0
                 };
                 let delta = f32::from(MAX_KELVIN - warmth) * factor;
-                let k = (f32::from(MAX_KELVIN) - delta).round() as u16;
+                let k = crate::geometry::round_f64_to_u16(f64::from(f32::from(MAX_KELVIN) - delta));
                 (true, clamp_kelvin(k))
             } else if self.enabled {
                 (true, warmth)

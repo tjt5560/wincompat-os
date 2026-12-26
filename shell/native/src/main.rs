@@ -748,10 +748,10 @@ impl Shell {
             return;
         };
         self.menu.set_pointing_to(Some(&gdk::Rectangle::new(
-            at.x() as i32,
-            at.y() as i32,
-            at.width() as i32,
-            at.height() as i32,
+            geometry::trunc_f64_to_i32(f64::from(at.x())),
+            geometry::trunc_f64_to_i32(f64::from(at.y())),
+            geometry::trunc_f64_to_i32(f64::from(at.width())),
+            geometry::trunc_f64_to_i32(f64::from(at.height())),
         )));
         self.menu_window.set(Some(id));
         self.menu.popup();

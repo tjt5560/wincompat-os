@@ -16,6 +16,54 @@ pub const MAX_EDGE_PARSE_BYTES: usize = 32;
 /// Maximum display scale factor accepted by physical-pixel rect calculations.
 pub const MAX_SCALE_FACTOR: f64 = 8.0;
 
+/// Convert a finite `f64` (truncated toward zero) to `i32` with saturation
+/// using IEEE-754 bit extraction and checked integer conversions (zero `as`).
+pub fn trunc_f64_to_i32(v: f64) -> i32 {
+    if !v.is_finite() {
+        return if v.is_nan() {
+            0
+        } else if v.is_sign_negative() {
+            i32::MIN
+        } else {
+            i32::MAX
+        };
+    }
+    let clamped = v.trunc().clamp(f64::from(i32::MIN), f64::from(i32::MAX));
+    let bits = clamped.to_bits();
+    let neg = (bits >> 63) != 0;
+    let exp_bits = (bits >> 52) & 0x7ff;
+    if exp_bits < 1023 {
+        return 0;
+    }
+    let exp = exp_bits - 1023;
+    let mantissa = (bits & ((1u64 << 52) - 1)) | (1u64 << 52);
+    let shift = 52u64.saturating_sub(exp);
+    let mag = if shift >= 64 { 0 } else { mantissa >> shift };
+    if neg {
+        if mag >= (1u64 << 31) {
+            i32::MIN
+        } else {
+            -i32::try_from(mag).unwrap_or(i32::MAX)
+        }
+    } else {
+        i32::try_from(mag).unwrap_or(i32::MAX)
+    }
+}
+
+/// Round a finite `f64` to the nearest `i32` with saturation (zero `as`).
+pub fn round_f64_to_i32(v: f64) -> i32 {
+    trunc_f64_to_i32(v.round())
+}
+
+/// Round a finite `f64` to the nearest `u16` clamped to `0..=u16::MAX` (zero `as`).
+pub fn round_f64_to_u16(v: f64) -> u16 {
+    if !v.is_finite() || v <= 0.0 {
+        return 0;
+    }
+    let n = round_f64_to_i32(v.clamp(0.0, f64::from(u16::MAX)));
+    u16::try_from(n).unwrap_or(u16::MAX)
+}
+
 impl Edge {
     pub fn parse(s: &str) -> Option<Edge> {
         if s.len() > MAX_EDGE_PARSE_BYTES
@@ -214,7 +262,7 @@ pub fn taskbar_rect(
     } else {
         1.0
     };
-    let px = |v: f64| v.round() as i32;
+    let px = round_f64_to_i32;
     let (lx, ly, lw, lh) = match edge {
         Edge::Bottom => (
             mon_x,
@@ -260,7 +308,7 @@ pub fn start_rect(
     } else {
         1.0
     };
-    let px = |v: f64| v.round() as i32;
+    let px = round_f64_to_i32;
     let gap = px(place.gap as f64 * s);
     let side = px(place.side_margin as f64 * s);
     let w = px(place.width as f64 * s);
@@ -331,7 +379,7 @@ pub fn tray_rect(
     } else {
         1.0
     };
-    let px = |v: f64| v.round() as i32;
+    let px = round_f64_to_i32;
     let gap = px(place.gap as f64 * s);
     let side = px(place.side_margin as f64 * s);
     let w = px(place.width as f64 * s);
@@ -402,7 +450,7 @@ pub fn popup_item_rect(
     } else {
         mon.y
     };
-    let px = |v: f64| (v * s).round() as i32;
+    let px = |v: f64| round_f64_to_i32(v * s);
     let clean = |v: f64| if v.is_finite() { v } else { 0.0 };
     let (x, y, w, h) = (clean(item.0), clean(item.1), clean(item.2), clean(item.3));
     let (x0, y0) = (px(ox as f64 + x), px(oy as f64 + y));
@@ -1108,5 +1156,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ieee_f64_conversions_match_rounding_truncation_and_saturation() {
+        assert_eq!(trunc_f64_to_i32(0.0), 0);
+        assert_eq!(trunc_f64_to_i32(-0.0), 0);
+        assert_eq!(trunc_f64_to_i32(0.9), 0);
+        assert_eq!(trunc_f64_to_i32(-0.9), 0);
+        assert_eq!(trunc_f64_to_i32(42.7), 42);
+        assert_eq!(trunc_f64_to_i32(-42.7), -42);
+        assert_eq!(trunc_f64_to_i32(f64::NAN), 0);
+        assert_eq!(trunc_f64_to_i32(f64::INFINITY), i32::MAX);
+        assert_eq!(trunc_f64_to_i32(f64::NEG_INFINITY), i32::MIN);
+        assert_eq!(trunc_f64_to_i32(f64::from(i32::MAX)), i32::MAX);
+        assert_eq!(trunc_f64_to_i32(f64::from(i32::MIN)), i32::MIN);
+        assert_eq!(round_f64_to_i32(1920.0 * 1.5), 2880);
+        assert_eq!(round_f64_to_i32(-3.6), -4);
+        assert_eq!(round_f64_to_u16(-5.0), 0);
+        assert_eq!(round_f64_to_u16(f64::NAN), 0);
+        assert_eq!(round_f64_to_u16(359.6), 360);
+        assert_eq!(round_f64_to_u16(99_999.0), u16::MAX);
     }
 }

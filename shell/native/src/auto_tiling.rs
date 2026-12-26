@@ -405,7 +405,7 @@ impl AutoTilingManager {
         self.desktops.last_mut()
     }
 
-    pub fn desktop_mut(&mut self, desktop_id: u32) -> &mut DesktopTilingState {
+    pub fn desktop_mut(&mut self, desktop_id: u32) -> Option<&mut DesktopTilingState> {
         let idx = if let Some(idx) = self
             .desktops
             .iter()
@@ -423,14 +423,14 @@ impl AutoTilingManager {
                 }
                 evict
             } else {
-                self.desktops.len().saturating_sub(1)
+                self.desktops.len().checked_sub(1)?
             }
         } else {
             let idx = self.desktops.len();
             self.desktops.push(DesktopTilingState::new(desktop_id));
             idx
         };
-        &mut self.desktops[idx]
+        self.desktops.get_mut(idx)
     }
 
     pub fn mode_for(&self, desktop_id: u32) -> DesktopLayoutMode {
@@ -442,7 +442,9 @@ impl AutoTilingManager {
     }
 
     pub fn toggle_desktop(&mut self, desktop_id: u32) -> DesktopLayoutMode {
-        self.desktop_mut(desktop_id).toggle_mode()
+        self.desktop_mut(desktop_id)
+            .map(DesktopTilingState::toggle_mode)
+            .unwrap_or(DesktopLayoutMode::Floating)
     }
 }
 
