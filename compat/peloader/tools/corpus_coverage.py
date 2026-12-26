@@ -92,6 +92,8 @@ def _assert_safe_path(path, label="path"):
             ast_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}") from exc
         if stat.S_ISLNK(ast_st.st_mode):
             raise ValueError(f"{label}: refusing symlinked ancestor {_scrub_user_path(anc)}")
         if not stat.S_ISDIR(ast_st.st_mode):
@@ -100,6 +102,8 @@ def _assert_safe_path(path, label="path"):
         st = os.lstat(raw)
     except FileNotFoundError:
         return p
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(raw)}") from exc
     if stat.S_ISLNK(st.st_mode):
         raise ValueError(f"{label}: refusing symlink {_scrub_user_path(raw)}")
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
@@ -121,7 +125,7 @@ def _read_regular_bytes(path, label, max_bytes=_MAX_TEXT_BYTES):
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: refusing non-regular file {path}")
+            raise ValueError(f"{label}: refusing non-regular file {_scrub_user_path(path)}")
         if (st.st_mode & 0o444) == 0:
             raise ValueError(f"{label}: refusing unreadable file (mode 0000) {_scrub_user_path(path)}")
         if st.st_size > max_bytes:
@@ -137,7 +141,7 @@ def _read_regular_bytes(path, label, max_bytes=_MAX_TEXT_BYTES):
 def _atomic_write_text(path, text, mode=0o644):
     p = _assert_safe_path(path, "output")
     if p.exists() and p.is_dir():
-        raise ValueError(f"output: path is a directory {path}")
+        raise ValueError(f"output: path is a directory {_scrub_user_path(path)}")
     existing_anc = None
     for cand in (p.parent, *p.parent.parents):
         if cand.exists():
@@ -425,6 +429,8 @@ def main():
     if a.out is not None:
         _assert_safe_path(a.out, "output")
 
+    if os.path.isdir(a.peload):
+        raise ValueError(f"peload: refusing directory path {_scrub_user_path(a.peload)}")
     if not os.access(a.peload, os.X_OK):
         print("SKIP: %s not built (run make -C compat/peloader)" % _scrub_user_path(a.peload), file=sys.stderr)
         return 77
