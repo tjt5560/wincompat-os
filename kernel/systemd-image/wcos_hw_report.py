@@ -66,9 +66,11 @@ MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 SERIAL_KV_RE = re.compile(r"(?i)\b(serial(?:[_\s-]*number)?|s/n)\s*([:=])\s*[A-Za-z0-9._-]+")
 HOST_KV_RE = re.compile(r"(?i)\b(hostname|host_name|user|username)\s*([:=])\s*[A-Za-z0-9._-]+")
 SSID_KV_RE = re.compile(r'(?i)\b(e?ssid)\s*([:=])\s*(?:"[^"]*"|\'[^\']*\'|[^\s,;]+)')
-LINUX_HOME_RE = re.compile(r"/(?:var/)?home/[^/\\\s\"']+")
-MEDIA_USER_RE = re.compile(r"/(?:(?:run/)?media|mnt)/[^/\\\s\"']+")
-MACOS_HOME_RE = re.compile(r"/Users/[^/\\\s\"']+")
+LINUX_HOME_RE = re.compile(r"(?i)/(?:var/)?home/[^/\\\s\"']+")
+MEDIA_USER_RE = re.compile(r"(?i)/(?:(?:run/)?media|mnt)/[^/\\\s\"']+")
+MACOS_HOME_RE = re.compile(r"(?i)/Users/[^/\\\s\"']+")
+ROOT_SUBPATH_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])/root/[^/\\\s\"']+")
+ROOT_HOME_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])/root(?=/|$)")
 WIN_HOME_RE = re.compile(r"(?i)([A-Z]:[/\\]+Users[/\\]+)[^/\\\s\"']+")
 SAFE_GENERIC_TOKENS = frozenset({"root", "wcos", "live", "user", "localhost", "linux"})
 
@@ -106,6 +108,8 @@ def scrub_text(text: str, *, extra_tokens: tuple[str, ...] = ()) -> str:
     out = LINUX_HOME_RE.sub("/home/<user>", out)
     out = MEDIA_USER_RE.sub("/media/<user>", out)
     out = MACOS_HOME_RE.sub("/Users/<user>", out)
+    out = ROOT_SUBPATH_RE.sub("/root/<user>", out)
+    out = ROOT_HOME_RE.sub("/<user-dir>", out)
     out = WIN_HOME_RE.sub(r"\1<user>", out)
     for tok in extra_tokens:
         cleaned = tok.strip()
@@ -228,36 +232,36 @@ def _check_safe_out_path(path: Path) -> None:
     if "\x00" in raw or not raw.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise ValueError("output path is empty or contains NUL/control characters")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"path traversal refused: {raw}")
+        raise ValueError(f"path traversal refused: {scrub_text(raw)}")
     norm_raw = re.sub(r"/+", "/", raw.replace("\\", "/"))
     for prefix in UNSAFE_OUT_PREFIXES:
         if raw == prefix or raw.startswith(prefix + "/") or norm_raw == prefix or norm_raw.startswith(prefix + "/"):
-            raise ValueError(f"unsafe output path refused: {raw}")
+            raise ValueError(f"unsafe output path refused: {scrub_text(raw)}")
     if path.is_symlink():
-        raise ValueError(f"symlink output path refused: {raw}")
+        raise ValueError(f"symlink output path refused: {scrub_text(raw)}")
     parent = path.parent
     for ancestor in path.parents:
         if ancestor == Path("/") or str(ancestor) in ("", "."):
             continue
         if ancestor.is_symlink():
-            raise ValueError(f"symlink ancestor directory refused: {ancestor}")
+            raise ValueError(f"symlink ancestor directory refused: {scrub_text(str(ancestor))}")
         if ancestor.exists() and not ancestor.is_dir():
-            raise ValueError(f"non-directory ancestor refused: {ancestor}")
+            raise ValueError(f"non-directory ancestor refused: {scrub_text(str(ancestor))}")
     parent_raw = str(parent)
     for prefix in UNSAFE_OUT_PREFIXES:
         if parent_raw == prefix or parent_raw.startswith(prefix + "/"):
-            raise ValueError(f"unsafe output parent refused: {parent_raw}")
+            raise ValueError(f"unsafe output parent refused: {scrub_text(parent_raw)}")
     resolved = str(path.resolve(strict=False))
     resolved_parent = str(parent.resolve(strict=False))
     for prefix in UNSAFE_OUT_PREFIXES:
         if resolved == prefix or resolved.startswith(prefix + "/"):
-            raise ValueError(f"unsafe resolved output path refused: {raw}")
+            raise ValueError(f"unsafe resolved output path refused: {scrub_text(raw)}")
         if resolved_parent == prefix or resolved_parent.startswith(prefix + "/"):
-            raise ValueError(f"unsafe resolved output parent refused: {parent_raw}")
+            raise ValueError(f"unsafe resolved output parent refused: {scrub_text(parent_raw)}")
     if os.path.lexists(raw):
         st = os.lstat(raw)
         if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-            raise ValueError(f"special file refused: {raw}")
+            raise ValueError(f"special file refused: {scrub_text(raw)}")
 
 
 def _is_readonly_target(directory: Path) -> bool:

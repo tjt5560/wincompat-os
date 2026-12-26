@@ -55,7 +55,7 @@ FORBIDDEN_SYSTEM_ROOTS: frozenset[str] = frozenset({
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(?:(/(?:home|Users|run/media|media|mnt)/)[^/\\\s'"\,;]+|([A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'",;]+|(?<![A-Za-z0-9_])(/root)(?=/|$))""",
+    r"""(?:(/(?:home|Users|run/media|media|mnt|root)/)[^/\\\s'"\,;]+|([A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'",;]+|(?<![A-Za-z0-9_])(/root)(?=/|$))""",
     re.IGNORECASE,
 )
 
@@ -139,7 +139,7 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
     if path.exists() and path.is_dir():
         raise ValueError(f"refusing to overwrite directory: {_redact_user_path(str(path))}")
     if _is_readonly_fs(path.parent):
-        raise PermissionError(f"read-only directory refused: {path.parent}")
+        raise PermissionError(f"read-only directory refused: {_redact_user_path(str(path.parent))}")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp_path = path.parent / f".wcos-lp-{secrets.token_hex(8)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
@@ -164,27 +164,27 @@ def _validate_persist_root(persist_root: pathlib.Path) -> pathlib.Path:
     if not raw_s.strip() or "\x00" in raw_s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_s):
         raise ValueError("persist_root must not be empty or contain NUL/control characters")
     if ".." in persist_root.parts or ".." in raw_s.replace("\\", "/").split("/"):
-        raise ValueError(f"persist_root must not contain '..' traversal: {persist_root}")
+        raise ValueError(f"persist_root must not contain '..' traversal: {_redact_user_path(str(persist_root))}")
     if _is_forbidden_virtual_path(persist_root):
-        raise ValueError(f"refusing to operate on protected system root: {persist_root}")
+        raise ValueError(f"refusing to operate on protected system root: {_redact_user_path(str(persist_root))}")
     if persist_root.is_symlink():
         raise ValueError("persist_root must not be a symlink")
     cur = persist_root.parent
     while True:
         if cur.is_symlink():
-            raise ValueError(f"persist_root must not traverse a symlinked parent: {cur}")
+            raise ValueError(f"persist_root must not traverse a symlinked parent: {_redact_user_path(str(cur))}")
         if cur.exists() and not cur.is_dir():
-            raise ValueError(f"non-directory ancestor refused for persist_root: {cur}")
+            raise ValueError(f"non-directory ancestor refused for persist_root: {_redact_user_path(str(cur))}")
         if cur == cur.parent:
             break
         cur = cur.parent
     res = persist_root.resolve(strict=False)
     if str(res) in FORBIDDEN_SYSTEM_ROOTS or _is_forbidden_virtual_path(res):
-        raise ValueError(f"refusing to operate on protected system root: {res}")
+        raise ValueError(f"refusing to operate on protected system root: {_redact_user_path(str(res))}")
     if os.path.lexists(raw_s):
         st = os.lstat(raw_s)
         if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-            raise ValueError(f"persist_root must not be a special file: {persist_root}")
+            raise ValueError(f"persist_root must not be a special file: {_redact_user_path(str(persist_root))}")
     return res
 
 
@@ -204,7 +204,7 @@ def init_persistence(
     for sub in ("upper", "upper/home", "upper/apps", "work"):
         d = root / sub
         if d.is_symlink():
-            raise ValueError(f"refusing symlink inside persistence root: {sub}")
+            raise ValueError(f"refusing symlink inside persistence root: {_redact_user_path(str(sub))}")
         d.mkdir(parents=True, exist_ok=True, mode=0o700)
         _best_effort_chmod(d, 0o700)
 
@@ -266,8 +266,11 @@ def get_status(persist_root: pathlib.Path) -> dict:
         if st.st_size > MAX_META_BYTES:
             raise ValueError(f"PERSISTENCE.json exceeds size limit ({MAX_META_BYTES} bytes)")
         fd_owned = False
-        with os.fdopen(fd, "r", encoding="utf-8") as fh:
-            raw = fh.read()
+        with os.fdopen(fd, "rb") as fh:
+            raw_bytes = fh.read(MAX_META_BYTES + 1)
+        if len(raw_bytes) > MAX_META_BYTES:
+            raise ValueError(f"PERSISTENCE.json exceeds size limit ({MAX_META_BYTES} bytes)")
+        raw = raw_bytes.decode("utf-8")
         meta = _strict_json_loads(raw)
     except (OSError, ValueError) as exc:
         if fd_owned:
@@ -331,7 +334,7 @@ def reset_persistence(persist_root: pathlib.Path, confirm: bool) -> dict:
     for sub in ("upper", "work"):
         d = root / sub
         if d.is_symlink():
-            raise ValueError(f"refusing to remove symlink: {sub}")
+            raise ValueError(f"refusing to remove symlink: {_redact_user_path(str(sub))}")
         if d.exists():
             shutil.rmtree(d)
     for sub in ("upper", "upper/home", "upper/apps", "work"):

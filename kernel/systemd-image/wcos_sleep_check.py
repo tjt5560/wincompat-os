@@ -42,7 +42,7 @@ MAX_SYSFS_BYTES = 256 * 1024
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+    r"""(?i)(/(?:home|Users|run/media|media|mnt|root)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
 )
 
 
@@ -103,18 +103,18 @@ def _parse_mem_sleep(raw: str | None) -> tuple[list[str], str | None]:
 def _assert_safe_sysfs_root(sysfs_root: pathlib.Path) -> None:
     raw = str(sysfs_root)
     if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
-        raise ValueError(f"sysfs_root is empty or contains NUL/control characters: {raw!r}")
+        raise ValueError(f"sysfs_root is empty or contains NUL/control characters: {_redact_user_path(raw)!r}")
     if ".." in sysfs_root.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"sysfs_root must not contain '..' traversal: {sysfs_root}")
+        raise ValueError(f"sysfs_root must not contain '..' traversal: {_redact_user_path(str(sysfs_root))}")
     if sysfs_root.is_symlink():
-        raise ValueError(f"sysfs_root must not be a symlink: {sysfs_root}")
+        raise ValueError(f"sysfs_root must not be a symlink: {_redact_user_path(str(sysfs_root))}")
     for ancestor in sysfs_root.parents:
         if ancestor == pathlib.Path("/") or str(ancestor) in ("", "."):
             continue
         if ancestor.is_symlink():
-            raise ValueError(f"sysfs_root must not have a symlinked ancestor: {ancestor}")
+            raise ValueError(f"sysfs_root must not have a symlinked ancestor: {_redact_user_path(str(ancestor))}")
         if ancestor.exists() and not ancestor.is_dir():
-            raise ValueError(f"non-directory ancestor refused for sysfs_root: {ancestor}")
+            raise ValueError(f"non-directory ancestor refused for sysfs_root: {_redact_user_path(str(ancestor))}")
     if os.path.lexists(raw):
         st = os.lstat(raw)
         if (
@@ -123,9 +123,9 @@ def _assert_safe_sysfs_root(sysfs_root: pathlib.Path) -> None:
             or stat.S_ISBLK(st.st_mode)
             or stat.S_ISCHR(st.st_mode)
         ):
-            raise ValueError(f"sysfs_root must not be a special file: {sysfs_root}")
+            raise ValueError(f"sysfs_root must not be a special file: {_redact_user_path(str(sysfs_root))}")
         if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o444) == 0:
-            raise PermissionError(f"sysfs_root directory is unreadable (0o000): {sysfs_root}")
+            raise PermissionError(f"sysfs_root directory is unreadable (0o000): {_redact_user_path(str(sysfs_root))}")
     if os.path.lexists(raw):
         st = os.lstat(raw)
         if (
@@ -134,7 +134,7 @@ def _assert_safe_sysfs_root(sysfs_root: pathlib.Path) -> None:
             or stat.S_ISBLK(st.st_mode)
             or stat.S_ISCHR(st.st_mode)
         ):
-            raise ValueError(f"sysfs_root must not be a special file: {sysfs_root}")
+            raise ValueError(f"sysfs_root must not be a special file: {_redact_user_path(str(sysfs_root))}")
 
 
 def probe_sleep_readiness(sysfs_root: pathlib.Path = pathlib.Path("/sys")) -> dict:

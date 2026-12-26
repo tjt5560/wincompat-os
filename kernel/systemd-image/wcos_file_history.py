@@ -52,7 +52,7 @@ FORBIDDEN_SYSTEM_ROOTS: frozenset[str] = frozenset({
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(?:(/(?:home|Users|run/media|media|mnt)/)[^/\\\s'"\,;]+|([A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'",;]+|(?<![A-Za-z0-9_])(/root)(?=/|$))""",
+    r"""(?:(/(?:home|Users|run/media|media|mnt|root)/)[^/\\\s'"\,;]+|([A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'",;]+|(?<![A-Za-z0-9_])(/root)(?=/|$))""",
     re.IGNORECASE,
 )
 
@@ -134,9 +134,9 @@ def _assert_safe_root(path: pathlib.Path, label: str) -> pathlib.Path:
     cur = path.parent
     while True:
         if cur.is_symlink():
-            raise ValueError(f"{label} must not traverse a symlinked parent: {cur}")
+            raise ValueError(f"{label} must not traverse a symlinked parent: {_redact_user_path(str(cur))}")
         if cur.exists() and not cur.is_dir():
-            raise ValueError(f"non-directory ancestor refused for {label}: {cur}")
+            raise ValueError(f"non-directory ancestor refused for {label}: {_redact_user_path(str(cur))}")
         if cur == cur.parent:
             break
         cur = cur.parent
@@ -196,7 +196,7 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
     if path.exists() and path.is_dir():
         raise ValueError(f"refusing to overwrite directory: {_redact_user_path(str(path))}")
     if _is_readonly_fs(path.parent):
-        raise PermissionError(f"read-only directory refused: {path.parent}")
+        raise PermissionError(f"read-only directory refused: {_redact_user_path(str(path.parent))}")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp_path = path.parent / f".wcos-fh-{secrets.token_hex(8)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
@@ -239,7 +239,7 @@ def _safe_relpath(rel: str) -> pathlib.PurePosixPath:
 def _list_snapshot_dirs(backup_root: pathlib.Path) -> list[pathlib.Path]:
     snaps_dir = backup_root / "snapshots"
     if snaps_dir.is_symlink():
-        raise ValueError(f"refusing symlinked snapshots directory: {snaps_dir}")
+        raise ValueError(f"refusing symlinked snapshots directory: {_redact_user_path(str(snaps_dir))}")
     if not snaps_dir.is_dir():
         return []
     return sorted(
@@ -264,8 +264,11 @@ def _load_manifest(snap_dir: pathlib.Path) -> dict:
         if st.st_size > MAX_MANIFEST_BYTES:
             raise ValueError(f"manifest exceeds safety limit ({MAX_MANIFEST_BYTES} bytes)")
         fd_owned = False
-        with os.fdopen(fd, "r", encoding="utf-8") as fh:
-            raw = fh.read()
+        with os.fdopen(fd, "rb") as fh:
+            raw_bytes = fh.read(MAX_MANIFEST_BYTES + 1)
+        if len(raw_bytes) > MAX_MANIFEST_BYTES:
+            raise ValueError(f"manifest exceeds safety limit ({MAX_MANIFEST_BYTES} bytes)")
+        raw = raw_bytes.decode("utf-8")
     except Exception:
         if fd_owned:
             try:
@@ -298,7 +301,7 @@ def create_snapshot(
 ) -> dict:
     d_res, b_res = _validate_roots(data_root, backup_root)
     if not d_res.is_dir():
-        raise ValueError(f"data_root does not exist: {d_res}")
+        raise ValueError(f"data_root does not exist: {_redact_user_path(str(d_res))}")
     if isinstance(max_snapshots, bool) or max_snapshots < 1 or max_snapshots > MAX_SNAPSHOTS:
         raise ValueError(f"max_snapshots must be between 1 and {MAX_SNAPSHOTS}")
 
@@ -308,7 +311,7 @@ def create_snapshot(
     _best_effort_chmod(b_res, 0o700)
     snaps_dir = b_res / "snapshots"
     if snaps_dir.is_symlink():
-        raise ValueError(f"refusing symlinked snapshots directory: {snaps_dir}")
+        raise ValueError(f"refusing symlinked snapshots directory: {_redact_user_path(str(snaps_dir))}")
     snaps_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     _best_effort_chmod(snaps_dir, 0o700)
 
@@ -491,7 +494,7 @@ def restore_path(
         raise ValueError(f"invalid snapshot_id: {snapshot_id!r}")
     snaps_dir = b_res / "snapshots"
     if snaps_dir.is_symlink():
-        raise ValueError(f"refusing symlinked snapshots directory: {snaps_dir}")
+        raise ValueError(f"refusing symlinked snapshots directory: {_redact_user_path(str(snaps_dir))}")
     snap_dir = snaps_dir / snapshot_id
     if not snap_dir.is_dir() or snap_dir.is_symlink():
         raise ValueError(f"snapshot not found: {snapshot_id}")
@@ -534,10 +537,10 @@ def restore_path(
             for part in pathlib.PurePosixPath(item_rel).parts[:-1]:
                 cur = cur / part
                 if cur.is_symlink():
-                    raise ValueError(f"refusing symlinked restore parent directory: {cur}")
+                    raise ValueError(f"refusing symlinked restore parent directory: {_redact_user_path(str(cur))}")
             dst = target_root / item_rel
             if dst.is_symlink():
-                raise ValueError(f"refusing to overwrite symlink destination: {dst}")
+                raise ValueError(f"refusing to overwrite symlink destination: {_redact_user_path(str(dst))}")
             dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             tmp_path = dst.parent / f".wcos-restore-{secrets.token_hex(8)}.tmp"
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
@@ -547,7 +550,7 @@ def restore_path(
                 if not stat.S_ISREG(os.fstat(src_fd).st_mode):
                     os.close(src_fd)
                     os.close(fd)
-                    raise ValueError(f"refusing non-regular snapshot source: {src}")
+                    raise ValueError(f"refusing non-regular snapshot source: {_redact_user_path(str(src))}")
                 with os.fdopen(fd, "wb") as out_fh, os.fdopen(src_fd, "rb") as in_fh:
                     shutil.copyfileobj(in_fh, out_fh, length=65536)
                     out_fh.flush()

@@ -95,7 +95,8 @@ SSID_KV_RE = re.compile(r'(?i)\b(e?ssid)\s*([:=])\s*(?:"[^"]*"|\'[^\']*\'|[^\s,;
 LINUX_HOME_RE = re.compile(r"(?i)/(?:var/)?home/[^/\\\s\"']+")
 MEDIA_USER_RE = re.compile(r"(?i)/(?:(?:run/)?media|mnt)/[^/\\\s\"']+")
 MACOS_HOME_RE = re.compile(r"(?i)/Users/[^/\\\s\"']+")
-ROOT_HOME_RE = re.compile(r"(?<![A-Za-z0-9_])/root(?=/|$)")
+ROOT_SUBPATH_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])/root/[^/\\\s\"']+")
+ROOT_HOME_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])/root(?=/|$)")
 WIN_HOME_RE = re.compile(r"(?i)([A-Z]:[/\\]+Users[/\\]+)[^/\\\s\"']+")
 SAFE_GENERIC_TOKENS = frozenset({"root", "wcos", "live", "user", "localhost", "linux", "box"})
 
@@ -125,7 +126,7 @@ class SystemCheckError(RuntimeError):
 def _assert_no_traversal_or_symlink(path: Path, label: str, *, allow_virtual: bool = False) -> None:
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
-        raise SystemCheckError(f"empty, NUL, or control-character path refused for {label}: {raw!r}")
+        raise SystemCheckError(f"empty, NUL, or control-character path refused for {label}: {scrub_text(raw)!r}")
     norm_raw = raw.replace("\\", "/")
     if ".." in path.parts or ".." in norm_raw.split("/"):
         raise SystemCheckError(f"path traversal refused for {label}: {scrub_text(raw)}")
@@ -142,9 +143,9 @@ def _assert_no_traversal_or_symlink(path: Path, label: str, *, allow_virtual: bo
     cur = path.parent
     while True:
         if cur.is_symlink():
-            raise SystemCheckError(f"symlinked parent refused for {label}: {cur}")
+            raise SystemCheckError(f"symlinked parent refused for {label}: {scrub_text(str(cur))}")
         if cur.exists() and not cur.is_dir():
-            raise SystemCheckError(f"non-directory ancestor refused for {label}: {cur}")
+            raise SystemCheckError(f"non-directory ancestor refused for {label}: {scrub_text(str(cur))}")
         if cur == cur.parent:
             break
         cur = cur.parent
@@ -156,7 +157,7 @@ def _assert_no_traversal_or_symlink(path: Path, label: str, *, allow_virtual: bo
             or stat.S_ISBLK(st.st_mode)
             or stat.S_ISCHR(st.st_mode)
         ):
-            raise SystemCheckError(f"special file refused for {label}: {path}")
+            raise SystemCheckError(f"special file refused for {label}: {scrub_text(str(path))}")
 
 
 def _strict_json_loads(raw: str) -> Any:
@@ -234,6 +235,7 @@ def scrub_text(text: str, *, extra_tokens: tuple[str, ...] = ()) -> str:
     out = LINUX_HOME_RE.sub("/home/[REDACTED:USER]", out)
     out = MEDIA_USER_RE.sub("/media/[REDACTED:USER]", out)
     out = MACOS_HOME_RE.sub("/Users/[REDACTED:USER]", out)
+    out = ROOT_SUBPATH_RE.sub("/root/[REDACTED:USER]", out)
     out = ROOT_HOME_RE.sub("/<user-dir>", out)
     out = WIN_HOME_RE.sub(r"\1[REDACTED:USER]", out)
     for tok in extra_tokens:
@@ -615,15 +617,15 @@ def inspect_dmesg_errors(
     if dmesg_file is not None:
         _assert_no_traversal_or_symlink(dmesg_file, "dmesg file")
         if not dmesg_file.is_file():
-            raise SystemCheckError(f"dmesg file not found: {dmesg_file}")
+            raise SystemCheckError(f"dmesg file not found: {scrub_text(str(dmesg_file))}")
         fd = os.open(dmesg_file, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
         owned_fd = True
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
-                raise SystemCheckError(f"dmesg file must be a regular file: {dmesg_file}")
+                raise SystemCheckError(f"dmesg file must be a regular file: {scrub_text(str(dmesg_file))}")
             if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
-                raise SystemCheckError(f"dmesg file is unreadable: {dmesg_file}")
+                raise SystemCheckError(f"dmesg file is unreadable: {scrub_text(str(dmesg_file))}")
             if st.st_size > MAX_DMESG_BYTES:
                 raise SystemCheckError(f"dmesg file exceeds size cap ({MAX_DMESG_BYTES} bytes)")
             owned_fd = False
@@ -699,7 +701,7 @@ def _run_optional_hook(
     if explicit_path is not None:
         _assert_no_traversal_or_symlink(explicit_path, f"{name} hook")
         if not explicit_path.is_file():
-            raise SystemCheckError(f"{name} hook not found: {explicit_path}")
+            raise SystemCheckError(f"{name} hook not found: {scrub_text(str(explicit_path))}")
         hook_path = explicit_path
     else:
         for cand in default_candidates:
@@ -870,7 +872,7 @@ def choose_output_base(
 
     _assert_no_traversal_or_symlink(tmp_dir, "tmp_dir")
     if _is_readonly_target(tmp_dir):
-        raise SystemCheckError(f"tmp_dir is read-only: {tmp_dir}")
+        raise SystemCheckError(f"tmp_dir is read-only: {scrub_text(str(tmp_dir))}")
     tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     return tmp_dir, "tmp"
 
