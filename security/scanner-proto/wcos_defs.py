@@ -27,7 +27,7 @@ import definitions as d  # noqa: E402
 DEFAULT_KEYS = "/usr/lib/wcos/security/keys"  # read-only, verified /usr (moved from /etc, Dec 15, 2026)
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)]+)",
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)]+|/root(?:/[^/\\\s'\"`:;,)]*)?|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)]+)",
     re.IGNORECASE,
 )
 
@@ -95,6 +95,8 @@ def main(argv=None) -> int:
         rv = getattr(a, "rust_verifier", None)
         if rv is not None:
             rv = _check_safe_path(rv, "--rust-verifier")
+            if os.path.isdir(rv):
+                raise d.DefinitionsError("invalid_path", "refusing directory for --rust-verifier")
         keys = d.load_keys(keys_dir)
         if a.cmd == "verify":
             m = d.verify_set(source_dir, keys)

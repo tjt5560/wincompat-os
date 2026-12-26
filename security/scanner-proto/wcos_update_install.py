@@ -43,7 +43,9 @@ def install(download_dir: str, store: str, keys_dir: str, health_check=d.engine_
         try:
             u._check_safe_path(pth, label)
         except OSError as e:
-            raise d.DefinitionsError("bad_source", str(e)) from None
+            raise d.DefinitionsError("bad_source", u._scrub_user_path(e)) from None
+    if os.path.exists(download_dir) and not os.path.isdir(download_dir):
+        raise d.DefinitionsError("bad_source", "download directory is not a directory")
     ready = os.path.join(download_dir, "ready")
     source = os.path.join(download_dir, "set")
     if os.path.islink(ready):

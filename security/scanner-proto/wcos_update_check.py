@@ -81,7 +81,7 @@ def _reject_constant(token: str):
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)]+)",
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)]+|/root(?:/[^/\\\s'\"`:;,)]*)?|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)]+)",
     re.IGNORECASE,
 )
 
@@ -189,7 +189,7 @@ def read_setting(directory: str) -> dict:
             parse_source(s["mirror"])
         return s
     except (OSError, ValueError, TypeError, RecursionError, CheckError) as e:
-        raise CheckError("setting_unreadable", f"{path}: {e}") from None
+        raise CheckError("setting_unreadable", f"{_scrub_user_path(path)}: {_scrub_user_path(e)}") from None
 
 
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
@@ -214,7 +214,7 @@ def _write_json(path: str, obj: dict, mode: int = 0o640) -> None:
     try:
         d._write_file(tmp, json.dumps(obj, sort_keys=True, allow_nan=False).encode() + b"\n", mode)
         if os.path.islink(path):
-            raise OSError(f"refusing symlink target: {path}")
+            raise OSError(f"refusing symlink target: {_scrub_user_path(path)}")
         os.replace(tmp, path)
         d._fsync_dir(parent)
     except BaseException:
@@ -234,6 +234,8 @@ def change_setting(directory: str, mode: str | None = None, mirror: str | None =
             raise
         s = {"mirror": None}
     if mode is not None:
+        if mode not in MODES:
+            raise CheckError("bad_setting", f"invalid mode: {mode!r}")
         s["mode"] = mode
     if mirror is not None:
         if mirror != "none":
@@ -285,7 +287,7 @@ def request_install(setting_dir: str) -> dict:
     try:
         _assert_writable_dir(setting_dir, "setting directory")
     except OSError as e:
-        raise CheckError("io", f"cannot write install request marker: {e.strerror or e}") from None
+        raise CheckError("io", f"cannot write install request marker: {_scrub_user_path(e.strerror or e)}") from None
     flags = (
         os.O_WRONLY
         | os.O_CREAT
@@ -297,7 +299,7 @@ def request_install(setting_dir: str) -> dict:
     try:
         os.close(os.open(os.path.join(setting_dir, REQUEST_NAME), flags, 0o660))
     except OSError as e:
-        raise CheckError("io", f"cannot write install request marker: {e.strerror or e}") from None
+        raise CheckError("io", f"cannot write install request marker: {_scrub_user_path(e.strerror or e)}") from None
     return {"state": "requested"}
 
 
@@ -305,10 +307,10 @@ def take_request(setting_dir: str) -> bool:
     try:
         _check_safe_path(setting_dir, "setting directory")
     except OSError as e:
-        raise CheckError("setting_unreadable", f"{setting_dir}: {e}") from None
+        raise CheckError("setting_unreadable", f"{_scrub_user_path(setting_dir)}: {_scrub_user_path(e)}") from None
     req = os.path.join(setting_dir, REQUEST_NAME)
     if os.path.islink(req):
-        raise CheckError("setting_unreadable", f"{req}: request marker is a symlink")
+        raise CheckError("setting_unreadable", f"{_scrub_user_path(req)}: request marker is a symlink")
     try:
         os.remove(req)
         return True
@@ -384,6 +386,11 @@ def check(setting_dir: str, store: str, keys_dir: str, pressed: bool = False, no
         return {"state": "no_server_chosen"}
     source = parse_source(url)
     try:
+        _check_safe_path(store, "store directory")
+        _check_safe_path(keys_dir, "keys directory")
+    except OSError as e:
+        raise CheckError("bad_source", _scrub_user_path(e)) from None
+    try:
         keys = d.load_keys(keys_dir)        # without a key no answer could be trusted, so don't ask
         state = d.DefinitionStore(store, keys).load_state()
         installed = state["highest_sequence"]
@@ -394,7 +401,7 @@ def check(setting_dir: str, store: str, keys_dir: str, pressed: bool = False, no
             got[name] = get(source, name, limit)
         m = d.verify_and_parse(got["manifest.json"], got["manifest.sig"], keys)
     except d.DefinitionsError as e:
-        raise CheckError(e.code, str(e)) from None
+        raise CheckError(e.code, _scrub_user_path(e)) from None
     if m["expires_ts"] <= now():
         raise CheckError("expired", "the server's list is out of date")
     if m["created_ts"] > now() + d.CLOCK_SKEW:
