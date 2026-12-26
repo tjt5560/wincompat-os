@@ -9495,3 +9495,35 @@ timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.report-and-shell-scripts-root-pii-scrub-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_report_and_shell_scripts_root_pii_scrub_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.shell-scripts-bare-root-space-pii-scrub-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_kernel_shell_scripts_bare_root_space_pii_scrub_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.rootfs-preservation-and-explanation-scrub-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_rootfs_preservation_and_explanation_scrub_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.modules-space-terminated-bare-root-pii-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_testing_modules_space_terminated_bare_root_pii_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
