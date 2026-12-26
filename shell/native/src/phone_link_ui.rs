@@ -215,11 +215,13 @@ fn is_safe_abs_local_path(p: &Path) -> bool {
     }
     if p.components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return false;
     }
+    let vfs = format!("/{}", s.trim_start_matches('/'));
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == sys_prefix[..sys_prefix.len() - 1] {
+        if vfs.starts_with(sys_prefix) || vfs == sys_prefix[..sys_prefix.len() - 1] {
             return false;
         }
     }
@@ -623,11 +625,13 @@ fn is_safe_phone_link_path(path: &Path) -> bool {
         || path
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return false;
     }
+    let vfs = format!("/{}", raw.trim_start_matches('/'));
     for sys in ["/dev/", "/proc/", "/sys/"] {
-        if raw.starts_with(sys) || raw == sys[..sys.len() - 1] {
+        if vfs.starts_with(sys) || vfs == sys[..sys.len() - 1] {
             return false;
         }
     }
@@ -705,8 +709,12 @@ pub fn check_phone_link_state_dir_writable(state_path: &Path) -> Result<(), &'st
     let Ok(meta) = std::fs::symlink_metadata(dir) else {
         return Err("Phone Link state folder is unavailable.");
     };
+    use std::os::unix::fs::PermissionsExt;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err("Phone Link state folder must be a regular directory.");
+    }
+    if (meta.permissions().mode() & 0o222) == 0 {
+        return Err("Live USB session is read-only; Phone Link pairing cannot be saved.");
     }
     const O_NOFOLLOW: i32 = 0x20000;
     const O_CLOEXEC: i32 = 0x80000;
