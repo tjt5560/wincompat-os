@@ -637,6 +637,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.smoke-core-and-signoff-scripts-baremetal-strict-parity-contract",
         "security.installer-gate-rollback-drop-link-and-rules-baremetal-strict-parity-contract",
         "compat.compat-c-helpers-and-peloader-baremetal-strict-parity-contract",
+        "testing.phase-exits-preview-and-quiet-scripts-baremetal-strict-parity-contract",
+        "shell.shell-clean-archive-and-readonly-live-usb-e2e-parity-contract",
     ),
 }
 

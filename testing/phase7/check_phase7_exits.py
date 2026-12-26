@@ -36,7 +36,7 @@ EXCLUDED_PREFIXES = (
 FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
 
 _PII_PATH_RE = re.compile(
-    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
 )
 
 
@@ -78,8 +78,8 @@ def _reject_special_or_symlink(path: Path | str) -> Path:
     if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"refusing invalid path: {path!r}")
     path = Path(raw)
-    if ".." in path.parts:
-        raise ValueError(f"refusing parent traversal in path: {path}")
+    if ".." in raw.replace("\\", "/").split("/") or ".." in path.parts:
+        raise ValueError(f"refusing parent traversal in path: {_scrub_pii(str(path))}")
     abs_norm = os.path.normpath(os.path.abspath(raw))
     real_norm = os.path.normpath(os.path.realpath(abs_norm))
     for cand in (raw, abs_norm, real_norm):
@@ -460,10 +460,10 @@ def _assert_writable_dir(path: Path, label: str = "directory") -> Path:
         raise PermissionError(f"{label}: read-only directory ({_scrub_pii(str(target))})")
     try:
         vfs = os.statvfs(target)
-        if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
-            raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
     except OSError:
-        pass
+        vfs = None
+    if vfs is not None and hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+        raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
     return p
 
 
@@ -481,7 +481,8 @@ def write_evidence_bundle(
     except FileNotFoundError:
         st_existing = None
     if st_existing is not None and not stat.S_ISREG(st_existing.st_mode):
-        raise ValueError(f"refusing non-regular evidence destination: {dest}")
+        raise ValueError(f"refusing non-regular evidence destination: {_scrub_pii(str(dest))}")
+    _assert_writable_dir(dest.parent, label="evidence directory")
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         rel_plan = str(plan_path.resolve().relative_to(repo_root.resolve()))

@@ -34,7 +34,7 @@ EXCLUDED_PREFIXES = (
 FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
 
 _PII_PATH_RE = re.compile(
-    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
 )
 
 
@@ -51,8 +51,8 @@ def _reject_special_or_symlink(path: Path | str) -> Path:
     if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"refusing invalid path: {path!r}")
     path = Path(raw)
-    if ".." in path.parts:
-        raise ValueError(f"refusing parent traversal in path: {path}")
+    if ".." in raw.replace("\\", "/").split("/") or ".." in path.parts:
+        raise ValueError(f"refusing parent traversal in path: {_scrub_pii(str(path))}")
     abs_norm = os.path.normpath(os.path.abspath(raw))
     real_norm = os.path.normpath(os.path.realpath(abs_norm))
     for cand in (raw, abs_norm, real_norm):

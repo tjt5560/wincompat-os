@@ -7331,3 +7331,21 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+[[test]]
+name = "shell.shell-clean-archive-and-readonly-live-usb-e2e-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_clean_archive_and_readonly_live_usb_e2e_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+[[test]]
+name = "testing.phase-exits-preview-and-quiet-scripts-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_phase_exits_preview_and_quiet_scripts_baremetal_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30

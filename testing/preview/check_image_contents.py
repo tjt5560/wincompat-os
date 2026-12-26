@@ -60,7 +60,7 @@ def _has_control_chars(value: str) -> bool:
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media)/[^/\s'\":\)]+|[A-Za-z]:\\Users\\[^\\\s'\":\)]+|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
 )
 
 
@@ -92,8 +92,8 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     raw = str(path)
     if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise CheckError(f"{label}: empty, NUL, or control-character path")
-    if ".." in path.parts:
-        raise CheckError(f"{label}: refusing parent traversal in {path}")
+    if ".." in raw.replace("\\", "/").split("/") or ".." in path.parts:
+        raise CheckError(f"{label}: refusing parent traversal in {_scrub_pii(str(path))}")
     if _is_forbidden_sys_path(raw):
         raise CheckError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
@@ -110,6 +110,35 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     if _is_forbidden_sys_path(resolved):
         raise CheckError(f"{label}: refusing resolved system path {resolved}")
     return path
+
+
+def _safe_chmod(path: pathlib.Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def _assert_writable_dir(path: pathlib.Path, label: str = "directory") -> pathlib.Path:
+    p = _assert_safe_path(path, label=label)
+    target = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    try:
+        st = os.lstat(target)
+    except OSError as exc:
+        raise CheckError(f"{label}: inaccessible directory ({_scrub_pii(str(target))})") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise CheckError(f"{label}: not a directory ({_scrub_pii(str(target))})")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(target, os.W_OK):
+        raise PermissionError(f"{label}: read-only directory ({_scrub_pii(str(target))})")
+    try:
+        vfs = os.statvfs(target)
+    except OSError:
+        vfs = None
+    if vfs is not None and hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+        raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
+    return p
 
 
 def _strict_json_loads(raw):
@@ -389,7 +418,9 @@ def unpack(target, tmp):
     except OSError as e:
         raise CheckError(f"cannot stat target {target}: {e}") from e
     if not stat.S_ISREG(st.st_mode):
-        raise CheckError(f"refusing non-regular target: {target}")
+        raise CheckError(f"refusing non-regular target: {_scrub_pii(str(target))}")
+    if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+        raise CheckError(f"target has no read permission bits: {_scrub_pii(str(target))}")
     names = target.name
     flag = f"--use-compress-program={tool('zstd')}" if names.endswith(".tar.zst") else "-z"
     if not names.endswith((".tar.zst", ".tar.gz", ".tgz")):
@@ -408,7 +439,8 @@ def check_target(target, repo, override=None):
     _assert_safe_path(pathlib.Path(repo), label="--repo")
     with tempfile.TemporaryDirectory(prefix="wcos-image-contents-") as t:
         tmp = pathlib.Path(t)
-        os.chmod(tmp, 0o700)
+        _safe_chmod(tmp, 0o700)
+        _assert_writable_dir(tmp / "bundle", label="unpack temp directory")
         (tmp / "bundle").mkdir(mode=0o700)
         bundle = unpack(target, tmp / "bundle")
         try:
@@ -427,8 +459,11 @@ def check_target(target, repo, override=None):
         print(f"=== {target.name}: {variant} image against {commit[:12]} ===", flush=True)
         img_path = _assert_safe_path(bundle / image, label="packaged image")
         try:
-            if not stat.S_ISREG(os.lstat(img_path).st_mode):
+            img_st = os.lstat(img_path)
+            if not stat.S_ISREG(img_st.st_mode):
                 raise CheckError(f"{target.name}: packaged image is not a regular file")
+            if (stat.S_IMODE(img_st.st_mode) & 0o444) == 0:
+                raise CheckError(f"{target.name}: packaged image has no read permission bits")
         except OSError as e:
             raise CheckError(f"{target.name}: packaged image missing or unreadable ({e})") from e
         raw = tmp / "image.raw"

@@ -34,6 +34,22 @@ MAX_IDLE_SECONDS = 3600
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
+_PII_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _safe_chmod(path: pathlib.Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def _is_forbidden_sys_path(raw: str) -> bool:
     norm = os.path.normpath(raw)
     return any(norm == pref or norm.startswith(pref + "/") for pref in _FORBIDDEN_SYS_PREFIXES)
@@ -48,8 +64,8 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     if not isinstance(raw, str) or not raw or not raw.strip() or _has_control_chars(raw):
         raise ValueError(f"{label}: empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw)
-    if ".." in p.parts:
-        raise ValueError(f"{label}: refusing parent traversal in {p}")
+    if ".." in raw.replace("\\", "/").split("/") or ".." in p.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {_scrub_pii(str(p))}")
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {p}")
     cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
@@ -72,6 +88,28 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
         raise ValueError(f"{label}: refusing resolved system path {resolved}")
+    return p
+
+
+def _assert_writable_dir(path, label: str = "directory") -> pathlib.Path:
+    p = _assert_safe_path(path, label=label)
+    target = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    try:
+        st = os.lstat(target)
+    except OSError as exc:
+        raise ValueError(f"{label}: inaccessible directory ({_scrub_pii(str(target))})") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label}: not a directory ({_scrub_pii(str(target))})")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(target, os.W_OK):
+        raise PermissionError(f"{label}: read-only directory ({_scrub_pii(str(target))})")
+    try:
+        vfs = os.statvfs(target)
+    except OSError:
+        vfs = None
+    if vfs is not None and hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+        raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
     return p
 
 
@@ -103,7 +141,9 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int = MAX_SOURCE_BYTES, la
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: refusing non-regular file {path}")
+            raise ValueError(f"{label}: refusing non-regular file {_scrub_pii(str(path))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label}: file has no read permission bits ({_scrub_pii(str(path))})")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
         chunks = []
@@ -340,7 +380,7 @@ def main(argv=None):
         if args.inside is not None:
             args.inside = _assert_safe_path(args.inside, label="--inside")
     except ValueError as exc:
-        print(f"shell_quiet: ERROR {exc}", file=sys.stderr)
+        print(f"shell_quiet: ERROR {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
     if args.inside:
         return inside(args.inside, args.out, args.idle)
@@ -355,11 +395,12 @@ def main(argv=None):
                 print(f"SKIP: missing {', '.join(lacks)}, so P12 and the live half of P11 are not shown")
                 return 77
             out = args.out or ROOT / "testing/results/shell-quiet" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+            _assert_writable_dir(out, label="--out")
             out.mkdir(parents=True, exist_ok=True, mode=0o700)
             problems = live(args.bin.resolve(), out, args.idle)
             print(f"  pictures for a person to check: {os.path.relpath(out, ROOT)}")
     except (ValueError, OSError) as exc:
-        print(f"shell_quiet: ERROR {exc}", file=sys.stderr)
+        print(f"shell_quiet: ERROR {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
     for p in problems:
         print(f"  problem: {p}")

@@ -67,7 +67,7 @@ def _has_control_chars(raw: str) -> bool:
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media)/[^/\s'\":\)]+|[A-Za-z]:\\Users\\[^\\\s'\":\)]+|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
 )
 
 
@@ -80,8 +80,8 @@ def _assert_safe_path(path: Path | str, label: str = "path") -> Path:
     if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"{label}: empty, NUL, or control-character path")
     p = Path(raw)
-    if ".." in p.parts:
-        raise ValueError(f"{label}: refusing parent traversal in {p}")
+    if ".." in raw.replace("\\", "/").split("/") or ".." in p.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {_scrub_pii(str(p))}")
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {p}")
     cur = p if p.is_absolute() else (Path.cwd() / p)
@@ -191,6 +191,8 @@ def verify_live_iso_artifact(iso_path: Path, expected_sha256: str | None = None)
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             return False, f"ISO is not a regular file: {iso_path.name}", ""
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            return False, f"ISO has no read permission bits: {iso_path.name}", ""
         if st.st_size <= 0:
             return False, f"ISO is empty: {iso_path.name}", ""
         h = hashlib.sha256()
@@ -377,7 +379,7 @@ def evaluate_evidence_dir(evidence_dir: Path, iso_path: Path | None = None) -> d
                     res["detail"] = f"{res['detail']}; {iso_msg}"
             results.append(res)
         except Exception as exc:
-            results.append({"exit": exit_num, "name": name, "passed": False, "detail": str(exc)})
+            results.append({"exit": exit_num, "name": name, "passed": False, "detail": _scrub_pii(str(exc))})
     passed_count = sum(1 for r in results if r["passed"])
     return {
         "mode": "evidence",
@@ -753,7 +755,7 @@ def main(argv: list[str] | None = None) -> int:
                 "passed": False,
                 "passed_count": 0,
                 "total_exits": 6,
-                "exits": [{"exit": 1, "name": "live_evidence_load", "passed": False, "detail": str(exc)}],
+                "exits": [{"exit": 1, "name": "live_evidence_load", "passed": False, "detail": _scrub_pii(str(exc))}],
             }
         tag = "PHASE5-LIVE-EVIDENCE"
     elif args.evidence_dir is not None:
@@ -765,7 +767,7 @@ def main(argv: list[str] | None = None) -> int:
                 "passed": False,
                 "passed_count": 0,
                 "total_exits": 6,
-                "exits": [{"exit": 1, "name": "evidence_dir_load", "passed": False, "detail": str(exc)}],
+                "exits": [{"exit": 1, "name": "evidence_dir_load", "passed": False, "detail": _scrub_pii(str(exc))}],
             }
         tag = "PHASE5-EXITS-1-6"
     else:
@@ -777,7 +779,7 @@ def main(argv: list[str] | None = None) -> int:
                 "passed": False,
                 "passed_count": 0,
                 "total_exits": 6,
-                "exits": [{"exit": 1, "name": "dry_run_load", "passed": False, "detail": str(exc)}],
+                "exits": [{"exit": 1, "name": "dry_run_load", "passed": False, "detail": _scrub_pii(str(exc))}],
             }
         tag = "PHASE5-EXITS-1-6-DRYRUN"
 
