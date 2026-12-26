@@ -160,6 +160,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -208,8 +212,11 @@ case "$ACCEL" in auto|kvm|tcg) ;; *) echo "run-wcos: --accel must be auto, kvm o
 [[ "$WAIT_IDLE" =~ ^[0-9]+$ ]] && [ "$WAIT_IDLE" -le 86400 ] || { echo "run-wcos: --wait-idle must be an integer 0..86400" >&2; exit 2; }
 [ -z "$TIMEOUT" ] || [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "run-wcos: --timeout must be a positive integer" >&2; exit 2; }
 [ -z "$MEM" ] || [[ "$MEM" =~ ^[1-9][0-9]*[MmGg]?$ ]] || { echo "run-wcos: --mem must be a positive size like 512M or 3G" >&2; exit 2; }
-[[ "$CPU" =~ ^[A-Za-z0-9._,+:-]+$ ]] || { echo "run-wcos: invalid --cpu value: $CPU" >&2; exit 2; }
-if [ -n "$BUNDLE" ]; then _reject_unsafe_path "--bundle" "$BUNDLE"; fi
+[[ "$CPU" =~ ^[A-Za-z0-9._,+:-]+$ ]] || { echo "run-wcos: invalid --cpu value: $(_scrub_path "$CPU")" >&2; exit 2; }
+if [ -n "$BUNDLE" ]; then
+  _reject_unsafe_path "--bundle" "$BUNDLE"
+  if [ -e "$BUNDLE" ] && [ ! -d "$BUNDLE" ]; then echo "run-wcos: --bundle exists and is not a directory: $(_scrub_path "$BUNDLE")" >&2; exit 2; fi
+fi
 if [ -n "$RESULTS" ]; then
   _reject_unsafe_path "--results" "$RESULTS"
   if [ -e "$RESULTS" ] && [ ! -d "$RESULTS" ]; then
@@ -251,7 +258,7 @@ if [ -z "${WCOS_RUN_TEE:-}" ]; then
   LIVE_NOTE=""; LIVE_TARGET=""
   if [ "$LIVE_LOG" = none ]; then LIVE_NOTE="live log disabled (--live-log none)"
   elif [ -f "$LIVE_LOG" ] && [ -w "$LIVE_LOG" ]; then LIVE_TARGET="$LIVE_LOG"
-  else LIVE_NOTE="live log $LIVE_LOG does not exist or is not writable; skipping it (not creating it)"; fi
+  else LIVE_NOTE="live log $(_scrub_path "$LIVE_LOG") does not exist or is not writable; skipping it (not creating it)"; fi
   export WCOS_RUN_LIVE_NOTE="$LIVE_NOTE"
   if [ -n "$LIVE_TARGET" ]; then
     case "$ACCEL" in
@@ -281,7 +288,7 @@ finish() {  # finish <exit code>
     elif [ -r /dev/kvm ] && [ -w /dev/kvm ]; then a=kvm
     else a=tcg; fi
   fi
-  echo "run-wcos: log: $LOG"
+  echo "run-wcos: log: $(_scrub_path "$LOG")"
   echo "WCOS-RUN: test=$TEST accel=$a exit=$1 secs=$QEMU_SECS"
   exit "$1"
 }
@@ -289,7 +296,7 @@ fail() { echo "run-wcos: ERROR: $1"; finish "${2:-2}"; }
 
 echo "run-wcos: test=$TEST bundle=$BUNDLE results=$RESULTS host=$(hostname) started $(date '+%Y-%m-%d %H:%M:%S %Z')"
 [ -z "${WCOS_RUN_LIVE_NOTE:-}" ] || echo "run-wcos: note: $WCOS_RUN_LIVE_NOTE"
-[ -d "$BUNDLE" ] || fail "bundle directory $BUNDLE not found"
+[ -d "$BUNDLE" ] || fail "bundle directory $(_scrub_path "$BUNDLE") not found"
 command -v qemu-system-x86_64 >/dev/null || fail "qemu-system-x86_64 not installed"
 command -v timeout >/dev/null || fail "timeout (coreutils) not installed"
 

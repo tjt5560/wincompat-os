@@ -135,6 +135,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${_rp_label}: $(_scrub_path "$_rp_parent")" >&2
       exit 2
     fi
+    if [ -e "$_rp_parent" ] && [ ! -d "$_rp_parent" ]; then
+      echo "error: refusing non-directory ancestor in ${_rp_label}: $(_scrub_path "$_rp_parent")" >&2
+      exit 2
+    fi
     _rp_cur="$_rp_parent"
   done
   _rp_check_dir="$(dirname -- "$_rp_p")"
@@ -149,15 +153,23 @@ _reject_unsafe_path() {
   fi
 }
 
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "usage: wcos-diag.sh"
+  exit 0
+fi
 if [ "$#" -gt 0 ]; then
   echo "usage: wcos-diag.sh" >&2
   exit 2
 fi
 DIAG_TMP=""
 trap '[ -z "$DIAG_TMP" ] || rm -rf "$DIAG_TMP"' EXIT INT TERM
-export HOME=/root WINEPREFIX=/root/.wine
+if [ "${HOME+set}" != "set" ]; then HOME=/root; fi
+if [ "${WINEPREFIX+set}" != "set" ]; then WINEPREFIX="$HOME/.wine"; fi
+export HOME WINEPREFIX
 _reject_unsafe_path "HOME" "$HOME"
+if [ -e "$HOME" ] && [ ! -d "$HOME" ]; then echo "error: HOME must be a directory: $(_scrub_path "$HOME")" >&2; exit 2; fi
 _reject_unsafe_path "WINEPREFIX" "$WINEPREFIX"
+if [ -e "$WINEPREFIX" ] && [ ! -d "$WINEPREFIX" ]; then echo "error: WINEPREFIX must be a directory: $(_scrub_path "$WINEPREFIX")" >&2; exit 2; fi
 echo "WCOS-DIAG: start"
 echo "cpu flags: $(head -c 65536 /proc/cpuinfo | grep -o -w -E 'la57|lm|pku|umip' | sort | uniq -c | tr '\n' ' ')"
 echo "mmap_min_addr=$(head -c 256 /proc/sys/vm/mmap_min_addr) vsyscall32=$(head -c 256 /proc/sys/abi/vsyscall32 2>&1)"

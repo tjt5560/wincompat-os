@@ -141,6 +141,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${_rp_label}: $(_scrub_path "$_rp_parent")" >&2
       exit 2
     fi
+    if [ -e "$_rp_parent" ] && [ ! -d "$_rp_parent" ]; then
+      echo "error: refusing non-directory ancestor in ${_rp_label}: $(_scrub_path "$_rp_parent")" >&2
+      exit 2
+    fi
     _rp_cur="$_rp_parent"
   done
   _rp_check_dir="$(dirname -- "$_rp_p")"
@@ -155,6 +159,10 @@ _reject_unsafe_path() {
   fi
 }
 
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "usage: wcos-wine-tests.sh"
+  exit 0
+fi
 if [ "$#" -gt 0 ]; then
   echo "usage: wcos-wine-tests.sh" >&2
   exit 2
@@ -167,13 +175,15 @@ if [ "${HOME+set}" != "set" ]; then HOME=/var/lib/wcos-app; fi
 if [ "${WINEPREFIX+set}" != "set" ]; then WINEPREFIX="$HOME/.wine"; fi
 export HOME WINEPREFIX
 _reject_unsafe_path "HOME" "$HOME"
+if [ -e "$HOME" ] && [ ! -d "$HOME" ]; then echo "error: HOME must be a directory: $(_scrub_path "$HOME")" >&2; exit 2; fi
 _reject_unsafe_path "WINEPREFIX" "$WINEPREFIX"
+if [ -e "$WINEPREFIX" ] && [ ! -d "$WINEPREFIX" ]; then echo "error: WINEPREFIX must be a directory: $(_scrub_path "$WINEPREFIX")" >&2; exit 2; fi
 _reject_readonly_dir "HOME" "$HOME"
 _reject_readonly_dir "WINEPREFIX" "$WINEPREFIX"
 if [ -n "${WCOS_WINE_TEMPLATE:-}" ]; then
   _reject_unsafe_path "WCOS_WINE_TEMPLATE" "$WCOS_WINE_TEMPLATE"
   _reject_unreadable_file "WCOS_WINE_TEMPLATE" "$WCOS_WINE_TEMPLATE"
-  if [ -L "$WCOS_WINE_TEMPLATE" ] || [ -p "$WCOS_WINE_TEMPLATE" ]; then
+  if [ -L "$WCOS_WINE_TEMPLATE" ] || [ -p "$WCOS_WINE_TEMPLATE" ] || { [ -e "$WCOS_WINE_TEMPLATE" ] && [ ! -d "$WCOS_WINE_TEMPLATE" ]; }; then
     echo "error: refusing non-directory WCOS_WINE_TEMPLATE: $(_scrub_path "$WCOS_WINE_TEMPLATE")" >&2
     exit 2
   fi

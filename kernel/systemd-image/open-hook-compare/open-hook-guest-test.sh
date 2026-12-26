@@ -165,6 +165,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -180,7 +184,15 @@ _reject_unsafe_path() {
     esac
   fi
 }
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "usage: $0 IMAGE OUTDIR"
+  exit 0
+fi
 [ $# -eq 2 ] || { echo "usage: $0 IMAGE OUTDIR" >&2; exit 2; }
+if [[ "$1" == -* ]]; then
+  echo "error: unknown option: $(_scrub_path "$1")" >&2
+  exit 2
+fi
 _reject_unsafe_path "IMAGE" "$1"
 if [ -L "$1" ] || [ -p "$1" ] || [ -d "$1" ] || [ ! -f "$1" ]; then
   echo "error: IMAGE must be an existing regular file: $(_scrub_path "$1")" >&2; exit 2
