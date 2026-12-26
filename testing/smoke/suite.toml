@@ -8143,3 +8143,27 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.apps-runtime-and-launcher-python-parity-and-hygiene-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_apps_runtime_and_launcher_python_parity_and_hygiene_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.minipc-and-pc-runner-docs-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/minipc/tests/test_minipc_and_pc_runner_docs_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.docs-shell-ux-lessons-and-shell-tests-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_docs_shell_ux_lessons_and_shell_tests_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
