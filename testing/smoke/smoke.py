@@ -96,7 +96,8 @@ _USR_MERGE_SYMLINKS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
 _TEST_NAME_BAD_RE = re.compile(r"[/\\\x00-\x1f\x7f]")
 
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    re.IGNORECASE,
 )
 
 
@@ -105,7 +106,8 @@ def _scrub_pii(text: str) -> str:
 
 
 def _is_virtual_fs_path(raw: str) -> bool:
-    norm = os.path.normpath(raw)
+    collapsed = "/" + raw.lstrip("/") if raw.startswith("/") else raw
+    norm = os.path.normpath(collapsed)
     return any(norm == r or norm.startswith(r + "/") for r in _VIRTUAL_FS_ROOTS)
 
 
@@ -199,10 +201,12 @@ def _assert_writable_dir(path, *, label="directory") -> pathlib.Path:
         raise PermissionError(f"{label}: read-only directory ({_scrub_pii(str(target))})")
     try:
         vfs = os.statvfs(target)
-        if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
-            raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
     except OSError:
-        pass
+        vfs = None
+    if vfs is not None and hasattr(os, "ST_RDONLY"):
+        fl = getattr(vfs, "f_flag", None)
+        if isinstance(fl, int) and (fl & os.ST_RDONLY):
+            raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
     return p
 
 

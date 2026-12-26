@@ -48,12 +48,14 @@ _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
 def _is_forbidden_sys_path(raw: str) -> bool:
-    norm = os.path.normpath(raw)
+    collapsed = "/" + raw.lstrip("/") if raw.startswith("/") else raw
+    norm = os.path.normpath(collapsed)
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    re.IGNORECASE,
 )
 
 

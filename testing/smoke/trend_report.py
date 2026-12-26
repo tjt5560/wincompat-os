@@ -58,7 +58,8 @@ _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
 def _is_forbidden_sys_path(raw: str) -> bool:
-    norm = os.path.normpath(raw)
+    collapsed = "/" + raw.lstrip("/") if raw.startswith("/") else raw
+    norm = os.path.normpath(collapsed)
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
@@ -140,7 +141,8 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
 
 
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    re.IGNORECASE,
 )
 _FAT_FCHMOD_ERRNOS = frozenset(
     e for e in (
@@ -167,12 +169,14 @@ def _best_effort_fchmod(fd: int, mode: int) -> None:
 def _check_writable_dir(parent: pathlib.Path) -> None:
     try:
         stv = os.statvfs(str(parent))
-        if getattr(os, "ST_RDONLY", 0) and (stv.f_flag & os.ST_RDONLY):
-            raise PermissionError(f"output parent is on a read-only filesystem: {parent}")
     except OSError:
-        pass
+        stv = None
+    if stv is not None and hasattr(os, "ST_RDONLY"):
+        fl = getattr(stv, "f_flag", None)
+        if isinstance(fl, int) and (fl & os.ST_RDONLY):
+            raise PermissionError(f"output parent is on a read-only filesystem: {_scrub_pii(str(parent))}")
     if not os.access(str(parent), os.W_OK | os.X_OK):
-        raise PermissionError(f"output parent is not writable: {parent}")
+        raise PermissionError(f"output parent is not writable: {_scrub_pii(str(parent))}")
 
 
 def _assert_writable_dir(path: pathlib.Path, label: str = "directory") -> pathlib.Path:
@@ -191,10 +195,12 @@ def _assert_writable_dir(path: pathlib.Path, label: str = "directory") -> pathli
     if hasattr(os, "statvfs"):
         try:
             vfs = os.statvfs(cur)
-            if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(cur))})")
         except OSError:
-            pass
+            vfs = None
+        if vfs is not None and hasattr(os, "ST_RDONLY"):
+            fl = getattr(vfs, "f_flag", None)
+            if isinstance(fl, int) and (fl & os.ST_RDONLY):
+                raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(cur))})")
     return p
 
 

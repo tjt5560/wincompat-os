@@ -59,7 +59,8 @@ _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
 def _is_forbidden_sys_path(raw: str) -> bool:
-    norm = os.path.normpath(raw)
+    collapsed = "/" + raw.lstrip("/") if raw.startswith("/") else raw
+    norm = os.path.normpath(collapsed)
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
@@ -68,7 +69,8 @@ def _has_control_chars(raw: str) -> bool:
 
 
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    re.IGNORECASE,
 )
 
 
@@ -181,10 +183,12 @@ def _assert_writable_dir(path: pathlib.Path, label: str = "directory") -> pathli
     if hasattr(os, "statvfs"):
         try:
             vfs = os.statvfs(cur)
-            if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(cur))})")
         except OSError:
-            pass
+            vfs = None
+        if vfs is not None and hasattr(os, "ST_RDONLY"):
+            fl = getattr(vfs, "f_flag", None)
+            if isinstance(fl, int) and (fl & os.ST_RDONLY):
+                raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(cur))})")
     return p
 
 
