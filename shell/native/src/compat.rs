@@ -467,11 +467,18 @@ pub fn load_records_from_file(path: &std::path::Path) -> Option<Records> {
     use std::path::Component;
 
     let raw_path = path.to_str()?;
+    let replaced = raw_path.replace('\\', "/");
+    let vfs = format!("/{}", replaced.trim_start_matches('/'));
     if !path.is_absolute()
         || raw_path.len() > 4096
         || raw_path.contains('\0')
         || raw_path.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || replaced.split('/').any(|seg| seg == "..")
+        || matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return None;
     }

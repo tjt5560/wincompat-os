@@ -214,8 +214,13 @@ fn is_safe_local_path(p: &Path) -> Option<String> {
     {
         return None;
     }
+    let replaced = s.replace('\\', "/");
+    if replaced.split('/').any(|seg| seg == "..") {
+        return None;
+    }
+    let vfs = format!("/{}", replaced.trim_start_matches('/'));
     for sys in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys) || s == &sys[..sys.len() - 1] {
+        if vfs.starts_with(sys) || vfs == sys[..sys.len() - 1] {
             return None;
         }
     }
@@ -348,6 +353,14 @@ pub fn check_capture_output_writable(out_path: &Path) -> Result<(), &'static str
     };
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
         return Err("Choose a real local folder to save your capture.");
+    }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (meta.permissions().mode() & 0o222) == 0 {
+            return Err(
+                "That folder is read-only. Choose a writable folder such as Desktop or Pictures.",
+            );
+        }
     }
     use std::os::unix::fs::OpenOptionsExt;
     #[cfg(target_arch = "aarch64")]

@@ -35,10 +35,15 @@ pub fn is_safe_folder_path(path: &Path) -> bool {
     {
         return false;
     }
-    if matches!(s, "/dev" | "/proc" | "/sys")
-        || s.starts_with("/dev/")
-        || s.starts_with("/proc/")
-        || s.starts_with("/sys/")
+    let replaced = s.replace('\\', "/");
+    if replaced.split('/').any(|seg| seg == "..") {
+        return false;
+    }
+    let vfs = format!("/{}", replaced.trim_start_matches('/'));
+    if matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return false;
     }
@@ -201,10 +206,20 @@ pub fn search_folder(
             return Err("invalid search tag filter".to_string());
         }
     }
-    let root_meta =
-        fs::symlink_metadata(root).map_err(|e| format!("cannot inspect search root: {e}"))?;
-    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
-        return Err("search root must be a real non-symlink directory".to_string());
+    let root_meta = fs::symlink_metadata(root).map_err(|e| {
+        format!(
+            "cannot inspect search root: {}",
+            text::scrub_user_path(&e.to_string())
+        )
+    })?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if root_meta.file_type().is_symlink()
+            || !root_meta.is_dir()
+            || (root_meta.permissions().mode() & 0o444) == 0
+        {
+            return Err("search root must be a real non-symlink directory".to_string());
+        }
     }
     let depth_limit = if query.recursive {
         query.max_depth.clamp(1, MAX_SEARCH_DEPTH)
@@ -421,7 +436,10 @@ pub fn folder_search_status_banner(
     result: &Result<Vec<FolderSearchHit>, String>,
 ) -> String {
     match result {
-        Err(err) => format!("Search unavailable: {}", text::clean(err, 120)),
+        Err(err) => format!(
+            "Search unavailable: {}",
+            text::clean(&text::scrub_user_path(err), 120)
+        ),
         Ok(hits) if hits.is_empty() => {
             if !query.text.trim().is_empty()
                 || query

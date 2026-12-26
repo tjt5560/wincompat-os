@@ -269,12 +269,17 @@ impl InstallAnswer {
 
 fn is_forbidden_system_path(path: &Path) -> bool {
     let s = path.to_string_lossy();
-    s == "/dev"
-        || s.starts_with("/dev/")
-        || s == "/proc"
-        || s.starts_with("/proc/")
-        || s == "/sys"
-        || s.starts_with("/sys/")
+    let replaced = s.replace('\\', "/");
+    if replaced.split('/').any(|seg| seg == "..") {
+        return true;
+    }
+    let norm = format!("/{}", replaced.trim_start_matches('/'));
+    norm == "/dev"
+        || norm.starts_with("/dev/")
+        || norm == "/proc"
+        || norm.starts_with("/proc/")
+        || norm == "/sys"
+        || norm.starts_with("/sys/")
 }
 
 fn friendly_io_error(e: &io::Error) -> String {
@@ -860,8 +865,10 @@ Handoff file: {}",
                 self.window.set_visible(false);
             }
             Err(e) => {
-                self.status_label
-                    .set_text(&format!("Could not save install handoff: {e}"));
+                self.status_label.set_text(&format!(
+                    "Could not save install handoff: {}",
+                    crate::text::scrub_user_path(&e)
+                ));
             }
         }
     }

@@ -1027,4 +1027,23 @@ mod tests {
         let n = notes_with_status(&win_app, missing.as_ref(), None).expect("notes for windows app");
         assert_eq!(n.label, UNAVAILABLE);
     }
+
+    #[test]
+    fn load_compat_records_for_start_refuses_vfs_traversal_and_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(
+            load_compat_records_for_start(std::path::Path::new("///proc/self/environ")).is_none()
+        );
+        assert!(
+            load_compat_records_for_start(std::path::Path::new("/tmp/foo\\..\\bar.json")).is_none()
+        );
+        let p = std::env::temp_dir().join(format!("wcos-apps-000-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        std::fs::write(&p, "{}").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let res = load_compat_records_for_start(&p);
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::remove_file(&p);
+        assert!(res.is_none());
+    }
 }

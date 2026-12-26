@@ -75,8 +75,13 @@ pub fn sandboxed_thumbnailer_argv(
         {
             return None;
         }
+        let replaced = s.replace('\\', "/");
+        if replaced.split('/').any(|seg| seg == "..") {
+            return None;
+        }
+        let vfs = format!("/{}", replaced.trim_start_matches('/'));
         for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-            if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+            if vfs.starts_with(sys_prefix) || vfs == sys_prefix[..sys_prefix.len() - 1] {
                 return None;
             }
         }
@@ -348,11 +353,18 @@ pub fn check_thumbnail_cache_dir_writable(dir: &Path) -> Result<(), &'static str
     let Some(raw) = dir.to_str() else {
         return Err("Thumbnail cache folder is invalid. Using file icons instead.");
     };
+    let replaced_dir = raw.replace('\\', "/");
+    let vfs_dir = format!("/{}", replaced_dir.trim_start_matches('/'));
     if !dir.is_absolute()
         || raw.len() > MAX_THUMB_PATH_BYTES
         || raw.contains('\0')
         || raw.chars().any(|c| c.is_control())
         || dir.components().any(|c| matches!(c, Component::ParentDir))
+        || replaced_dir.split('/').any(|seg| seg == "..")
+        || matches!(vfs_dir.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs_dir.starts_with("/dev/")
+        || vfs_dir.starts_with("/proc/")
+        || vfs_dir.starts_with("/sys/")
         || has_symlink_ancestor(dir)
     {
         return Err(
@@ -366,6 +378,12 @@ pub fn check_thumbnail_cache_dir_writable(dir: &Path) -> Result<(), &'static str
         return Err(
             "Thumbnail cache folder is not a safe local directory. Using file icons instead.",
         );
+    }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (meta.permissions().mode() & 0o222) == 0 {
+            return Err("Thumbnail cache folder is read-only. Using file icons instead.");
+        }
     }
     const O_NOFOLLOW: i32 = 0x20000;
     const O_CLOEXEC: i32 = 0x80000;
