@@ -107,24 +107,24 @@ def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise InstallError(f"refusing non-directory ancestor: {anc}", code="forbidden-path") from exc
+            raise InstallError(f"refusing non-directory ancestor: {_scrub_user_path(anc)}", code="forbidden-path") from exc
         if stat.S_ISLNK(st.st_mode):
-            raise InstallError(f"refusing symlinked ancestor: {anc}", code="symlink-refused")
+            raise InstallError(f"refusing symlinked ancestor: {_scrub_user_path(anc)}", code="symlink-refused")
         if not stat.S_ISDIR(st.st_mode):
-            raise InstallError(f"refusing non-directory ancestor: {anc}", code="forbidden-path")
+            raise InstallError(f"refusing non-directory ancestor: {_scrub_user_path(anc)}", code="forbidden-path")
     try:
         target_st = os.lstat(str(path))
     except FileNotFoundError:
         target_st = None
     except NotADirectoryError as exc:
-        raise InstallError(f"refusing non-directory ancestor in path: {path}", code="forbidden-path") from exc
+        raise InstallError(f"refusing non-directory ancestor in path: {_scrub_user_path(path)}", code="forbidden-path") from exc
     if target_st is not None:
         if stat.S_ISLNK(target_st.st_mode):
-            raise InstallError(f"refusing symlink path: {path}", code="symlink-refused")
+            raise InstallError(f"refusing symlink path: {_scrub_user_path(path)}", code="symlink-refused")
         if stat.S_ISFIFO(target_st.st_mode) or stat.S_ISSOCK(target_st.st_mode) or stat.S_ISBLK(target_st.st_mode) or stat.S_ISCHR(target_st.st_mode):
-            raise InstallError(f"refusing special file path: {path}", code="forbidden-path")
+            raise InstallError(f"refusing special file path: {_scrub_user_path(path)}", code="forbidden-path")
     if not allow_missing and not path.exists():
-        raise InstallError(f"path does not exist: {path}", code="not-found")
+        raise InstallError(f"path does not exist: {_scrub_user_path(path)}", code="not-found")
     return path
 
 
@@ -144,6 +144,11 @@ def _validate_pe_binary(src: Path) -> tuple[str, int, str]:
             f"MSI packages are not yet supported by the direct installer: {src.name}",
             code="msi-unsupported",
         )
+    pre_st = os.lstat(str(src))
+    if stat.S_ISLNK(pre_st.st_mode) or not stat.S_ISREG(pre_st.st_mode):
+        raise InstallError(f"installer source is not a regular file: {_scrub_user_path(src)}", code="not-regular-file")
+    if (pre_st.st_mode & 0o444) == 0:
+        raise InstallError(f"installer source is unreadable: {_scrub_user_path(src)}", code="unreadable-file")
     fd = os.open(
         str(src),
         os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
@@ -151,9 +156,9 @@ def _validate_pe_binary(src: Path) -> tuple[str, int, str]:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise InstallError(f"installer source is not a regular file: {src}", code="not-regular-file")
+            raise InstallError(f"installer source is not a regular file: {_scrub_user_path(src)}", code="not-regular-file")
         if (st.st_mode & 0o444) == 0:
-            raise InstallError(f"installer source is unreadable: {src}", code="unreadable-file")
+            raise InstallError(f"installer source is unreadable: {_scrub_user_path(src)}", code="unreadable-file")
         if st.st_size < 64:
             raise InstallError(f"file too small to be a PE executable: {src}", code="not-pe")
         if st.st_size > MAX_EXE_BYTES:
@@ -188,28 +193,42 @@ def _validate_pe_binary(src: Path) -> tuple[str, int, str]:
         os.close(fd)
 
 
+def _safe_chmod(path: Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, errno.ENOSYS):
+            raise
+
+
+def _reject_readonly_dir(target_dir: Path, label: str = "output directory") -> None:
+    probe = target_dir
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    if probe.exists():
+        st_par = os.lstat(str(probe))
+        if stat.S_ISLNK(st_par.st_mode):
+            raise InstallError(f"{label}: refusing symlinked ancestor {_scrub_user_path(probe)}", code="symlink-refused")
+        fl = None
+        try:
+            fl = os.statvfs(str(probe)).f_flag
+        except OSError:
+            fl = None
+        if isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1)):
+            raise PermissionError(errno.EROFS, f"{label} is read-only", _scrub_user_path(probe))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(probe), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, f"{label} is not writable", _scrub_user_path(probe))
+
+
 def _atomic_write_text(target: Path, content: str, mode: int) -> None:
     _assert_safe_path(target, allow_missing=True)
     try:
         st_dst = os.lstat(str(target))
         if not stat.S_ISREG(st_dst.st_mode):
-            raise InstallError(f"refusing non-regular target: {target}", code="forbidden-path")
+            raise InstallError(f"refusing non-regular target: {_scrub_user_path(target)}", code="forbidden-path")
     except FileNotFoundError:
         pass
-    probe = target.parent
-    while not probe.exists() and probe != probe.parent:
-        probe = probe.parent
-    if probe.exists():
-        try:
-            sv = os.statvfs(str(probe))
-            if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
-                raise PermissionError(errno.EROFS, "output directory is read-only", str(probe))
-        except OSError as exc:
-            if exc.errno == errno.EROFS:
-                raise
-        st_par = os.lstat(str(probe))
-        if (st_par.st_mode & 0o222) == 0 or not os.access(str(probe), os.W_OK | os.X_OK):
-            raise PermissionError(errno.EACCES, "output directory is not writable", str(probe))
+    _reject_readonly_dir(target.parent, "output directory")
     if not target.parent.exists():
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
@@ -217,7 +236,7 @@ def _atomic_write_text(target: Path, content: str, mode: int) -> None:
         try:
             os.fchmod(fd, mode)
         except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, errno.ENOSYS):
                 raise
         view = memoryview(content.encode("utf-8"))
         while view:
@@ -323,24 +342,29 @@ def install_app(
     created_desktop = False
     created_profile = False
     try:
+        _reject_readonly_dir(prefixes_dir, "prefixes directory")
+        _reject_readonly_dir(metadata_dir, "metadata directory")
+        _reject_readonly_dir(ddir, "desktop directory")
         prefixes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         metadata_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         ddir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(prefixes_dir, 0o700)
-        os.chmod(metadata_dir, 0o700)
+        _safe_chmod(prefixes_dir, 0o700)
+        _safe_chmod(metadata_dir, 0o700)
 
         # Create isolated 0700 per-app prefix with offline marker and drive_c/app directory.
+        _reject_readonly_dir(prefix_dir, "prefix directory")
         prefix_dir.mkdir(mode=0o700, exist_ok=False)
-        os.chmod(prefix_dir, 0o700)
+        _safe_chmod(prefix_dir, 0o700)
         created_prefix = True
 
         app_dir = prefix_dir / "drive_c" / "WCOS-Apps" / app_id
+        _reject_readonly_dir(app_dir, "app directory")
         app_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         _atomic_write_text(prefix_dir / ".wcos-offline", "offline=1\n", 0o600)
 
         installed_exe = app_dir / source_exe.name
         shutil.copyfile(source_exe, installed_exe)
-        os.chmod(installed_exe, 0o755)
+        _safe_chmod(installed_exe, 0o755)
 
         # Register clean XDG .desktop shortcut.
         desktop_text = _render_desktop_entry(

@@ -128,33 +128,33 @@ def _assert_safe_path_no_symlinks(path: pathlib.Path, label: str) -> None:
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ValueError(f"{label}: refusing non-directory ancestor {anc}") from exc
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}") from exc
         if stat.S_ISLNK(ast_st.st_mode):
-            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+            raise ValueError(f"{label}: refusing symlinked ancestor {_scrub_user_path(anc)}")
         if not stat.S_ISDIR(ast_st.st_mode):
-            raise ValueError(f"{label}: refusing non-directory ancestor {anc}")
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}")
     try:
         t_st = os.lstat(str(path))
     except FileNotFoundError:
         t_st = None
     except NotADirectoryError as exc:
-        raise ValueError(f"{label}: refusing non-directory ancestor in {path}") from exc
+        raise ValueError(f"{label}: refusing non-directory ancestor in {_scrub_user_path(path)}") from exc
     if t_st is not None:
         if stat.S_ISLNK(t_st.st_mode):
-            raise ValueError(f"{label}: refusing symlink {path}")
+            raise ValueError(f"{label}: refusing symlink {_scrub_user_path(path)}")
         if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
-            raise ValueError(f"{label}: refusing special file {path}")
+            raise ValueError(f"{label}: refusing special file {_scrub_user_path(path)}")
 
 
 def _check_safe_regular_file(path: pathlib.Path, label: str) -> None:
     _assert_safe_path_no_symlinks(path, label)
     st = os.lstat(str(path))
     if stat.S_ISLNK(st.st_mode):
-        raise ValueError(f"{label}: refusing symlink {path}")
+        raise ValueError(f"{label}: refusing symlink {_scrub_user_path(path)}")
     if not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"{label}: refusing non-regular file {path}")
+        raise ValueError(f"{label}: refusing non-regular file {_scrub_user_path(path)}")
     if (st.st_mode & 0o444) == 0:
-        raise ValueError(f"{label}: refusing unreadable file {path}")
+        raise ValueError(f"{label}: refusing unreadable file {_scrub_user_path(path)}")
 
 
 def _sha256_regular_file(path: pathlib.Path) -> str:

@@ -23,7 +23,8 @@ import argparse
 import re
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:\\+Users\\+[^\\/\s'\")]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\")]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s'\")]+)",
+    re.IGNORECASE,
 )
 
 
@@ -108,11 +109,11 @@ def _check_safe_path_boundary(path: pathlib.Path, label: str) -> None:
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"{label}: refusing parent traversal in {path}")
-    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        raise ValueError(f"{label}: refusing parent traversal in {_scrub_user_path(path)}")
+    for candidate in (str(path), re.sub(r"/+", "/", raw), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
-                raise ValueError(f"{label}: refusing system path {path}")
+                raise ValueError(f"{label}: refusing system path {_scrub_user_path(path)}")
     cur = pathlib.Path(os.path.abspath(str(path)))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
@@ -122,22 +123,22 @@ def _check_safe_path_boundary(path: pathlib.Path, label: str) -> None:
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ValueError(f"{label}: refusing non-directory ancestor {anc}") from exc
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}") from exc
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+            raise ValueError(f"{label}: refusing symlinked ancestor {_scrub_user_path(anc)}")
         if not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"{label}: refusing non-directory ancestor {anc}")
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}")
     try:
         t_st = os.lstat(str(path))
     except FileNotFoundError:
         t_st = None
     except NotADirectoryError as exc:
-        raise ValueError(f"{label}: refusing non-directory ancestor in {path}") from exc
+        raise ValueError(f"{label}: refusing non-directory ancestor in {_scrub_user_path(path)}") from exc
     if t_st is not None:
         if stat.S_ISLNK(t_st.st_mode):
-            raise ValueError(f"{label}: refusing symlink {path}")
+            raise ValueError(f"{label}: refusing symlink {_scrub_user_path(path)}")
         if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
-            raise ValueError(f"{label}: refusing non-regular special file {path}")
+            raise ValueError(f"{label}: refusing non-regular special file {_scrub_user_path(path)}")
 
 
 def _check_safe_dir(path: pathlib.Path, label: str) -> None:
@@ -153,9 +154,9 @@ def _atomic_write_bytes(dest: pathlib.Path, data: bytes, mode: int = 0o644) -> N
     try:
         st_dst = os.lstat(str(dest))
         if stat.S_ISLNK(st_dst.st_mode):
-            raise ValueError(f"refusing symlink target: {dest}")
+            raise ValueError(f"refusing symlink target: {_scrub_user_path(dest)}")
         if not stat.S_ISREG(st_dst.st_mode):
-            raise ValueError(f"refusing non-regular target: {dest}")
+            raise ValueError(f"refusing non-regular target: {_scrub_user_path(dest)}")
     except FileNotFoundError:
         pass
     existing_anc = None
@@ -164,13 +165,16 @@ def _atomic_write_bytes(dest: pathlib.Path, data: bytes, mode: int = 0o644) -> N
             existing_anc = cand
             break
     if existing_anc is not None:
-        try:
-            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(existing_anc))
-        except OSError as exc:
-            if exc.errno == errno.EROFS:
-                raise
         st_anc = os.lstat(str(existing_anc))
+        if stat.S_ISLNK(st_anc.st_mode):
+            raise ValueError(f"output: refusing symlinked parent {_scrub_user_path(existing_anc)}")
+        fl = None
+        try:
+            fl = os.statvfs(str(existing_anc)).f_flag
+        except OSError:
+            fl = None
+        if isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1)):
+            raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(existing_anc))
         if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
             raise PermissionError(errno.EACCES, "output directory is not writable", _scrub_user_path(existing_anc))
     if not dest.parent.exists():
@@ -181,7 +185,7 @@ def _atomic_write_bytes(dest: pathlib.Path, data: bytes, mode: int = 0o644) -> N
         try:
             os.fchmod(fd, mode)
         except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, errno.ENOSYS):
                 raise
         view = memoryview(data)
         written = 0
@@ -361,13 +365,16 @@ def stage_tester_bundle(
             existing_out_anc = cand
             break
     if existing_out_anc is not None:
-        try:
-            if os.statvfs(str(existing_out_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(existing_out_anc))
-        except OSError as exc:
-            if exc.errno == errno.EROFS:
-                raise
         st_anc = os.lstat(str(existing_out_anc))
+        if stat.S_ISLNK(st_anc.st_mode):
+            raise ValueError(f"output: refusing symlinked parent {_scrub_user_path(existing_out_anc)}")
+        fl = None
+        try:
+            fl = os.statvfs(str(existing_out_anc)).f_flag
+        except OSError:
+            fl = None
+        if isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1)):
+            raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(existing_out_anc))
         if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_out_anc), os.W_OK | os.X_OK):
             raise PermissionError(errno.EACCES, "output directory is not writable", _scrub_user_path(existing_out_anc))
     out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)

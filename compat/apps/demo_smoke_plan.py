@@ -186,11 +186,11 @@ def _check_not_system_path(path: pathlib.Path | str, label: str) -> pathlib.Path
     except FileNotFoundError:
         return p_obj
     except NotADirectoryError as exc:
-        raise ValueError(f"{label}: refusing non-directory ancestor in {raw}") from exc
+        raise ValueError(f"{label}: refusing non-directory ancestor in {_scrub_user_path(raw)}") from exc
     if stat.S_ISLNK(st.st_mode):
-        raise ValueError(f"{label}: refusing symlink {raw}")
+        raise ValueError(f"{label}: refusing symlink {_scrub_user_path(raw)}")
     if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode) or not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-        raise ValueError(f"{label}: refusing special file {raw}")
+        raise ValueError(f"{label}: refusing special file {_scrub_user_path(raw)}")
     return p_obj
 
 
@@ -415,23 +415,23 @@ def render_quickstart_markdown(plan: dict[str, Any]) -> str:
 def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> None:
     _check_not_system_path(dest, "output")
     if dest.is_symlink():
-        raise ValueError(f"output: refusing symlink {dest}")
+        raise ValueError(f"output: refusing symlink {_scrub_user_path(dest)}")
     if dest.exists() and dest.is_dir():
-        raise ValueError(f"output: path is a directory {dest}")
+        raise ValueError(f"output: path is a directory {_scrub_user_path(dest)}")
     probe = dest.parent
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
     if probe.exists():
-        try:
-            sv = os.statvfs(str(probe))
-            if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
-                raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(probe))
-        except OSError as exc:
-            if exc.errno == errno.EROFS:
-                raise
         st_par = os.lstat(str(probe))
         if stat.S_ISLNK(st_par.st_mode):
             raise ValueError(f"output: refusing symlinked parent {_scrub_user_path(probe)}")
+        fl = None
+        try:
+            fl = os.statvfs(str(probe)).f_flag
+        except OSError:
+            fl = None
+        if isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1)):
+            raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(probe))
         if (st_par.st_mode & 0o222) == 0 or not os.access(str(probe), os.W_OK | os.X_OK):
             raise PermissionError(errno.EACCES, "output directory is not writable", _scrub_user_path(probe))
     if not dest.parent.exists():
@@ -446,7 +446,7 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
         try:
             os.fchmod(fd, mode)
         except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, errno.ENOSYS):
                 raise
         view = memoryview(content.encode("utf-8"))
         while view:

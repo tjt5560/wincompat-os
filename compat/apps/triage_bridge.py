@@ -79,11 +79,11 @@ def _check_not_system_path(path: pathlib.Path, label: str) -> None:
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise BridgeError(f"{label}: refusing empty, whitespace-only, or control-character path")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise BridgeError(f"{label}: refusing parent traversal in {path}")
-    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        raise BridgeError(f"{label}: refusing parent traversal in {_scrub_user_path(path)}")
+    for candidate in (str(path), re.sub(r"/+", "/", raw), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
-                raise BridgeError(f"{label}: refusing system path {path}")
+                raise BridgeError(f"{label}: refusing system path {_scrub_user_path(path)}")
     cur = pathlib.Path(os.path.abspath(str(path)))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
@@ -93,22 +93,22 @@ def _check_not_system_path(path: pathlib.Path, label: str) -> None:
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise BridgeError(f"{label}: refusing non-directory ancestor {anc}") from exc
+            raise BridgeError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}") from exc
         if stat.S_ISLNK(st.st_mode):
-            raise BridgeError(f"{label}: refusing symlinked ancestor {anc}")
+            raise BridgeError(f"{label}: refusing symlinked ancestor {_scrub_user_path(anc)}")
         if not stat.S_ISDIR(st.st_mode):
-            raise BridgeError(f"{label}: refusing non-directory ancestor {anc}")
+            raise BridgeError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}")
     try:
         t_st = os.lstat(str(path))
     except FileNotFoundError:
         t_st = None
     except NotADirectoryError as exc:
-        raise BridgeError(f"{label}: refusing non-directory ancestor in {path}") from exc
+        raise BridgeError(f"{label}: refusing non-directory ancestor in {_scrub_user_path(path)}") from exc
     if t_st is not None:
         if stat.S_ISLNK(t_st.st_mode):
-            raise BridgeError(f"{label}: refusing symlink {path}")
+            raise BridgeError(f"{label}: refusing symlink {_scrub_user_path(path)}")
         if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
-            raise BridgeError(f"{label}: refusing special file {path}")
+            raise BridgeError(f"{label}: refusing special file {_scrub_user_path(path)}")
 
 
 def _read_safe_regular_json(path: pathlib.Path, *, max_bytes: int, label: str) -> dict[str, Any]:
@@ -229,9 +229,11 @@ def merge_intake_reports(
     try:
         st = os.lstat(str(compat_report_path))
     except OSError as exc:
-        raise BridgeError(f"compat_report: cannot stat {compat_report_path}: {exc}") from exc
+        raise BridgeError(f"compat_report: cannot stat {_scrub_user_path(compat_report_path)}: {_scrub_user_path(exc)}") from exc
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
         raise BridgeError(f"compat_report: refusing symlink or non-regular file {compat_report_path.name}")
+    if (st.st_mode & 0o444) == 0:
+        raise BridgeError(f"compat_report: refusing unreadable file (mode 0000) {compat_report_path.name}")
 
     report, verrs = compat_report.load_and_verify_report_file(compat_report_path)
     if verrs or report is None:
@@ -334,30 +336,33 @@ def _write_atomic_0600(dest: pathlib.Path, content: str) -> None:
     try:
         st_dst = os.lstat(str(dest))
         if stat.S_ISLNK(st_dst.st_mode):
-            raise BridgeError(f"out: refusing symlink target {dest}")
+            raise BridgeError(f"out: refusing symlink target {_scrub_user_path(dest)}")
         if not stat.S_ISREG(st_dst.st_mode):
-            raise BridgeError(f"out: refusing non-regular target {dest}")
+            raise BridgeError(f"out: refusing non-regular target {_scrub_user_path(dest)}")
     except FileNotFoundError:
         pass
     parent = dest.parent
     _check_not_system_path(parent, "out_parent")
     if parent.is_symlink():
-        raise BridgeError(f"out: refusing symlink parent {parent}")
+        raise BridgeError(f"out: refusing symlink parent {_scrub_user_path(parent)}")
     existing_anc = None
     for cand in (parent, *parent.parents):
         if cand.exists():
             existing_anc = cand
             break
     if existing_anc is not None:
-        try:
-            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(errno.EROFS, "output directory is read-only", str(existing_anc))
-        except OSError as exc:
-            if exc.errno == errno.EROFS:
-                raise
         st_anc = os.lstat(str(existing_anc))
+        if stat.S_ISLNK(st_anc.st_mode):
+            raise BridgeError(f"out: refusing symlinked parent {_scrub_user_path(existing_anc)}")
+        fl = None
+        try:
+            fl = os.statvfs(str(existing_anc)).f_flag
+        except OSError:
+            fl = None
+        if isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1)):
+            raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(existing_anc))
         if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
-            raise PermissionError(errno.EACCES, "output directory is not writable", str(existing_anc))
+            raise PermissionError(errno.EACCES, "output directory is not writable", _scrub_user_path(existing_anc))
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = content.encode("utf-8")
     tmp_name = str(parent / f".{dest.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}")
@@ -370,7 +375,7 @@ def _write_atomic_0600(dest: pathlib.Path, content: str) -> None:
         try:
             os.fchmod(fd, 0o600)
         except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL, errno.ENOSYS):
                 raise
         view = memoryview(payload)
         written = 0

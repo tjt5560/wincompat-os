@@ -398,8 +398,7 @@ def main(argv: list[str] | None = None) -> int:
     stderr_text = args.stderr
     if args.stderr_file is not None:
         sf = args.stderr_file
-        def _scrub(text: object) -> str:
-            return _USER_PATH_RE.sub("/<user-dir>", str(text))
+        _scrub = _scrub_user_path
 
         if ".." in sf.parts or ".." in str(sf).replace("\\", "/").split("/"):
             print(f"crash-explainer: error: refusing parent traversal: {_scrub(sf)}", file=sys.stderr)
