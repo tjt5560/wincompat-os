@@ -152,8 +152,15 @@ if [ "$#" -gt 1 ]; then
   echo "usage: wine-boot-test.sh [kernel]" >&2
   exit 2
 fi
-HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="${WORK:-$HERE/work}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+if [ "${WORK+set}" != "set" ]; then
+  WORK="$HERE/work"
+fi
 _reject_unsafe_path "WORK" "$WORK"
+if [ -e "$WORK" ] && [ ! -d "$WORK" ]; then
+  echo "error: refusing non-directory WORK: $(_scrub_path "$WORK")" >&2
+  exit 2
+fi
 if [ "$#" -eq 1 ]; then
   K="$1"
   _reject_unsafe_path "kernel" "$K"
@@ -164,6 +171,12 @@ if [ "$#" -eq 1 ]; then
   _reject_unreadable_file "kernel" "$K"
 else
   K="$WORK/bzImage-wcos"
+  _reject_unsafe_path "kernel" "$K"
+  if [ -L "$K" ] || [ -p "$K" ] || [ -d "$K" ]; then
+    echo "error: refusing non-regular kernel path: $(_scrub_path "$K")" >&2
+    exit 2
+  fi
+  _reject_unreadable_file "kernel" "$K"
 fi
 if [ "${WINE_IMG+set}" = "set" ]; then
   IMG="$WINE_IMG"
@@ -227,7 +240,7 @@ timeout "${QEMU_TIMEOUT:-3000}" qemu-system-x86_64 -machine q35,accel="$ACCEL" -
   > "$LOG" 2>&1 < /dev/null || rc=$?
 secs=$(( $(date +%s) - start ))
 tar -xf "$WORK/results.tar" -C "$OUT" 2>/dev/null || true
-echo "qemu exit=$rc after ${secs}s; log: $LOG; results: $OUT"
+echo "qemu exit=$rc after ${secs}s; log: $(_scrub_path "$LOG"); results: $(_scrub_path "$OUT")"
 head -c 16777216 "$LOG" | tr -d '\r' > "$CLEAN"
 grep -aE "WCOS-(GUEST|WINE)|PHASE1-|^  \|" "$CLEAN" || true
 pass=0; fail=0

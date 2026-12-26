@@ -175,6 +175,7 @@ if [ -z "$K" ]; then
     [ -e "$WORK/vmlinuz-distro" ] || "$HERE/fetch-distro-kernel.sh" || exit 1
     K="$WORK/vmlinuz-distro"; fi
 fi
+_reject_unsafe_path "kernel" "$K"
 _reject_unreadable_file "kernel" "$K"
 mkdir -p "$WORK"
 LOG="$WORK/boot-$(basename "$K").log"
@@ -188,7 +189,7 @@ chmod 600 "$CLEAN" 2>/dev/null || true
 trap 'rm -f "$CLEAN"' EXIT INT TERM
 start=$(date +%s)
 "$HERE/run-qemu.sh" "$K" > "$LOG" 2>&1 < /dev/null || true
-echo "boot finished in $(( $(date +%s) - start ))s, log: $LOG"
+echo "boot finished in $(( $(date +%s) - start ))s, log: $(_scrub_path "$LOG")"
 head -c 16777216 "$LOG" | tr -d '\r' > "$CLEAN"
 grep -a "^initrd .* sha256 " "$CLEAN" || echo "initrd: (no initrd line in log)"   # from run-qemu.sh stderr; smoke.py records it
 pass=0; fail=0

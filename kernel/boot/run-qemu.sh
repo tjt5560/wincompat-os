@@ -169,7 +169,7 @@ else
   _reject_unreadable_file "kernel-image" "$K"
 fi
 # initrd: INITRD overrides; the Debian test kernel gets its own image (with its matched binfmt_misc.ko)
-if [ -n "${INITRD:-}" ]; then
+if [ "${INITRD+set}" = "set" ]; then
   _reject_unsafe_path "INITRD" "$INITRD"
   if [ -L "$INITRD" ] || [ -p "$INITRD" ] || [ -d "$INITRD" ]; then
     echo "run-qemu: refusing non-regular INITRD: $(_scrub_path "$INITRD")" >&2
@@ -182,8 +182,8 @@ else
 fi
 [ ! -L "$INITRD" ] && [ ! -p "$INITRD" ] && [ -f "$INITRD" ] || { echo "no initramfs $(_scrub_path "$INITRD") (run build-initramfs.sh)" >&2; exit 1; }
 _reject_unreadable_file "INITRD" "$INITRD"
-echo "initrd $INITRD sha256 $(sha256sum "$INITRD" | cut -d' ' -f1)" >&2
-echo "booting $K with accel=$ACCEL" >&2
+echo "initrd $(_scrub_path "$INITRD") sha256 $(sha256sum "$INITRD" | cut -d' ' -f1)" >&2
+echo "booting $(_scrub_path "$K") with accel=$ACCEL" >&2
 exec timeout "${QEMU_TIMEOUT:-300}" qemu-system-x86_64 -machine q35,accel="$ACCEL" -cpu max -smp "${QEMU_SMP:-4}" -m "${QEMU_MEM:-512M}" \
   -nographic -no-reboot -kernel "$K" -initrd "$INITRD" \
   -nic none \
