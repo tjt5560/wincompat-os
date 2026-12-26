@@ -29,10 +29,19 @@ IFS=$'\n\t'
 umask 077
 
 _scrub_pii() {
-  printf '%s' "$*" | sed -E \
-    -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]"'"'"'):]+#/<user-dir>#g' \
-    -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#g' \
-    -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#g'
+  local _sed=""
+  if command -v sed >/dev/null 2>&1; then _sed="$(command -v sed)"
+  elif [ -x /usr/bin/sed ]; then _sed=/usr/bin/sed
+  elif [ -x /bin/sed ]; then _sed=/bin/sed
+  fi
+  if [ -n "$_sed" ]; then
+    printf '%s' "$*" | "$_sed" -E \
+      -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]"'"'"'):]+#/<user-dir>#g' \
+      -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#g' \
+      -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#g'
+  else
+    printf '%s' "$*"
+  fi
 }
 
 _die_usage() {
@@ -60,7 +69,7 @@ case "$JOB" in build-test|change-gate|tsan|fuzz|boot|all) ;; *) _die_usage "--jo
 
 _reject_readonly_dir() {
   local label="$1" dir="$2" ro_rc=0 mode=""
-  while [ ! -e "$dir" ]; do
+  while [ ! -e "$dir" ] && [ ! -L "$dir" ]; do
     local parent; parent="$(dirname -- "$dir")"
     [ "$parent" = "$dir" ] && break
     dir="$parent"
@@ -86,7 +95,8 @@ try:
     if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
         sys.exit(3)
     vfs = os.statvfs(d)
-    if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+    flag = getattr(vfs, "f_flag", None)
+    if isinstance(flag, int) and hasattr(os, "ST_RDONLY") and (flag & os.ST_RDONLY):
         sys.exit(4)
 except OSError:
     sys.exit(5)
@@ -106,9 +116,13 @@ _ci_reject_unsafe_path() {
   case "$norm" in
     ..|../*|*/..|*/../*) _die_usage "$label refuses parent traversal: $p" ;;
   esac
+  local collapsed="$norm"
+  while [[ "$collapsed" == //* ]]; do collapsed="/${collapsed#//}"; done
   case "$p" in
     *[[:cntrl:]]*) _die_usage "$label contains control characters" ;;
     ..|../*|*/..|*/../*) _die_usage "$label refuses parent traversal: $p" ;;
+  esac
+  case "$collapsed" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) _die_usage "$label refuses system path: $p" ;;
   esac
   if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then

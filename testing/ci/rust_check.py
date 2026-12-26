@@ -69,7 +69,8 @@ _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
 def _is_forbidden_sys_path(raw: str) -> bool:
-    norm = os.path.normpath(raw)
+    collapsed = "/" + raw.lstrip("/") if raw.startswith("/") else raw
+    norm = os.path.normpath(collapsed)
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
@@ -136,7 +137,7 @@ def _strict_json_loads(raw: str):
 def _assert_writable_dir(path: pathlib.Path, label: str = "directory") -> pathlib.Path:
     p = _assert_safe_path(path, label=label)
     cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
-    while not cur.exists() and cur != cur.parent:
+    while not os.path.lexists(cur) and cur != cur.parent:
         cur = cur.parent
     try:
         st = os.lstat(cur)
@@ -149,10 +150,11 @@ def _assert_writable_dir(path: pathlib.Path, label: str = "directory") -> pathli
     if hasattr(os, "statvfs"):
         try:
             vfs = os.statvfs(cur)
-            if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(cur))})")
         except OSError:
-            pass
+            vfs = None
+        flag = getattr(vfs, "f_flag", None)
+        if isinstance(flag, int) and (flag & getattr(os, "ST_RDONLY", 1)):
+            raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(cur))})")
     return p
 
 

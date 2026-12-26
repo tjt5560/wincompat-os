@@ -7463,3 +7463,43 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.apps-core-and-scripts-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_apps_core_and_scripts_baremetal_strict_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.boot-scripts-strict-v2-baremetal-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_boot_scripts_strict_v2_baremetal_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.systemd-image-helpers-and-wrappers-strict-v2-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_systemd_image_helpers_and_wrappers_strict_v2_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.core-scanner-runtime-and-trust-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_core_scanner_runtime_and_trust_baremetal_strict_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.ci-appdb-docs-hooks-and-shell-strict-v2-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_ci_appdb_docs_hooks_and_shell_strict_v2_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]

@@ -16,11 +16,19 @@ IFS=$'\n\t'
 umask 077
 
 _scrub_pii() {
-  printf '%s' "$1" | sed -E \
-    -e 's#/home/[^/[:space:]'\''":]+#/<user-dir>#g' \
-    -e 's#/Users/[^/[:space:]'\''":]+#/<user-dir>#g' \
-    -e 's#[A-Za-z]:\\Users\\[^\\[:space:]'\''":]+#<user-dir>#g' \
-    -e 's#[A-Za-z]:/Users/[^/[:space:]'\''":]+#<user-dir>#g'
+  local _sed=""
+  if command -v sed >/dev/null 2>&1; then _sed="$(command -v sed)"
+  elif [ -x /usr/bin/sed ]; then _sed=/usr/bin/sed
+  elif [ -x /bin/sed ]; then _sed=/bin/sed
+  fi
+  if [ -n "$_sed" ]; then
+    printf '%s' "$1" | "$_sed" -E \
+      -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]"'"'"'):]+#/<user-dir>#g' \
+      -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#g' \
+      -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#g'
+  else
+    printf '%s' "$1"
+  fi
 }
 
 _die_usage() {
@@ -29,9 +37,18 @@ _die_usage() {
 }
 
 _reject_readonly_dir() {
-  local label="$1" dir="$2" ro_rc=0
-  if [ ! -d "$dir" ]; then
-    _die_usage "$label directory does not exist: $dir"
+  local label="$1" dir="$2" ro_rc=0 mode=""
+  while [ ! -e "$dir" ] && [ ! -L "$dir" ]; do
+    local parent="${dir%/*}"
+    [ "$parent" = "$dir" ] && break
+    dir="${parent:-/}"
+  done
+  if [ -L "$dir" ] || [ ! -d "$dir" ]; then
+    _die_usage "$label directory does not exist or is a symlink: $dir"
+  fi
+  mode="$(stat -c '%a' -- "$dir" 2>/dev/null || echo 700)"
+  if (( (8#$mode & 8#222) == 0 )); then
+    _die_usage "$label directory is read-only: $dir"
   fi
   if [ ! -w "$dir" ]; then
     _die_usage "$label directory is not writable (read-only): $dir"
@@ -42,12 +59,13 @@ import os, stat, sys
 d = sys.argv[1]
 try:
     st = os.lstat(d)
-    if not stat.S_ISDIR(st.st_mode):
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         sys.exit(2)
     if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
         sys.exit(3)
     vfs = os.statvfs(d)
-    if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+    flag = getattr(vfs, "f_flag", None)
+    if isinstance(flag, int) and hasattr(os, "ST_RDONLY") and (flag & os.ST_RDONLY):
         sys.exit(4)
 except OSError:
     sys.exit(5)
@@ -64,9 +82,16 @@ _reject_unsafe_path() {
   if [ -z "$raw" ] || [ -z "${raw//[[:space:]]/}" ]; then
     _die_usage "$label must not be empty"
   fi
+  local norm="${raw//\\//}"
+  local collapsed="$norm"
+  while [[ "$collapsed" == //* ]]; do collapsed="/${collapsed#//}"; done
+  case "$norm" in
+    ".."|"../"*|*"/.."|*"/../"*) _die_usage "$label must not contain '..' traversal: $raw" ;;
+  esac
   case "$raw" in
     *[[:cntrl:]]*) _die_usage "$label contains control characters" ;;
-    ".."|"../"*|*"/.."|*"/../"*) _die_usage "$label must not contain '..' traversal: $raw" ;;
+  esac
+  case "$collapsed" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) _die_usage "$label must not point into /dev, /proc, or /sys: $raw" ;;
   esac
   if command -v realpath >/dev/null 2>&1; then

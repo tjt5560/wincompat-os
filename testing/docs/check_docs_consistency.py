@@ -68,9 +68,10 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
         raise ValueError(f"refusing invalid {label}: {path!r}")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing parent traversal in {label}: {_scrub_pii(str(path))}")
-    abs_norm = os.path.normpath(os.path.abspath(raw))
+    collapsed = "/" + raw.lstrip("/") if raw.startswith("/") else raw
+    abs_norm = os.path.normpath(os.path.abspath(collapsed))
     real_norm = os.path.normpath(os.path.realpath(abs_norm))
-    for cand in (raw, abs_norm, real_norm):
+    for cand in (collapsed, abs_norm, real_norm):
         if any(cand == p.rstrip("/") or cand.startswith(p) for p in FORBIDDEN_PREFIXES):
             raise ValueError(f"refusing special system path in {label}: {path}")
     cur = Path(abs_norm)

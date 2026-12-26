@@ -16,11 +16,19 @@ IFS='
 umask 077
 
 _scrub_pii() {
-  printf '%s' "$1" | sed -E \
-    -e 's#/home/[^/[:space:]'\''":]+#/<user-dir>#g' \
-    -e 's#/Users/[^/[:space:]'\''":]+#/<user-dir>#g' \
-    -e 's#[A-Za-z]:\\Users\\[^\\[:space:]'\''":]+#<user-dir>#g' \
-    -e 's#[A-Za-z]:/Users/[^/[:space:]'\''":]+#<user-dir>#g'
+  _sed=""
+  if command -v sed >/dev/null 2>&1; then _sed="$(command -v sed)"
+  elif [ -x /usr/bin/sed ]; then _sed=/usr/bin/sed
+  elif [ -x /bin/sed ]; then _sed=/bin/sed
+  fi
+  if [ -n "$_sed" ]; then
+    printf '%s' "$1" | "$_sed" -E \
+      -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]"'"'"'):]+#/<user-dir>#g' \
+      -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#g' \
+      -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#g'
+  else
+    printf '%s' "$1"
+  fi
 }
 
 _die_usage() {
@@ -43,11 +51,23 @@ _p1_reject_unsafe_path() {
   if [ -z "$(printf '%s' "$_p" | tr -d '[:space:]')" ]; then
     _die_usage "$_label is empty or whitespace-only"
   fi
+  _norm="$(printf '%s' "$_p" | tr '\\' '/')"
+  _collapsed="$_norm"
+  while :; do
+    case "$_collapsed" in
+      //*) _collapsed="/${_collapsed#//}" ;;
+      *) break ;;
+    esac
+  done
   case "$_p" in
     ""|*[[:cntrl:]]*)
       _die_usage "$_label is empty or contains control characters" ;;
+  esac
+  case "$_norm" in
     ..|../*|*/..|*/../*)
       _die_usage "$_label refuses parent traversal: $_p" ;;
+  esac
+  case "$_collapsed" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       _die_usage "$_label refuses system path: $_p" ;;
   esac

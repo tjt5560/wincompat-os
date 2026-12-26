@@ -44,12 +44,20 @@ _PII_PATH_RE = re.compile(
 )
 
 
+def _safe_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except (PermissionError, OSError):
+        pass
+
+
 def _scrub_pii(text: str) -> str:
     return _PII_PATH_RE.sub("/<user-dir>", str(text))
 
 
 def _is_forbidden_system_path(raw: str) -> bool:
-    norm = os.path.normpath(raw)
+    collapsed = "/" + raw.lstrip("/") if raw.startswith("/") else raw
+    norm = os.path.normpath(collapsed)
     return any(norm == root or norm.startswith(root + "/") for root in FORBIDDEN_SYSTEM_ROOTS)
 
 
@@ -125,7 +133,7 @@ def _read_regular_text(path: pathlib.Path | str, label: str, max_bytes: int = MA
 def _assert_writable_dir(path: pathlib.Path | str, label: str = "directory") -> pathlib.Path:
     p = _assert_safe_path(path, label)
     target = p
-    while not target.exists() and target != target.parent:
+    while not os.path.lexists(target) and target != target.parent:
         target = target.parent
     try:
         st = os.lstat(target)
@@ -137,10 +145,11 @@ def _assert_writable_dir(path: pathlib.Path | str, label: str = "directory") -> 
         raise PermissionError(f"invalid {label}: read-only directory ({_scrub_pii(str(target))})")
     try:
         vfs = os.statvfs(target)
-        if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
-            raise PermissionError(f"invalid {label}: read-only filesystem ({_scrub_pii(str(target))})")
     except OSError:
-        pass
+        vfs = None
+    flag = getattr(vfs, "f_flag", None)
+    if isinstance(flag, int) and hasattr(os, "ST_RDONLY") and (flag & os.ST_RDONLY):
+        raise PermissionError(f"invalid {label}: read-only filesystem ({_scrub_pii(str(target))})")
     return p
 
 
@@ -165,7 +174,7 @@ def _write_atomic_text(path: pathlib.Path | str, text: str, label: str, mode: in
     fd = os.open(tmp, flags, 0o600)
     try:
         try:
-            os.fchmod(fd, mode)
+            _safe_fchmod(fd, mode)
         except OSError:
             pass
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
