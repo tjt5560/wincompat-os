@@ -200,6 +200,11 @@ def classify_installer(path: str) -> dict[str, Any]:
         return _invalid("unreadable", f"Cannot open target: {exc.strerror or exc}", path)
 
     try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            return _invalid("not-regular", f"Target is not a regular file: {os.path.basename(path)}", path)
+        if (fst.st_mode & 0o444) == 0:
+            return _invalid("unreadable", f"Target file is unreadable: {os.path.basename(path)}", path)
         head8 = os.read(fd, 8)
         basename = os.path.basename(path)
         lower = basename.casefold()
@@ -1073,8 +1078,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         res = classify_installer(args.target)
     except (OSError, ValueError) as exc:
-        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
-        print(f"installer-preflight: error: {_scrub_user_path(msg)}", file=sys.stderr)
+        print(f"installer-preflight: error: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(res, indent=2, allow_nan=False))

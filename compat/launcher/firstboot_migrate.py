@@ -77,7 +77,7 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?=/|$|[\s:\x27\x22\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -105,18 +105,22 @@ def _check_not_system_path(path: pathlib.Path | str, label: str) -> pathlib.Path
             ast_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}") from exc
         if stat.S_ISLNK(ast_st.st_mode):
-            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+            raise ValueError(f"{label}: refusing symlinked ancestor {_scrub_user_path(anc)}")
         if not stat.S_ISDIR(ast_st.st_mode):
-            raise ValueError(f"{label}: refusing non-directory ancestor {anc}")
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}")
     try:
         st = os.lstat(raw)
     except FileNotFoundError:
         return p_obj
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(raw)}") from exc
     if stat.S_ISLNK(st.st_mode):
-        raise ValueError(f"{label}: refusing symlink {raw}")
+        raise ValueError(f"{label}: refusing symlink {_scrub_user_path(raw)}")
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-        raise ValueError(f"{label}: refusing special file {raw}")
+        raise ValueError(f"{label}: refusing special file {_scrub_user_path(raw)}")
     return p_obj
 
 
@@ -136,8 +140,6 @@ def _read_regular_text_bounded(path: pathlib.Path, label: str, max_bytes: int = 
             raise ValueError(f"{label}: refusing non-regular file {_scrub_user_path(path)}")
         if (st.st_mode & 0o444) == 0:
             raise PermissionError(errno.EACCES, f"{label}: file is unreadable", _scrub_user_path(path))
-        if (st.st_mode & 0o444) == 0:
-            raise ValueError(f"{label}: refusing unreadable file {path}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
         raw = os.read(fd, max_bytes + 1)
@@ -340,7 +342,7 @@ def verify_core_corpus_prefix(
 
     # Verify core 5-app corpus families in compat_center.json
     if not os.path.lexists(str(compat_center_path)):
-        errors.append(f"missing compat_center.json at {compat_center_path}")
+        errors.append(f"missing compat_center.json at {_scrub_user_path(compat_center_path)}")
         return {"ok": False, "prefix_mode": res_prefix.get("mode"), "core_apps": {}, "errors": errors}
 
     try:
@@ -349,7 +351,7 @@ def verify_core_corpus_prefix(
         if not isinstance(cc, dict) or not isinstance(cc.get("apps"), list):
             raise ValueError("compat_center.json must be a JSON object with an apps list")
     except (OSError, ValueError, UnicodeDecodeError) as exc:
-        errors.append(f"invalid compat_center.json: {exc}")
+        errors.append(f"invalid compat_center.json: {_scrub_user_path(exc)}")
         return {"ok": False, "prefix_mode": res_prefix.get("mode"), "core_apps": {}, "errors": errors}
     by_id = {a["id"]: a for a in cc.get("apps", []) if isinstance(a, dict) and "id" in a}
 
@@ -417,11 +419,11 @@ def build_firstboot_handoff(
 def write_handoff_json(handoff: dict[str, Any], out_path: pathlib.Path) -> pathlib.Path:
     """Atomically write the structured handoff JSON with mode 0600, refusing unsafe paths."""
     _check_not_system_path(out_path, "handoff_output")
-    _check_not_system_path(out_path.parent.resolve(), "handoff_output_parent")
+    _check_not_system_path(out_path.parent, "handoff_output_parent")
     if out_path.is_symlink():
-        raise ValueError(f"refusing symlink output path: {out_path}")
+        raise ValueError(f"refusing symlink output path: {_scrub_user_path(out_path)}")
     if out_path.exists() and not out_path.is_file():
-        raise ValueError(f"refusing non-regular output path: {out_path}")
+        raise ValueError(f"refusing non-regular output path: {_scrub_user_path(out_path)}")
 
     probe = out_path.parent
     while not probe.exists() and probe != probe.parent:
@@ -495,9 +497,12 @@ def main(argv: list[str] | None = None) -> int:
         win_prof = _check_not_system_path(args.windows_profile, "windows_profile") if args.windows_profile is not None else None
         cc_path = _check_not_system_path(args.compat_center, "compat_center")
         out_path = _check_not_system_path(args.out, "handoff_output") if args.out is not None else None
+        if out_path is not None and os.path.lexists(str(out_path)):
+            out_st = os.lstat(str(out_path))
+            if not stat.S_ISREG(out_st.st_mode):
+                raise ValueError(f"refusing non-regular output path: {_scrub_user_path(out_path)}")
     except ValueError as exc:
-        msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)", "<user-dir>", str(exc))
-        print(f"FIRSTBOOT-MIGRATE: FAIL ({_scrub_user_path(msg)})", file=sys.stderr)
+        print(f"FIRSTBOOT-MIGRATE: FAIL ({_scrub_user_path(exc)})", file=sys.stderr)
         return 2
 
     handoff = build_firstboot_handoff(
@@ -508,8 +513,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             write_handoff_json(handoff, out_path)
         except (OSError, ValueError) as exc:
-            msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)", "<user-dir>", str(exc))
-            print(f"FIRSTBOOT-MIGRATE: FAIL ({_scrub_user_path(msg)})", file=sys.stderr)
+            print(f"FIRSTBOOT-MIGRATE: FAIL ({_scrub_user_path(exc)})", file=sys.stderr)
             return 2
 
     if args.json:

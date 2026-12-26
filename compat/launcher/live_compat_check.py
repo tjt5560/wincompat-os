@@ -92,21 +92,21 @@ def _check_safe_path_boundary(path: pathlib.Path | str, label: str) -> pathlib.P
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ValueError(f"{label}: refusing non-directory ancestor {anc}") from exc
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}") from exc
         if stat.S_ISLNK(ast_st.st_mode):
-            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+            raise ValueError(f"{label}: refusing symlinked ancestor {_scrub_user_path(anc)}")
         if not stat.S_ISDIR(ast_st.st_mode):
-            raise ValueError(f"{label}: refusing non-directory ancestor {anc}")
+            raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_path(anc)}")
     try:
         st = os.lstat(raw)
     except FileNotFoundError:
         return p_obj
     except NotADirectoryError as exc:
-        raise ValueError(f"{label}: refusing non-directory ancestor in {raw}") from exc
+        raise ValueError(f"{label}: refusing non-directory ancestor in {_scrub_user_path(raw)}") from exc
     if stat.S_ISLNK(st.st_mode):
-        raise ValueError(f"{label}: refusing symlink {raw}")
+        raise ValueError(f"{label}: refusing symlink {_scrub_user_path(raw)}")
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-        raise ValueError(f"{label}: refusing special file {raw}")
+        raise ValueError(f"{label}: refusing special file {_scrub_user_path(raw)}")
     return p_obj
 
 
@@ -114,11 +114,11 @@ def _read_regular_text(path: pathlib.Path, label: str, *, max_bytes: int = MAX_C
     _check_safe_path_boundary(path, label)
     st = os.lstat(str(path))
     if stat.S_ISLNK(st.st_mode):
-        raise ValueError(f"{label}: refusing symlink {path}")
+        raise ValueError(f"{label}: refusing symlink {_scrub_user_path(path)}")
     if not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"{label}: refusing non-regular file {path}")
+        raise ValueError(f"{label}: refusing non-regular file {_scrub_user_path(path)}")
     if (st.st_mode & 0o444) == 0:
-        raise ValueError(f"{label}: refusing unreadable file {path}")
+        raise ValueError(f"{label}: refusing unreadable file {_scrub_user_path(path)}")
     if st.st_size > max_bytes:
         raise ValueError(f"{label}: file exceeds {max_bytes} bytes")
     fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
@@ -405,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
             f"scenarios={len(res['scenarios'])}, errors={len(res['errors'])})"
         )
         for err in res["errors"]:
-            print(f"  - {err}", file=sys.stderr)
+            print(f"  - {_scrub_user_paths(err)}", file=sys.stderr)
     return 0 if res["ok"] else 1
 
 

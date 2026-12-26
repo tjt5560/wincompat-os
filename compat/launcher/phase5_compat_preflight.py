@@ -37,7 +37,7 @@ FORBIDDEN_SYSTEM_PREFIXES = ("/dev", "/proc", "/sys")
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?=/|$|[\s:\x27\x22\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -81,23 +81,23 @@ def _check_safe_path_boundary(path: pathlib.Path | str, label: str = "path") -> 
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ValueError(f"{label}: refusing non-directory ancestor: {anc}") from exc
+            raise ValueError(f"{label}: refusing non-directory ancestor: {_scrub_user_path(anc)}") from exc
         if stat.S_ISLNK(ast_st.st_mode):
-            raise ValueError(f"{label}: refusing symlinked ancestor: {anc}")
+            raise ValueError(f"{label}: refusing symlinked ancestor: {_scrub_user_path(anc)}")
         if not stat.S_ISDIR(ast_st.st_mode):
-            raise ValueError(f"{label}: refusing non-directory ancestor: {anc}")
+            raise ValueError(f"{label}: refusing non-directory ancestor: {_scrub_user_path(anc)}")
     try:
         st = os.lstat(raw)
     except FileNotFoundError:
         return p
     except NotADirectoryError as exc:
-        raise ValueError(f"{label}: refusing non-directory ancestor in path: {raw}") from exc
+        raise ValueError(f"{label}: refusing non-directory ancestor in path: {_scrub_user_path(raw)}") from exc
     if stat.S_ISLNK(st.st_mode):
-        raise ValueError(f"{label}: refusing symlink path: {raw}")
+        raise ValueError(f"{label}: refusing symlink path: {_scrub_user_path(raw)}")
     if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-        raise ValueError(f"{label}: refusing special file path: {raw}")
+        raise ValueError(f"{label}: refusing special file path: {_scrub_user_path(raw)}")
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-        raise ValueError(f"{label}: refusing non-regular/non-dir path: {raw}")
+        raise ValueError(f"{label}: refusing non-regular/non-dir path: {_scrub_user_path(raw)}")
     return p
 
 
@@ -108,7 +108,7 @@ def _check_safe_output_path(path: pathlib.Path | str) -> pathlib.Path:
     except FileNotFoundError:
         return p
     if stat.S_ISDIR(st.st_mode):
-        raise ValueError(f"output path is a directory: {p}")
+        raise ValueError(f"output path is a directory: {_scrub_user_path(p)}")
     return p
 
 
@@ -153,6 +153,8 @@ def run_phase5_compat_preflight(
         windows_profile_dir = _check_safe_path_boundary(windows_profile_dir, "windows_profile")
     if bundle_out_dir is not None:
         bundle_out_dir = _check_safe_path_boundary(bundle_out_dir, "bundle_dir")
+        if os.path.lexists(str(bundle_out_dir)) and not stat.S_ISDIR(os.lstat(str(bundle_out_dir)).st_mode):
+            raise ValueError(f"bundle_dir: refusing non-directory path: {_scrub_user_path(bundle_out_dir)}")
     binfmt_path = _check_safe_path_boundary(binfmt_path, "binfmt_path")
     compat_center_path = _check_safe_path_boundary(compat_center_path, "compat_center_path")
     corpus_path = _check_safe_path_boundary(corpus_path, "corpus_path")
@@ -333,8 +335,7 @@ def main(argv: list[str] | None = None) -> int:
         if out_path is not None:
             write_preflight_evidence(ev, out_path)
     except (OSError, ValueError) as exc:
-        msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)", "<user-dir>", str(exc))
-        print(f"phase5-compat-preflight: error: {_scrub_user_path(msg)}", file=sys.stderr)
+        print(f"phase5-compat-preflight: error: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
 
     if args.json:
