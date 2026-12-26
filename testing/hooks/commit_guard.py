@@ -24,7 +24,8 @@ from pathlib import Path
 MAX_MSG_BYTES = 256 * 1024
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|/root(?:/[^/\s'"\):]+)?|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+    , re.IGNORECASE,
 )
 
 
@@ -52,23 +53,36 @@ def _assert_safe_path(path: Path | str, label: str = "commit message") -> Path:
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (Path.cwd() / path)
-    for node in (cur, *cur.parents):
+    for anc in cur.parents:
         try:
-            st = os.lstat(node)
+            ast = os.lstat(anc)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: non-directory ancestor in {_scrub_pii(str(anc))}") from exc
         except OSError as exc:
-            raise ValueError(f"{label}: cannot stat {node}: {exc}") from exc
+            raise ValueError(f"{label}: cannot stat {_scrub_pii(str(anc))}: {_scrub_pii(str(exc))}") from exc
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label}: refusing non-directory or symlinked ancestor {_scrub_pii(str(anc))}")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: non-directory ancestor in {_scrub_pii(str(cur))}") from exc
+    except OSError as exc:
+        raise ValueError(f"{label}: cannot stat {_scrub_pii(str(cur))}: {_scrub_pii(str(exc))}") from exc
+    if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: refusing symlink {node}")
+            raise ValueError(f"{label}: refusing symlink {_scrub_pii(str(cur))}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"{label}: refusing special file {node}")
+            raise ValueError(f"{label}: refusing special file {_scrub_pii(str(cur))}")
     try:
         resolved = os.path.realpath(str(cur))
     except OSError as exc:
-        raise ValueError(f"{label}: cannot resolve {cur}: {exc}") from exc
+        raise ValueError(f"{label}: cannot resolve {_scrub_pii(str(cur))}: {_scrub_pii(str(exc))}") from exc
     if _is_forbidden_sys_path(resolved):
-        raise ValueError(f"{label}: refusing resolved system path {resolved}")
+        raise ValueError(f"{label}: refusing resolved system path {_scrub_pii(resolved)}")
     return path
 
 
@@ -89,7 +103,7 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_MSG_BYTES, label: str = 
         if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
             raise PermissionError(f"{label}: file has no read permission bits {_scrub_pii(str(path))}")
         if st.st_size > max_bytes:
-            raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+            raise ValueError(f"{label}: {_scrub_pii(str(path))} exceeds {max_bytes} bytes")
         chunks = []
         total = 0
         while True:
@@ -98,7 +112,7 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_MSG_BYTES, label: str = 
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+                raise ValueError(f"{label}: {_scrub_pii(str(path))} exceeds {max_bytes} bytes")
             chunks.append(chunk)
     finally:
         os.close(fd)
@@ -118,6 +132,7 @@ def load_gate():
 
 
 def staged_files(root: Path) -> list[tuple[str, str]]:
+    root = _assert_safe_path(root, label="repo")
     base = "HEAD"
     if subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"], cwd=root,
                       capture_output=True, timeout=30).returncode != 0:

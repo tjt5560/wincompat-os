@@ -61,7 +61,11 @@ def _has_control_chars(value: str) -> bool:
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"
+    r"|/root(?:/[^/\s'\":\)]+)?"
+    r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"
+    r"|[A-Za-z]:/Users/[^/\s'\":\)]+)",
+    re.IGNORECASE,
 )
 
 
@@ -98,15 +102,26 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     if _is_forbidden_sys_path(raw):
         raise CheckError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
-    for node in (cur, *cur.parents):
+    for anc in cur.parents:
         try:
-            st = os.lstat(node)
+            ast = os.lstat(anc)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise CheckError(f"{label}: non-directory ancestor in {_scrub_pii(str(anc))}") from exc
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise CheckError(f"{label}: refusing non-directory or symlinked ancestor {_scrub_pii(str(anc))}")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    except NotADirectoryError as exc:
+        raise CheckError(f"{label}: non-directory ancestor in {_scrub_pii(str(cur))}") from exc
+    if st is not None:
         if stat.S_ISLNK(st.st_mode):
-            raise CheckError(f"{label}: refusing symlink {node}")
+            raise CheckError(f"{label}: refusing symlink {_scrub_pii(str(cur))}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise CheckError(f"{label}: refusing special file {node}")
+            raise CheckError(f"{label}: refusing special file {_scrub_pii(str(cur))}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
         raise CheckError(f"{label}: refusing resolved system path {resolved}")
@@ -309,7 +324,7 @@ def root_offset(raw):
     with os.fdopen(fd, "rb") as f:
         f.seek(512)
         head = f.read(92)
-        if head[:8] != b"EFI PART":
+        if len(head) < 92 or head[:8] != b"EFI PART":
             raise CheckError("image has no GPT partition table")
         lba, count, size = struct.unpack_from("<QII", head, 72)
         if size < 128 or size > 4096:
@@ -318,6 +333,8 @@ def root_offset(raw):
         table = f.read(min(count, 1024) * size)
     for i in range(0, len(table), size):
         entry = table[i:i + size]
+        if len(entry) < 128:
+            break
         if entry[56:128].decode("utf-16-le", "replace").rstrip("\0") == ROOT_PARTITION:
             return struct.unpack_from("<Q", entry, 32)[0] * 512
     raise CheckError(f"image has no {ROOT_PARTITION} partition")
@@ -377,7 +394,12 @@ def broker_config_problem(got, want, groups, needs_status):
         users = [int(r[2]) for r in rows if len(r) == 4 and r[0] == "wcos-users" and r[2].isdigit()]
         if gids is None and needs_status:
             return "has no status_gids, so only root can read the security status"
-        if gids is not None and (len(users) != 1 or gids != users):
+        if gids is not None and (
+            not isinstance(gids, list)
+            or any(isinstance(x, bool) or not isinstance(x, int) for x in gids)
+            or len(users) != 1
+            or gids != users
+        ):
             return f"has status_gids {gids}, but the image's wcos-users group is {users or 'missing'}"
     return None if got == want else "differs from commit"
 
@@ -441,8 +463,12 @@ def unpack(target, tmp):
 
 
 def check_target(target, repo, override=None):
-    _assert_safe_path(pathlib.Path(target), label="target")
-    _assert_safe_path(pathlib.Path(repo), label="--repo")
+    target = _assert_safe_path(pathlib.Path(target), label="target")
+    repo = _assert_safe_path(pathlib.Path(repo), label="--repo")
+    if not repo.is_dir():
+        raise CheckError(f"--repo: not a directory ({_scrub_pii(str(repo))})")
+    if override is not None:
+        override = _validate_commit_ref(override)
     with tempfile.TemporaryDirectory(prefix="wcos-image-contents-") as t:
         tmp = pathlib.Path(t)
         _safe_chmod(tmp, 0o700)
@@ -457,9 +483,21 @@ def check_target(target, repo, override=None):
             variant, named, image = man["variant"], man["git_commit"], man["packaged_image"]["name"]
         except (OSError, ValueError, KeyError, TypeError) as e:
             raise CheckError(f"{target.name}: unusable MANIFEST.json ({e!r})") from e
-        if not re.fullmatch(r"[0-9a-f]{7,40}", str(named)) and not override:
+        if not isinstance(variant, str) or not variant.strip() or _has_control_chars(variant):
+            raise CheckError(f"{target.name}: MANIFEST.json variant is invalid")
+        if not override and (not isinstance(named, str) or not re.fullmatch(r"[0-9a-f]{7,40}", named)):
             raise CheckError(f"{target.name}: MANIFEST.json git_commit is not a commit hash: {named!r}")
-        if pathlib.PurePath(image).name != image:
+        if (
+            not isinstance(image, str)
+            or not image
+            or not image.strip()
+            or image in (".", "..")
+            or "/" in image
+            or "\\" in image
+            or "\x00" in image
+            or _has_control_chars(image)
+            or pathlib.PurePath(image).name != image
+        ):
             raise CheckError(f"{target.name}: unsafe image name in MANIFEST.json")
         commit = git(repo, "rev-parse", "--verify", f"{override or named}^{{commit}}").decode().strip()
         print(f"=== {target.name}: {variant} image against {commit[:12]} ===", flush=True)

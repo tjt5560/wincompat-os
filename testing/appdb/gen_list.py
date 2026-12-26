@@ -36,7 +36,8 @@ MAX_CHECK_BYTES = 4 * 1024 * 1024
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|/root(?:/[^/\s'"\):]+)?|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+    , re.IGNORECASE,
 )
 
 
@@ -81,12 +82,16 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
             ast = os.lstat(anc)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: non-directory ancestor in {_scrub_pii(str(anc))}") from exc
         if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
-            raise ValueError(f"{label}: refusing non-directory or symlinked ancestor {anc}")
+            raise ValueError(f"{label}: refusing non-directory or symlinked ancestor {_scrub_pii(str(anc))}")
     try:
         st = os.lstat(cur)
     except FileNotFoundError:
         st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: non-directory ancestor in {_scrub_pii(str(cur))}") from exc
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"{label}: refusing symlink {cur}")
@@ -230,7 +235,8 @@ def latest_run(results, run_id=None):
         if not isinstance(s, dict):
             continue
         log_path = d / f"{ENTRY}.log"
-        if any(isinstance(r, dict) and r.get("name") == ENTRY for r in s.get("results", [])) and not log_path.is_symlink() and log_path.is_file():
+        results_list = s.get("results", [])
+        if isinstance(results_list, list) and any(isinstance(r, dict) and r.get("name") == ENTRY for r in results_list) and not log_path.is_symlink() and log_path.is_file():
             return d, s
     return None, None
 
@@ -328,10 +334,28 @@ def launch_scan_cell(ls):
 
 
 def build(corpus, mapping, run_dir, summary):
+    if not isinstance(corpus, dict):
+        raise ValueError("--corpus: expected TOML table")
+    if not isinstance(mapping, dict):
+        raise ValueError("--map: expected [map] table")
+    if not isinstance(summary, dict):
+        raise ValueError("summary.json: expected JSON object")
+    apps_list = corpus.get("app", [])
+    bundles_list = corpus.get("bundle", [])
+    if not isinstance(apps_list, list) or not isinstance(bundles_list, list):
+        raise ValueError("--corpus: app and bundle entries must be arrays of tables")
     seen = parse_checks(_read_regular_text(run_dir / f"{ENTRY}.log", MAX_LOG_BYTES, errors="replace", label="run log")) if run_dir else {}
     rows = []
-    for app in corpus.get("app", []) + corpus.get("bundle", []):  # Windows apps; [[tool]]/[[helper]] are not
-        checks = app.get("checks") or mapping.get(app["id"], [])
+    for app in apps_list + bundles_list:  # Windows apps; [[tool]]/[[helper]] are not
+        if not isinstance(app, dict) or not isinstance(app.get("id"), str) or not app["id"].strip():
+            raise ValueError("--corpus: each app/bundle entry must be a table with a non-empty string id")
+        raw_checks = app.get("checks")
+        if raw_checks is not None and not isinstance(raw_checks, list):
+            raise ValueError(f"--corpus: checks for {app['id']!r} must be a list")
+        mapped_checks = mapping.get(app["id"], [])
+        if not isinstance(mapped_checks, list):
+            raise ValueError(f"--map: checks for {app['id']!r} must be a list")
+        checks = raw_checks or mapped_checks
         rows.append({"id": app["id"], "name": app.get("name", ""), "arch": app.get("arch", ""),
                      "kind": app.get("kind", ""), "status": app_status(checks, seen),
                      "checks": {c: seen.get(c, "not-run") for c in checks},
@@ -339,8 +363,11 @@ def build(corpus, mapping, run_dir, summary):
                      "launch_scan_kvm": launch_scan(app, prefix="launch_scan_kvm_")})
     src = None
     if run_dir:
+        artifacts = summary.get("build_artifacts")
+        rootfs = artifacts.get("rootfs") if isinstance(artifacts, dict) else None
+        rootfs_sha = rootfs.get("sha256") if isinstance(rootfs, dict) else None
         src = {"run": run_dir.name, "git": summary.get("git_full") or summary.get("git"),
-               "rootfs_sha256": summary.get("build_artifacts", {}).get("rootfs", {}).get("sha256")}
+               "rootfs_sha256": rootfs_sha}
     return {"source": src, "apps": rows}
 
 
@@ -387,15 +414,17 @@ def main(argv=None):
             m = RUN_HDR.search(check_text)
             run = m.group(1) if m and m.group(1) != "none" else None
         results = _assert_safe_raw_path(a.results_dir, label="--results-dir")
+        if os.path.lexists(results) and not results.is_dir():
+            raise ValueError(f"--results-dir: not a directory ({_scrub_pii(str(results))})")
         run_dir, summary = latest_run(results, run) if results.is_dir() else (None, None)
         if run and not run_dir:
-            print(f"appdb: run {run} not found or has no {ENTRY} log", file=sys.stderr)
+            print(f"appdb: run {_scrub_pii(run)} not found or has no {ENTRY} log", file=sys.stderr)
             return 2
         doc = build(corpus, mapping, run_dir, summary or {})
         text = json.dumps(doc, indent=2, allow_nan=False) + "\n" if a.json else to_markdown(doc)
         if a.check:
             stale = check_text != text
-            print(f"appdb: {a.check} is {'STALE' if stale else 'up to date'}")
+            print(f"appdb: {_scrub_pii(a.check)} is {'STALE' if stale else 'up to date'}")
             return 1 if stale else 0
         if a.out is not None:
             _write_text_atomic(_assert_safe_raw_path(a.out, label="--out"), text)
