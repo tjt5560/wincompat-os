@@ -46,7 +46,8 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -70,7 +71,8 @@ def _assert_writable_dir(path: Path, *, label: str = "directory") -> None:
     is_ro = False
     try:
         sv = os.statvfs(cur)
-        if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+        f_flag = getattr(sv, "f_flag", None)
+        if isinstance(f_flag, int) and (f_flag & getattr(os, "ST_RDONLY", 1)):
             is_ro = True
     except OSError:
         pass
@@ -123,11 +125,12 @@ def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
     ):
         raise ValueError(f"invalid {label}: empty, NUL, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing '..' traversal in {label}: {raw}")
-    for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
+        raise ValueError(f"refusing '..' traversal in {label}: {_scrub_user_path(raw)}")
+    slash_norm = re.sub(r"^/+", "/", raw) if raw.startswith("/") else raw
+    for cand in (slash_norm, os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise ValueError(f"refusing system path in {label}: {raw}")
+                raise ValueError(f"refusing system path in {label}: {_scrub_user_path(raw)}")
     p = Path(os.path.abspath(raw))
     cur = Path(p.anchor)
     parts = p.parts[1:]

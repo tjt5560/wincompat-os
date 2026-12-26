@@ -25,7 +25,8 @@ import behavioural_cli as bcli
 import behavioural_rules as br
 
 _PII_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -50,7 +51,8 @@ def _assert_writable_parent(path: str) -> None:
     is_ro = False
     try:
         sv = os.statvfs(cur)
-        if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+        f_flag = getattr(sv, "f_flag", None)
+        if isinstance(f_flag, int) and (f_flag & getattr(os, "ST_RDONLY", 1)):
             is_ro = True
     except OSError:
         pass

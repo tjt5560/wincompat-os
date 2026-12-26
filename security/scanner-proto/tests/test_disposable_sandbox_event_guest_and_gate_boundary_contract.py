@@ -231,7 +231,7 @@ class TestGuestSessionStrictBoundary(unittest.TestCase):
                 err = io.StringIO()
                 with contextlib.redirect_stderr(err):
                     rc = gs.main(["validate", bad_val])
-                self.assertEqual(rc, 1)
+                self.assertEqual(rc, 2)
 
 
 class TestInstallerSecurityGateStrictBoundary(unittest.TestCase):
