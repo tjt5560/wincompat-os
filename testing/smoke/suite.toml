@@ -9471,3 +9471,27 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.apps-bare-root-pii-scrub-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_apps_bare_root_pii_scrub_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.baseline-config-preview-sysext-and-systemd-bare-root-space-pii-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_kernel_baseline_config_preview_sysext_and_systemd_bare_root_space_pii_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.nearby-phone-broker-and-guest-phase4-root-pii-fail-closed-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_nearby_phone_broker_and_guest_phase4_root_pii_fail_closed_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
