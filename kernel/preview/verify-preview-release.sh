@@ -149,6 +149,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -222,6 +226,10 @@ if [ "${#TARGETS[@]}" -eq 0 ]; then
 fi
 
 RESOLVED_EXPECTED_ABI=""
+if [ -n "$EXPECTED_KERNEL_ABI_SHA256" ] && [ -n "$EXPECTED_KERNEL_ABI_FILE" ]; then
+  echo "verify-preview-release: pass only one of --expected-kernel-abi-file or --expected-kernel-abi-sha256" >&2
+  exit 2
+fi
 if [ -n "$EXPECTED_KERNEL_ABI_SHA256" ]; then
   if ! [[ "$EXPECTED_KERNEL_ABI_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
     echo "verify-preview-release: --expected-kernel-abi-sha256 must be 64 hex chars" >&2
@@ -231,7 +239,7 @@ if [ -n "$EXPECTED_KERNEL_ABI_SHA256" ]; then
 elif [ -n "$EXPECTED_KERNEL_ABI_FILE" ]; then
   _reject_unsafe_path "--expected-kernel-abi-file" "$EXPECTED_KERNEL_ABI_FILE"
   _reject_unreadable_file "--expected-kernel-abi-file" "$EXPECTED_KERNEL_ABI_FILE"
-  [ ! -L "$EXPECTED_KERNEL_ABI_FILE" ] && [ ! -p "$EXPECTED_KERNEL_ABI_FILE" ] && [ -f "$EXPECTED_KERNEL_ABI_FILE" ] || { echo "verify-preview-release: ABI file not found or non-regular: $EXPECTED_KERNEL_ABI_FILE" >&2; exit 2; }
+  [ ! -L "$EXPECTED_KERNEL_ABI_FILE" ] && [ ! -p "$EXPECTED_KERNEL_ABI_FILE" ] && [ -f "$EXPECTED_KERNEL_ABI_FILE" ] || { echo "verify-preview-release: ABI file not found or non-regular: $(_scrub_path "$EXPECTED_KERNEL_ABI_FILE")" >&2; exit 2; }
   fsize=$(stat -c %s "$EXPECTED_KERNEL_ABI_FILE")
   first_tok=$(head -c 256 "$EXPECTED_KERNEL_ABI_FILE" | awk 'NR==1 {print $1; exit}')
   if [ "$fsize" -le 128 ] && [[ "$first_tok" =~ ^[0-9a-fA-F]{64}$ ]]; then
@@ -308,11 +316,11 @@ assert os.path.getsize(manifest_path) <= 4 * 1024 * 1024, "MANIFEST.json exceeds
 with open(manifest_path, encoding="utf-8") as f:
     m = json.loads(f.read(4 * 1024 * 1024 + 1), object_pairs_hook=_no_dups, parse_constant=_no_const)
 
-assert m.get("format_version") == 1, f"bad format_version: {m.get('format_version')}"
+assert not isinstance(m.get("format_version"), bool) and m.get("format_version") == 1, f"bad format_version: {m.get('format_version')}"
 variant = m.get("variant")
 assert variant in ("systemd", "wine"), f"bad variant: {variant}"
 mem = m.get("recommended_mem_mib")
-assert isinstance(mem, int), f"bad recommended_mem_mib: {mem}"
+assert isinstance(mem, int) and not isinstance(mem, bool), f"bad recommended_mem_mib: {mem}"
 if variant == "wine":
     assert mem >= 3072, f"wine recommended_mem_mib too low: {mem}"
 else:

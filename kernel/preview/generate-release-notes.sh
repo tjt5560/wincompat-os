@@ -149,6 +149,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -217,7 +221,7 @@ for archive in "${ARCHIVES[@]}"; do
   _reject_unsafe_path "archive" "$archive"
   _reject_unreadable_file "archive" "$archive"
   if [ -L "$archive" ] || [ -p "$archive" ] || [ ! -f "$archive" ]; then
-    echo "generate-release-notes: archive not found or non-regular: $archive" >&2
+    echo "generate-release-notes: archive not found or non-regular: $(_scrub_path "$archive")" >&2
     exit 1
   fi
   sidecar="${archive}.sha256"

@@ -178,6 +178,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -242,7 +246,7 @@ done
 
 verify_bundle() {
   local dir="$1" q
-  [ ! -L "$dir" ] && [ -d "$dir" ] || { echo "verify: not a regular directory: $dir" >&2; return 1; }
+  [ ! -L "$dir" ] && [ -d "$dir" ] || { echo "verify: not a regular directory: $(_scrub_path "$dir")" >&2; return 1; }
   for req in SHA256SUMS MANIFEST.json README.md run-wcos-vm.sh run-wcos-vm.ps1; do
     [ ! -L "$dir/$req" ] && [ -f "$dir/$req" ] || { echo "verify: missing or symlink $req in $dir" >&2; return 1; }
   done
@@ -348,6 +352,20 @@ case "$VARIANT" in
   systemd|wine) ;;
   *) echo "error: --variant must be systemd or wine (got '$VARIANT')" >&2; exit 2 ;;
 esac
+if [ -n "$COMPRESS" ]; then
+  case "$COMPRESS" in
+    zstd|gz|none) ;;
+    *) echo "error: --compress must be zstd, gz, or none (got '$COMPRESS')" >&2; exit 2 ;;
+  esac
+fi
+if [ -e "$OUT_DIR" ] && [ ! -d "$OUT_DIR" ]; then
+  echo "error: --out-dir exists and is not a directory: $(_scrub_path "$OUT_DIR")" >&2
+  exit 2
+fi
+if [ "$(realpath -m -- "$OUT_DIR" 2>/dev/null || true)" = "/" ]; then
+  echo "error: refusing root directory for --out-dir" >&2
+  exit 2
+fi
 if [ -z "$VERSION" ] || [[ "$VERSION" == */* ]] || [[ "$VERSION" == *".."* ]] || [[ "$VERSION" =~ [[:space:][:cntrl:]] ]]; then
   echo "error: unsafe --version value" >&2
   exit 2

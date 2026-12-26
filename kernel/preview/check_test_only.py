@@ -168,9 +168,9 @@ def root_label(path):
     for i in range(count):
         e = head[table_off + i * size:table_off + (i + 1) * size]
         if len(e) == size and e[56:128].decode("utf-16-le", "replace").rstrip("\0") == ROOT_PARTITION:
-            start_lba = struct.unpack_from("<Q", e, 32)[0]
-            if start_lba == 0 or start_lba > (MAX_START_MIB * MIB) // 512:
-                raise Unreadable(f"invalid root partition start LBA: {start_lba}")
+            start_lba, end_lba = struct.unpack_from("<QQ", e, 32)
+            if start_lba == 0 or start_lba > (MAX_START_MIB * MIB) // 512 or (end_lba != 0 and end_lba < start_lba):
+                raise Unreadable(f"invalid root partition LBA range: start={start_lba} end={end_lba}")
             start = start_lba * 512
             block = read_mib(path, start // MIB, 2)[start % MIB + 1024:][:1024]
             if len(block) < 136 or block[56:58] != b"\x53\xef":
