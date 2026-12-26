@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # "Update now" in Settings leaves a request file; this starts the check at once.
 [Unit]
 Description=WCOS update request

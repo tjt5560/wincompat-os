@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # About every 4 hours, at a random offset picked afresh each time, so the request times don't follow
 # when this computer was switched on.
 [Unit]

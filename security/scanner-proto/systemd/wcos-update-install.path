@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Starts the installer when the update check has finished a download.
 [Unit]
 Description=WCOS downloaded definitions
