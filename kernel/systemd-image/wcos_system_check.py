@@ -93,9 +93,9 @@ SERIAL_KV_RE = re.compile(r"(?i)\b(serial(?:[_\s-]*number)?|s/n)\s*([:=])\s*[A-Z
 HOST_KV_RE = re.compile(r"(?i)\b(hostname|host_name|user|username)\s*([:=])\s*[A-Za-z0-9._-]+")
 SSID_KV_RE = re.compile(r'(?i)\b(e?ssid)\s*([:=])\s*(?:"[^"]*"|\'[^\']*\'|[^\s,;]+)')
 LINUX_HOME_RE = re.compile(r"/(?:var/)?home/[^/\s\"']+")
-MEDIA_USER_RE = re.compile(r"/(?:run/)?media/[^/\s\"']+")
+MEDIA_USER_RE = re.compile(r"/(?:(?:run/)?media|mnt)/[^/\\\s\"']+")
 MACOS_HOME_RE = re.compile(r"/Users/[^/\s\"']+")
-WIN_HOME_RE = re.compile(r"(?i)([A-Z]:\\+Users\\+)[^\\\s\"']+")
+WIN_HOME_RE = re.compile(r"(?i)([A-Z]:[/\\]+Users[/\\]+)[^/\\\s\"']+")
 SAFE_GENERIC_TOKENS = frozenset({"root", "wcos", "live", "user", "localhost", "linux", "box"})
 
 PCI_CLASS_SUBSYSTEMS = {

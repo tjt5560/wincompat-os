@@ -54,14 +54,67 @@ static int has_control_chars(const char *s)
     return 0;
 }
 
+static void scrub_user_path(const char *in, char *out, size_t outsz)
+{
+    if (!out || outsz == 0) return;
+    if (!in) {
+        out[0] = '\0';
+        return;
+    }
+    static const char *const posix_prefixes[] = {
+        "/home/", "/Users/", "/run/media/", "/media/", "/mnt/"
+    };
+    const char *rep = "/<user-dir>";
+    size_t rep_len = strlen(rep);
+    size_t j = 0;
+    const char *p = in;
+    while (*p && j + 1 < outsz) {
+        int matched = 0;
+        for (size_t k = 0; k < sizeof(posix_prefixes) / sizeof(posix_prefixes[0]); k++) {
+            size_t plen = strlen(posix_prefixes[k]);
+            if (strncmp(p, posix_prefixes[k], plen) == 0) {
+                const char *q = p + plen;
+                while (*q && *q != '/' && *q != '\\' && *q != ' ' && *q != '\t' && *q != ':' && *q != '"' && *q != '\'') q++;
+                for (size_t r = 0; r < rep_len && j + 1 < outsz; r++) out[j++] = rep[r];
+                p = q;
+                matched = 1;
+                break;
+            }
+        }
+        if (matched) continue;
+        if (strncmp(p, "/root", 5) == 0 && (p == in || p[-1] == ' ' || p[-1] == '\t' || p[-1] == ':') &&
+            (p[5] == '\0' || p[5] == '/')) {
+            for (size_t r = 0; r < rep_len && j + 1 < outsz; r++) out[j++] = rep[r];
+            p += 5;
+            continue;
+        }
+        if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' &&
+            (p[2] == '\\' || p[2] == '/')) {
+            const char *q = p + 2;
+            while (*q == '\\' || *q == '/') q++;
+            if (strncmp(q, "Users", 5) == 0 && (q[5] == '\\' || q[5] == '/')) {
+                q += 5;
+                while (*q == '\\' || *q == '/') q++;
+                while (*q && *q != '\\' && *q != '/' && *q != ' ' && *q != '\t' && *q != ':' && *q != '"' && *q != '\'') q++;
+                for (size_t r = 0; r < rep_len && j + 1 < outsz; r++) out[j++] = rep[r];
+                p = q;
+                continue;
+            }
+        }
+        unsigned char c = (unsigned char)*p++;
+        out[j++] = (c < 0x20 || c == 0x7f) ? ' ' : (char)c;
+    }
+    out[j] = '\0';
+}
+
 static int has_dotdot_component(const char *path)
 {
     const char *p = path;
     while (*p) {
-        while (*p == '/') p++;
+        while (*p == '/' || *p == '\\') p++;
         if (!*p) break;
         const char *start = p;
-        while (*p && *p != '/') p++;
+        while (*p && *p != '/' && *p != '\\') p++;
         if ((size_t)(p - start) == 2 && start[0] == '.' && start[1] == '.') return 1;
     }
     return 0;
@@ -69,6 +122,8 @@ static int has_dotdot_component(const char *path)
 
 static int is_virtual_sys_path(const char *path)
 {
+    if (!path || path[0] != '/') return 0;
+    while (path[0] == '/' && path[1] == '/') path++;
     static const char *const prefixes[] = { "/dev", "/proc", "/sys" };
     for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
         size_t len = strlen(prefixes[i]);
@@ -110,44 +165,56 @@ static int validate_safe_path(const char *label, const char *path, int expect_di
         fprintf(stderr, "open_hook: control character in %s path refused\n", label);
         return -1;
     }
+    char spath[PATH_MAX];
+    scrub_user_path(path, spath, sizeof(spath));
     if (has_dotdot_component(path)) {
-        fprintf(stderr, "open_hook: '..' traversal in %s path refused\n", label);
+        fprintf(stderr, "open_hook: '..' traversal in %s path refused: %s\n", label, spath);
         return -1;
     }
     if (is_virtual_sys_path(path)) {
-        fprintf(stderr, "open_hook: virtual system path in %s refused: %s\n", label, path);
+        fprintf(stderr, "open_hook: virtual system path in %s refused: %s\n", label, spath);
         return -1;
     }
     if (has_symlink_ancestor(path)) {
-        fprintf(stderr, "open_hook: symlink or symlinked ancestor in %s refused: %s\n", label, path);
+        fprintf(stderr, "open_hook: symlink or symlinked ancestor in %s refused: %s\n", label, spath);
         return -1;
     }
     char resolved[PATH_MAX];
     if (realpath(path, resolved) != NULL && is_virtual_sys_path(resolved)) {
-        fprintf(stderr, "open_hook: resolved virtual system path in %s refused: %s\n", label, resolved);
+        char sres[PATH_MAX];
+        scrub_user_path(resolved, sres, sizeof(sres));
+        fprintf(stderr, "open_hook: resolved virtual system path in %s refused: %s\n", label, sres);
         return -1;
     }
     struct stat st;
     if (lstat(path, &st) != 0) {
-        fprintf(stderr, "open_hook: cannot stat %s (%s): %s\n", label, path, strerror(errno));
+        fprintf(stderr, "open_hook: cannot stat %s (%s): %s\n", label, spath, strerror(errno));
         return -1;
     }
     if (S_ISLNK(st.st_mode)) {
-        fprintf(stderr, "open_hook: symlink in %s refused: %s\n", label, path);
+        fprintf(stderr, "open_hook: symlink in %s refused: %s\n", label, spath);
         return -1;
     }
     if (expect_dir) {
         if (!S_ISDIR(st.st_mode)) {
-            fprintf(stderr, "open_hook: %s must be a directory: %s\n", label, path);
+            fprintf(stderr, "open_hook: %s must be a directory: %s\n", label, spath);
+            return -1;
+        }
+        if ((st.st_mode & 0444) == 0) {
+            fprintf(stderr, "open_hook: unreadable %s directory refused: %s\n", label, spath);
             return -1;
         }
     } else {
         if (!S_ISREG(st.st_mode)) {
-            fprintf(stderr, "open_hook: %s must be a regular file: %s\n", label, path);
+            fprintf(stderr, "open_hook: %s must be a regular file: %s\n", label, spath);
+            return -1;
+        }
+        if ((st.st_mode & 0444) == 0) {
+            fprintf(stderr, "open_hook: unreadable %s refused: %s\n", label, spath);
             return -1;
         }
         if (access(path, X_OK) != 0) {
-            fprintf(stderr, "open_hook: %s must be executable: %s\n", label, path);
+            fprintf(stderr, "open_hook: %s must be executable: %s\n", label, spath);
             return -1;
         }
     }

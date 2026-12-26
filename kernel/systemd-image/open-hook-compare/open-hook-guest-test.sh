@@ -10,7 +10,13 @@ umask 077
 _scrub_path() {
   local s="${1:-}"
   if command -v sed >/dev/null 2>&1; then
-    s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+    s="$(printf '%s' "$s" | sed -E \
+      -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]:",;'\'']+#/<user-dir>#g' \
+      -e 's#(^|[[:space:]:",;'\''])/root(/|$)#\1/<user-dir>\2#g' \
+      -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#g')"
+  fi
+  if command -v tr >/dev/null 2>&1; then
+    s="$(printf '%s' "$s" | tr '\000-\037\177' ' ')"
   fi
   printf '%s' "$s"
 }
@@ -18,8 +24,13 @@ _scrub_path() {
 _reject_readonly_dir() {
   local label="$1" p="$2"
   local probe="$p"
-  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
-    probe="$(dirname -- "$probe")"
+  while [ ! -e "$probe" ] && [ ! -L "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+    local next_p
+    next_p="$(dirname -- "$probe")"
+    if [ "$next_p" = "$probe" ]; then
+      break
+    fi
+    probe="$next_p"
   done
   [ -d "$probe" ] || return 0
   if command -v python3 >/dev/null 2>&1; then
@@ -45,9 +56,17 @@ PY
       echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
       exit 2
     fi
-  elif [ ! -w "$probe" ]; then
-    echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
-    exit 2
+  else
+    local mode
+    mode="$(stat -c '%a' "$probe" 2>/dev/null || true)"
+    if [ -n "$mode" ] && (( (8#$mode & 8#222) == 0 )); then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+    if [ ! -w "$probe" ]; then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
   fi
 }
 
@@ -91,11 +110,12 @@ _reject_unsafe_path() {
       exit 2
       ;;
   esac
-  case "$p" in
+  local norm_p="${p//\\/\/}"
+  case "$norm_p" in
     *".."*)
       local old_ifs="$IFS" comp
       IFS='/'
-      for comp in $p; do
+      for comp in $norm_p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
           echo "error: refusing '..' traversal in ${label}: $sp" >&2
@@ -170,7 +190,7 @@ fi
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../../.." && pwd)"
 IMG="$(realpath "$1")"; mkdir -p "$2"; OUT="$(realpath "$2")"; _reject_unsafe_path "serial.log" "$OUT/serial.log"; _reject_unsafe_path "guest.log" "$OUT/guest.log"
 STAGE="$(mktemp -d "$OUT/stage.XXXXXX")"
-chmod 700 "$STAGE"
+chmod 700 "$STAGE" 2>/dev/null || true
 trap 'rm -rf "$STAGE"' EXIT INT TERM
 B="$STAGE/opt/wcos-open-hook"
 cp -r "$HERE/guest-root/." "$STAGE/"
@@ -179,7 +199,7 @@ mkdir -p "$B"
 gcc -static -O2 -Wall -Wextra -Werror -o "$B/open_hook" "$HERE/open_hook.c"
 x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -s -Wl,--no-insert-timestamp -o "$B/ticker.exe" "$HERE/ticker.c"
 make -s -C "$ROOT/compat/launcher/guest/child-start" OUT="$B"
-chmod -R u=rwX,go=rX "$STAGE"; chmod 0755 "$B"/*.exe
+chmod -R u=rwX,go=rX "$STAGE" 2>/dev/null || true; chmod 0755 "$B"/*.exe 2>/dev/null || true
 rc=0; QEMU_LOG="$OUT/serial.log" QEMU_TIMEOUT="${QEMU_TIMEOUT:-5400}" "$HERE/../run-uefi-qemu.sh" --extra-units "$STAGE" "$IMG" || rc=$?
 head -c 16777216 "$OUT/serial.log" | tr -d '\r' | grep -a -o "OPENHOOK: .*\|CHILDSTART-GUEST: .*" | tee "$OUT/guest.log" || true
 [ "$rc" = 0 ] && grep -qx "OPENHOOK: RESULT DONE" "$OUT/guest.log" || { echo "open-hook: FAIL (boot exit $rc)"; exit 1; }

@@ -52,7 +52,7 @@ FORBIDDEN_SYSTEM_ROOTS: frozenset[str] = frozenset({
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(?:(/(?:home|Users|run/media|media)/)[^/\s'"\\,;]+|([A-Za-z]:\\Users\\)[^\\\s'",;]+)"""
+    r"""(?:(/(?:home|Users|run/media|media|mnt)/)[^/\s'"\\,;]+|([A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'",;]+)"""
 )
 
 

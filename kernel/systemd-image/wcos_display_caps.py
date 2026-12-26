@@ -29,7 +29,7 @@ CONNECTOR_RE = re.compile(r"^card(\d+)-([A-Za-z0-9_-]+)$")
 MODE_RE = re.compile(r"^\d{3,5}x\d{3,5}[ip]?(?:@\d+(?:\.\d+)?)?$")
 EDID_HEADER = b"\x00\xff\xff\xff\xff\xff\xff\x00"
 USER_PATH_PII_RE = re.compile(
-    r"""(?:(/(?:home|Users|run/media|media)/)[^/\s'"\\,;]+|([A-Za-z]:\\Users\\)[^\\\s'",;]+)"""
+    r"""(?:(/(?:home|Users|run/media|media|mnt)/)[^/\s'"\\,;]+|([A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'",;]+)"""
 )
 VIRTUAL_PREFIXES = ("Virtual", "Unknown", "Writeback")
 FORBIDDEN_VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
