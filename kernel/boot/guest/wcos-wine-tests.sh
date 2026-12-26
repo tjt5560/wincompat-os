@@ -23,7 +23,7 @@ _scrub_path() {
   if [ -n "$_sp_sed" ]; then
     _sp_s="$(printf '%s' "$_sp_s" | "$_sp_sed" -E \
       -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#gI' \
-      -e 's#(/(home|Users|run/media|media|mnt)/)[^/\\[:space:]:",;'\'']+#/<user-dir>#gI' \
+      -e 's#(/(home|Users|run/media|media|mnt|root)/)[^/\\[:space:]:",;'\'']+#/<user-dir>#gI' \
       -e 's#/root(/|$)#/<user-dir>\1#gI')"
   fi
   if [ -n "$_sp_tr" ]; then
@@ -207,7 +207,7 @@ check() {
   else F=$((F+1)); FAILED="$FAILED $1"; printf 'WCOS-WINE: CHECK %s FAIL (%s)%s\n' "$1" "$(el)" "${3:+ - $3}"; fi
 }
 # run LOG CMD...: run a command, CR-stripped output to $R/LOG, return its exit code
-run() { log=$1; shift; "$@" > $R/$log.raw 2>&1; rc=$?; tr -d '\r' < $R/$log.raw > $R/$log; rm -f $R/$log.raw; return $rc; }
+run() { log=$1; shift; "$@" > "$R/$log.raw" 2>&1; rc=$?; tr -d '\r' < "$R/$log.raw" > "$R/$log"; rm -f -- "$R/$log.raw"; return $rc; }
 has() { grep -q -- "$2" "$R/$1"; }
 # last LOG VALUE: last output line equals VALUE (0/1, safe for non-numeric output)
 last() { [ "$(tail -n1 "$R/$1")" = "$2" ]; }
@@ -266,7 +266,7 @@ fi
 # --- 1. 7zr.exe (32-bit 7-Zip console) compress + extract + verify ---------------------------
 head -c 3000000 /dev/urandom > $W/data/random.bin
 yes "WCOS says hello to 7-Zip" | head -n 50000 > $W/data/text.txt
-cp /opt/wcos/wcos-wine-tests.sh $W/data/script.sh
+cp -- /opt/wcos/wcos-wine-tests.sh "$W/data/script.sh"
 ( cd $W/data && sha256sum random.bin text.txt script.sh ) > $W/orig.sha256
 cd $W || exit 1
 t0; run 7zr-add.log wine $APPS/7zr.exe a -mx=5 "$WZ\test.7z" "$WZ\data\*"; rc=$?; t1 "7zr add rc=$rc"
@@ -306,7 +306,7 @@ bm_write() {
   if [ "$(id -u)" -eq 0 ] || [ ! -p /run/wcos/bm.req ]; then echo "$2" > $BM/$1
   else printf '%s %s\n' "$1" "$2" > /run/wcos/bm.req && read -r bmrc < /run/wcos/bm.ack && [ "$bmrc" = 0 ]; fi
 }
-mkdir -p /tmp/bin && cp $APPS/7zr.exe /tmp/bin/ && chmod 0755 /tmp/bin/7zr.exe
+mkdir -p /tmp/bin && cp -- "$APPS/7zr.exe" /tmp/bin/ && chmod 0755 /tmp/bin/7zr.exe
 # Stand-in for the initramfs handler ':wcos-pe:M::MZ::/bin/wcos-binfmt:' (wcos-peload is not in
 # this image); its interpreter only identifies itself so the test shows which handler ran.
 printf '#!/bin/sh\necho "WCOS-PELOAD-STUB: would run $1"\nexit 42\n' > /tmp/bin/wcos-binfmt-stub
@@ -399,7 +399,7 @@ check ripgrep-count $(( rc + v )) "rc=$rc count=$(tail -n1 $R/rg.log)"
 # again (age -d -i) and compare with the original. No network, no stored keys.
 AGE=$APPS/age.exe; AGED=/tmp/agetest
 if [ -f "$AGE" ]; then
-  mkdir -p $AGED; rm -f $AGED/*
+  mkdir -p "$AGED"; rm -f -- "$AGED"/*
   t0
   run age-version.log wine "$AGE" --version; vr=$?
   has age-version.log 'v1.4.0'; vh=$?
@@ -430,14 +430,14 @@ print((hrp + "1" + "".join(cs[x] for x in d + chk)).upper())
 PY
   kr=$((kr + $?))
   grep -q '^AGE-SECRET-KEY-1' $AGED/id.txt 2>/dev/null || kr=$((kr + 1))
-  cp $W/data/text.txt $AGED/plain.txt
+  cp -- "$W/data/text.txt" "$AGED/plain.txt"
   run age-encrypt.log wine "$AGE" --encrypt -i 'Z:\tmp\agetest\id.txt' -o 'Z:\tmp\agetest\enc.age' 'Z:\tmp\agetest\plain.txt'; er=$?
   hdr=1; head -c 21 $AGED/enc.age 2>/dev/null | grep -q '^age-encryption.org/v1' && hdr=0
   differs=1; [ -f $AGED/enc.age ] && ! cmp -s $AGED/enc.age $AGED/plain.txt && differs=0
   run age-decrypt.log wine "$AGE" -d -i 'Z:\tmp\agetest\id.txt' -o 'Z:\tmp\agetest\dec.txt' 'Z:\tmp\agetest\enc.age'; dr=$?
   cmp -s $AGED/plain.txt $AGED/dec.txt; cr=$?
   check age-encrypt-decrypt-verify $(( (vr != 0) + vh + (kr != 0) + (er != 0) + hdr + differs + (dr != 0) + cr )) "version rc=$vr version-ok=$((1 - vh)) ($(head -n1 $R/age-version.log)); arch=$(pe_arch "$AGE"); identity rc=$kr; encrypt rc=$er header-ok=$((1 - hdr)) ciphertext-differs=$((1 - differs)) ($(stat -c %s $AGED/enc.age 2>/dev/null) bytes); decrypt rc=$dr cmp=$cr; sha256 plain=$(sha256sum < $AGED/plain.txt | cut -c1-16) dec=$(sha256sum < $AGED/dec.txt 2>/dev/null | cut -c1-16); output tail: $(tail_log age-decrypt.log)"
-  rm -f $AGED/k.pem $AGED/k.der $AGED/id.txt
+  rm -f -- "$AGED/k.pem" "$AGED/k.der" "$AGED/id.txt"
 else
   t0; skip age-encrypt-decrypt-verify "no $AGE in this rootfs"
 fi
@@ -499,7 +499,7 @@ if command -v Xvfb >/dev/null; then
     skip notepadpp-save-as "no $NPP in this rootfs"
     skip notepadpp-close "no $NPP in this rootfs"
   else
-    NP=/tmp/npp; rm -rf $NP; mkdir -p $NP
+    NP=/tmp/npp; rm -rf -- "$NP"; mkdir -p "$NP"
     printf 'Hello from Notepad++ under Wine on the WCOS kernel.\r\nSecond line of npp-hello.txt.\r\n' > $NP/npp-hello.txt
     NPLUG=$(find "$NPPDIR/plugins" -name '*.dll' 2>/dev/null | wc -l)
     t0; wine "$NPP" -multiInst -nosession 'Z:\tmp\npp\npp-hello.txt' >$R/notepadpp.log 2>&1 &
@@ -559,7 +559,7 @@ if command -v Xvfb >/dev/null; then
     skip notepadpp-x86-save-as "no $NPP86 in this rootfs"
     skip notepadpp-x86-close "no $NPP86 in this rootfs"
   else
-    NP86=/tmp/npp86; rm -rf $NP86; mkdir -p $NP86
+    NP86=/tmp/npp86; rm -rf -- "$NP86"; mkdir -p "$NP86"
     printf 'Hello from Notepad++ 32-bit under Wine on the WCOS kernel.\r\nSecond line of npp86-hello.txt.\r\n' > $NP86/npp86-hello.txt
     NPLUG86=$(find "$NPP86DIR/plugins" -name '*.dll' 2>/dev/null | wc -l)
     t0; wine "$NPP86" -multiInst -nosession 'Z:\tmp\npp86\npp86-hello.txt' >$R/notepadpp-x86.log 2>&1 &
@@ -729,7 +729,7 @@ if command -v Xvfb >/dev/null; then
   # Summary with Notepad++, psftp, WinSCP and SumatraPDF present: "24 passed, 0 failed".
   SMP=$APPS/SumatraPDF.exe
   if [ -f "$SMP" ] && [ -f $APPS/wcos-wintext.exe ]; then
-    SD=/tmp/sumatra; rm -rf $SD; mkdir -p $SD/appdata
+    SD=/tmp/sumatra; rm -rf -- "$SD"; mkdir -p "$SD/appdata"
     printf 'CheckForUpdates = false\n' > $SD/appdata/SumatraPDF-settings.txt
     SPDF=$SD/wcos-sumatra-test.pdf; SKEY='wcos-sumatra-test.pdf - SumatraPDF'
     # mkpdf FILE: one-page PDF, objects 1-5, byte offsets taken from the file as it grows
