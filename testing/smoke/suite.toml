@@ -8055,3 +8055,27 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.docs-compat-and-apps-cross-reference-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_docs_compat_and_apps_cross_reference_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.p7-drv-kconfig-preview-and-docs-kernel-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/config/tests/test_p7_drv_kconfig_preview_and_docs_kernel_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.desktop-assets-launchers-labwc-graphics-and-design-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_desktop_assets_launchers_labwc_graphics_and_design_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
