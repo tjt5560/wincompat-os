@@ -8079,3 +8079,11 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.release-gate-contracts-gitleaks-and-legal-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_release_gate_contracts_gitleaks_and_legal_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]

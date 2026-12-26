@@ -688,6 +688,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.docs-compat-and-apps-cross-reference-parity-contract",
         "kernel.p7-drv-kconfig-preview-and-docs-kernel-parity-contract",
         "shell.desktop-assets-launchers-labwc-graphics-and-design-parity-contract",
+        "security.release-gate-contracts-gitleaks-and-legal-parity-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
