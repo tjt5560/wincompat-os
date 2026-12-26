@@ -81,11 +81,11 @@ def _check_not_system_path(path: pathlib.Path, label: str) -> None:
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"{label}: refusing parent traversal in {path}")
-    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        raise ValueError(f"{label}: refusing parent traversal in {_scrub_user_path(path)}")
+    for candidate in (str(path), re.sub(r"/+", "/", raw), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
-                raise ValueError(f"{label}: refusing system path {path}")
+                raise ValueError(f"{label}: refusing system path {_scrub_user_path(path)}")
     cur = pathlib.Path(os.path.abspath(str(path)))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
@@ -305,14 +305,16 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
             break
     if existing_anc is not None:
         try:
-            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(errno.EROFS, "output directory is read-only", str(existing_anc))
-        except OSError as exc:
-            if exc.errno == errno.EROFS:
-                raise
+            sv = os.statvfs(str(existing_anc))
+        except OSError:
+            sv = None
+        if sv is not None and isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+            raise PermissionError(errno.EROFS, "output directory is read-only", _scrub_user_path(existing_anc))
         st_anc = os.lstat(str(existing_anc))
+        if stat.S_ISLNK(st_anc.st_mode):
+            raise ValueError(f"refusing symlinked parent directory: {_scrub_user_path(existing_anc)}")
         if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
-            raise PermissionError(errno.EACCES, "output directory is not writable", str(existing_anc))
+            raise PermissionError(errno.EACCES, "output directory is not writable", _scrub_user_path(existing_anc))
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = content.encode("utf-8")
     tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"

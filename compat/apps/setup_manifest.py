@@ -104,11 +104,11 @@ def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ManifestError("refusing empty, whitespace-only, or control-character path", code="forbidden-path")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ManifestError(f"refusing parent traversal in path: {path}", code="forbidden-path")
-    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        raise ManifestError(f"refusing parent traversal in path: {_scrub_user_path(path)}", code="forbidden-path")
+    for candidate in (str(path), re.sub(r"/+", "/", raw), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
-                raise ManifestError(f"forbidden system path: {path}", code="forbidden-path")
+                raise ManifestError(f"forbidden system path: {_scrub_user_path(path)}", code="forbidden-path")
     cur = Path(os.path.abspath(str(path)))
     for anc in cur.parents:
         if anc == Path(anc.anchor):
@@ -180,11 +180,14 @@ def _atomic_write_json(path: Path, data: dict[str, Any], mode: int = 0o600) -> P
             break
     if existing_anc is not None:
         try:
-            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise ManifestError(f"output directory is read-only: {_scrub_user_path(existing_anc)}", code="readonly-dir")
+            sv = os.statvfs(str(existing_anc))
         except OSError:
-            pass
+            sv = None
+        if sv is not None and isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+            raise ManifestError(f"output directory is read-only: {_scrub_user_path(existing_anc)}", code="readonly-dir")
         st_par = os.lstat(str(existing_anc))
+        if stat.S_ISLNK(st_par.st_mode):
+            raise ManifestError(f"refusing symlink parent directory: {_scrub_user_path(existing_anc)}", code="symlink-refused")
         if (st_par.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
             raise ManifestError(f"output directory is not writable: {_scrub_user_path(existing_anc)}", code="readonly-dir")
     if not parent.exists():
@@ -446,6 +449,13 @@ def validate_manifest(data: Any) -> dict[str, Any]:
 def load_manifest(path: Path) -> dict[str, Any]:
     """Safely read (O_NOFOLLOW, bounded <= 2 MiB) and validate a setup manifest file."""
     _assert_safe_path(path, allow_missing=False)
+    st0 = os.lstat(str(path))
+    if stat.S_ISLNK(st0.st_mode):
+        raise ManifestError(f"refusing symlink manifest: {_scrub_user_path(path)}", code="symlink-refused")
+    if not stat.S_ISREG(st0.st_mode):
+        raise ManifestError(f"refusing non-regular manifest: {_scrub_user_path(path)}", code="non-regular-refused")
+    if (st0.st_mode & 0o444) == 0:
+        raise ManifestError(f"manifest file is unreadable: {_scrub_user_path(path)}", code="io-error")
     fd = os.open(
         str(path),
         os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),

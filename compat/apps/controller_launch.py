@@ -100,11 +100,11 @@ def _assert_safe_storage_path(path: Path) -> Path:
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ControllerLaunchError("refusing empty, whitespace-only, or control-character path", code="forbidden-path")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ControllerLaunchError(f"refusing parent traversal in path: {path}", code="forbidden-path")
-    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        raise ControllerLaunchError(f"refusing parent traversal in path: {_scrub_user_path(path)}", code="forbidden-path")
+    for candidate in (str(path), re.sub(r"/+", "/", raw), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
-                raise ControllerLaunchError(f"forbidden system path: {path}", code="forbidden-path")
+                raise ControllerLaunchError(f"forbidden system path: {_scrub_user_path(path)}", code="forbidden-path")
     cur = Path(os.path.abspath(str(path)))
     for anc in cur.parents:
         if anc == Path(anc.anchor):
@@ -296,13 +296,16 @@ def save_controller_config(controller_dir: Path, config: dict[str, Any]) -> Path
             break
     if existing_anc is not None:
         try:
-            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise ControllerLaunchError(f"controller directory is on a read-only filesystem: {existing_anc}", code="io-error")
+            sv = os.statvfs(str(existing_anc))
         except OSError:
-            pass
+            sv = None
+        if sv is not None and isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+            raise ControllerLaunchError(f"controller directory is on a read-only filesystem: {_scrub_user_path(existing_anc)}", code="io-error")
         st_anc = os.lstat(str(existing_anc))
+        if stat.S_ISLNK(st_anc.st_mode):
+            raise ControllerLaunchError(f"refusing symlinked ancestor directory: {_scrub_user_path(existing_anc)}", code="symlink-refused")
         if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
-            raise ControllerLaunchError(f"controller directory is not writable: {existing_anc}", code="io-error")
+            raise ControllerLaunchError(f"controller directory is not writable: {_scrub_user_path(existing_anc)}", code="io-error")
     controller_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if controller_dir.is_symlink():
         raise ControllerLaunchError(f"refusing symlink directory: {controller_dir}", code="symlink-refused")

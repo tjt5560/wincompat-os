@@ -68,17 +68,43 @@ def _scrub_user_path(text: object) -> str:
     return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
+def _safe_chmod(path: Path | str, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
+            raise
+
+
+def _reject_readonly_dir(target_dir: Path, label: str = "cache directory") -> None:
+    anc = target_dir
+    while not anc.exists() and anc != anc.parent:
+        anc = anc.parent
+    if anc.exists():
+        try:
+            sv = os.statvfs(str(anc))
+        except OSError:
+            sv = None
+        if sv is not None and isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+            raise ShaderCacheError(f"{label} is on a read-only filesystem: {_scrub_user_path(anc)}")
+        st_anc = os.lstat(str(anc))
+        if stat.S_ISLNK(st_anc.st_mode):
+            raise ShaderCacheError(f"{label} ancestor is a symlink: {_scrub_user_path(anc)}")
+        if (st_anc.st_mode & 0o222) == 0 or not os.access(str(anc), os.W_OK | os.X_OK):
+            raise ShaderCacheError(f"{label} is not writable: {_scrub_user_path(anc)}")
+
+
 def _assert_safe_path(path: Path | str, *, allow_missing: bool = False) -> Path:
     raw = str(path)
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ShaderCacheError("empty, whitespace-only, or control-character path refused")
     p_obj = Path(raw)
     if ".." in p_obj.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ShaderCacheError(f"refusing parent traversal path: {raw}")
-    for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
+        raise ShaderCacheError(f"refusing parent traversal path: {_scrub_user_path(raw)}")
+    for candidate in (raw, re.sub(r"/+", "/", raw), os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
-                raise ShaderCacheError(f"forbidden system path: {raw}")
+                raise ShaderCacheError(f"forbidden system path: {_scrub_user_path(raw)}")
     cur = Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == Path(anc.anchor):
@@ -135,14 +161,7 @@ def _atomic_write_json(target: Path, data: dict[str, Any]) -> None:
             existing_anc = cand
             break
     if existing_anc is not None:
-        try:
-            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
-                raise ShaderCacheError(f"cache directory is on a read-only filesystem: {_scrub_user_path(existing_anc)}")
-        except OSError:
-            pass
-        st_anc = os.lstat(str(existing_anc))
-        if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
-            raise ShaderCacheError(f"cache directory is not writable: {_scrub_user_path(existing_anc)}")
+        _reject_readonly_dir(existing_anc, "cache directory")
     target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     payload = (json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
@@ -256,9 +275,10 @@ def export_cache_env(
     vkd3d_dir = app_dir / "vkd3d"
     mesa_dir = app_dir / "mesa"
     if ensure_dirs:
+        _reject_readonly_dir(app_dir, "cache directory")
         for d in (app_dir, dxvk_dir, vkd3d_dir, mesa_dir):
             d.mkdir(mode=0o700, parents=True, exist_ok=True)
-            os.chmod(d, 0o700)
+            _safe_chmod(d, 0o700)
     cap_mib = max(1, cap_bytes // (1024 * 1024))
     return {
         "DXVK_STATE_CACHE": "1",
@@ -396,8 +416,9 @@ def clear_app_cache(
             freed_bytes += sz
 
     if mark_rebuild:
+        _reject_readonly_dir(app_dir, "cache directory")
         app_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(app_dir, 0o700)
+        _safe_chmod(app_dir, 0o700)
         _atomic_write_json(
             app_dir / ".rebuild-requested",
             {"schema": SCHEMA_VERSION, "app_id": app_id, "backend": backend, "reason": reason[:80]},
@@ -439,8 +460,9 @@ def check_driver_invalidation(
         )
         invalidated = True
 
+    _reject_readonly_dir(app_dir, "cache directory")
     app_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(app_dir, 0o700)
+    _safe_chmod(app_dir, 0o700)
     _atomic_write_json(
         app_dir / "driver_stamp.json",
         {"schema": SCHEMA_VERSION, "app_id": app_id, "driver_stamp": current_driver_stamp},
