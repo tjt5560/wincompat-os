@@ -857,6 +857,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.hypothesis-pc-queue-and-phase7-signoff-pii-fail-closed-negative-contract",
         "compat.root-pii-scrubbers-demo-gen-setup-npp-and-crash-explainer-negative-contract",
         "security.broker-worker-quarantine-sandbox-and-gate-root-pii-fail-closed-contract",
+        "testing.ci-docs-and-phase-exits-root-pii-fail-closed-negative-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
