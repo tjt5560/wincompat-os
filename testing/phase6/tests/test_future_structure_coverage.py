@@ -772,6 +772,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.rust-check-and-hypothesis-check-fail-closed-negative-contract",
         "kernel.hwcheck-hw-report-and-sleep-check-fail-closed-negative-contract",
         "shell.apps-audio-tiling-capture-clipboard-color-picker-safety-contract",
+        "compat.compat-report-and-system-check-fail-closed-contract",
+        "security.app-permissions-and-receipts-fail-closed-negative-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
