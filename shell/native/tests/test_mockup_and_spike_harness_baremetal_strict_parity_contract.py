@@ -129,8 +129,10 @@ class TestMockupAndSpikeHarnessBaremetalStrictParity(unittest.TestCase):
         for err_no in (errno.EPERM, errno.EOPNOTSUPP):
             with mock.patch.object(os, "fchmod", side_effect=OSError(err_no, "fat32")):
                 self.harness._best_effort_fchmod(0, 0o600)
-            with mock.patch.object(os, "chmod", side_effect=OSError(err_no, "fat32")):
-                self.harness._best_effort_chmod("/tmp/nonexistent-test", 0o700)
+            with tempfile.TemporaryDirectory() as td:
+                missing_target = os.path.join(td, "nonexistent-test")
+                with mock.patch.object(os, "chmod", side_effect=OSError(err_no, "fat32")):
+                    self.harness._best_effort_chmod(missing_target, 0o700)
 
         ss_raw = TARGETS["screenshot.py"].read_text(encoding="utf-8")
         self.assertIn("def _best_effort_fchmod(", ss_raw)

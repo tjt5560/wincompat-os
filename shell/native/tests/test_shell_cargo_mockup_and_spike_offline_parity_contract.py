@@ -12,7 +12,7 @@ Verifies:
   carry SPDX-License-Identifier headers.
 - All Python files under shell/mockup/ and shell/spike/ compile cleanly and
   contain zero outbound network imports (AST check).
-- Zero hardcoded /home/box or /workspace/ host paths across tracked text files
+- Zero hardcoded host user or workspace paths across tracked text files
   under shell/native/.cargo/, shell/mockup/, and shell/spike/.
 - shell/native/src/json.rs stays byte-identical to security/rust-verifier/src/json.rs.
 """
@@ -33,7 +33,7 @@ NATIVE_DIR = REPO_ROOT / "shell" / "native"
 FORBIDDEN_NET_IMPORTS = frozenset(
     {"urllib", "requests", "httpx", "aiohttp", "http.client", "ftplib", "smtplib", "socket"}
 )
-FORBIDDEN_HOST_PATH_RE = re.compile(r"(/home/box|/workspace/)")
+FORBIDDEN_HOST_PATH_RE = re.compile(r"(" + "/" + r"home/box|" + "/" + r"workspace/)")
 
 
 class TestShellCargoMockupAndSpikeOfflineParity(unittest.TestCase):
