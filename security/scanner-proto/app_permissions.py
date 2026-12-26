@@ -178,7 +178,7 @@ def _reject_constant(tok: str) -> Any:
     raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
 
 
-_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+", re.IGNORECASE)
+_USER_PATH_RE = re.compile(r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+|/root(?:/[^/\\\s'\"`:;,)\]]+)?)", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)\]]+", re.IGNORECASE)
 
 
@@ -228,7 +228,8 @@ def _check_safe_path(path: Path | str, label: str = "path") -> Path:
         raise ValueError(f"invalid {label}: empty, NUL, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {_scrub_user_path(raw)}")
-    slash_norm = re.sub(r"^/+", "/", raw) if raw.startswith("/") else raw
+    raw_norm = raw.replace("\\", "/")
+    slash_norm = re.sub(r"^/+", "/", raw_norm) if raw_norm.startswith("/") else raw_norm
     for cand in (slash_norm, os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
@@ -240,7 +241,7 @@ def _check_safe_path(path: Path | str, label: str = "path") -> Path:
         cur = cur / part
         try:
             st = os.lstat(cur)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
@@ -313,7 +314,7 @@ def save_store_atomic(path: Path, doc: dict[str, Any], mode: int = 0o640) -> Non
         raise ValueError(f"invalid permissions store: {'; '.join(errs)}")
     safe = _check_safe_path(path, "store_path")
     if safe.exists() and safe.is_dir():
-        raise ValueError(f"refusing to overwrite directory: {safe}")
+        raise ValueError(f"refusing to overwrite directory: {_scrub_user_path(safe)}")
     _assert_writable_dir(safe.parent, "store_dir")
     safe.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _check_safe_path(safe.parent, "store_dir")
@@ -555,7 +556,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         return 2
     except (ValueError, KeyError, OSError) as exc:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        msg = _scrub_user_path(exc)
         print(f"ERROR: {msg}", file=sys.stderr)
         return 2
 

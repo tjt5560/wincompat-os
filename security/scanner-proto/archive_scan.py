@@ -49,7 +49,7 @@ CHUNK = 64 * 1024
 MAX_ARCHIVE_FILE_BYTES = 256 * 1024 * 1024
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+|/root(?:/[^/\\\s'\"`:;,\)\]]+)?|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -395,7 +395,7 @@ def _check_safe_archive_path(path: str) -> str:
     abs_p = os.path.abspath(path)
     parts = [p for p in abs_p.split(os.sep) if p]
     cur = os.sep if abs_p.startswith(os.sep) else ""
-    for part in parts:
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part)
         try:
             st = os.lstat(cur)
@@ -405,12 +405,16 @@ def _check_safe_archive_path(path: str) -> str:
             raise ValueError(f"refusing symlink component: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
             raise ValueError(f"refusing special file component: {_scrub_user_path(cur)}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor: {_scrub_user_path(cur)}")
     return abs_p
 
 
 def scan_archive_file(path: str, scan_blob, limits: Limits | None = None,
                       max_file_bytes: int = MAX_ARCHIVE_FILE_BYTES) -> dict | None:
     """TOCTOU-safe, bounded, fail-closed file reader + archive scanner (writes zero files)."""
+    if not callable(scan_blob):
+        raise TypeError("scan_blob must be callable")
     if isinstance(max_file_bytes, bool) or not isinstance(max_file_bytes, int) or max_file_bytes < 1:
         raise ValueError("max_file_bytes must be an int >= 1")
     safe_path = _check_safe_archive_path(path)
@@ -425,14 +429,18 @@ def scan_archive_file(path: str, scan_blob, limits: Limits | None = None,
         fd = os.open(safe_path, flags)
     except OSError as e:
         raise OSError(e.errno, _scrub_user_path(e.strerror or str(e))) from None
-    with os.fdopen(fd, "rb") as fh:
-        st = os.fstat(fh.fileno())
+    try:
+        st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"archive target is not a regular file: {_scrub_user_path(safe_path)}")
         if (st.st_mode & 0o444) == 0:
             raise PermissionError(f"archive target is not readable: {_scrub_user_path(safe_path)}")
         if st.st_size > max_file_bytes:
             raise ValueError(f"archive target exceeds {max_file_bytes}-byte cap: {_scrub_user_path(safe_path)}")
+    except Exception:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as fh:
         raw = fh.read(max_file_bytes + 1)
     if len(raw) > max_file_bytes:
         raise ValueError(f"archive target exceeds {max_file_bytes}-byte cap: {_scrub_user_path(safe_path)}")

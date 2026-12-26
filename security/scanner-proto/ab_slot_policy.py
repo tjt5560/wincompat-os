@@ -583,7 +583,7 @@ def _reject_constant(token: str) -> Any:
     raise ValueError(f"disallowed JSON constant: {token!r}")
 
 
-_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s\'\"`:;,)\]]+", re.IGNORECASE)
+_USER_PATH_RE = re.compile(r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s\'\"`:;,)\]]+|/root(?:/[^/\\\s\'\"`:;,)\]]+)?)", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+", re.IGNORECASE)
 
 
@@ -631,13 +631,14 @@ def _check_safe_path(path: str, label: str = "state path") -> None:
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if ".." in parts:
         raise ABSlotPolicyError("io", f"{label} must not contain '..': {_scrub_user_path(path)}")
-    slash_norm = re.sub(r"^/+", "/", path) if path.startswith("/") else path
+    raw_norm = path.replace("\\", "/")
+    slash_norm = re.sub(r"^/+", "/", raw_norm) if raw_norm.startswith("/") else raw_norm
     for candidate in (slash_norm, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
             raise ABSlotPolicyError("io", f"{label} must not point into /dev, /proc, or /sys: {_scrub_user_path(path)}")
     try:
         st_self = os.lstat(path)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         st_self = None
     if st_self is not None:
         if stat.S_ISLNK(st_self.st_mode):
@@ -650,7 +651,7 @@ def _check_safe_path(path: str, label: str = "state path") -> None:
         seen.add(cur)
         try:
             st_cur = os.lstat(cur)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             st_cur = None
         if st_cur is not None:
             if stat.S_ISLNK(st_cur.st_mode):
@@ -709,13 +710,13 @@ def save_state_file(path: str, state: dict[str, Any]) -> None:
     try:
         os.makedirs(parent, mode=0o700, exist_ok=True)
     except OSError as e:
-        raise ABSlotPolicyError("io", f"cannot create state directory: {e.strerror or e}") from None
+        raise ABSlotPolicyError("io", _scrub_user_path(f"cannot create state directory: {e.strerror or e}")) from None
 
     payload = (json.dumps(valid, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
     try:
         fd, tmp_path = tempfile.mkstemp(prefix=".ab-slot-state-", suffix=".tmp", dir=parent)
     except OSError as e:
-        raise ABSlotPolicyError("io", f"cannot create temp state file (read-only or unwritable): {e.strerror or e}") from None
+        raise ABSlotPolicyError("io", _scrub_user_path(f"cannot create temp state file (read-only or unwritable): {e.strerror or e}")) from None
     try:
         with os.fdopen(fd, "wb") as f:
             try:

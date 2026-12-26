@@ -184,7 +184,7 @@ def _parse_cli_path(raw: str | Path) -> Path:
     return Path(raw_s)
 
 
-_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+", re.IGNORECASE)
+_USER_PATH_RE = re.compile(r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+|/root(?:/[^/\\\s'\"`:;,)\]]+)?)", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)\]]+", re.IGNORECASE)
 
 
@@ -228,13 +228,14 @@ def _reject_system_path(path: Path) -> None:
         raise ValueError("invalid receipts path")
     if ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing parent-traversal path: {_scrub_user_path(path)}")
-    slash_norm = re.sub(r"^/+", "/", raw) if raw.startswith("/") else raw
+    raw_norm = raw.replace("\\", "/")
+    slash_norm = re.sub(r"^/+", "/", raw_norm) if raw_norm.startswith("/") else raw_norm
     for candidate in (slash_norm, os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
             raise ValueError(f"refusing system path: {_scrub_user_path(path)}")
     try:
         st_self = os.lstat(raw)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         st_self = None
     if st_self is not None:
         if stat.S_ISLNK(st_self.st_mode):
@@ -247,7 +248,7 @@ def _reject_system_path(path: Path) -> None:
         seen.add(str(cur))
         try:
             st_cur = os.lstat(str(cur))
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             st_cur = None
         if st_cur is not None:
             if stat.S_ISLNK(st_cur.st_mode):
@@ -480,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("--retention-days must be between 0 and 3650")
         return _dispatch_cli(args)
     except (OSError, ValueError) as exc:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        msg = _scrub_user_path(exc)
         print(f"app-receipts: {msg}", file=sys.stderr)
         return 2
 
