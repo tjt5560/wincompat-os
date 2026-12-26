@@ -853,6 +853,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.behavioural-crash-defs-and-sandbox-fail-closed-negative-contract",
         "testing.signoff-and-data-partition-smoke-scripts-fail-closed-negative-contract",
         "compat.app-installer-compat-cli-gate-profile-and-report-fail-closed-negative-contract",
+        "kernel.shell-scripts-fail-closed-and-quoting-audit-contract",
+        "testing.hypothesis-pc-queue-and-phase7-signoff-pii-fail-closed-negative-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
