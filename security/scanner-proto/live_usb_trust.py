@@ -351,8 +351,11 @@ def parse_live_usb_manifest_bytes(raw: bytes) -> dict[str, Any]:
     """Parse and validate a live-USB manifest JSON payload fail-closed."""
     if len(raw) > MAX_MANIFEST_BYTES:
         raise LiveUsbTrustError("bad_manifest", f"manifest exceeds size cap ({len(raw)} > {MAX_MANIFEST_BYTES})")
+    def _reject_const(c: str) -> Any:
+        raise ValueError(f"non-finite JSON constant: {c}")
+
     try:
-        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=defs._no_dups)
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=defs._no_dups, parse_constant=_reject_const)
     except (UnicodeDecodeError, ValueError) as e:
         raise LiveUsbTrustError("bad_manifest", f"invalid manifest JSON: {e}") from None
     if not isinstance(doc, dict):
@@ -828,17 +831,35 @@ def save_redacted_log_to_usb(
     """Redact, fail-closed audit, and atomically save an installer error log to a USB directory."""
     _reject_forbidden_system_path(usb_dir)
     if os.path.islink(usb_dir):
-        raise LiveUsbTrustError("io", f"usb_dir must not be a symlink: {usb_dir}")
+        raise LiveUsbTrustError("io", f"usb_dir must not be a symlink: {_scrub_user_path(usb_dir)}")
     if not os.path.isdir(usb_dir):
-        raise LiveUsbTrustError("io", f"usb_dir is not an existing directory: {usb_dir}")
-    if not filename or "/" in filename or "\\" in filename or filename in (".", "..") or "\x00" in filename:
+        raise LiveUsbTrustError("io", f"usb_dir is not an existing directory: {_scrub_user_path(usb_dir)}")
+    if (
+        not isinstance(filename, str)
+        or not filename.strip()
+        or "/" in filename
+        or "\\" in filename
+        or filename in (".", "..")
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in filename)
+    ):
         raise LiveUsbTrustError("io", f"unsafe log filename: {filename!r}")
     if len(raw_log.encode("utf-8")) > MAX_USB_LOG_BYTES:
         raise LiveUsbTrustError("bad_log", f"raw log exceeds cap ({MAX_USB_LOG_BYTES} bytes)")
 
     dest = os.path.join(usb_dir, filename)
-    if os.path.islink(dest):
-        raise LiveUsbTrustError("io", f"destination log path must not be a symlink: {dest}")
+    try:
+        dst_st = os.lstat(dest)
+    except FileNotFoundError:
+        dst_st = None
+    except OSError as exc:
+        raise LiveUsbTrustError("io", f"cannot inspect destination log path: {_scrub_user_path(exc)}") from None
+    if dst_st is not None:
+        if stat.S_ISLNK(dst_st.st_mode):
+            raise LiveUsbTrustError("io", f"destination log path must not be a symlink: {_scrub_user_path(dest)}")
+        if stat.S_ISDIR(dst_st.st_mode):
+            raise LiveUsbTrustError("io", f"destination log path must not be a directory: {_scrub_user_path(dest)}")
+        if not stat.S_ISREG(dst_st.st_mode):
+            raise LiveUsbTrustError("io", f"destination log path must be a regular file: {_scrub_user_path(dest)}")
 
     scrubbed, counts = redact_usb_log_text(raw_log, extra_redact_literals=extra_redact_literals)
     audit_redacted_log(scrubbed, extra_redact_literals=extra_redact_literals)
@@ -855,7 +876,7 @@ def save_redacted_log_to_usb(
     try:
         fd, tmp = tempfile.mkstemp(prefix=".wcos-usb-log-", suffix=".tmp", dir=usb_dir)
     except OSError as exc:
-        raise LiveUsbTrustError("io", f"cannot create temp log in usb_dir (read-only or unwritable): {exc}") from None
+        raise LiveUsbTrustError("io", f"cannot create temp log in usb_dir (read-only or unwritable): {_scrub_user_path(exc)}") from None
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(payload)

@@ -111,7 +111,7 @@ def _check_safe_path(path: str, *, code: str = "io", label: str = "path") -> str
         cur = os.path.join(cur, part)
         try:
             st = os.lstat(cur)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
             raise BundleError(code, f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
@@ -149,7 +149,8 @@ def _write_all(fd: int, data: bytes) -> None:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -500,6 +501,9 @@ def verify_bundle(
     max_total_bytes: int = MAX_TOTAL_EXTRACTED_BYTES,
 ) -> dict[str, Any]:
     """Safely extract and verify a signed offline bundle (Ed25519 + optional wcos-verify); installs nothing."""
+    _check_safe_path(keys_dir, code="io", label="keys_dir")
+    if rust_verifier_bin is not None:
+        _check_safe_path(rust_verifier_bin, code="io", label="rust_verifier_bin")
     keys = defs.load_keys(keys_dir)
     try:
         staging = tempfile.mkdtemp(prefix="wcos-bundle-verify-")
@@ -550,6 +554,9 @@ def import_bundle(
     if os.path.islink(store_dir):
         raise BundleError("io", "store directory must not be a symlink")
     _assert_writable_dir(store_dir, "store_dir")
+    _check_safe_path(keys_dir, code="io", label="keys_dir")
+    if rust_verifier_bin is not None:
+        _check_safe_path(rust_verifier_bin, code="io", label="rust_verifier_bin")
     keys = defs.load_keys(keys_dir)
     try:
         staging = tempfile.mkdtemp(prefix="wcos-bundle-import-")
@@ -630,7 +637,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.json:
-        print(json.dumps(out, indent=2, sort_keys=True))
+        print(json.dumps(out, indent=2, sort_keys=True, allow_nan=False))
     else:
         print(" ".join(f"{k}={v}" for k, v in out.items() if not isinstance(v, (dict, list))))
     return 0

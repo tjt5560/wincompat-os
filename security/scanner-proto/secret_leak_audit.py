@@ -136,7 +136,8 @@ def _parse_cli_path(raw: str | Path, label: str) -> Path:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -216,7 +217,7 @@ def _check_safe_path(path: Path, label: str) -> None:
         cur = cur / part
         try:
             st = os.lstat(cur)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"{label}: refusing symlink: {_scrub_user_path(cur)}")
@@ -243,7 +244,7 @@ def _read_regular_text(path: Path, label: str) -> str:
         with os.fdopen(fd, "rb") as f:
             raw = f.read(MAX_SCAN_BYTES + 1)
         if len(raw) > MAX_SCAN_BYTES:
-            raise ValueError(f"{label}: read exceeded {MAX_SCAN_BYTES} bytes: {path}")
+            raise ValueError(f"{label}: read exceeded {MAX_SCAN_BYTES} bytes: {_scrub_user_path(path)}")
         return raw.decode("utf-8", errors="replace")
     except Exception:
         if owned:
@@ -328,6 +329,13 @@ def run_secret_leak_audit(
     extra_scan_paths: list[Path] | None = None,
     out_path: Path | None = None,
 ) -> dict[str, Any]:
+    _check_safe_path(repo_root, "repo_root")
+    if not repo_root.is_dir():
+        raise ValueError(f"repo_root is not an existing directory: {_scrub_user_path(repo_root)}")
+    if staged_bundle_dir is not None:
+        _check_safe_path(staged_bundle_dir, "staged_bundle_dir")
+    if out_path is not None:
+        _check_safe_path(out_path, "out_path")
     repo_root = repo_root.resolve()
     findings: list[str] = []
     docs_scanned: list[str] = []
@@ -408,7 +416,7 @@ def run_secret_leak_audit(
         "gitleaks_full_history_scan_still_required": True,
         "findings": findings,
     }
-    canonical = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    canonical = json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     doc["audit_sha256"] = hashlib.sha256(canonical).hexdigest()
 
     if out_path is not None:
