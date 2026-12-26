@@ -135,6 +135,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -154,14 +158,23 @@ _reject_unsafe_path() {
 STAGE_TMP=""
 _cleanup_stage_tmp() { [ -z "${STAGE_TMP:-}" ] || rm -rf -- "$STAGE_TMP"; }
 trap _cleanup_stage_tmp EXIT INT TERM
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "usage: install-security.sh ROOTFS_DIR"
+  exit 0
+fi
 if [ "$#" -ne 1 ]; then
   echo "usage: install-security.sh ROOTFS_DIR" >&2
+  exit 2
+fi
+if [[ "$1" == -* ]]; then
+  echo "error: unknown option: $(_scrub_path "$1")" >&2
   exit 2
 fi
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 D="$1"
 _reject_unsafe_path "ROOTFS_DIR" "$D"
-if [ "$D" = "/" ] || [ -L "$D" ] || [ -p "$D" ] || [ ! -d "$D" ]; then
+D_RP="$(realpath -m -- "$D" 2>/dev/null || printf '%s' "$D")"
+if [ "$D" = "/" ] || [ "$D_RP" = "/" ] || [ -L "$D" ] || [ -p "$D" ] || [ ! -d "$D" ]; then
   echo "error: ROOTFS_DIR must be an existing non-root directory: $(_scrub_path "$D")" >&2
   exit 2
 fi

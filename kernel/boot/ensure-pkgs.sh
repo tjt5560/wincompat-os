@@ -128,6 +128,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -143,21 +147,36 @@ _reject_unsafe_path() {
     esac
   fi
 }
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "usage: ensure-pkgs.sh ROOTFS_DIR PKGS"
+  exit 0
+fi
 if [ "$#" -ne 2 ]; then
   echo "usage: ensure-pkgs.sh ROOTFS_DIR PKGS" >&2
   exit 2
 fi
+if [[ "$1" == -* ]]; then
+  echo "error: unknown option: $(_scrub_path "$1")" >&2
+  exit 2
+fi
 D="$1"; PKGS="$2"
 _reject_unsafe_path "ROOTFS_DIR" "$D"
-if [ "$D" = "/" ] || [ -L "$D" ] || [ -p "$D" ] || [ ! -d "$D" ]; then
+D_RP="$(realpath -m -- "$D" 2>/dev/null || printf '%s' "$D")"
+if [ "$D" = "/" ] || [ "$D_RP" = "/" ] || [ -L "$D" ] || [ -p "$D" ] || [ ! -d "$D" ]; then
   echo "error: ROOTFS_DIR must be an existing non-root directory: $(_scrub_path "$D")" >&2
   exit 2
 fi
 _reject_readonly_dir "ROOTFS_DIR" "$D"
-if [ -z "$PKGS" ]; then
+if [ -z "${PKGS//[[:space:]]/}" ]; then
   echo "error: PKGS must not be empty" >&2
   exit 2
 fi
+case "$PKGS" in
+  ,*|*,|*,,*)
+    echo "error: PKGS contains an empty package entry: $(_scrub_path "$PKGS")" >&2
+    exit 2
+    ;;
+esac
 OLD_IFS="$IFS"; IFS=','
 for pkg_tok in $PKGS; do
   if ! [[ "$pkg_tok" =~ ^[a-z0-9][a-z0-9+.-]*(:[a-z0-9-]+)?$ ]]; then

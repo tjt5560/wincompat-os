@@ -171,6 +171,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -188,11 +192,19 @@ _reject_unsafe_path() {
 }
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../../.." && pwd)"
 PKGS="libpam-systemd,dbus-user-session,labwc,libegl1,libgles2,libgl1-mesa-dri,libgtk-4-1,libgtk4-layer-shell0,at-spi2-core,fonts-inter,fonts-wine"
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "usage: install-desktop.sh --packages | --check | ROOTFS"
+  exit 0
+fi
 if [ "$#" -ne 1 ]; then
   echo "usage: install-desktop.sh --packages | --check | ROOTFS" >&2
   exit 2
 fi
 if [ "$1" = --packages ]; then echo "$PKGS"; exit 0; fi
+if [ "$1" != --check ] && [[ "$1" == -* ]]; then
+  echo "install-desktop: unknown option: $(_scrub_path "$1")" >&2
+  exit 2
+fi
 DIR="$1"
 die() { echo "install-desktop: $(_scrub_path "$*")" >&2; exit 1; }
 S="$ROOT/shell/session"; L="$ROOT/compat/launcher"; SHELL_BIN="${WCOS_SHELL_BIN:-$HERE/wcos-shell-placeholder}"
@@ -213,8 +225,9 @@ if [ -n "$EXPLORER_BIN" ]; then
 fi
 if [ "$DIR" != --check ]; then
   _reject_unsafe_path "ROOTFS" "$DIR"
-  if [ -L "$DIR" ] || [ -p "$DIR" ] || [ ! -d "$DIR" ]; then
-    echo "install-desktop: ROOTFS must be an existing regular directory: $(_scrub_path "$DIR")" >&2; exit 2
+  DIR_RP="$(realpath -m -- "$DIR" 2>/dev/null || printf '%s' "$DIR")"
+  if [ "$DIR" = "/" ] || [ "$DIR_RP" = "/" ] || [ -L "$DIR" ] || [ -p "$DIR" ] || [ ! -d "$DIR" ]; then
+    echo "install-desktop: ROOTFS must be an existing non-root regular directory: $(_scrub_path "$DIR")" >&2; exit 2
   fi
   _reject_readonly_dir "ROOTFS" "$DIR"
 fi
