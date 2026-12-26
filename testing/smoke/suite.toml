@@ -8495,3 +8495,35 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.m1-spec-apps-scripts-and-launcher-entrypoints-hygiene-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_m1_spec_apps_scripts_and_launcher_entrypoints_hygiene_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.boot-guest-and-systemd-image-runners-spdx-offline-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_boot_guest_and_systemd_image_runners_spdx_offline_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.scanner-proto-modules-and-rust-fuzz-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_scanner_proto_modules_and_rust_fuzz_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.design-wallpapers-session-docs-and-ux-lessons-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_design_wallpapers_session_docs_and_ux_lessons_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
