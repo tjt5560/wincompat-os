@@ -872,6 +872,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.rootfs-preservation-and-shell-root-punctuation-pii-negative-contract",
         "kernel.python-bare-root-punct-pii-scrub-negative-contract",
         "security.all-scrubbers-rootfs-and-period-root-pii-contract",
+        "compat.root-boundary-and-punctuation-pii-scrub-negative-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
