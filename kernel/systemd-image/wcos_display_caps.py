@@ -29,7 +29,7 @@ CONNECTOR_RE = re.compile(r"^card(\d+)-([A-Za-z0-9_-]+)$")
 MODE_RE = re.compile(r"^\d{3,5}x\d{3,5}[ip]?(?:@\d+(?:\.\d+)?)?$")
 EDID_HEADER = b"\x00\xff\xff\xff\xff\xff\xff\x00"
 USER_PATH_PII_RE = re.compile(
-    r"""(?:(/(?:home|Users|run/media|media|mnt)/)[^/\\\s'"\,;]+|([A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'",;]+|(?<![A-Za-z0-9_])(/root)(?=/|$))""",
+    r"""(?:(/(?:home|Users|run/media|media|mnt|root)/)[^/\\\s'"\,;]+|([A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'",;]+|(?<![A-Za-z0-9_])(/root)(?=/|$))""",
     re.IGNORECASE,
 )
 VIRTUAL_PREFIXES = ("Virtual", "Unknown", "Writeback")
@@ -132,9 +132,9 @@ def _assert_safe_profile_path(path: pathlib.Path) -> None:
     cur = path.parent
     while True:
         if cur.is_symlink():
-            raise ValueError(f"refusing symlinked parent directory for profile: {cur}")
+            raise ValueError(f"refusing symlinked parent directory for profile: {_redact_user_path(str(cur))}")
         if cur.exists() and not cur.is_dir():
-            raise ValueError(f"non-directory ancestor refused for profile: {cur}")
+            raise ValueError(f"non-directory ancestor refused for profile: {_redact_user_path(str(cur))}")
         if cur == cur.parent:
             break
         cur = cur.parent
@@ -198,7 +198,7 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
     if path.exists() and path.is_dir():
         raise ValueError(f"refusing to overwrite directory: {_redact_user_path(str(path))}")
     if _is_readonly_fs(path.parent):
-        raise PermissionError(f"read-only directory refused for display profile: {path.parent}")
+        raise PermissionError(f"read-only directory refused for display profile: {_redact_user_path(str(path.parent))}")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp_path = path.parent / f".wcos-disp-{secrets.token_hex(8)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
@@ -218,7 +218,32 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
         raise
 
 
+def _assert_safe_drm_root(drm_root: pathlib.Path) -> None:
+    raw_s = str(drm_root)
+    safe_s = _redact_user_path(raw_s)
+    if not raw_s.strip() or "\x00" in raw_s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_s):
+        raise ValueError("refusing empty, NUL, or control-character drm_root")
+    if ".." in drm_root.parts or ".." in raw_s.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in drm_root: {safe_s}")
+    if drm_root.is_symlink():
+        raise ValueError(f"refusing symlinked drm_root: {safe_s}")
+    cur = drm_root.parent
+    while True:
+        if cur.is_symlink():
+            raise ValueError(f"refusing symlinked ancestor in drm_root: {_redact_user_path(str(cur))}")
+        if cur.exists() and not cur.is_dir():
+            raise ValueError(f"non-directory ancestor refused in drm_root: {_redact_user_path(str(cur))}")
+        if cur == cur.parent:
+            break
+        cur = cur.parent
+    if os.path.lexists(raw_s):
+        st = os.lstat(raw_s)
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory drm_root: {safe_s}")
+
+
 def probe_displays(drm_root: pathlib.Path = pathlib.Path("/sys/class/drm")) -> dict:
+    _assert_safe_drm_root(drm_root)
     outputs: list[dict] = []
     if drm_root.is_dir():
         try:
@@ -299,19 +324,22 @@ def load_profile(profile_file: pathlib.Path) -> dict:
     try:
         fd = os.open(profile_file, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except OSError as exc:
-        raise ValueError(f"cannot open display profile: {exc}") from exc
+        raise ValueError(f"cannot open display profile: {_redact_user_path(str(exc))}") from exc
     fd_owned = True
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"display profile is not a regular file: {profile_file}")
+            raise ValueError(f"display profile is not a regular file: {_redact_user_path(str(profile_file))}")
         if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
-            raise PermissionError(f"display profile is unreadable: {profile_file}")
+            raise PermissionError(f"display profile is unreadable: {_redact_user_path(str(profile_file))}")
         if st.st_size > MAX_PROFILE_BYTES:
             raise ValueError(f"display profile exceeds size limit ({MAX_PROFILE_BYTES} bytes)")
         fd_owned = False
-        with os.fdopen(fd, "r", encoding="utf-8") as fh:
-            raw = fh.read()
+        with os.fdopen(fd, "rb") as fh:
+            raw_bytes = fh.read(MAX_PROFILE_BYTES + 1)
+        if len(raw_bytes) > MAX_PROFILE_BYTES:
+            raise ValueError(f"display profile exceeds size limit ({MAX_PROFILE_BYTES} bytes)")
+        raw = raw_bytes.decode("utf-8")
     except Exception:
         if fd_owned:
             try:

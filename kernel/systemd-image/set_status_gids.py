@@ -26,7 +26,7 @@ MAX_FILE_BYTES = 1 * 1024 * 1024
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+    r"""(?i)(/(?:home|Users|run/media|media|mnt|root)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
 )
 
 
@@ -68,26 +68,29 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise ValueError(f"{label} is empty or contains NUL/control characters")
+    safe_raw = _redact_user_path(raw)
     if ".." in path.parts or ".." in str(path).replace("\\", "/").split("/"):
-        raise ValueError(f"path traversal refused for {label}: {raw}")
+        raise ValueError(f"path traversal refused for {label}: {safe_raw}")
     if path.is_symlink():
-        raise ValueError(f"symlink refused for {label}: {raw}")
+        raise ValueError(f"symlink refused for {label}: {safe_raw}")
     for ancestor in path.parents:
         if ancestor == Path("/") or str(ancestor) in ("", "."):
             continue
         if ancestor.is_symlink():
-            raise ValueError(f"symlinked ancestor refused for {label}: {ancestor}")
+            raise ValueError(f"symlinked ancestor refused for {label}: {_redact_user_path(ancestor)}")
         if ancestor.exists() and not ancestor.is_dir():
-            raise ValueError(f"non-directory ancestor refused for {label}: {ancestor}")
+            raise ValueError(f"non-directory ancestor refused for {label}: {_redact_user_path(ancestor)}")
     norm_raw = re.sub(r"/+", "/", raw.replace("\\", "/"))
     for candidate in (raw, norm_raw, str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
-                raise ValueError(f"forbidden system path refused for {label}: {raw}")
+                raise ValueError(f"forbidden system path refused for {label}: {safe_raw}")
     if os.path.lexists(raw):
         st = os.lstat(raw)
         if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-            raise ValueError(f"special file refused for {label}: {raw}")
+            raise ValueError(f"special file refused for {label}: {safe_raw}")
+        if label == "rootfs" and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"non-directory rootfs refused: {safe_raw}")
 
 
 def _read_regular_text(path: Path, label: str, max_bytes: int = MAX_FILE_BYTES) -> str:
@@ -103,9 +106,9 @@ def _read_regular_text(path: Path, label: str, max_bytes: int = MAX_FILE_BYTES) 
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"non-regular file refused for {label}: {path}")
+            raise ValueError(f"non-regular file refused for {label}: {_redact_user_path(path)}")
         if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
-            raise PermissionError(f"unreadable file refused for {label}: {path}")
+            raise PermissionError(f"unreadable file refused for {label}: {_redact_user_path(path)}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label} exceeds size cap ({max_bytes} bytes)")
         with os.fdopen(fd, "rb") as fh:
@@ -137,7 +140,7 @@ def _strict_json_loads(raw: str, label: str) -> object:
 def _write_atomic_text(path: Path, payload: str, mode: int = 0o644) -> None:
     _assert_safe_path(path, "broker.json")
     if _is_readonly_target(path.parent):
-        raise PermissionError(errno.EROFS, "read-only output directory", str(path.parent))
+        raise PermissionError(errno.EROFS, "read-only output directory", _redact_user_path(path.parent))
     flags = (
         os.O_WRONLY
         | os.O_CREAT
