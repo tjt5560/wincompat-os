@@ -263,7 +263,10 @@ fn show_report_preview_window(app: &gtk::Application, r: &CenterRow) {
     let dest_path = default_report_path(&app_id);
     body.append(&wrapped(
         "wcos-app-note",
-        &format!("Destination file (0600): {}", dest_path.display()),
+        &format!(
+            "Destination file (0600): {}",
+            crate::text::scrub_user_path(&dest_path.display().to_string())
+        ),
     ));
 
     let report_recovery_banner = gtk::Box::builder()
@@ -387,7 +390,7 @@ fn show_report_preview_window(app: &gtk::Application, r: &CenterRow) {
                     report_recovery_banner.set_visible(false);
                     result_label.set_text(&format!(
                         "Saved local report (0600): {}",
-                        dest_path.display()
+                        crate::text::scrub_user_path(&dest_path.display().to_string())
                     ));
                     result_label.set_visible(true);
                 }
@@ -925,11 +928,18 @@ pub fn check_center_report_dir_writable(dir: &std::path::Path) -> Result<(), &'s
     let Some(raw) = dir.to_str() else {
         return Err("Report folder is invalid. Choose another writable folder.");
     };
+    use std::os::unix::fs::PermissionsExt;
+    let vfs = format!("/{}", raw.trim_start_matches('/'));
     if !dir.is_absolute()
         || raw.len() > 4096
         || raw.contains('\0')
         || raw.chars().any(|c| c.is_control())
         || dir.components().any(|c| matches!(c, Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
+        || matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return Err("Report folder is invalid. Choose another writable folder.");
     }
@@ -942,6 +952,11 @@ pub fn check_center_report_dir_writable(dir: &std::path::Path) -> Result<(), &'s
         };
         if m.file_type().is_symlink() || !m.is_dir() {
             return Err("Report folder is not a safe local directory.");
+        }
+    }
+    if let Ok(dm) = std::fs::symlink_metadata(dir) {
+        if (dm.permissions().mode() & 0o222) == 0 {
+            return Err("Storage is read-only. Save the compatibility report to Desktop or another writable drive.");
         }
     }
     const O_NOFOLLOW: i32 = 0x20000;

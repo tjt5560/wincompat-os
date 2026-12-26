@@ -115,10 +115,25 @@ impl AudioMixer {
     /// Read-only check for ALSA sound cards under `sound_sysfs` (e.g. `/sys/class/sound`).
     /// Returns `false` fail-closed when absent, empty, symlinked, or unreadable.
     pub fn detect_output_available_in(sound_sysfs: &std::path::Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(raw) = sound_sysfs.to_str() else {
+            return false;
+        };
+        if !sound_sysfs.is_absolute()
+            || raw.len() > 4096
+            || raw.contains('\0')
+            || raw.chars().any(|c| c.is_control())
+            || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
+        {
+            return false;
+        }
         let Ok(meta) = std::fs::symlink_metadata(sound_sysfs) else {
             return false;
         };
-        if meta.file_type().is_symlink() || !meta.is_dir() {
+        if meta.file_type().is_symlink()
+            || !meta.is_dir()
+            || (meta.permissions().mode() & 0o444) == 0
+        {
             return false;
         }
         let Ok(entries) = std::fs::read_dir(sound_sysfs) else {
@@ -452,7 +467,7 @@ impl AudioMixer {
     /// Empty and error status banner for the Per-App Volume Mixer flyout.
     pub fn status_banner(&self, snapshot_error: Option<&str>) -> String {
         if let Some(err) = snapshot_error
-            .map(|e| text::clean(e, 120))
+            .map(|e| text::clean(&text::scrub_user_path(e), 120))
             .filter(|e| !e.is_empty())
         {
             return format!("Audio service unavailable: {err}");

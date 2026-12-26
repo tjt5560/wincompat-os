@@ -77,12 +77,25 @@ impl Locations {
         {
             return false;
         }
-        if matches!(s.as_ref(), "/dev" | "/proc" | "/sys")
-            || s.starts_with("/dev/")
-            || s.starts_with("/proc/")
-            || s.starts_with("/sys/")
+        if s.replace('\\', "/").split('/').any(|seg| seg == "..") {
+            return false;
+        }
+        let vfs = format!("/{}", s.trim_start_matches('/'));
+        if matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+            || vfs.starts_with("/dev/")
+            || vfs.starts_with("/proc/")
+            || vfs.starts_with("/sys/")
         {
             return false;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink()
+                || !meta.is_dir()
+                || (meta.permissions().mode() & 0o444) == 0
+            {
+                return false;
+            }
         }
         let mut cur = path;
         loop {
@@ -318,10 +331,11 @@ pub fn resolve_strict_no_symlink(
         .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
         .open(&path)
         .map_err(|_| AddressError::NotFound(clean(input, 120)))?;
+    use std::os::unix::fs::PermissionsExt;
     let fmeta = file
         .metadata()
         .map_err(|_| AddressError::NotFound(clean(input, 120)))?;
-    if !fmeta.is_dir() {
+    if !fmeta.is_dir() || (fmeta.permissions().mode() & 0o444) == 0 {
         return Err(AddressError::NotAFolder(clean(input, 120)));
     }
     Ok(path)

@@ -454,11 +454,17 @@ pub fn load_tiling_mode_from_file(path: &std::path::Path) -> DesktopLayoutMode {
     let Some(raw) = path.to_str() else {
         return DesktopLayoutMode::Floating;
     };
+    let vfs = format!("/{}", raw.trim_start_matches('/'));
     if !path.is_absolute()
         || raw.len() > 4096
         || raw.contains('\0')
         || raw.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
+        || matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return DesktopLayoutMode::Floating;
     }
@@ -489,10 +495,12 @@ pub fn load_tiling_mode_from_file(path: &std::path::Path) -> DesktopLayoutMode {
     else {
         return DesktopLayoutMode::Floating;
     };
+    use std::os::unix::fs::PermissionsExt;
     let Ok(fmeta) = file.metadata() else {
         return DesktopLayoutMode::Floating;
     };
-    if !fmeta.is_file() || fmeta.len() > MAX_MODE_BYTES {
+    if !fmeta.is_file() || fmeta.len() > MAX_MODE_BYTES || (fmeta.permissions().mode() & 0o444) == 0
+    {
         return DesktopLayoutMode::Floating;
     }
     let mut buf = Vec::new();
@@ -524,11 +532,18 @@ pub fn save_tiling_mode_atomic(
     let Some(raw) = path.to_str() else {
         return Err("Auto-tiling settings path is invalid.");
     };
+    use std::os::unix::fs::PermissionsExt;
+    let vfs = format!("/{}", raw.trim_start_matches('/'));
     if !path.is_absolute()
         || raw.len() > 4096
         || raw.contains('\0')
         || raw.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
+        || matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return Err("Auto-tiling settings path is invalid.");
     }
@@ -543,6 +558,11 @@ pub fn save_tiling_mode_atomic(
             if m.file_type().is_symlink() || !m.is_dir() {
                 return Err("Auto-tiling settings folder is not a safe local directory.");
             }
+        }
+    }
+    if let Ok(pm) = std::fs::symlink_metadata(parent) {
+        if (pm.permissions().mode() & 0o222) == 0 {
+            return Err("Storage is read-only. Tiling mode stays active for this session only.");
         }
     }
     if let Ok(m) = std::fs::symlink_metadata(path) {

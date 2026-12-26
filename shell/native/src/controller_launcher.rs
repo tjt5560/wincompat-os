@@ -196,18 +196,27 @@ pub fn controller_catalog_argv(cli_path: &str, only_visible: bool) -> Result<Vec
     {
         return Err("compat_cli.py path must be absolute".to_string());
     }
+    use std::os::unix::fs::PermissionsExt;
     if p.components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
+        || cli_path
+            .replace('\\', "/")
+            .split('/')
+            .any(|seg| seg == "..")
     {
         return Err("compat_cli.py path must not contain '..' traversal".to_string());
     }
+    let vfs = format!("/{}", cli_path.trim_start_matches('/'));
     for sys in ["/dev/", "/proc/", "/sys/"] {
-        if cli_path.starts_with(sys) || cli_path == &sys[..sys.len() - 1] {
+        if vfs.starts_with(sys) || vfs == sys[..sys.len() - 1] {
             return Err("refusing system pseudo-filesystem compat_cli.py path".to_string());
         }
     }
     if let Ok(meta) = std::fs::symlink_metadata(p) {
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        if meta.file_type().is_symlink()
+            || !meta.file_type().is_file()
+            || (meta.permissions().mode() & 0o444) == 0
+        {
             return Err("refusing symlink or non-regular compat_cli.py path".to_string());
         }
     }
@@ -430,7 +439,7 @@ impl FullScreenLauncherState {
     /// User-facing status banner for empty catalog, keyboard-only fallback, or catalog errors.
     pub fn status_banner(&self, last_error: Option<&str>) -> String {
         if let Some(err) = last_error
-            .map(|e| text::clean(e, 120))
+            .map(|e| text::clean(&text::scrub_user_path(e), 120))
             .filter(|e| !e.is_empty())
         {
             return format!("Controller catalog error: {err}");
@@ -473,11 +482,17 @@ pub fn load_catalog_from_file(path: &std::path::Path) -> Result<ControllerCatalo
     let Some(raw) = path.to_str() else {
         return Err("Controller catalog path is invalid.");
     };
+    let vfs = format!("/{}", raw.trim_start_matches('/'));
     if !path.is_absolute()
         || raw.len() > MAX_CLI_PATH_BYTES
         || raw.contains('\0')
         || raw.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
+        || matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return Err("Controller catalog path is invalid.");
     }
@@ -511,10 +526,14 @@ pub fn load_catalog_from_file(path: &std::path::Path) -> Result<ControllerCatalo
     else {
         return Err("Controller catalog could not be opened.");
     };
+    use std::os::unix::fs::PermissionsExt;
     let Ok(fmeta) = file.metadata() else {
         return Err("Controller catalog could not be inspected.");
     };
-    if !fmeta.is_file() || fmeta.len() as usize > MAX_CATALOG_JSON_BYTES {
+    if !fmeta.is_file()
+        || fmeta.len() as usize > MAX_CATALOG_JSON_BYTES
+        || (fmeta.permissions().mode() & 0o444) == 0
+    {
         return Err("Controller catalog is not a valid local file.");
     }
     let mut buf = Vec::new();

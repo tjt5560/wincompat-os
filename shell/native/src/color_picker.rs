@@ -202,10 +202,11 @@ impl ColorPickerState {
 
 /// Build a shell-free `grim` argv to sample a single pixel at `(x, y)` into `output_path`.
 fn is_forbidden_capture_path(s: &str) -> bool {
-    matches!(s, "/dev" | "/proc" | "/sys")
-        || s.starts_with("/dev/")
-        || s.starts_with("/proc/")
-        || s.starts_with("/sys/")
+    let vfs = format!("/{}", s.trim_start_matches('/'));
+    matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
 }
 
 fn has_symlink_ancestor(path: &Path) -> bool {
@@ -304,6 +305,8 @@ pub fn load_color_history_from_file(path: &Path) -> Vec<RgbColor> {
         || raw.contains('\0')
         || raw.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
+        || is_forbidden_capture_path(raw)
     {
         return Vec::new();
     }
@@ -334,10 +337,14 @@ pub fn load_color_history_from_file(path: &Path) -> Vec<RgbColor> {
     else {
         return Vec::new();
     };
+    use std::os::unix::fs::PermissionsExt;
     let Ok(fmeta) = file.metadata() else {
         return Vec::new();
     };
-    if !fmeta.is_file() || fmeta.len() > MAX_HISTORY_BYTES {
+    if !fmeta.is_file()
+        || fmeta.len() > MAX_HISTORY_BYTES
+        || (fmeta.permissions().mode() & 0o444) == 0
+    {
         return Vec::new();
     }
     let mut buf = Vec::new();
@@ -368,11 +375,14 @@ pub fn save_color_history_atomic(path: &Path, colors: &[RgbColor]) -> Result<(),
     let Some(raw) = path.to_str() else {
         return Err("Color history path is invalid.");
     };
+    use std::os::unix::fs::PermissionsExt;
     if !path.is_absolute()
         || raw.len() > MAX_CAPTURE_PATH_BYTES
         || raw.contains('\0')
         || raw.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
+        || is_forbidden_capture_path(raw)
     {
         return Err("Color history path is invalid.");
     }
@@ -387,6 +397,11 @@ pub fn save_color_history_atomic(path: &Path, colors: &[RgbColor]) -> Result<(),
             if m.file_type().is_symlink() || !m.is_dir() {
                 return Err("Color history folder is not a safe local directory.");
             }
+        }
+    }
+    if let Ok(pm) = std::fs::symlink_metadata(parent) {
+        if (pm.permissions().mode() & 0o222) == 0 {
+            return Err("Storage is read-only. Picked colors stay active for this session only.");
         }
     }
     if let Ok(m) = std::fs::symlink_metadata(path) {

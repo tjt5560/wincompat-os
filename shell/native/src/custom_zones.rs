@@ -534,11 +534,17 @@ pub fn load_zone_modifier_from_file(path: &std::path::Path) -> ZoneModifier {
     let Some(raw) = path.to_str() else {
         return ZoneModifier::Shift;
     };
+    let vfs = format!("/{}", raw.trim_start_matches('/'));
     if !path.is_absolute()
         || raw.len() > 4096
         || raw.contains('\0')
         || raw.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
+        || matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return ZoneModifier::Shift;
     }
@@ -569,10 +575,14 @@ pub fn load_zone_modifier_from_file(path: &std::path::Path) -> ZoneModifier {
     else {
         return ZoneModifier::Shift;
     };
+    use std::os::unix::fs::PermissionsExt;
     let Ok(fmeta) = file.metadata() else {
         return ZoneModifier::Shift;
     };
-    if !fmeta.is_file() || fmeta.len() as usize > MAX_MODIFIER_LEN {
+    if !fmeta.is_file()
+        || fmeta.len() as usize > MAX_MODIFIER_LEN
+        || (fmeta.permissions().mode() & 0o444) == 0
+    {
         return ZoneModifier::Shift;
     }
     let mut buf = Vec::new();
@@ -604,11 +614,18 @@ pub fn save_zone_modifier_atomic(
     let Some(raw) = path.to_str() else {
         return Err("Custom zones settings path is invalid.");
     };
+    use std::os::unix::fs::PermissionsExt;
+    let vfs = format!("/{}", raw.trim_start_matches('/'));
     if !path.is_absolute()
         || raw.len() > 4096
         || raw.contains('\0')
         || raw.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
+        || matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return Err("Custom zones settings path is invalid.");
     }
@@ -623,6 +640,13 @@ pub fn save_zone_modifier_atomic(
             if m.file_type().is_symlink() || !m.is_dir() {
                 return Err("Custom zones settings folder is not a safe local directory.");
             }
+        }
+    }
+    if let Ok(pm) = std::fs::symlink_metadata(parent) {
+        if (pm.permissions().mode() & 0o222) == 0 {
+            return Err(
+                "Storage is read-only. Custom zone settings stay active for this session only.",
+            );
         }
     }
     if let Ok(m) = std::fs::symlink_metadata(path) {
