@@ -635,6 +635,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.mockup-and-spike-harness-baremetal-strict-parity-contract",
         "kernel.boot-aux-and-guest-scripts-baremetal-strict-parity-contract",
         "testing.smoke-core-and-signoff-scripts-baremetal-strict-parity-contract",
+        "security.installer-gate-rollback-drop-link-and-rules-baremetal-strict-parity-contract",
     ),
 }
 
