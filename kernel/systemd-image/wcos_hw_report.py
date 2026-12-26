@@ -66,10 +66,10 @@ MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 SERIAL_KV_RE = re.compile(r"(?i)\b(serial(?:[_\s-]*number)?|s/n)\s*([:=])\s*[A-Za-z0-9._-]+")
 HOST_KV_RE = re.compile(r"(?i)\b(hostname|host_name|user|username)\s*([:=])\s*[A-Za-z0-9._-]+")
 SSID_KV_RE = re.compile(r'(?i)\b(e?ssid)\s*([:=])\s*(?:"[^"]*"|\'[^\']*\'|[^\s,;]+)')
-LINUX_HOME_RE = re.compile(r"/home/[^/\s\"']+")
-MEDIA_USER_RE = re.compile(r"/(?:run/)?media/[^/\s\"']+")
-MACOS_HOME_RE = re.compile(r"/Users/[^/\s\"']+")
-WIN_HOME_RE = re.compile(r"(?i)([A-Z]:\\+Users\\+)[^\\\s\"']+")
+LINUX_HOME_RE = re.compile(r"/(?:var/)?home/[^/\\\s\"']+")
+MEDIA_USER_RE = re.compile(r"/(?:(?:run/)?media|mnt)/[^/\\\s\"']+")
+MACOS_HOME_RE = re.compile(r"/Users/[^/\\\s\"']+")
+WIN_HOME_RE = re.compile(r"(?i)([A-Z]:[/\\]+Users[/\\]+)[^/\\\s\"']+")
 SAFE_GENERIC_TOKENS = frozenset({"root", "wcos", "live", "user", "localhost", "linux"})
 
 
@@ -229,8 +229,9 @@ def _check_safe_out_path(path: Path) -> None:
         raise ValueError("output path is empty or contains NUL/control characters")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"path traversal refused: {raw}")
+    norm_raw = re.sub(r"/+", "/", raw.replace("\\", "/"))
     for prefix in UNSAFE_OUT_PREFIXES:
-        if raw == prefix or raw.startswith(prefix + "/"):
+        if raw == prefix or raw.startswith(prefix + "/") or norm_raw == prefix or norm_raw.startswith(prefix + "/"):
             raise ValueError(f"unsafe output path refused: {raw}")
     if path.is_symlink():
         raise ValueError(f"symlink output path refused: {raw}")
@@ -261,16 +262,19 @@ def _check_safe_out_path(path: Path) -> None:
 
 def _is_readonly_target(directory: Path) -> bool:
     cur = directory
-    while not cur.exists() and cur != cur.parent:
+    while not os.path.lexists(str(cur)) and cur != cur.parent:
         cur = cur.parent
+    if cur.is_symlink():
+        return False
     try:
         st_vfs = os.statvfs(str(cur))
-        if bool(st_vfs.f_flag & getattr(os, "ST_RDONLY", 1)):
+        flag = getattr(st_vfs, "f_flag", None)
+        if isinstance(flag, int) and bool(flag & getattr(os, "ST_RDONLY", 1)):
             return True
     except OSError:
         pass
     try:
-        st = os.stat(str(cur))
+        st = os.lstat(str(cur))
         if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
             return True
     except OSError:

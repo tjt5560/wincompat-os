@@ -42,7 +42,9 @@ INTEL_XE_PREFIXES = (0x56, 0x64, 0xE2)
 
 
 MAX_SYSFS_BYTES = 1 * 1024 * 1024
-USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+)
 
 
 def _redact_user_path(text: Any) -> str:
@@ -473,6 +475,8 @@ def _assert_safe_probe_root(path: Path, label: str) -> None:
             or stat.S_ISCHR(st.st_mode)
         ):
             raise ValueError(f"{label} must not be a special file: {path}")
+        if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label} directory is unreadable (0o000): {path}")
 
 
 def run_preflight(

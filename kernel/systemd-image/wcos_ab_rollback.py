@@ -64,7 +64,9 @@ MAX_STATE_BYTES = 1 * 1024 * 1024
 MAX_CONF_BYTES = 256 * 1024
 
 
-USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+)
 
 
 def _redact_user_path(text: str) -> str:
@@ -73,10 +75,12 @@ def _redact_user_path(text: str) -> str:
 
 def _is_readonly_fs(path: pathlib.Path) -> bool:
     probe = path
-    while not probe.exists() and probe != probe.parent:
+    while not os.path.lexists(str(probe)) and probe != probe.parent:
         probe = probe.parent
+    if probe.is_symlink():
+        return False
     try:
-        st_mode = os.stat(probe).st_mode
+        st_mode = os.lstat(probe).st_mode
         if stat.S_ISDIR(st_mode) and (stat.S_IMODE(st_mode) & 0o222) == 0:
             return True
     except OSError:
@@ -85,7 +89,8 @@ def _is_readonly_fs(path: pathlib.Path) -> bool:
         st = os.statvfs(probe)
     except OSError:
         return False
-    return bool(st.f_flag & getattr(os, "ST_RDONLY", 1))
+    flag = getattr(st, "f_flag", None)
+    return isinstance(flag, int) and bool(flag & getattr(os, "ST_RDONLY", 1))
 
 
 def _best_effort_fchmod(fd: int, mode: int) -> None:
@@ -111,7 +116,8 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
             raise ValueError(f"refusing symlinked ancestor for {label}: {ancestor}")
         if ancestor.exists() and not ancestor.is_dir():
             raise ValueError(f"non-directory ancestor refused for {label}: {ancestor}")
-    for candidate in (raw, str(path.resolve(strict=False)), str(path.parent.resolve(strict=False))):
+    norm_raw = re.sub(r"/+", "/", raw.replace("\\", "/"))
+    for candidate in (raw, norm_raw, str(path.resolve(strict=False)), str(path.parent.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
                 raise ValueError(f"refusing system path for {label}: {path}")

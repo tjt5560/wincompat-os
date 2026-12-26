@@ -41,7 +41,9 @@ PM_PROFILES = {
 MAX_SYSFS_BYTES = 256 * 1024
 
 
-USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+)
 
 
 def _redact_user_path(text: str) -> str:
@@ -113,6 +115,17 @@ def _assert_safe_sysfs_root(sysfs_root: pathlib.Path) -> None:
             raise ValueError(f"sysfs_root must not have a symlinked ancestor: {ancestor}")
         if ancestor.exists() and not ancestor.is_dir():
             raise ValueError(f"non-directory ancestor refused for sysfs_root: {ancestor}")
+    if os.path.lexists(raw):
+        st = os.lstat(raw)
+        if (
+            stat.S_ISFIFO(st.st_mode)
+            or stat.S_ISSOCK(st.st_mode)
+            or stat.S_ISBLK(st.st_mode)
+            or stat.S_ISCHR(st.st_mode)
+        ):
+            raise ValueError(f"sysfs_root must not be a special file: {sysfs_root}")
+        if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"sysfs_root directory is unreadable (0o000): {sysfs_root}")
     if os.path.lexists(raw):
         st = os.lstat(raw)
         if (
