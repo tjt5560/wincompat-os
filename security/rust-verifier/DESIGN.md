@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Rust signed-update and definition verifier: design note
 
 Status: implemented Dec 15, 2026 (section 9); the design text below is kept as written. Originally: design only, Dec 15, 2026. tjt5560 approved this as the first Rust component (relayed by the

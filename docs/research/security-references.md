@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Security references: bubblewrap/Flatpak and ClamAV/YARA
 
 - 2026-12-15, Security & Trust team. Licences checked upstream the same day. Ideas, architecture and licences only;
