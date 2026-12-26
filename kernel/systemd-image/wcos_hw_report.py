@@ -70,7 +70,7 @@ LINUX_HOME_RE = re.compile(r"(?i)/(?:var/)?home/[^/\\\s\"']+")
 MEDIA_USER_RE = re.compile(r"(?i)/(?:(?:run/)?media|mnt)/[^/\\\s\"']+")
 MACOS_HOME_RE = re.compile(r"(?i)/Users/[^/\\\s\"']+")
 ROOT_SUBPATH_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])/root/[^/\\\s\"']+")
-ROOT_HOME_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])/root(?=/|$)")
+ROOT_HOME_RE = re.compile(r"""(?i)(?<![A-Za-z0-9_])/root(?=/|$|[\s'"\\,;:])""")
 WIN_HOME_RE = re.compile(r"(?i)([A-Z]:[/\\]+Users[/\\]+)[^/\\\s\"']+")
 SAFE_GENERIC_TOKENS = frozenset({"root", "wcos", "live", "user", "localhost", "linux"})
 

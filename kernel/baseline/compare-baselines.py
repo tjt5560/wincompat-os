@@ -37,7 +37,7 @@ def infer_variant(data):
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+|/root(?=/|$)""",
+    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+|(?<![A-Za-z0-9_])/root(?:/[^/\\\s'"\,;]*|(?=$|[\s'"\\,;:]))""",
     re.IGNORECASE,
 )
 
