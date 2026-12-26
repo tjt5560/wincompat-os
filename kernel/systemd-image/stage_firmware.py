@@ -36,7 +36,9 @@ MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 MAX_BLOB_BYTES = 256 * 1024 * 1024
 
 
-USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+)
 
 
 def _redact_user_path(text: str) -> str:
@@ -45,10 +47,12 @@ def _redact_user_path(text: str) -> str:
 
 def _is_readonly_fs(path: Path) -> bool:
     probe = path
-    while not probe.exists() and probe != probe.parent:
+    while not os.path.lexists(str(probe)) and probe != probe.parent:
         probe = probe.parent
+    if probe.is_symlink():
+        return False
     try:
-        st_mode = os.stat(probe).st_mode
+        st_mode = os.lstat(probe).st_mode
         if stat.S_ISDIR(st_mode) and (stat.S_IMODE(st_mode) & 0o222) == 0:
             return True
     except OSError:
@@ -57,7 +61,8 @@ def _is_readonly_fs(path: Path) -> bool:
         st = os.statvfs(probe)
     except OSError:
         return False
-    return bool(st.f_flag & getattr(os, "ST_RDONLY", 1))
+    flag = getattr(st, "f_flag", None)
+    return isinstance(flag, int) and bool(flag & getattr(os, "ST_RDONLY", 1))
 
 
 def _best_effort_fchmod(fd: int, mode: int) -> None:
@@ -78,7 +83,8 @@ def _check_safe_root(path: Path, label: str) -> Path:
         raise FirmwareContractError(f"empty, NUL, or control-character path in {label}: {raw!r}")
     if ".." in path.parts or ".." in str(path).replace("\\", "/").split("/"):
         raise FirmwareContractError(f"path traversal in {label} refused: {raw}")
-    for cand in (raw, os.path.normpath(raw), str(path.resolve(strict=False))):
+    norm_raw = re.sub(r"/+", "/", raw.replace("\\", "/"))
+    for cand in (raw, norm_raw, os.path.normpath(raw), str(path.resolve(strict=False))):
         for prefix in UNSAFE_ROOT_PREFIXES:
             if cand == prefix or cand.startswith(prefix + "/"):
                 raise FirmwareContractError(f"unsafe {label} path refused: {raw}")

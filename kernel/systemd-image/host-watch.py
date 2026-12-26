@@ -44,7 +44,9 @@ TICK = os.sysconf("SC_CLK_TCK")
 FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_PROC_READ_BYTES = 256 * 1024
 MAX_HMP_BYTES = 1024 * 1024
-USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+)
 _FAT_FCHMOD_ERRNOS = frozenset(
     e
     for e in (
@@ -86,7 +88,8 @@ def _reject_readonly_target(dest_path):
                 vfs = os.statvfs(str(cur))
             except OSError:
                 vfs = None
-            if vfs is not None and (vfs.f_flag & getattr(os, "ST_RDONLY", 1)):
+            flag = getattr(vfs, "f_flag", None) if vfs is not None else None
+            if isinstance(flag, int) and (flag & getattr(os, "ST_RDONLY", 1)):
                 raise OSError(errno.EROFS, f"out: read-only filesystem refused: {_scrub_path(cur)}")
             break
         parent = cur.parent
@@ -111,7 +114,8 @@ def _assert_safe_path(raw_path, label="path"):
             raise ValueError(f"{label}: symlinked ancestor refused: {_scrub_path(ancestor)}")
         if ancestor.exists() and not ancestor.is_dir():
             raise ValueError(f"{label}: non-directory ancestor refused: {_scrub_path(ancestor)}")
-    for candidate in (s, os.path.normpath(s), str(p.resolve(strict=False))):
+    norm_s = re.sub(r"/+", "/", s.replace("\\", "/"))
+    for candidate in (s, norm_s, os.path.normpath(s), str(p.resolve(strict=False))):
         for forbidden in FORBIDDEN_PREFIXES:
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
                 raise ValueError(f"{label}: system path refused: {_scrub_path(s)}")

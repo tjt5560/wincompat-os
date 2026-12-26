@@ -73,7 +73,9 @@ MAX_CLOCKSOURCE_BYTES = 4096
 MAX_CONFIG_GZ_LINES = 50_000
 
 
-USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+)
 
 
 def _redact_user_path(text: str) -> str:

@@ -25,7 +25,9 @@ FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_FILE_BYTES = 1 * 1024 * 1024
 
 
-USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+)
 
 
 def _redact_user_path(text: object) -> str:
@@ -34,16 +36,19 @@ def _redact_user_path(text: object) -> str:
 
 def _is_readonly_target(directory: Path) -> bool:
     cur = directory
-    while not cur.exists() and cur != cur.parent:
+    while not os.path.lexists(str(cur)) and cur != cur.parent:
         cur = cur.parent
+    if cur.is_symlink():
+        return False
     try:
         st_vfs = os.statvfs(str(cur))
-        if bool(st_vfs.f_flag & getattr(os, "ST_RDONLY", 1)):
+        flag = getattr(st_vfs, "f_flag", None)
+        if isinstance(flag, int) and bool(flag & getattr(os, "ST_RDONLY", 1)):
             return True
     except OSError:
         pass
     try:
-        st = os.stat(str(cur))
+        st = os.lstat(str(cur))
         if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
             return True
     except OSError:
@@ -74,7 +79,8 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
             raise ValueError(f"symlinked ancestor refused for {label}: {ancestor}")
         if ancestor.exists() and not ancestor.is_dir():
             raise ValueError(f"non-directory ancestor refused for {label}: {ancestor}")
-    for candidate in (raw, str(path.resolve(strict=False))):
+    norm_raw = re.sub(r"/+", "/", raw.replace("\\", "/"))
+    for candidate in (raw, norm_raw, str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
                 raise ValueError(f"forbidden system path refused for {label}: {raw}")

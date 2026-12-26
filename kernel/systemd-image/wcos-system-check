@@ -5,5 +5,28 @@
 set -euo pipefail
 IFS=$'\n\t'
 umask 077
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec python3 "$HERE/wcos_system_check.py" "$@"
+SELF="${BASH_SOURCE[0]}"
+DIR_RAW="${SELF%/*}"
+if [ "$DIR_RAW" = "$SELF" ]; then
+    DIR_RAW="."
+fi
+HERE="$(cd "$DIR_RAW" && pwd -P)"
+TARGET="$HERE/wcos_system_check.py"
+if [ -L "$TARGET" ] || [ ! -f "$TARGET" ] || [ ! -r "$TARGET" ]; then
+    printf 'wcos-system-check: error: missing or unreadable backend module\n' >&2
+    exit 127
+fi
+PY="$(command -v python3 2>/dev/null || true)"
+if [ -z "$PY" ]; then
+    for cand in /usr/bin/python3 /bin/python3 /usr/local/bin/python3; do
+        if [ -x "$cand" ]; then
+            PY="$cand"
+            break
+        fi
+    done
+fi
+if [ -z "$PY" ]; then
+    printf 'wcos-system-check: error: python3 not found\n' >&2
+    exit 127
+fi
+exec "$PY" "$TARGET" "$@"

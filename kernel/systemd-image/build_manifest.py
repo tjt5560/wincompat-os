@@ -41,7 +41,9 @@ COMPONENT_SPECS: tuple[tuple[str, str, bool], ...] = (
 )
 
 
-USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(
+    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+)
 
 
 def _redact_user_path(text: str) -> str:
@@ -50,16 +52,19 @@ def _redact_user_path(text: str) -> str:
 
 def _is_readonly_dir(directory: pathlib.Path) -> bool:
     cur = directory
-    while not cur.exists() and cur != cur.parent:
+    while not os.path.lexists(str(cur)) and cur != cur.parent:
         cur = cur.parent
+    if cur.is_symlink():
+        return False
     try:
         st_vfs = os.statvfs(str(cur))
-        if bool(st_vfs.f_flag & getattr(os, "ST_RDONLY", 1)):
+        flag = getattr(st_vfs, "f_flag", None)
+        if isinstance(flag, int) and bool(flag & getattr(os, "ST_RDONLY", 1)):
             return True
     except OSError:
         pass
     try:
-        st = os.stat(str(cur))
+        st = os.lstat(str(cur))
         if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
             return True
     except OSError:
@@ -85,7 +90,8 @@ def _assert_safe_host_path(path: pathlib.Path, label: str) -> None:
         raise ManifestError(f"empty, NUL, or control-character path refused for {label}: {raw!r}")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ManifestError(f"path traversal refused for {label}: {path}")
-    for cand in (raw, os.path.normpath(raw), str(path.resolve(strict=False))):
+    norm_raw = re.sub(r"/+", "/", raw.replace("\\", "/"))
+    for cand in (raw, norm_raw, os.path.normpath(raw), str(path.resolve(strict=False))):
         for pref in FORBIDDEN_VIRTUAL_PREFIXES:
             if cand == pref or cand.startswith(pref + "/"):
                 raise ManifestError(f"virtual/system path refused for {label}: {path}")
