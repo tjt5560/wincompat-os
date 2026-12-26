@@ -1,4 +1,5 @@
 # Security-suite prototype: on-demand scanner + quarantine (M0)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 First working piece of the built-in security suite ([M1 spec](../M1_SPEC.md),
 [architecture](../../docs/security/SECURITY_SUITE_ARCHITECTURE.md)). Python 3, standard library

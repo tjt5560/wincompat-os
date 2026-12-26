@@ -1,4 +1,5 @@
 # wcos-scan JSON verdict format, version 1 (frozen)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 `wcos_scan.py scan ... --json` prints one JSON document. Fields may be **added** in later versions;
 existing fields and the meaning of existing values will not change within `schema_version` 1.

@@ -1,4 +1,5 @@
 # Slot-3 guest check payload (`guest/sec3-units/`)
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 
 Test-only payload for the Phase 1 slot 3 security check. It is injected into a guest boot with
 `--extra-units` and is never part of the image. It was moved here, unchanged, from the results

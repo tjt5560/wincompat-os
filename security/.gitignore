@@ -1,2 +1,3 @@
+# SPDX-License-Identifier: MPL-2.0
 # Build outputs of the firewall guest probe (security/firewall/guest/build.sh): stage tree, initramfs, kernel copy, logs
 firewall/guest/work/
