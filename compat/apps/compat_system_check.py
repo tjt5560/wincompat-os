@@ -87,7 +87,7 @@ class UnsafePathError(ValueError):
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -131,7 +131,7 @@ def _assert_safe_path(
     try:
         resolved = str(p.resolve(strict=False))
     except OSError as exc:
-        raise UnsafePathError(f"{label}: cannot resolve path: {exc}") from exc
+        raise UnsafePathError(f"{label}: cannot resolve path: {_scrub_user_path(exc)}") from exc
     if _is_forbidden_sys_path(resolved, allow_binfmt_proc=allow_binfmt_proc):
         raise UnsafePathError(f"{label}: resolved system path refused")
 
@@ -148,7 +148,7 @@ def _assert_safe_path(
             except NotADirectoryError as exc:
                 raise UnsafePathError(f"{label}: non-directory ancestor refused") from exc
             except OSError as exc:
-                raise UnsafePathError(f"{label}: stat failed: {exc}") from exc
+                raise UnsafePathError(f"{label}: stat failed: {_scrub_user_path(exc)}") from exc
             if stat.S_ISLNK(st.st_mode):
                 raise UnsafePathError(f"{label}: symlink refused")
             if cand != cur and not stat.S_ISDIR(st.st_mode):
@@ -887,7 +887,7 @@ def write_report_atomic(path: str | os.PathLike[str], report: dict[str, Any]) ->
     # Re-check ancestors after mkdir and refuse directory targets
     _assert_safe_path(safe, "out")
     if safe.exists() and safe.is_dir():
-        raise UnsafePathError(f"out: path is a directory: {safe}")
+        raise UnsafePathError(f"out: path is a directory: {_scrub_user_path(safe)}")
     payload = (json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
 
     tmp_name = str(parent / f".{safe.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}")

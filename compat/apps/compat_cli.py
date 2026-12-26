@@ -43,7 +43,7 @@ MAX_HASH_BYTES = 256 * 1024 * 1024  # 256 MiB streaming cap
 def _load_module(name: str, path: pathlib.Path) -> Any:
     spec = importlib.util.spec_from_file_location(name, str(path))
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load module {name} from {path}")
+        raise RuntimeError(f"cannot load module {name} from {_scrub_user_path(path)}")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -100,7 +100,7 @@ def _raw_cli_path(raw: str) -> pathlib.Path:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -1165,7 +1165,7 @@ def main(argv: list[str] | None = None) -> int:
                 sys.stdout.write(_strict_json_dumps(res, indent=2, sort_keys=True) + "\n")
             return 0
     except (OSError, ValueError) as exc:
-        msg = re.sub(r"(?:/(?:home|Users|run/media|media)/[^/\s\x27\x22)]+|[A-Za-z]:\\+Users\\+[^\\\s\x27\x22)]+)", "<user-dir>", format_plain_error(exc))
+        msg = _scrub_user_path(format_plain_error(exc))
         print(f"compat-cli: {msg}", file=sys.stderr)
         return 2
     return 0
