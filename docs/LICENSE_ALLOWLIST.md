@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # WCOS licence allow-list for third-party code
 
 | | |

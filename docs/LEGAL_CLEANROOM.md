@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Legal and clean-room process (summary)
 
 > **The canonical, authoritative document is

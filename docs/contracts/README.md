@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Interface contracts
 
 A contract is the written agreement at a **boundary between teams**: a command line, a file

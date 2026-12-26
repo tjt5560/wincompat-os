@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Open source: licensing and governance proposal
 
 Status: **decided Dec 14, 2026:** the repository is published under **MPL-2.0** ([LICENSE](../LICENSE))

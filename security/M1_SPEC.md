@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Security & Trust + Built-in Security Suite — Milestone 1 spec (due M10)
 
 This team keeps its original scope, **Secure Boot and code signing (M10)**, and adds the

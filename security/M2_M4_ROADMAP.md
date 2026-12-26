@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Built-in security suite — M2 to M4 roadmap specs (short)
 
 Companion to [M1_SPEC.md](M1_SPEC.md). Architecture:
