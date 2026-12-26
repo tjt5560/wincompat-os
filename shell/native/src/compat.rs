@@ -505,8 +505,10 @@ pub fn load_records_from_file(path: &std::path::Path) -> Option<Records> {
         .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
         .open(path)
         .ok()?;
+    use std::os::unix::fs::PermissionsExt;
     let fmeta = file.metadata().ok()?;
-    if !fmeta.is_file() || fmeta.len() > MAX_DATA_BYTES {
+    if !fmeta.is_file() || fmeta.len() > MAX_DATA_BYTES || (fmeta.permissions().mode() & 0o444) == 0
+    {
         return None;
     }
     let mut buf = Vec::new();

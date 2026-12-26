@@ -491,10 +491,14 @@ pub fn load_tag_store_from_file(path: &Path) -> TagStore {
     else {
         return TagStore::new();
     };
+    use std::os::unix::fs::PermissionsExt;
     let Ok(fmeta) = file.metadata() else {
         return TagStore::new();
     };
-    if !fmeta.is_file() || fmeta.len() > MAX_TAG_STORE_BYTES {
+    if !fmeta.is_file()
+        || fmeta.len() > MAX_TAG_STORE_BYTES
+        || (fmeta.permissions().mode() & 0o444) == 0
+    {
         return TagStore::new();
     }
     let mut buf = Vec::new();

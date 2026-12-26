@@ -666,10 +666,14 @@ pub fn load_retention_policy_from_file(path: &std::path::Path) -> RetentionPolic
     else {
         return RetentionPolicy::Session;
     };
+    use std::os::unix::fs::PermissionsExt;
     let Ok(fmeta) = file.metadata() else {
         return RetentionPolicy::Session;
     };
     if !fmeta.is_file() || fmeta.len() as usize > MAX_RETENTION_SETTING_BYTES {
+        return RetentionPolicy::Session;
+    }
+    if (fmeta.permissions().mode() & 0o444) == 0 {
         return RetentionPolicy::Session;
     }
     let mut buf = Vec::new();

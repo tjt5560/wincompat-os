@@ -409,11 +409,13 @@ pub fn load_event_lines_from_file(path: &std::path::Path) -> Result<Vec<Event>, 
         || path
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return Err("Event log path is not allowed.");
     }
+    let vfs = format!("/{}", raw.trim_start_matches('/'));
     for sys in ["/dev/", "/proc/", "/sys/"] {
-        if raw.starts_with(sys) || raw == sys[..sys.len() - 1] {
+        if vfs.starts_with(sys) || vfs == sys[..sys.len() - 1] {
             return Err("System paths cannot be read as event logs.");
         }
     }
@@ -464,16 +466,16 @@ pub fn scrub_event_user_path(raw: &str) -> String {
         if !out.is_empty() {
             out.push(' ');
         }
-        if word.starts_with("/home/")
-            || word.starts_with("/Users/")
-            || word.starts_with("C:\\Users\\")
-        {
+        let scrubbed = crate::text::scrub_user_path(word);
+        if scrubbed.contains("/<user-dir>") {
             out.push_str("<user-path>");
         } else {
-            out.push_str(word);
+            out.push_str(&scrubbed);
         }
         if out.len() >= 256 {
-            out.truncate(256);
+            while out.len() > 256 || !out.is_char_boundary(out.len()) {
+                out.pop();
+            }
             break;
         }
     }

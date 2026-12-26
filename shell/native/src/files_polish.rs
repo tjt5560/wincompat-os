@@ -198,14 +198,16 @@ fn percent_encode_path(path: &Path) -> Option<String> {
         return None;
     }
     let s = path.to_str()?;
+    let vfs = format!("/{}", s.trim_start_matches('/'));
     if s.trim().is_empty()
         || s.len() > MAX_THUMB_PATH_BYTES
         || s.contains('\0')
         || s.chars().any(|c| c.is_control())
-        || matches!(s, "/dev" | "/proc" | "/sys")
-        || s.starts_with("/dev/")
-        || s.starts_with("/proc/")
-        || s.starts_with("/sys/")
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
+        || matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return None;
     }
@@ -265,12 +267,14 @@ fn percent_decode_file_uri(uri: &str) -> Option<PathBuf> {
         return None;
     }
     let pb = PathBuf::from(&s);
+    let vfs = format!("/{}", s.trim_start_matches('/'));
     if !pb.is_absolute()
         || pb.components().any(|c| matches!(c, Component::ParentDir))
-        || matches!(s.as_str(), "/dev" | "/proc" | "/sys")
-        || s.starts_with("/dev/")
-        || s.starts_with("/proc/")
-        || s.starts_with("/sys/")
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
+        || matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return None;
     }
@@ -440,10 +444,14 @@ pub fn open_thumbnailable_source(path: &Path) -> Result<std::fs::File, &'static 
         .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
         .open(path)
         .map_err(|_| "Source file could not be opened.")?;
+    use std::os::unix::fs::PermissionsExt;
     let fmeta = file
         .metadata()
         .map_err(|_| "Source file could not be inspected.")?;
-    if !fmeta.is_file() || fmeta.len() > MAX_THUMB_SOURCE_BYTES {
+    if !fmeta.is_file()
+        || fmeta.len() > MAX_THUMB_SOURCE_BYTES
+        || (fmeta.permissions().mode() & 0o444) == 0
+    {
         return Err("Source file is not a regular local file within size limits.");
     }
     Ok(file)
