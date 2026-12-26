@@ -126,7 +126,7 @@ fn scrub_user_path(raw: &str) -> String {
             idx += out[idx..].chars().next().map_or(1, char::len_utf8);
         }
     }
-    out
+    crate::text::scrub_root_path(&out, "/<user-dir>")
 }
 
 fn has_symlink_ancestor(path: &Path) -> bool {
@@ -737,5 +737,18 @@ mod tests {
         let user = scrub_user_path("C:\\Users\\alice\\Desktop\\m.json");
         assert!(!user.contains("alice"));
         assert!(user.contains("/<user-dir>"));
+    }
+
+    #[test]
+    fn scrub_user_path_redacts_root_and_preserves_rootfs() {
+        assert_eq!(
+            scrub_user_path("/ROOT/export/m.json"),
+            "/<user-dir>/export/m.json"
+        );
+        assert_eq!(scrub_user_path("at /root."), "at /<user-dir>.");
+        assert_eq!(
+            scrub_user_path("/rootfs/etc/os-release /root-cert.pem"),
+            "/rootfs/etc/os-release /root-cert.pem"
+        );
     }
 }

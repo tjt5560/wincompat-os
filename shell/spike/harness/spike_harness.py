@@ -54,7 +54,7 @@ _VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/root(?:/[^\s'\":,)]*)?|/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)",
+    r"(?:/root(?:/[^\s'\":,;)\]]*|(?=$|[/\\\s'\"`:;,.)\]>|]))|/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)",
     re.IGNORECASE,
 )
 

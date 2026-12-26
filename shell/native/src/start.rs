@@ -603,7 +603,7 @@ pub fn scrub_start_error_for_ui(msg: &str) -> String {
             out.replace_range(pos..end, "<user-path>");
         }
     }
-    out
+    crate::text::scrub_root_path(&out, "<user-path>")
 }
 
 fn is_safe_catalog_path(path: &Path) -> bool {
@@ -1709,6 +1709,15 @@ MimeType=text/plain;application/json;
         let scrubbed = scrub_start_error_for_ui("Failed to open /home/alice/app.desktop\x07");
         assert!(!scrubbed.contains("/home/alice"));
         assert!(scrubbed.contains("<user-path>"));
+
+        let root_scrubbed = scrub_start_error_for_ui(
+            "Failed /ROOT/app.desktop and (/root); keep /rootfs/etc/os-release",
+        );
+        assert!(!root_scrubbed.contains("/ROOT"));
+        assert!(!root_scrubbed.contains("(/root)"));
+        assert!(root_scrubbed.contains("<user-path>/app.desktop"));
+        assert!(root_scrubbed.contains("(<user-path>)"));
+        assert!(root_scrubbed.contains("/rootfs/etc/os-release"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -31,7 +31,41 @@ fn scrub_surface_user_path(raw: &str) -> String {
             out.replace_range(idx..end, "user");
         }
     }
-    out
+    let mut final_out = String::with_capacity(out.len());
+    let mut i = 0usize;
+    let bytes = out.as_bytes();
+    while i < bytes.len() {
+        let is_root = bytes
+            .get(i..i.saturating_add(5))
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"/root"));
+        if is_root {
+            let after = i.saturating_add(5);
+            let next_ch = out.get(after..).and_then(|s| s.chars().next());
+            let is_boundary = match next_ch {
+                None => true,
+                Some(c) => {
+                    c == '/'
+                        || c == '\\'
+                        || c.is_whitespace()
+                        || matches!(
+                            c,
+                            '\'' | '"' | '`' | ':' | ';' | ',' | '.' | ')' | ']' | '>' | '|'
+                        )
+                }
+            };
+            if is_boundary {
+                final_out.push_str("user");
+                i = after;
+                continue;
+            }
+        }
+        let Some(ch) = out.get(i..).and_then(|s| s.chars().next()) else {
+            break;
+        };
+        final_out.push(ch);
+        i = i.saturating_add(ch.len_utf8());
+    }
+    final_out
 }
 
 pub fn sanitize_surface_name(surface: &str) -> String {
@@ -219,5 +253,12 @@ mod tests {
         let win_cleaned = sanitize_surface_name("C:\\Users\\bob\\Desktop");
         assert!(!win_cleaned.contains("bob"));
         assert!(!win_cleaned.contains('\\'));
+        let root_cleaned = sanitize_surface_name("/ROOT/docs/scroll");
+        assert!(!root_cleaned.to_ascii_lowercase().contains("root"));
+        assert!(root_cleaned.starts_with("user"));
+        let bare_root = sanitize_surface_name("/root");
+        assert_eq!(bare_root, "user");
+        let rootfs_cleaned = sanitize_surface_name("/rootfs/etc/os-release");
+        assert!(rootfs_cleaned.contains("rootfs"));
     }
 }

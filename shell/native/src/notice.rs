@@ -116,7 +116,7 @@ pub fn scrub_notice_user_path(s: &str) -> String {
             idx += out[idx..].chars().next().map_or(1, char::len_utf8);
         }
     }
-    out
+    crate::text::scrub_root_path(&out, "<user-path>")
 }
 
 /// Return a PII-scrubbed, bounded copy of `Card` safe for offline Live USB display.
@@ -403,5 +403,18 @@ mod tests {
         assert!(clean.title.contains("C:\\aaaa\u{00e9}\\doc.txt"));
         assert!(!clean.lines[0].contains("alice"));
         assert!(clean.lines[0].contains("<user-path>"));
+    }
+
+    #[test]
+    fn scrub_notice_redacts_root_and_preserves_rootfs() {
+        let scrubbed = scrub_notice_user_path(
+            "Blocked /ROOT/app.exe and bare /root. Keep /rootfs/etc/os-release and /root-cert.pem",
+        );
+        assert!(!scrubbed.contains("/ROOT"));
+        assert!(!scrubbed.contains("/root."));
+        assert!(scrubbed.contains("<user-path>/app.exe"));
+        assert!(scrubbed.contains("bare <user-path>."));
+        assert!(scrubbed.contains("/rootfs/etc/os-release"));
+        assert!(scrubbed.contains("/root-cert.pem"));
     }
 }

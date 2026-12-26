@@ -151,6 +151,36 @@ fn redact_unix_paths(s: &str) -> String {
     let mut i = 0;
     while i < s.len() {
         let rest = &s[i..];
+        let is_root = s
+            .as_bytes()
+            .get(i..i.saturating_add(5))
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"/root"));
+        if is_root {
+            let after = i.saturating_add(5);
+            let next_ch = s.get(after..).and_then(|tail| tail.chars().next());
+            if matches!(next_ch, Some('/') | Some('\\')) {
+                let mut end = after;
+                while end < s.len() {
+                    let Some(ch) = s.get(end..).and_then(|tail| tail.chars().next()) else {
+                        break;
+                    };
+                    if is_path_stop(ch) || matches!(ch, ']' | '`') {
+                        break;
+                    }
+                    end = end.saturating_add(ch.len_utf8());
+                }
+                out.push_str("[REDACTED-PATH]");
+                i = end;
+                continue;
+            }
+            if next_ch.is_none()
+                || next_ch.is_some_and(|c| is_path_stop(c) || matches!(c, '.' | ']' | ':' | '`'))
+            {
+                out.push_str("[REDACTED-PATH]");
+                i = after;
+                continue;
+            }
+        }
         if let Some(prefix) = PREFIXES.iter().find(|p| rest.starts_with(*p)) {
             let mut end = i + prefix.len();
             while end < s.len() {
@@ -1038,5 +1068,21 @@ mod tests {
         assert!(out.contains("C:\\aaaa\u{00e9}\\file.txt"));
         assert!(!out.contains("alice"));
         assert!(out.contains("[REDACTED-PATH]"));
+    }
+
+    #[test]
+    fn redact_comment_redacts_bare_and_subpath_root_case_insensitively_and_preserves_rootfs() {
+        let raw = "bare /root and (/ROOT) and [/root] and /root. and /Root/secret/a.txt; keep /rootfs/etc/os-release and /root-cert.pem";
+        let out = redact_comment(raw);
+        assert!(!out.contains("/root "), "bare /root leaked: {out}");
+        assert!(!out.contains("/ROOT"), "bare /ROOT leaked: {out}");
+        assert!(!out.contains("[/root]"), "bracketed /root leaked: {out}");
+        assert!(!out.contains("/root."), "period /root leaked: {out}");
+        assert!(!out.contains("/Root/secret"), "subpath /Root leaked: {out}");
+        assert!(
+            out.contains("/rootfs/etc/os-release"),
+            "rootfs mangled: {out}"
+        );
+        assert!(out.contains("/root-cert.pem"), "root-cert mangled: {out}");
     }
 }

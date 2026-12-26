@@ -99,6 +99,49 @@ pub fn window_label(title: &str, app_id: &str) -> String {
     "Window".to_string()
 }
 
+fn is_root_path_boundary(next: Option<char>) -> bool {
+    match next {
+        None => true,
+        Some(c) => {
+            c == '/'
+                || c == '\\'
+                || c.is_whitespace()
+                || matches!(
+                    c,
+                    '\'' | '"' | '`' | ':' | ';' | ',' | '.' | ')' | ']' | '>' | '|'
+                )
+        }
+    }
+}
+
+/// Redact case-insensitive bare `/root` and `/root/<subpath>` prefixes while
+/// preserving sibling names such as `/rootfs` and `/root-cert.pem`.
+pub fn scrub_root_path(raw: &str, replacement: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    let bytes = raw.as_bytes();
+    while i < bytes.len() {
+        let is_root = bytes
+            .get(i..i.saturating_add(5))
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"/root"));
+        if is_root {
+            let after = i.saturating_add(5);
+            let next_ch = raw.get(after..).and_then(|s| s.chars().next());
+            if is_root_path_boundary(next_ch) {
+                out.push_str(replacement);
+                i = after;
+                continue;
+            }
+        }
+        let Some(ch) = raw.get(i..).and_then(|s| s.chars().next()) else {
+            break;
+        };
+        out.push(ch);
+        i = i.saturating_add(ch.len_utf8());
+    }
+    out
+}
+
 /// Scrub local POSIX and Windows user-directory path segments so error messages
 /// and logs never expose usernames or personal paths.
 pub fn scrub_user_path(raw: &str) -> String {
@@ -125,7 +168,7 @@ pub fn scrub_user_path(raw: &str) -> String {
             out.replace_range(idx..end, "/<user-dir>");
         }
     }
-    out
+    scrub_root_path(&out, "/<user-dir>")
 }
 
 #[cfg(test)]
@@ -214,5 +257,31 @@ mod tests {
         let out = scrub_user_path("read failed on /mnt/usb-alice/config.conf");
         assert!(!out.contains("usb-alice"));
         assert!(out.contains("/<user-dir>/config.conf"));
+    }
+
+    #[test]
+    fn scrub_user_path_redacts_root_case_insensitively_and_preserves_rootfs() {
+        assert_eq!(scrub_user_path("/root"), "/<user-dir>");
+        assert_eq!(scrub_user_path("/ROOT"), "/<user-dir>");
+        assert_eq!(
+            scrub_user_path("open /root/.config/wcos/shell.conf failed"),
+            "open /<user-dir>/.config/wcos/shell.conf failed"
+        );
+        assert_eq!(
+            scrub_user_path("open /Root/secret.txt failed"),
+            "open /<user-dir>/secret.txt failed"
+        );
+        assert_eq!(
+            scrub_user_path("paths: /root, (/ROOT), [/root], /root."),
+            "paths: /<user-dir>, (/<user-dir>), [/<user-dir>], /<user-dir>."
+        );
+        assert_eq!(
+            scrub_user_path("mounted /rootfs and /rootfs/etc/os-release and /root-cert.pem"),
+            "mounted /rootfs and /rootfs/etc/os-release and /root-cert.pem"
+        );
+        assert_eq!(
+            scrub_user_path("non-ascii /root\u{00e9} and /root/\u{00e9}"),
+            "non-ascii /root\u{00e9} and /<user-dir>/\u{00e9}"
+        );
     }
 }

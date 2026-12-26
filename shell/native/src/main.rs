@@ -153,26 +153,7 @@ fn is_known_cli_flag(flag: &str) -> bool {
 }
 
 fn scrub_cli_user_path(raw: &str) -> String {
-    let mut out = raw.to_string();
-    for prefix in [
-        "/home/",
-        "/Users/",
-        "/run/media/",
-        "/media/",
-        "C:\\Users\\",
-        "c:\\Users\\",
-    ] {
-        while let Some(idx) = out.find(prefix) {
-            let after = idx + prefix.len();
-            let sep = if prefix.contains('\\') { '\\' } else { '/' };
-            let end = out[after..]
-                .find(|c: char| c == sep || c.is_whitespace() || c == '\'' || c == '\x22')
-                .map(|off| after + off)
-                .unwrap_or(out.len());
-            out.replace_range(idx..end, "<user-path>");
-        }
-    }
-    out
+    crate::text::scrub_user_path(raw).replace("/<user-dir>", "<user-path>")
 }
 
 #[allow(dead_code)]
@@ -1855,6 +1836,16 @@ mod tests {
         assert!(
             err.contains("<user-path>"),
             "missing redaction marker: {err}"
+        );
+        let root_err = validate_cli_args(&["/ROOT/secret".to_string()]).unwrap_err();
+        assert!(!root_err.contains("/ROOT"), "raw /ROOT leaked: {root_err}");
+        assert!(
+            root_err.contains("<user-path>"),
+            "missing redaction marker: {root_err}"
+        );
+        assert_eq!(
+            scrub_cli_user_path("keep /rootfs/etc/os-release and /root-cert.pem; scrub /root."),
+            "keep /rootfs/etc/os-release and /root-cert.pem; scrub <user-path>."
         );
     }
 
