@@ -861,6 +861,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.launcher-scripts-and-wintext-root-pii-fail-closed-negative-contract",
         "kernel.systemd-image-bare-root-pii-scrub-negative-contract",
         "security.trust-bundle-indicators-audit-and-dbus-root-pii-fail-closed-contract",
+        "testing.shell-scripts-root-pii-scrub-fail-closed-negative-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
