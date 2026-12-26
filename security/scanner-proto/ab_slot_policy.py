@@ -177,7 +177,7 @@ def validate_ab_state(state: Any) -> dict[str, Any]:
 
     if "last_transition" in state:
         lt = state["last_transition"]
-        if not isinstance(lt, str) or not lt or len(lt) > 128:
+        if not isinstance(lt, str) or not lt.strip() or len(lt) > 128 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in lt):
             raise ABSlotPolicyError("bad_state", "invalid last_transition")
 
     slots = state["slots"]
@@ -599,7 +599,7 @@ def _assert_writable_dir(dir_path: str, label: str = "state directory") -> None:
         seen.add(cur)
         try:
             st = os.lstat(cur)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             parent = os.path.dirname(cur)
             if parent == cur:
                 raise ABSlotPolicyError("io", f"no existing ancestor for {label}: {_scrub_user_path(dir_path)}") from None
@@ -856,11 +856,11 @@ def main(argv: list[str] | None = None) -> int:
             }, allow_nan=False))
             return 0
     except ABSlotPolicyError as e:
-        detail = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", e.detail)
+        detail = _scrub_user_path(e.detail)
         print(json.dumps({"status": "rejected", "code": e.code, "detail": detail}, allow_nan=False), file=sys.stderr)
         return 2
     except (OSError, ValueError) as e:
-        detail = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e))
+        detail = _scrub_user_path(e)
         print(json.dumps({"status": "rejected", "code": "io", "detail": detail}, allow_nan=False), file=sys.stderr)
         return 2
     return 2

@@ -79,7 +79,8 @@ def _parse_cli_path(raw: str | Path, label: str) -> Path:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -199,17 +200,17 @@ def _read_regular_text(path: Path, label: str, max_bytes: int = MAX_DOC_BYTES) -
     with os.fdopen(fd, "rb") as fh:
         raw = fh.read(max_bytes + 1)
     if len(raw) > max_bytes:
-        raise PreflightError(label, f"file exceeds size cap ({len(raw)} > {max_bytes}): {path}")
+        raise PreflightError(label, f"file exceeds size cap ({len(raw)} > {max_bytes}): {_scrub_user_path(path)}")
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise PreflightError(label, f"invalid UTF-8 in {path}: {exc}") from None
+        raise PreflightError(label, f"invalid UTF-8 in {_scrub_user_path(path)}: {exc}") from None
 
 
 def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     _check_safe_path(out_path, "output_path")
     if out_path.exists() and out_path.is_dir():
-        raise PreflightError("output_path", f"refusing directory target: {out_path}")
+        raise PreflightError("output_path", f"refusing directory target: {_scrub_user_path(out_path)}")
     parent = out_path.parent
     _check_safe_path(parent, "output_dir")
     if not parent.is_dir():
@@ -219,7 +220,7 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     try:
         fd, tmp_name = tempfile.mkstemp(prefix=".wcos-sec-preflight-", suffix=".tmp", dir=str(parent))
     except OSError as exc:
-        raise PreflightError("io", f"cannot create output file in {parent} (read-only or unwritable): {exc}") from None
+        raise PreflightError("io", f"cannot create output file in {_scrub_user_path(parent)} (read-only or unwritable): {_scrub_user_path(exc)}") from None
     fd_owned = True
     try:
         try:
@@ -245,7 +246,7 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
             os.unlink(tmp_name)
         except OSError:
             pass
-        raise PreflightError("io", f"cannot write output file {out_path}: {exc}") from None
+        raise PreflightError("io", f"cannot write output file {_scrub_user_path(out_path)}: {_scrub_user_path(exc)}") from None
     except Exception:
         if fd_owned:
             os.close(fd)
@@ -531,6 +532,9 @@ def build_remaining_human_gates() -> list[dict[str, Any]]:
 
 def run_release_security_preflight(repo_root: Path) -> dict[str, Any]:
     """Run all automated Section 1 release-security preflight checks and track Section 2 human gates."""
+    _check_safe_path(repo_root, "repo_root")
+    if not repo_root.is_dir():
+        raise PreflightError("repo_root", f"not an existing directory: {_scrub_user_path(repo_root)}")
     root = repo_root.resolve()
     checks = {
         "checklist_doc": check_checklist_doc(root),

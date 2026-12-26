@@ -94,7 +94,8 @@ def _parse_cli_path(raw: str | Path, label: str) -> Path:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -196,14 +197,14 @@ def _read_regular_bytes(path: Path, label: str, max_bytes: int = MAX_TEXT_BYTES)
     with os.fdopen(fd, "rb") as f:
         data = f.read(max_bytes + 1)
     if len(data) > max_bytes:
-        raise ReleaseAuditError(label, f"file exceeds size cap ({len(data)} > {max_bytes}): {path}")
+        raise ReleaseAuditError(label, f"file exceeds size cap ({len(data)} > {max_bytes}): {_scrub_user_path(path)}")
     return data
 
 
 def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     _check_safe_path(out_path, "out_path")
     if out_path.exists() and out_path.is_dir():
-        raise ReleaseAuditError("out_path", f"refusing directory target: {out_path}")
+        raise ReleaseAuditError("out_path", f"refusing directory target: {_scrub_user_path(out_path)}")
     parent = out_path.parent
     _check_safe_path(parent, "out_dir")
     _assert_writable_dir(parent, "out_dir")
@@ -212,7 +213,7 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     try:
         fd, tmp_name = tempfile.mkstemp(prefix=".wcos-release-audit-", dir=str(parent))
     except OSError as exc:
-        raise ReleaseAuditError("io", f"cannot create output file in {parent} (read-only or unwritable): {exc}") from None
+        raise ReleaseAuditError("io", f"cannot create output file in {_scrub_user_path(parent)} (read-only or unwritable): {_scrub_user_path(exc)}") from None
     fd_owned = True
     try:
         try:
@@ -238,7 +239,7 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
             os.unlink(tmp_name)
         except OSError:
             pass
-        raise ReleaseAuditError("io", f"cannot write output file {out_path}: {exc}") from None
+        raise ReleaseAuditError("io", f"cannot write output file {_scrub_user_path(out_path)}: {_scrub_user_path(exc)}") from None
     except Exception:
         if fd_owned:
             os.close(fd)
@@ -253,7 +254,7 @@ def _load_py_module(name: str, path: Path) -> Any:
     _check_safe_path(path, name)
     spec = importlib.util.spec_from_file_location(name, str(path))
     if spec is None or spec.loader is None:
-        raise ReleaseAuditError(name, f"unable to load module from {path}")
+        raise ReleaseAuditError(name, f"unable to load module from {_scrub_user_path(path)}")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -819,6 +820,19 @@ def run_release_security_audit(
     check_host_env: bool = False,
     out_path: Path | None = None,
 ) -> dict[str, Any]:
+    _check_safe_path(repo_root, "repo_root")
+    if not repo_root.is_dir():
+        raise ReleaseAuditError("repo_root", f"not an existing directory: {_scrub_user_path(repo_root)}")
+    if iso_path is not None:
+        _check_safe_path(iso_path, "iso_path")
+    if sha256_path is not None:
+        _check_safe_path(sha256_path, "sha256_path")
+    if sig_path is not None:
+        _check_safe_path(sig_path, "sig_path")
+    if keys_dir is not None:
+        _check_safe_path(keys_dir, "keys_dir")
+    if out_path is not None:
+        _check_safe_path(out_path, "out_path")
     repo_root = repo_root.resolve()
     lic_spdx = check_license_and_spdx(repo_root)
     defaults = check_standing_defaults(repo_root)
@@ -912,10 +926,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         doc = run_release_security_audit(
             _parse_cli_path(args.repo_root, "repo_root"),
-            iso_path=Path(args.iso) if args.iso else None,
-            sha256_path=Path(args.sha256) if args.sha256 else None,
-            sig_path=Path(args.sig) if args.sig else None,
-            keys_dir=Path(args.keys) if args.keys else None,
+            iso_path=_parse_cli_path(args.iso, "iso_path") if args.iso is not None else None,
+            sha256_path=_parse_cli_path(args.sha256, "sha256_path") if args.sha256 is not None else None,
+            sig_path=_parse_cli_path(args.sig, "sig_path") if args.sig is not None else None,
+            keys_dir=_parse_cli_path(args.keys, "keys_dir") if args.keys is not None else None,
             require_signature=args.require_signature,
             require_authenticode=args.require_authenticode,
             check_host_env=args.check_host_env,
