@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Win32/Win64 Compatibility — Milestone 1 spec (due M6)
 
 **Goal:** a PE loader and a core Win32 subset that run *simple* Windows apps (console tools, small
