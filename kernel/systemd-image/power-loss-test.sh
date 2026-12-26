@@ -416,6 +416,7 @@ QEMU_COMMON=(
   -smp "$SMP"
   -nographic
   -no-reboot
+  -nic none
   -device "i6300esb,id=wdt0"
   -watchdog-action reset
   -drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE"
