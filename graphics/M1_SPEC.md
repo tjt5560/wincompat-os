@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Graphics & Display — Milestone 1 (stub, due M8)
 
 **Goal:** a basic compositor and window manager that runs the WCOS shell and Wine (Wayland driver + Xwayland) on reference hardware.

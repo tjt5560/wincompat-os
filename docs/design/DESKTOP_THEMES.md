@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Desktop themes and feel (owner decision, 2026-12-14)
 
 ## Wallpapers / themes
