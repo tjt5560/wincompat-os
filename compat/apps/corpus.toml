@@ -1,4 +1,5 @@
-# WCOS app corpus (M1 seed, 10 apps). Every entry pins an official download URL and its SHA-256.
+# SPDX-License-Identifier: MPL-2.0
+# WCOS app corpus (24 pinned entries: 15 [[app]] + 9 [[bundle]]). Every entry pins an official download URL and its SHA-256.
 # Binaries are NOT committed (docs/CLEAN_ROOM_AND_IP_GUIDELINES.md section 2.2): fetch-apps.sh
 # downloads them into a cache, verifies them, extracts archive members, verifies those too and
 # writes the runnable .exe files to kernel/boot/work/apps/ (git-ignored), where build-rootfs.sh
