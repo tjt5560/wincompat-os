@@ -18,8 +18,8 @@ _scrub_path() {
   if [ -n "$sed_bin" ]; then
     s="$(printf '%s' "$s" | "$sed_bin" -E \
       -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#g' \
-      -e 's#(/(home|Users|run/media|media|mnt)/)[^/[:space:]:",;'\'']+#/<user-dir>#g' \
-      -e 's#/root(/[^[:space:]:",;'\'']*)?#/<user-dir>\1#g')"
+      -e 's#(/(home|Users|run/media|media|mnt)/)[^/\\[:space:]:",;'\'']+#/<user-dir>#g' \
+      -e 's#/root(/|$)#/<user-dir>\1#g')"
   fi
   if [ -n "$tr_bin" ]; then
     s="$(printf '%s' "$s" | "$tr_bin" '\000-\037\177' ' ')"
@@ -56,7 +56,11 @@ _reject_unsafe_path() {
       IFS="$old_ifs"
       ;;
   esac
-  case "$p_norm" in
+  local p_slash="$p_norm"
+  while [[ "$p_slash" == //* ]]; do
+    p_slash="${p_slash#/}"
+  done
+  case "$p_slash" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
