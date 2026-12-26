@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Drivers & Hardware — Milestone 1 (stub, due M6)
 
 **Goal:** boot and basic I/O on QEMU and two reference PCs using mainline Linux drivers.

@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # WCOS GPU Driver Packaging & Real-Hardware Kernel Config Audit
 
 **Owner:** Kernel  

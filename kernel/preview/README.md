@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # WCOS Tester VM Image Preview Packaging
 
 This directory contains the reproducible packaging and non-root launcher scripts
