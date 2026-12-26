@@ -734,6 +734,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.manifests-and-peloader-fixtures-hygiene-contract",
         "security.specs-packaging-and-guest-sec3-selfcheck-parity-contract",
         "shell.spike-sources-protocols-and-mockup-baseline-pngs-contract",
+        "compat.docs-compat-spdx-links-corpus-and-offline-parity-contract",
+        "testing.smoke-runners-and-phase6-phase7-scripts-parity-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",

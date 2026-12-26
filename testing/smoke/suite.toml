@@ -8447,3 +8447,19 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.docs-compat-spdx-links-corpus-and-offline-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/tests/test_docs_compat_spdx_links_corpus_and_offline_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.smoke-runners-and-phase6-phase7-scripts-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_smoke_runners_and_phase6_phase7_scripts_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
