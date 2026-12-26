@@ -210,7 +210,7 @@ def sha256(path):
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"binary: refusing non-regular file {path}")
+            raise ValueError(f"binary: refusing non-regular file {_scrub_user_path(path)}")
         while True:
             chunk = os.read(fd, 1 << 20)
             if not chunk:
@@ -265,12 +265,13 @@ def collect(peload, work_dir, corpus_path, all_images=False):
 
     for eid, name, path, fname, folder in entries:
         row = {"id": eid, "app": name, "file": fname}
-        if not os.path.isfile(path):
+        if not os.path.lexists(path):
             row["status"] = "skipped (file not fetched)"
             rows.append(row)
             continue
-        rep, err = run(peload, path)
+        _assert_safe_path(path, "binary")
         row["sha256"] = sha256(path)
+        rep, err = run(peload, path)
         if rep is None:
             row["status"] = "parse error: " + err
             rows.append(row)
@@ -431,6 +432,12 @@ def main():
 
     if os.path.isdir(a.peload):
         raise ValueError(f"peload: refusing directory path {_scrub_user_path(a.peload)}")
+    if os.path.lexists(a.work):
+        st_w = os.lstat(a.work)
+        if not stat.S_ISDIR(st_w.st_mode):
+            raise ValueError(f"work: refusing non-directory path {_scrub_user_path(a.work)}")
+        if (st_w.st_mode & 0o444) == 0 or not os.access(a.work, os.R_OK | os.X_OK):
+            raise PermissionError(f"work: directory is unreadable {_scrub_user_path(a.work)}")
     if not os.access(a.peload, os.X_OK):
         print("SKIP: %s not built (run make -C compat/peloader)" % _scrub_user_path(a.peload), file=sys.stderr)
         return 77
@@ -457,7 +464,7 @@ def main():
             print("corpus_coverage: %s is stale (run python3 compat/peloader/tools/corpus_coverage.py --write)" % _scrub_user_path(target), file=sys.stderr)
             return 1
         print("corpus_coverage: %s is up to date (%d/%d binaries, %d unique DLLs, %d unique APIs)" % (
-            target, summary["parsed"], summary["total_entries"], summary["unique_dlls"], summary["unique_apis"]))
+            _scrub_user_path(target), summary["parsed"], summary["total_entries"], summary["unique_dlls"], summary["unique_apis"]))
         return 0
 
     if a.write:
@@ -465,7 +472,7 @@ def main():
         out = render_report(rows, summary)
         _atomic_write_text(target, out, mode=0o644)
         print("corpus_coverage: wrote %s (%d/%d binaries, %d unique DLLs, %d unique APIs)" % (
-            target, summary["parsed"], summary["total_entries"], summary["unique_dlls"], summary["unique_apis"]))
+            _scrub_user_path(target), summary["parsed"], summary["total_entries"], summary["unique_dlls"], summary["unique_apis"]))
         return 0
 
     if a.json:

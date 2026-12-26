@@ -260,6 +260,10 @@ def check_dn0006_image(
     checker: pathlib.Path = DATA_LAYOUT_CHECK,
 ) -> tuple[bool, str]:
     """Verify that image has a valid DN-0006 WCOS_DATA=1 layout before booting QEMU."""
+    try:
+        image = _assert_safe_path(image, label="image")
+    except ValueError as exc:
+        return False, str(exc)
     if not image.is_file():
         return False, f"image not found: {image}"
     if not checker.is_file():
@@ -364,11 +368,11 @@ def run_guest(
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     ap = argparse.ArgumentParser(description="DN-0005 real-installer scan-on-open gate host driver")
-    ap.add_argument("--image", type=pathlib.Path, default=None, help="Path to WCOS_DATA=1 guest image")
-    ap.add_argument("--installer", type=pathlib.Path, default=DEFAULT_INSTALLER_CACHE)
-    ap.add_argument("--out-dir", type=pathlib.Path, default=DEFAULT_RESULTS_DIR)
-    ap.add_argument("--stage-only", type=pathlib.Path, default=None, help="Stage verified payload into DIR and exit")
-    ap.add_argument("--verdict-only", type=pathlib.Path, default=None, help="Judge saved serial.log inside DIR")
+    ap.add_argument("--image", type=str, default=None, help="Path to WCOS_DATA=1 guest image")
+    ap.add_argument("--installer", type=str, default=str(DEFAULT_INSTALLER_CACHE))
+    ap.add_argument("--out-dir", type=str, default=str(DEFAULT_RESULTS_DIR))
+    ap.add_argument("--stage-only", type=str, default=None, help="Stage verified payload into DIR and exit")
+    ap.add_argument("--verdict-only", type=str, default=None, help="Judge saved serial.log inside DIR")
     ap.add_argument("--deadline", type=float, default=None, help="Optional gate open deadline override in seconds")
     ap.add_argument("--delay", type=float, default=2.0, help="Simulated slow-scan delay in seconds")
     ap.add_argument("--timeout", type=int, default=900, help="QEMU boot timeout in seconds")
@@ -390,13 +394,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         if args.image is not None:
-            _assert_safe_path(args.image, label="--image")
-        _assert_safe_path(args.installer, label="--installer")
-        _assert_safe_path(args.out_dir, label="--out-dir")
+            args.image = _assert_safe_path(args.image, label="--image")
+        args.installer = _assert_safe_path(args.installer, label="--installer")
+        args.out_dir = _assert_safe_path(args.out_dir, label="--out-dir")
         if args.stage_only is not None:
-            _assert_safe_path(args.stage_only, label="--stage-only")
+            args.stage_only = _assert_safe_path(args.stage_only, label="--stage-only")
         if args.verdict_only is not None:
-            _assert_safe_path(args.verdict_only, label="--verdict-only")
+            args.verdict_only = _assert_safe_path(args.verdict_only, label="--verdict-only")
     except (OSError, ValueError) as exc:
         print(f"error: {guest._scrub_user_paths(exc)}", file=sys.stderr)
         return 2
@@ -413,10 +417,19 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError, KeyError) as exc:
             print(f"error: {guest._scrub_user_paths(exc)}", file=sys.stderr)
             return 2
-        print(f"STAGED: {meta['id']} ({meta['file']} sha256={meta['sha256'][:12]}) -> {args.stage_only}")
+        print(f"STAGED: {meta['id']} ({meta['file']} sha256={meta['sha256'][:12]}) -> {guest._scrub_user_paths(args.stage_only)}")
         return 0
 
     if args.verdict_only is not None:
+        try:
+            st_v = os.lstat(str(args.verdict_only))
+            if not stat.S_ISDIR(st_v.st_mode):
+                raise ValueError(f"--verdict-only: not a directory {guest._scrub_user_paths(args.verdict_only)}")
+            if (st_v.st_mode & 0o444) == 0 or not os.access(str(args.verdict_only), os.R_OK | os.X_OK):
+                raise PermissionError(f"--verdict-only: directory is unreadable {guest._scrub_user_paths(args.verdict_only)}")
+        except (OSError, ValueError) as exc:
+            print(f"error: {guest._scrub_user_paths(exc)}", file=sys.stderr)
+            return 2
         log_path = args.verdict_only / "serial.log"
         if not os.path.lexists(str(log_path)):
             print(f"FAIL: missing {guest._scrub_user_paths(log_path)}", file=sys.stderr)
@@ -436,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
             for p in problems:
                 print(f"FAIL: {p}", file=sys.stderr)
             return 1
-        print(f"PASS: verdict OK for {args.verdict_only}")
+        print(f"PASS: verdict OK for {guest._scrub_user_paths(args.verdict_only)}")
         return 0
 
     if args.image is None:

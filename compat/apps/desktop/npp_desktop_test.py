@@ -67,8 +67,11 @@ def _assert_safe_path(path, label="path"):
         except NotADirectoryError as exc:
             raise ValueError(f"{label}: refusing non-directory ancestor {_scrub_user_paths(anc)}") from exc
     try:
-        if stat.S_ISLNK(os.lstat(raw).st_mode):
+        st = os.lstat(raw)
+        if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"{label}: refusing symlink {_scrub_user_paths(path)}")
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise ValueError(f"{label}: refusing special file {_scrub_user_paths(path)}")
     except FileNotFoundError:
         pass
     except NotADirectoryError as exc:
@@ -77,7 +80,7 @@ def _assert_safe_path(path, label="path"):
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|root|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -137,7 +140,7 @@ def _read_regular_bytes(path, label, max_bytes=_MAX_ARTIFACT_BYTES):
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: refusing non-regular file {path}")
+            raise ValueError(f"{label}: refusing non-regular file {_scrub_user_paths(path)}")
         if (st.st_mode & 0o444) == 0:
             raise PermissionError(f"{label}: file is unreadable")
         if st.st_size > max_bytes:
@@ -160,7 +163,7 @@ def _read_regular_bytes(path, label, max_bytes=_MAX_ARTIFACT_BYTES):
 def _atomic_write_bytes(path, data, mode=0o600):
     p = _assert_safe_path(path, "output")
     if p.exists() and p.is_dir():
-        raise ValueError(f"output: path is a directory {path}")
+        raise ValueError(f"output: path is a directory {_scrub_user_paths(path)}")
     _ensure_dir_writable(p.parent, "output")
     p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _ensure_dir_writable(p.parent, "output")
@@ -223,6 +226,13 @@ def judge_log(log):
 
 def verdict(out):
     out = _assert_safe_path(out, "verdict_dir")
+    if not os.path.lexists(str(out)):
+        raise ValueError(f"verdict_dir: directory not found {_scrub_user_paths(out)}")
+    st_out = os.lstat(str(out))
+    if not stat.S_ISDIR(st_out.st_mode):
+        raise ValueError(f"verdict_dir: not a directory {_scrub_user_paths(out)}")
+    if (st_out.st_mode & 0o444) == 0 or not os.access(str(out), os.R_OK | os.X_OK):
+        raise PermissionError(f"verdict_dir: directory is unreadable {_scrub_user_paths(out)}")
 
     def load(name):
         p = out / name
@@ -334,24 +344,24 @@ def boot(image, out, limit):
 def main(argv=None):
     os.umask(0o077)
     ap = argparse.ArgumentParser(description="Notepad++ on the desktop image, through the restricted socket.")
-    ap.add_argument("--image", type=pathlib.Path, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
+    ap.add_argument("--image", type=str, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
     ap.add_argument("--timeout", type=int, default=900, help="seconds allowed for each stage (default 900)")
-    ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
+    ap.add_argument("--verdict-only", type=str, default=None, metavar="DIR")
     args = ap.parse_args(argv)
     if args.timeout <= 0 or args.timeout > 86400:
         print("npp_desktop_test: error: --timeout must be in 1..86400", file=sys.stderr)
         return 2
-    if args.verdict_only:
+    if args.verdict_only is not None:
         try:
             return verdict(args.verdict_only)
         except (OSError, ValueError) as exc:
             print(f"npp_desktop_test: error: {_scrub_user_paths(exc)}", file=sys.stderr)
             return 2
-    if not args.image:
+    if args.image is None:
         print("SKIP: no desktop image was given, so nothing is shown about Notepad++ on the desktop")
         return 77
     try:
-        _assert_safe_path(args.image, "image")
+        args.image = _assert_safe_path(args.image, "image")
     except (OSError, ValueError) as exc:
         print(f"npp_desktop_test: error: {_scrub_user_paths(exc)}", file=sys.stderr)
         return 2
