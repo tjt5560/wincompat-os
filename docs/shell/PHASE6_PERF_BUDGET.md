@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Phase 6 Desktop Shell Performance & Resource Budget
 
 Measured baseline and locked host-only regression budgets for the native GTK 4

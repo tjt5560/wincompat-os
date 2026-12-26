@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Authoring WCOS Desktop Themes
 
 This guide explains how community contributors can design, validate, and preview clean-room desktop themes for the WCOS native Wayland shell alongside the three built-in themes: **Aurora** (dark, default), **Glass Silk** (light), and **Dusk Ridges** (dark).

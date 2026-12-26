@@ -30,7 +30,7 @@ SHELL_NATIVE = REPO_ROOT / "shell" / "native"
 SHELL_SESSION = REPO_ROOT / "shell" / "session"
 
 HOST_PII_RE = re.compile(
-    r"(/workspace/|/home/box)",
+    r"(/workspace/|/home/box\b)",
     re.IGNORECASE,
 )
 

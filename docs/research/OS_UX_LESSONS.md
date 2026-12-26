@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # OS UX lessons: what users love and dislike in other desktop systems
 
 - Date: 2026-12-14
