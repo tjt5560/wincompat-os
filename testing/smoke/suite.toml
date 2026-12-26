@@ -7887,3 +7887,11 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.phase6-phase7-signoff-evidence-and-privacy-reproducibility-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase7/tests/test_phase6_phase7_signoff_evidence_and_privacy_reproducibility_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
