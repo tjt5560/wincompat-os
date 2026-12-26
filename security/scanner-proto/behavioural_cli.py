@@ -42,7 +42,7 @@ class LineTooLongError(ValueError):
 
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
-_USER_PATH_RE = re.compile(r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+", re.IGNORECASE)
+_USER_PATH_RE = re.compile(r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+|/root(?:/[^/\\\s'\"`:;,)\]]+)?)", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)\]]+", re.IGNORECASE)
 _FAT_CHMOD_ERRNOS = frozenset(
     e for e in (
@@ -66,7 +66,7 @@ def _is_readonly_dir(path: str) -> bool:
         seen.add(cur)
         try:
             st = os.lstat(cur)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             parent = os.path.dirname(cur)
             if parent == cur:
                 return False
@@ -102,7 +102,8 @@ def _assert_safe_path(path: str, *, label: str = "path") -> str:
     sp = _scrub_user_path(path)
     if ".." in path.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {sp}")
-    slash_norm = re.sub(r"^/+", "/", path) if path.startswith("/") else path
+    raw_norm = path.replace("\\", "/")
+    slash_norm = re.sub(r"^/+", "/", raw_norm) if raw_norm.startswith("/") else raw_norm
     for cand in (slash_norm, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):

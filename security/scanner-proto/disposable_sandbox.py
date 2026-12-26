@@ -71,6 +71,7 @@ SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 _USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)([^/\\\s'\"\):,]+)", re.IGNORECASE)
+_ROOT_PATH_RE = re.compile(r"/root(?:/[^/\\\s'\"\):,]+)?", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"([A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))([^\\/\s'\"\):,]+)", re.IGNORECASE)
 _FAT32_CHMOD_ERRNOS = frozenset(
     e
@@ -86,6 +87,7 @@ _FAT32_CHMOD_ERRNOS = frozenset(
 def _scrub_user_path(text: str) -> str:
     """Scrub POSIX and Windows user-home/removable-media path PII from diagnostics."""
     out = _USER_PATH_RE.sub(r"\1<user>", str(text))
+    out = _ROOT_PATH_RE.sub("/<user-dir>", out)
     return _WIN_USER_PATH_RE.sub(r"\1<user>", out)
 
 
@@ -112,7 +114,7 @@ def _assert_writable_dir(path: Path, *, label: str = "directory") -> Path:
     while True:
         try:
             st = os.lstat(cur)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             parent = cur.parent
             if parent == cur:
                 raise PermissionError(f"no existing ancestor for {label}: {_scrub_user_path(str(safe))}") from None
@@ -154,7 +156,8 @@ def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
         raise ValueError(f"invalid {label}: empty, NUL, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {_scrub_user_path(raw)}")
-    slash_norm = re.sub(r"^/+", "/", raw) if raw.startswith("/") else raw
+    raw_norm = raw.replace("\\", "/")
+    slash_norm = re.sub(r"^/+", "/", raw_norm) if raw_norm.startswith("/") else raw_norm
     for cand in (slash_norm, os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):

@@ -47,11 +47,13 @@ def _sanitize_reason(reason: str) -> str:
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 _USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)[^/\\\s'\"` :;,\)\]]+", re.IGNORECASE)
+_ROOT_PATH_RE = re.compile(r"/root(?:/[^/\\\s'\"` :;,\)\]]+)?", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"` :;,\)\]]+", re.IGNORECASE)
 
 
 def _scrub_user_path(text: object) -> str:
     s = _USER_PATH_RE.sub(r"\1<redacted>", str(text))
+    s = _ROOT_PATH_RE.sub("/<user-dir>", s)
     return _WIN_USER_PATH_RE.sub("<user-path>", s)
 
 
@@ -61,7 +63,7 @@ def _assert_writable_dir(dir_path: str, label: str = "state directory") -> None:
         try:
             st = os.lstat(cur)
             break
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             parent = os.path.dirname(cur)
             if parent == cur:
                 return
@@ -87,7 +89,8 @@ def _assert_writable_dir(dir_path: str, label: str = "state directory") -> None:
 
 
 def _is_forbidden_system_path(path: str) -> bool:
-    slash_norm = re.sub(r"^/+", "/", path) if path.startswith("/") else path
+    raw_norm = path.replace("\\", "/")
+    slash_norm = re.sub(r"^/+", "/", raw_norm) if raw_norm.startswith("/") else raw_norm
     for cand in (slash_norm, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):

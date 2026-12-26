@@ -68,7 +68,7 @@ FILE_KEYS = {"path", "size", "sha256", "license", "source"}
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+|/root(?:/[^/\\\s'\"`:;,\)\]]+)?|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
     re.IGNORECASE,
 )
 _FAT_CHMOD_ERRNOS = frozenset(
@@ -304,7 +304,7 @@ def _check_safe_path(path: str, label: str = "path") -> str:
     abs_p = os.path.abspath(path)
     parts = [p for p in abs_p.split(os.sep) if p]
     cur = os.sep if abs_p.startswith(os.sep) else ""
-    for part in parts:
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part)
         try:
             st = os.lstat(cur)
@@ -314,6 +314,8 @@ def _check_safe_path(path: str, label: str = "path") -> str:
             raise DefinitionsError("io", f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
             raise DefinitionsError("io", f"refusing special file component in {label}: {_scrub_user_path(cur)}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise DefinitionsError("io", f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return abs_p
 
 
