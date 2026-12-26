@@ -9231,3 +9231,11 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.mockup-web-and-spike-sources-safety-and-hygiene-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_mockup_web_and_spike_sources_safety_and_hygiene_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]

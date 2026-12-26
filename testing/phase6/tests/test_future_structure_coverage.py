@@ -832,6 +832,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.pstore-service-supervision-systemd-boot-and-virtio-gpu-fail-closed-negative-contract",
         "security.wcos-scan-and-guest-status-update-privacy-fail-closed-negative-contract",
         "testing.ci-local-fuzz-and-tsan-fail-closed-negative-contract",
+        "shell.mockup-web-and-spike-sources-safety-and-hygiene-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
