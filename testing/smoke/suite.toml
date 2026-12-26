@@ -8327,3 +8327,11 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.smoke-subdirs-and-testing-docs-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_smoke_subdirs_and_testing_docs_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
