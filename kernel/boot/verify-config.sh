@@ -17,8 +17,8 @@ _scrub_path() {
   if [ -z "$tr_bin" ] && [ -x /bin/tr ]; then tr_bin=/bin/tr; fi
   if [ -n "$sed_bin" ]; then
     s="$(printf '%s' "$s" | "$sed_bin" -E \
-      -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#g' \
-      -e 's#(/(home|Users|run/media|media|mnt)/)[^/\\[:space:]:",;'\'']+#/<user-dir>#g' \
+      -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#gI' \
+      -e 's#(/(home|Users|run/media|media|mnt)/)[^/\\[:space:]:",;'\'']+#/<user-dir>#gI' \
       -e 's#/root(/|$)#/<user-dir>\1#gI')"
   fi
   if [ -n "$tr_bin" ]; then
