@@ -66,6 +66,7 @@ class TestFinalFiveAppsStrictV2Parity(unittest.TestCase):
         cls.arch_root = pathlib.Path(cls._tmp_arch.name) / "archive"
         support_files = (
             "testing/smoke/desktop_screenshot.py",
+            "testing/smoke/desktop/guest_desktop.py",
             "compat/apps/corpus.toml",
         )
         for rel in TARGET_FILES + support_files:
@@ -74,6 +75,12 @@ class TestFinalFiveAppsStrictV2Parity(unittest.TestCase):
             shutil.copyfile(REPO_ROOT / rel, dst)
         # Ensure non-.git clean archive
         assert not (cls.arch_root / ".git").exists()
+
+        desktop_dir = str(cls.arch_root / "testing/smoke/desktop")
+        sys.path.insert(0, desktop_dir)
+        cls.addClassCleanup(
+            lambda d=desktop_dir: sys.path.remove(d) if d in sys.path else None
+        )
 
         cls._orig_home = os.environ.get("HOME")
         os.environ["HOME"] = "/nonexistent"
