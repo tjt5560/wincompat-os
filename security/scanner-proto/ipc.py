@@ -76,7 +76,10 @@ def send_msg(sock: socket.socket, obj: dict, fds=()) -> None:
     buf = encode(obj)
     if isinstance(fds, (str, bytes, bytearray)):
         raise IpcError("fds must be a sequence of integer file descriptors")
-    fds = list(fds)
+    try:
+        fds = list(fds)
+    except TypeError:
+        raise IpcError("fds must be a sequence of integer file descriptors") from None
     if len(fds) > MAX_FDS:
         raise IpcError("too many fds")
     for fd in fds:
@@ -111,9 +114,12 @@ def recv_msg(sock: socket.socket, expect_fds=(0,)):
     check that the count matches the op. Raises IpcClosed / IpcError / TimeoutError."""
     if sock is None:
         raise IpcError("socket must not be None")
-    if isinstance(expect_fds, bool):
+    if isinstance(expect_fds, (bool, str, bytes, bytearray)):
         raise IpcError("invalid expect_fds")
-    allowed = (expect_fds,) if isinstance(expect_fds, int) else tuple(expect_fds)
+    try:
+        allowed = (expect_fds,) if isinstance(expect_fds, int) else tuple(expect_fds)
+    except TypeError:
+        raise IpcError("invalid expect_fds") from None
     if not allowed or any(isinstance(x, bool) or not isinstance(x, int) or x < 0 or x > MAX_FDS for x in allowed):
         raise IpcError(f"invalid expect_fds: {expect_fds!r}")
     max_allowed = max(allowed)

@@ -212,6 +212,11 @@ class Config:
         elif k == "rules":
             if not all(isinstance(x, str) and "\x00" not in x for x in v):
                 raise ValueError("config key 'rules' must be a list of paths")
+            for x in v:
+                _check_safe_path(x, "rules", check_final_symlink=True)
+        elif k == "hashes":
+            if v:
+                _check_safe_path(v, "hashes", check_final_symlink=True)
         elif k == "exclusions":
             v = normalize_exclusions(v)
         elif k == "status_dir":
@@ -739,10 +744,10 @@ def normalize_exclusions(raw: dict) -> dict:
 
     paths, seen_p = [], set()
     for p in _dedup_list("paths", MAX_EXCLUSION_PATHS):
-        if not p or len(p) > MAX_EXCLUSION_LEN or "\x00" in p or not p.startswith("/"):
-            raise ValueError(f"invalid exclusion path {p!r}: must be a bounded absolute path")
-        if ".." in p.split("/"):
-            raise ValueError(f"invalid exclusion path {p!r}: '..' traversal is not allowed")
+        if not p or len(p) > MAX_EXCLUSION_LEN or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in p) or not p.startswith("/"):
+            raise ValueError(f"invalid exclusion path {_scrub_user_path(p)!r}: must be a bounded absolute path")
+        if ".." in p.replace("\\", "/").split("/"):
+            raise ValueError(f"invalid exclusion path {_scrub_user_path(p)!r}: '..' traversal is not allowed")
         norm = os.path.normpath(p)
         if norm == "/":
             raise ValueError("invalid exclusion path '/': excluding the filesystem root is not allowed")

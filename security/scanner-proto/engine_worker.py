@@ -284,7 +284,7 @@ def _run_worker(a, sock: socket.socket) -> int:
             rules.match(data=b"plain text", timeout=10)
         except Exception as e:
             ipc.send_msg(sock, {"v": ipc.PROTO, "op": "hello", "ok": False,
-                                "error": f"compiled pack load failed: {e}"[:200],
+                                "error": _scrub_user_path(f"compiled pack load failed: {e}")[:200],
                                 "compiled_pack_failed": True})
             return 2
         finally:
