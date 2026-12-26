@@ -61,10 +61,7 @@ def _has_control_chars(value: str) -> bool:
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"
-    r"|/root(?:/[^/\s'\":\)]+)?"
-    r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"
-    r"|[A-Za-z]:/Users/[^/\s'\":\)]+)",
+    r"""(?:/root(?:/[^/\\\s'"\):]+)?(?![A-Za-z0-9_-])|/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
     re.IGNORECASE,
 )
 
