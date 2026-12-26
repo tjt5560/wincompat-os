@@ -37,7 +37,7 @@ DEFAULT_COMPAT_CENTER = REPO_ROOT / "compat" / "apps" / "compat_center.json"
 REQUIRED_OFFLINE_DLLS = ("mscoree", "mshtml", "winemenubuilder.exe")
 MAX_CONF_BYTES = 64 * 1024
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?=/|$|[\s:\x27\x22\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 _USER_PATH_PII_RE = _USER_PATH_RE
@@ -265,8 +265,14 @@ def verify_tester_scenarios(
 
     cc_raw = _read_regular_text(compat_center_path, "compat_center", max_bytes=4 * 1024 * 1024)
     cc = json.loads(cc_raw, parse_constant=_reject_json_constant, object_pairs_hook=_strict_json_pairs)
+    if not isinstance(cc, dict) or not isinstance(cc.get("apps"), list):
+        raise ValueError("compat_center: expected JSON object with list field apps")
     apps = cc["apps"]
-    by_id = {a["id"]: a for a in apps}
+    by_id: dict[str, Any] = {}
+    for a in apps:
+        if not isinstance(a, dict) or not isinstance(a.get("id"), str):
+            raise ValueError("compat_center: malformed app entry")
+        by_id[a["id"]] = a
 
     good_app = by_id.get("putty-0.85")
     unstable_app = by_id.get("sqlitebrowser-3.13.1-x86")

@@ -137,7 +137,7 @@ def _validate_reg_file(reg_path: str, label: str) -> None:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?=/|$|[\s:\x27\x22\)\]])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 
@@ -509,6 +509,8 @@ def install_file_associations(
     wcos_open_bin: str = "/usr/bin/wcos-open",
 ) -> dict[str, Any]:
     """Install clean-room .exe/.msi desktop entry, mimeapps.list, and MIME XML in XDG_DATA_HOME."""
+    if not isinstance(wcos_open_bin, str) or not wcos_open_bin.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in wcos_open_bin):
+        raise ValueError("wcos_open_bin must be a non-empty string without control characters")
     apps_dir, mimeapps, mime_pkg_dir = _check_safe_xdg_dir(xdg_data_home)
     probe_xdg = xdg_data_home
     while not probe_xdg.exists() and probe_xdg != probe_xdg.parent:
@@ -575,19 +577,22 @@ def classify_windows_target(path: str) -> dict[str, Any]:
     except PrefixError as exc:
         return {"kind": "invalid", "supported": False, "code": "unsafe-path", "message": exc.message}
     """Fail-closed preflight classification for .exe vs .msi vs corrupt/invalid targets."""
+    sp = _scrub_user_path(path)
     try:
         st = os.lstat(path)
     except FileNotFoundError:
-        return {"kind": "invalid", "supported": False, "code": "missing", "message": f"Target file not found: {path}"}
+        return {"kind": "invalid", "supported": False, "code": "missing", "message": f"Target file not found: {sp}"}
     except OSError as exc:
-        return {"kind": "invalid", "supported": False, "code": "unreadable", "message": f"Cannot access target {path}: {exc.strerror or exc}"}
+        return {"kind": "invalid", "supported": False, "code": "unreadable", "message": f"Cannot access target {sp}: {exc.strerror or exc}"}
 
     if stat.S_ISLNK(st.st_mode):
-        return {"kind": "invalid", "supported": False, "code": "symlink", "message": f"Refusing symlink target: {path}"}
+        return {"kind": "invalid", "supported": False, "code": "symlink", "message": f"Refusing symlink target: {sp}"}
     if not stat.S_ISREG(st.st_mode):
-        return {"kind": "invalid", "supported": False, "code": "not-regular", "message": f"Target is not a regular file: {path}"}
+        return {"kind": "invalid", "supported": False, "code": "not-regular", "message": f"Target is not a regular file: {sp}"}
+    if (st.st_mode & 0o444) == 0:
+        return {"kind": "invalid", "supported": False, "code": "unreadable", "message": f"Target file is unreadable (mode 0000): {sp}"}
     if st.st_size < 2:
-        return {"kind": "invalid", "supported": False, "code": "empty", "message": f"Target file is empty or truncated: {path}"}
+        return {"kind": "invalid", "supported": False, "code": "empty", "message": f"Target file is empty or truncated: {sp}"}
 
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
