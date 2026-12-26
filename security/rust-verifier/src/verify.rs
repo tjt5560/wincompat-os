@@ -128,6 +128,7 @@ fn is_safe_rel_path(rel: &str) -> bool {
     if rel.is_empty()
         || rel.starts_with('/')
         || rel.ends_with('/')
+        || rel.contains('\\')
         || rel.bytes().any(|b| b < 0x20 || b == 0x7f)
     {
         return false;
@@ -314,6 +315,8 @@ mod boundary_tests {
             "a//b",
             "a\x00b",
             "a\nb",
+            "a\\..\\b",
+            "rules\\a.yar",
         ] {
             assert!(open_under(&dir, bad).is_err(), "{bad:?}");
         }

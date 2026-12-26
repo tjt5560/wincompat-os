@@ -25,9 +25,23 @@ STUB_LIB = (
 )
 
 
+import errno
+
 _PII_RE = re.compile(
-    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+|(?:[A-Za-z]:\\Users\\)[^\\\s'\"`:;,)\]]+"
+    r"(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+"
+    r"|(?:[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))[^\\/\s'\"`:;,\)\]]+"
 )
+_FAT32_CHMOD_ERRNOS = frozenset(
+    e for e in (errno.EPERM, errno.EINVAL, getattr(errno, "EOPNOTSUPP", errno.EPERM), getattr(errno, "ENOTSUP", errno.EPERM))
+)
+
+
+def _tolerant_chmod(path: str, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT32_CHMOD_ERRNOS:
+            raise
 
 
 def _scrub_pii(text: object) -> str:
@@ -36,15 +50,28 @@ def _scrub_pii(text: object) -> str:
 
 def _assert_writable_dir(path: str) -> None:
     cur = os.path.abspath(path)
-    st = os.lstat(cur)
+    while True:
+        try:
+            st = os.lstat(cur)
+            break
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                raise
+            cur = parent
+    if stat.S_ISLNK(st.st_mode):
+        raise PermissionError(f"refusing symlinked directory ancestor: {_scrub_pii(cur)}")
     if not stat.S_ISDIR(st.st_mode) or (st.st_mode & 0o222) == 0:
         raise PermissionError(f"read-only or unwritable crate directory: {_scrub_pii(cur)}")
+    is_ro = False
     try:
         sv = os.statvfs(cur)
-        if sv.f_flag & getattr(os, "ST_RDONLY", 1):
-            raise PermissionError(f"read-only filesystem for crate directory: {_scrub_pii(cur)}")
+        if isinstance(sv.f_flag, int) and (sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+            is_ro = True
     except OSError:
         pass
+    if is_ro:
+        raise PermissionError(f"read-only filesystem for crate directory: {_scrub_pii(cur)}")
     if not os.access(cur, os.W_OK | os.X_OK):
         raise PermissionError(f"read-only or unwritable crate directory: {_scrub_pii(cur)}")
 
@@ -69,31 +96,37 @@ def _strict_json_loads(raw: str):
 def _assert_safe_crate_dir(path: str) -> str:
     if (
         not isinstance(path, str)
-        or not path
+        or not path.strip()
         or "\x00" in path
         or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path)
     ):
         raise ValueError("crate path must be a non-empty string without control characters")
     if ".." in path.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing '..' traversal in crate path: {path}")
+        raise ValueError(f"refusing '..' traversal in crate path: {_scrub_pii(path)}")
     absp = os.path.abspath(path)
     for cand in (os.path.normpath(absp), os.path.realpath(absp)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise ValueError(f"refusing system path: {cand}")
+                raise ValueError(f"refusing system path: {_scrub_pii(cand)}")
     parts = [part for part in absp.split(os.sep) if part]
     cur = os.sep if absp.startswith(os.sep) else ""
     for part in parts:
         cur = os.path.join(cur, part) if cur else part
         st = os.lstat(cur)
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink component: {cur}")
+            raise ValueError(f"refusing symlink component: {_scrub_pii(cur)}")
         if cur == absp and not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"crate path must be a directory: {cur}")
-    if not os.path.isfile(os.path.join(absp, "Cargo.toml")):
-        raise ValueError(f"missing Cargo.toml in crate directory: {absp}")
-    if not os.path.isfile(os.path.join(absp, ".cargo-checksum.json")):
-        raise ValueError(f"missing .cargo-checksum.json in crate directory: {absp}")
+            raise ValueError(f"crate path must be a directory: {_scrub_pii(cur)}")
+    for req in ("Cargo.toml", ".cargo-checksum.json"):
+        req_path = os.path.join(absp, req)
+        try:
+            rst = os.lstat(req_path)
+        except FileNotFoundError:
+            raise ValueError(f"missing {req} in crate directory: {_scrub_pii(absp)}") from None
+        if not stat.S_ISREG(rst.st_mode):
+            raise ValueError(f"refusing non-regular {req} in crate directory: {_scrub_pii(absp)}")
+        if (rst.st_mode & 0o444) == 0:
+            raise PermissionError(f"refusing unreadable {req}: {_scrub_pii(req_path)}")
     return absp
 
 
@@ -127,7 +160,9 @@ def _read_regular_bytes(path: str, max_bytes: int = MAX_FILE_BYTES) -> bytes:
 
 def _atomic_write_text(path: str, content: str) -> None:
     parent = os.path.dirname(path) or "."
+    _assert_writable_dir(parent)
     os.makedirs(parent, mode=0o700, exist_ok=True)
+    _tolerant_chmod(parent, 0o700)
     try:
         st = os.lstat(path)
     except FileNotFoundError:
@@ -161,6 +196,7 @@ def _atomic_write_text(path: str, content: str) -> None:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
+        _tolerant_chmod(tmp, 0o600)
         os.replace(tmp, path)
     except Exception:
         if fd >= 0:
@@ -182,6 +218,7 @@ def keep(name: str) -> bool:
 def stub(d: str) -> None:
     safe_dir = _assert_safe_crate_dir(d)
     _assert_writable_dir(safe_dir)
+    _read_regular_bytes(os.path.join(safe_dir, "Cargo.toml"))
     ck_path = os.path.join(safe_dir, ".cargo-checksum.json")
     ck = _strict_json_loads(_read_regular_bytes(ck_path).decode("utf-8"))
     if not isinstance(ck, dict) or "package" not in ck or (ck["package"] is not None and not isinstance(ck["package"], str)):

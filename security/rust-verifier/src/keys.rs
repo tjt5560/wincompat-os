@@ -90,6 +90,12 @@ impl TrustKeys {
                     format!("bad key file name '{shown}'"),
                 ));
             }
+            if (meta.mode() & 0o444) == 0 {
+                return Err(VerifyError::new(
+                    Code::Io,
+                    format!("key file '{shown}' is not readable"),
+                ));
+            }
             let file = OpenOptions::new()
                 .read(true)
                 .custom_flags(
@@ -104,7 +110,9 @@ impl TrustKeys {
                     }
                 })?;
             let fd_meta = file.metadata().map_err(io)?;
-            if !fd_meta.file_type().is_file() {
+            if !fd_meta.file_type().is_file()
+                || (fd_meta.dev(), fd_meta.ino()) != (meta.dev(), meta.ino())
+            {
                 return Err(VerifyError::new(
                     Code::Corrupt,
                     format!("bad key file name '{shown}'"),

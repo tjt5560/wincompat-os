@@ -191,7 +191,15 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_source_and_keys_paths_as_operational_error() {
-        for bad in ["", "   ", "/tmp/baddir", "/tmp/../etc", "/proc/self"] {
+        for bad in [
+            "",
+            "   ",
+            "/tmp/baddir",
+            "/tmp/../etc",
+            "/tmp\\..\\etc",
+            "/proc/self",
+            "//proc/self",
+        ] {
             let argv = vec![
                 OsString::from("defs"),
                 OsString::from("--source"),

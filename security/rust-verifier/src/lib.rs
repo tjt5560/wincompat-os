@@ -60,8 +60,32 @@ pub mod base64 {
 /// Refuses empty/whitespace-only paths, ASCII control bytes (`< 0x20` or `0x7F`),
 /// parent-directory (`..`) components, `/dev`, `/proc`, `/sys` (raw or resolved),
 /// symlinks on the target or any existing ancestor, and non-directory existing targets.
+fn has_dotdot_segment(raw: &[u8]) -> bool {
+    raw.split(|&b| b == b'/' || b == b'\\')
+        .any(|seg| seg == b"..")
+}
+
+fn is_virtual_fs_bytes(raw: &[u8]) -> bool {
+    let trimmed = match raw.iter().position(|&b| b != b'/' && b != b'\\') {
+        Some(pos) if pos > 0 => raw.get(pos..).unwrap_or_default(),
+        _ => return false,
+    };
+    for root in [b"dev".as_slice(), b"proc".as_slice(), b"sys".as_slice()] {
+        if trimmed == root {
+            return true;
+        }
+        if let Some(rest) = trimmed.strip_prefix(root) {
+            if matches!(rest.first(), Some(b'/' | b'\\')) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn validate_safe_dir_path(path: &std::path::Path) -> Result<(), &'static str> {
     use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
     use std::path::Component;
 
     let raw = path.as_os_str().as_bytes();
@@ -71,11 +95,12 @@ pub fn validate_safe_dir_path(path: &std::path::Path) -> Result<(), &'static str
     if raw.iter().any(|&b| b < 0x20 || b == 0x7f) {
         return Err("path contains ASCII control characters");
     }
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+    if path.components().any(|c| matches!(c, Component::ParentDir)) || has_dotdot_segment(raw) {
         return Err("path must not contain '..'");
     }
     let is_virtual = |p: &std::path::Path| {
-        p == std::path::Path::new("/dev")
+        is_virtual_fs_bytes(p.as_os_str().as_bytes())
+            || p == std::path::Path::new("/dev")
             || p.starts_with("/dev")
             || p == std::path::Path::new("/proc")
             || p.starts_with("/proc")
@@ -104,6 +129,9 @@ pub fn validate_safe_dir_path(path: &std::path::Path) -> Result<(), &'static str
         if !meta.file_type().is_dir() {
             return Err("target must be a directory");
         }
+        if (meta.mode() & 0o444) == 0 {
+            return Err("directory is not readable");
+        }
         if let Ok(canon) = std::fs::canonicalize(path) {
             if is_virtual(&canon) {
                 return Err("virtual filesystem paths are forbidden");
@@ -122,10 +150,28 @@ pub fn open_regular_readonly(path: &std::path::Path, max_bytes: u64) -> std::io:
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
     let raw = path.as_os_str().as_bytes();
-    if raw.is_empty() || raw.iter().any(|&b| b < 0x20 || b == 0x7f) {
+    if raw.is_empty()
+        || raw.iter().all(u8::is_ascii_whitespace)
+        || raw.iter().any(|&b| b < 0x20 || b == 0x7f)
+        || has_dotdot_segment(raw)
+        || is_virtual_fs_bytes(raw)
+    {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "invalid file path",
+        ));
+    }
+    let lmeta = std::fs::symlink_metadata(path)?;
+    if !lmeta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    if (lmeta.mode() & 0o444) == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "file is not readable",
         ));
     }
     let file = OpenOptions::new()
@@ -133,7 +179,7 @@ pub fn open_regular_readonly(path: &std::path::Path, max_bytes: u64) -> std::io:
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY)
         .open(path)?;
     let meta = file.metadata()?;
-    if !meta.file_type().is_file() {
+    if !meta.file_type().is_file() || (meta.dev(), meta.ino()) != (lmeta.dev(), lmeta.ino()) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "not a regular file",
@@ -163,38 +209,83 @@ pub fn open_regular_readonly(path: &std::path::Path, max_bytes: u64) -> std::io:
     Ok(out)
 }
 
-/// Redact user-identifying path prefixes (`/home/<user>`, `/Users/<user>`, `/run/media/<user>`,
-/// `/media/<user>`) in diagnostic strings so stderr never leaks local usernames.
+/// Redact POSIX (`/home/<user>`, `/Users/<user>`, `/run/media/<user>`, `/media/<user>`,
+/// `/mnt/<user>`) and Windows (`C:\Users\<user>`, `C:\\Users\\<user>`, `C:/Users/<user>`)
+/// user-identifying path prefixes in diagnostic strings so stderr never leaks local usernames.
 pub fn scrub_user_path(text: &str) -> String {
-    const PREFIXES: [&str; 4] = ["/home/", "/Users/", "/run/media/", "/media/"];
+    const PREFIXES: [&str; 5] = ["/home/", "/Users/", "/run/media/", "/media/", "/mnt/"];
+    let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while !rest.is_empty() {
-        let mut earliest: Option<(usize, usize)> = None;
+    let mut i = 0usize;
+    while let Some(rest) = text.get(i..) {
+        if rest.is_empty() {
+            break;
+        }
+        let mut matched_posix: Option<usize> = None;
         for pfx in PREFIXES {
-            if let Some(pos) = rest.find(pfx) {
-                if earliest.is_none_or(|(best, _)| pos < best) {
-                    earliest = Some((pos, pfx.len()));
+            if rest.starts_with(pfx) {
+                matched_posix = Some(pfx.len());
+                break;
+            }
+        }
+        if let Some(pfx_len) = matched_posix {
+            out.push_str("/<user-dir>");
+            i = i.saturating_add(pfx_len);
+            while let Some(&b) = bytes.get(i) {
+                if b == b'/'
+                    || b.is_ascii_whitespace()
+                    || matches!(b, b'\'' | b'"' | b'`' | b':' | b';' | b',' | b')' | b']')
+                {
+                    break;
+                }
+                i = i.saturating_add(1);
+            }
+            continue;
+        }
+        if let (Some(&drive), Some(b':'), Some(&first_sep)) = (
+            bytes.get(i),
+            bytes.get(i.saturating_add(1)),
+            bytes.get(i.saturating_add(2)),
+        ) {
+            if drive.is_ascii_alphabetic() && matches!(first_sep, b'\\' | b'/') {
+                let (after_first, sep_str) =
+                    if first_sep == b'\\' && bytes.get(i.saturating_add(3)) == Some(&b'\\') {
+                        (i.saturating_add(4), "\\\\")
+                    } else if first_sep == b'\\' {
+                        (i.saturating_add(3), "\\")
+                    } else {
+                        (i.saturating_add(3), "/")
+                    };
+                let users_end = after_first.saturating_add(5);
+                if text
+                    .get(after_first..users_end)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("Users"))
+                    && text
+                        .get(users_end..)
+                        .is_some_and(|s| s.starts_with(sep_str))
+                {
+                    out.push_str("/<user-dir>");
+                    i = users_end.saturating_add(sep_str.len());
+                    while let Some(&b) = bytes.get(i) {
+                        if b == b'\\'
+                            || b == b'/'
+                            || b.is_ascii_whitespace()
+                            || matches!(b, b'\'' | b'"' | b'`' | b':' | b';' | b',' | b')' | b']')
+                        {
+                            break;
+                        }
+                        i = i.saturating_add(1);
+                    }
+                    continue;
                 }
             }
         }
-        let Some((pos, pfx_len)) = earliest else {
-            out.push_str(rest);
+        if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            i = i.saturating_add(ch.len_utf8());
+        } else {
             break;
-        };
-        if let Some(before) = rest.get(..pos) {
-            out.push_str(before);
         }
-        out.push_str("/<user-dir>");
-        let after_pfx = rest.get(pos.saturating_add(pfx_len)..).unwrap_or("");
-        let skip = after_pfx
-            .find(|c: char| {
-                c == '/'
-                    || c.is_whitespace()
-                    || matches!(c, '\'' | '"' | '`' | ':' | ';' | ',' | ')' | ']')
-            })
-            .unwrap_or(after_pfx.len());
-        rest = after_pfx.get(skip..).unwrap_or("");
     }
     out
 }
@@ -214,6 +305,9 @@ mod boundary_tests {
         assert!(validate_safe_dir_path(Path::new("/proc/self")).is_err());
         assert!(validate_safe_dir_path(Path::new("/dev")).is_err());
         assert!(validate_safe_dir_path(Path::new("/sys/kernel")).is_err());
+        assert!(validate_safe_dir_path(Path::new("/tmp\\..\\etc")).is_err());
+        assert!(validate_safe_dir_path(Path::new("//proc/self")).is_err());
+        assert!(validate_safe_dir_path(Path::new("///dev/null")).is_err());
     }
 
     #[test]
@@ -239,10 +333,13 @@ mod boundary_tests {
     fn scrub_user_path_redacts_home_and_media_prefixes() {
         let fake = format!("{}{}", "sample", "user77");
         let s = scrub_user_path(&format!(
-            "err at /home/{fake}/keys and /run/media/{fake}/usb"
+            "err at /home/{fake}/keys /run/media/{fake}/usb /mnt/{fake}/iso C:\\Users\\{fake}\\defs C:/Users/{fake}/k"
         ));
         assert!(!s.contains(&fake));
         assert!(s.contains("/<user-dir>/keys"));
         assert!(s.contains("/<user-dir>/usb"));
+        assert!(s.contains("/<user-dir>/iso"));
+        assert!(s.contains("/<user-dir>\\defs"));
+        assert!(s.contains("/<user-dir>/k"));
     }
 }

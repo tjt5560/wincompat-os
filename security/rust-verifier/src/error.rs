@@ -76,7 +76,9 @@ pub const MAX_MESSAGE_BYTES: usize = 512;
 const POSIX_USER_PREFIXES: [&str; 5] = ["/home/", "/Users/", "/run/media/", "/media/", "/mnt/"];
 
 fn is_path_sep_or_delim(b: u8, sep: u8) -> bool {
-    b == sep || b.is_ascii_whitespace() || matches!(b, b'\'' | b'"' | b')' | b':' | b',' | b';')
+    b == sep
+        || b.is_ascii_whitespace()
+        || matches!(b, b'\'' | b'"' | b'`' | b')' | b']' | b':' | b',' | b';')
 }
 
 /// Scrub POSIX (`/home/<u`, `/Users/<u`, `/run/media/<u`, `/media/<u`, `/mnt/<u`)
@@ -111,18 +113,21 @@ pub fn scrub_user_paths(raw: &str) -> String {
             }
             continue;
         }
-        // Windows drive-letter Users path (single or escaped double backslashes).
-        if let (Some(&drive), Some(b':'), Some(b'\\')) = (
+        // Windows drive-letter Users path (single/escaped-double backslashes or forward slash).
+        if let (Some(&drive), Some(b':'), Some(&first_sep)) = (
             bytes.get(i),
             bytes.get(i.saturating_add(1)),
             bytes.get(i.saturating_add(2)),
         ) {
-            if drive.is_ascii_alphabetic() {
-                let (after_first, sep_str) = if bytes.get(i.saturating_add(3)) == Some(&b'\\') {
-                    (i.saturating_add(4), "\\\\")
-                } else {
-                    (i.saturating_add(3), "\\")
-                };
+            if drive.is_ascii_alphabetic() && matches!(first_sep, b'\\' | b'/') {
+                let (after_first, sep_str) =
+                    if first_sep == b'\\' && bytes.get(i.saturating_add(3)) == Some(&b'\\') {
+                        (i.saturating_add(4), "\\\\")
+                    } else if first_sep == b'\\' {
+                        (i.saturating_add(3), "\\")
+                    } else {
+                        (i.saturating_add(3), "/")
+                    };
                 let users_end = after_first.saturating_add(5);
                 if raw
                     .get(after_first..users_end)
@@ -135,7 +140,7 @@ pub fn scrub_user_paths(raw: &str) -> String {
                     }
                     i = user_start;
                     while let Some(&b) = bytes.get(i) {
-                        if is_path_sep_or_delim(b, b'\\') {
+                        if is_path_sep_or_delim(b, b'\\') || b == b'/' {
                             break;
                         }
                         i = i.saturating_add(1);
@@ -161,7 +166,7 @@ fn sanitize_message(raw: String) -> String {
     let scrubbed = scrub_user_paths(&raw);
     let mut out = String::with_capacity(scrubbed.len().min(MAX_MESSAGE_BYTES));
     for ch in scrubbed.chars() {
-        let safe = if ch.is_ascii_control() { '?' } else { ch };
+        let safe = if ch.is_control() { '?' } else { ch };
         if out.len().saturating_add(safe.len_utf8()) > MAX_MESSAGE_BYTES {
             break;
         }
