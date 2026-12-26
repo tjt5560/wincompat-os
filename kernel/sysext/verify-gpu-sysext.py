@@ -45,12 +45,16 @@ MAX_HASH_BYTES = 1024 * 1024 * 1024
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+"""
+    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+|/root(?=/|$)""",
+    re.IGNORECASE,
 )
 
 
 def _redact_user_path(text: str) -> str:
-    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", str(text))
+    return USER_PATH_PII_RE.sub(
+        lambda m: f"{m.group(1)}[REDACTED]" if m.group(1) else "/<user-dir>",
+        str(text),
+    )
 
 
 def _assert_safe_path(path: Path, label: str = "path") -> None:
@@ -58,15 +62,15 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
     if not raw.strip() or "\x00" in raw or any(ord(c) < 32 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: empty, NUL, or control-char path refused")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"{label}: path traversal refused: {raw}")
+        raise ValueError(f"{label}: path traversal refused: {_redact_user_path(raw)}")
     if path.is_symlink():
-        raise ValueError(f"{label}: symlink refused: {raw}")
+        raise ValueError(f"{label}: symlink refused: {_redact_user_path(raw)}")
     try:
         lst = os.lstat(raw)
     except OSError:
         lst = None
     if lst is not None and (stat.S_ISFIFO(lst.st_mode) or stat.S_ISSOCK(lst.st_mode) or stat.S_ISCHR(lst.st_mode) or stat.S_ISBLK(lst.st_mode)):
-        raise ValueError(f"{label}: special file refused: {raw}")
+        raise ValueError(f"{label}: special file refused: {_redact_user_path(raw)}")
     for ancestor in path.parents:
         if ancestor == Path("/") or str(ancestor) in ("", "."):
             continue
@@ -74,10 +78,11 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
             raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
         if ancestor.exists() and not ancestor.is_dir():
             raise ValueError(f"{label}: non-directory ancestor refused: {ancestor}")
-    for candidate in (raw, str(path.resolve(strict=False))):
+    for candidate in (raw, raw.replace("\\", "/"), os.path.normpath(raw), str(path.resolve(strict=False))):
+        norm = "/" + candidate.lstrip("/") if candidate.startswith("/") else candidate
         for forbidden in FORBIDDEN_PREFIXES:
-            if candidate == forbidden or candidate.startswith(forbidden + "/"):
-                raise ValueError(f"{label}: system path refused: {raw}")
+            if norm == forbidden or norm.startswith(forbidden + "/"):
+                raise ValueError(f"{label}: system path refused: {_redact_user_path(raw)}")
 
 
 def _strict_json_loads(raw: str, label: str = "manifest") -> Any:

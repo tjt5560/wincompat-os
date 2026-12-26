@@ -240,30 +240,37 @@ def compare_pair(
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+"""
+    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+|/root(?=/|$)""",
+    re.IGNORECASE,
 )
 
 
 def _redact_user_path(text: Any) -> str:
-    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", str(text))
+    return USER_PATH_PII_RE.sub(
+        lambda m: f"{m.group(1)}[REDACTED]" if m.group(1) else "/<user-dir>",
+        str(text),
+    )
 
 
 def _is_readonly_target(directory: Path) -> bool:
     cur = directory
-    while not cur.exists() and not cur.is_symlink() and cur != cur.parent:
+    while not os.path.lexists(str(cur)) and cur != cur.parent:
         cur = cur.parent
     try:
-        st_vfs = os.statvfs(str(cur))
-        if bool(st_vfs.f_flag & getattr(os, "ST_RDONLY", 1)):
-            return True
+        lst = os.lstat(str(cur))
     except OSError:
-        pass
-    try:
-        st = os.stat(str(cur))
-        if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+        lst = None
+    if lst is not None and not stat.S_ISLNK(lst.st_mode):
+        if stat.S_ISDIR(lst.st_mode) and (stat.S_IMODE(lst.st_mode) & 0o222) == 0:
             return True
-    except OSError:
-        pass
+        try:
+            st_vfs = os.statvfs(str(cur))
+        except OSError:
+            st_vfs = None
+        if st_vfs is not None:
+            flag = getattr(st_vfs, "f_flag", None)
+            if isinstance(flag, int) and bool(flag & getattr(os, "ST_RDONLY", 1)):
+                return True
     return False
 
 
@@ -284,9 +291,9 @@ def _assert_safe_path(path: Path, label: str = "path") -> Path:
     if not s.strip() or "\x00" in s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in s):
         raise ValueError(f"{label}: empty, NUL, or control-character path refused")
     if ".." in path.parts or ".." in str(path).replace("\\", "/").split("/"):
-        raise ValueError(f"{label}: path traversal refused: {s}")
+        raise ValueError(f"{label}: path traversal refused: {_redact_user_path(s)}")
     if path.is_symlink():
-        raise ValueError(f"{label}: symlink refused: {s}")
+        raise ValueError(f"{label}: symlink refused: {_redact_user_path(s)}")
     for ancestor in path.parents:
         if ancestor == Path("/") or str(ancestor) in ("", "."):
             continue
@@ -294,14 +301,15 @@ def _assert_safe_path(path: Path, label: str = "path") -> Path:
             raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
         if ancestor.exists() and not ancestor.is_dir():
             raise ValueError(f"{label}: non-directory ancestor refused: {ancestor}")
-    for candidate in (s, os.path.normpath(s), str(path.resolve(strict=False))):
+    for candidate in (s, s.replace("\\", "/"), os.path.normpath(s), str(path.resolve(strict=False))):
+        norm = "/" + candidate.lstrip("/") if candidate.startswith("/") else candidate
         for forbidden in FORBIDDEN_PREFIXES:
-            if candidate == forbidden or candidate.startswith(forbidden + "/"):
-                raise ValueError(f"{label}: system path refused: {s}")
+            if norm == forbidden or norm.startswith(forbidden + "/"):
+                raise ValueError(f"{label}: system path refused: {_redact_user_path(s)}")
     if os.path.lexists(s):
         st = os.lstat(s)
         if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-            raise ValueError(f"{label}: special file refused: {s}")
+            raise ValueError(f"{label}: special file refused: {_redact_user_path(s)}")
     return path
 
 

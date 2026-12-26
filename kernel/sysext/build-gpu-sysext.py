@@ -62,35 +62,50 @@ MAX_HASH_BYTES = 1024 * 1024 * 1024
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+"""
+    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+|/root(?=/|$)""",
+    re.IGNORECASE,
 )
 
 
 def _redact_user_path(text: str) -> str:
-    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", str(text))
+    return USER_PATH_PII_RE.sub(
+        lambda m: f"{m.group(1)}[REDACTED]" if m.group(1) else "/<user-dir>",
+        str(text),
+    )
 
 
 def _is_readonly_fs(path: Path) -> bool:
     probe = path
-    while not probe.exists() and not probe.is_symlink() and probe != probe.parent:
+    while not os.path.lexists(str(probe)) and probe != probe.parent:
         probe = probe.parent
+    try:
+        lst = os.lstat(str(probe))
+    except OSError:
+        return False
+    if stat.S_ISLNK(lst.st_mode):
+        return False
+    if stat.S_ISDIR(lst.st_mode) and (stat.S_IMODE(lst.st_mode) & 0o222) == 0:
+        return True
     try:
         st = os.statvfs(probe)
     except OSError:
         return False
-    return bool(st.f_flag & getattr(os, "ST_RDONLY", 1))
+    flag = getattr(st, "f_flag", None)
+    return isinstance(flag, int) and bool(flag & getattr(os, "ST_RDONLY", 1))
 
 
 def _assert_writable_dir(path: Path, label: str = "output-dir") -> None:
     probe = path
-    while not probe.exists() and not probe.is_symlink() and probe != probe.parent:
+    while not os.path.lexists(str(probe)) and probe != probe.parent:
         probe = probe.parent
-    if probe.exists():
-        st = os.stat(probe)
-        if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
-            raise PermissionError(f"{label}: read-only directory refused: {probe}")
+    if os.path.lexists(str(probe)):
+        lst = os.lstat(str(probe))
+        if stat.S_ISLNK(lst.st_mode):
+            raise ValueError(f"{label}: symlinked ancestor refused: {_redact_user_path(probe)}")
+        if (stat.S_IMODE(lst.st_mode) & 0o222) == 0:
+            raise PermissionError(f"{label}: read-only directory refused: {_redact_user_path(probe)}")
     if _is_readonly_fs(path):
-        raise PermissionError(f"{label}: read-only filesystem refused: {path}")
+        raise PermissionError(f"{label}: read-only filesystem refused: {_redact_user_path(path)}")
 
 
 def _best_effort_fchmod(fd: int, mode: int) -> None:
@@ -106,15 +121,15 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
     if not raw.strip() or "\x00" in raw or any(ord(c) < 32 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: empty, NUL, or control-char path refused")
     if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"{label}: path traversal refused: {raw}")
+        raise ValueError(f"{label}: path traversal refused: {_redact_user_path(raw)}")
     if path.is_symlink():
-        raise ValueError(f"{label}: symlink refused: {raw}")
+        raise ValueError(f"{label}: symlink refused: {_redact_user_path(raw)}")
     try:
         lst = os.lstat(raw)
     except OSError:
         lst = None
     if lst is not None and (stat.S_ISFIFO(lst.st_mode) or stat.S_ISSOCK(lst.st_mode) or stat.S_ISCHR(lst.st_mode) or stat.S_ISBLK(lst.st_mode)):
-        raise ValueError(f"{label}: special file refused: {raw}")
+        raise ValueError(f"{label}: special file refused: {_redact_user_path(raw)}")
     for ancestor in path.parents:
         if ancestor == Path("/") or str(ancestor) in ("", "."):
             continue
@@ -122,10 +137,11 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
             raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
         if ancestor.exists() and not ancestor.is_dir():
             raise ValueError(f"{label}: non-directory ancestor refused: {ancestor}")
-    for candidate in (raw, str(path.resolve(strict=False))):
+    for candidate in (raw, raw.replace("\\", "/"), os.path.normpath(raw), str(path.resolve(strict=False))):
+        norm = "/" + candidate.lstrip("/") if candidate.startswith("/") else candidate
         for forbidden in FORBIDDEN_PREFIXES:
-            if candidate == forbidden or candidate.startswith(forbidden + "/"):
-                raise ValueError(f"{label}: system path refused: {raw}")
+            if norm == forbidden or norm.startswith(forbidden + "/"):
+                raise ValueError(f"{label}: system path refused: {_redact_user_path(raw)}")
 
 
 def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
