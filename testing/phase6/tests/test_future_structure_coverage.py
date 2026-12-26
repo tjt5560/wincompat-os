@@ -683,6 +683,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.launcher-entrypoints-and-peloader-src-parity-contract",
         "kernel.boot-and-systemd-image-subdirs-offline-parity-contract",
         "shell.native-manifest-notices-and-session-parity-contract",
+        "security.core-modules-firewall-and-docs-security-parity-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
