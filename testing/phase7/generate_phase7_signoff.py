@@ -257,7 +257,7 @@ def write_signoff_file(dest: Path | str, content: str) -> Path:
         try:
             os.fchmod(fd, 0o644)
         except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL):
+            if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS):
                 raise
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)

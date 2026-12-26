@@ -336,7 +336,7 @@ def payload(root):
     for src, dst, mode in (("guest_window.py", "usr/local/sbin/wcos-window-check", 0o755),
                            ("wcos-window-check.service", "etc/systemd/system/wcos-window-check.service", 0o644)):
         shutil.copyfile(HERE / "desktop" / src, root / dst)
-        (root / dst).chmod(mode)
+        _safe_chmod(root / dst, mode)
     entry = root / ENTRY
     entry.parent.mkdir(parents=True)
     # In an Exec line a backslash is escaped twice: once for the file format, once inside the quotes.
@@ -344,7 +344,7 @@ def payload(root):
     entry.write_text("[Desktop Entry]\nType=Application\nName=Notepad++\n"
                      f'Exec=/usr/bin/wcos-run {npp.guest.EXE} -multiInst -nosession "{text}"\n'
                      f"X-WCOS-App={npp.NPP_ID}\n")
-    entry.chmod(0o644)
+    _safe_chmod(entry, 0o644)
 
 
 def boot(image, out, limit):

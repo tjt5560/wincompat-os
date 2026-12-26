@@ -658,6 +658,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.smoke-guest-seven-scripts-strict-v2-parity-contract",
         "testing.strict-v2-and-baremetal-contract-inventory-registration",
         "testing.suite-toml-and-smoke-offline-hygiene-contract",
+        "testing.testing-repo-wide-strict-v2-closure-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "shell.shell-seven-v2-batch6-modules-baremetal-strict-parity-contract",

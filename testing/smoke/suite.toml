@@ -7807,3 +7807,11 @@ timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.testing-repo-wide-strict-v2-closure-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_testing_repo_wide_strict_v2_closure_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]

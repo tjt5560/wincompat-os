@@ -192,7 +192,7 @@ def stage_guest_unit(stage_dir, case_name):
 
     dst_bin = sbin / "wcos-data-guest"
     shutil.copyfile(GUEST_SCRIPT, dst_bin)
-    dst_bin.chmod(0o755)
+    _safe_chmod(dst_bin, 0o755)
 
     after_line = "After=local-fs.target wcos-data-mount.service" if after_data else "After=local-fs.target"
     unit_text = (

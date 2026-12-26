@@ -147,7 +147,7 @@ def payload(root):
     for src, dst, mode in files:
         (root / dst).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, root / dst)
-        (root / dst).chmod(mode)
+        _safe_chmod(root / dst, mode)
     scroll.add_apps(root / APPS)
 
 

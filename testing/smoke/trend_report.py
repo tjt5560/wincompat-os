@@ -150,6 +150,7 @@ _FAT_FCHMOD_ERRNOS = frozenset(
         1,   # EPERM
         22,  # EINVAL
         95,  # EOPNOTSUPP / ENOTSUP
+        getattr(errno, "ENOSYS", 38),
     ) if isinstance(e, int)
 )
 
