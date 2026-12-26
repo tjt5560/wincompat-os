@@ -34,13 +34,21 @@ def _has_control_chars(raw: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
 
 
+_PII_PATH_RE = re.compile(
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
 def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
     if not isinstance(raw, str) or not raw or not raw.strip() or _has_control_chars(raw):
         raise ValueError(f"{label}: empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw)
-    if ".." in p.parts:
-        raise ValueError(f"{label}: refusing parent traversal in {p}")
+    if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"{label}: refusing parent traversal in {_scrub_pii(str(p))}")
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {p}")
     cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
@@ -94,7 +102,9 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int = MAX_LOG_BYTES, label
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: refusing non-regular file {path}")
+            raise ValueError(f"{label}: refusing non-regular file {_scrub_pii(str(path))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label}: unreadable file {_scrub_pii(str(path))}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
         chunks = []

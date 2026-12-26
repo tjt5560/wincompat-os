@@ -633,6 +633,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.boot-core-scripts-baremetal-strict-parity-contract",
         "security.ab-amsi-perms-receipts-archive-hook-and-behavioural-baremetal-strict-parity-contract",
         "shell.mockup-and-spike-harness-baremetal-strict-parity-contract",
+        "kernel.boot-aux-and-guest-scripts-baremetal-strict-parity-contract",
+        "testing.smoke-core-and-signoff-scripts-baremetal-strict-parity-contract",
     ),
 }
 

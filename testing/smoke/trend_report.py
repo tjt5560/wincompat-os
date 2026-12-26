@@ -71,8 +71,8 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     if not isinstance(raw, str) or not raw or not raw.strip() or _has_control_chars(raw):
         raise ValueError(f"{label}: empty or control-character path")
     path = Path(raw) if "Path" in globals() else pathlib.Path(raw)
-    if ".." in path.parts:
-        raise ValueError(f"{label}: refusing parent traversal in {path}")
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"{label}: refusing parent traversal in {_scrub_pii(str(path))}")
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
@@ -119,7 +119,9 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: refusing non-regular file {path}")
+            raise ValueError(f"{label}: refusing non-regular file {_scrub_pii(str(path))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label}: unreadable file {_scrub_pii(str(path))}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
         chunks = []
@@ -137,7 +139,9 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
     return b"".join(chunks).decode("utf-8", errors=errors)
 
 
-_PII_PATH_RE = re.compile(r"""/(?:home|Users|run/media|media)/[^/\s'"\)]+""")
+_PII_PATH_RE = re.compile(
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+)
 _FAT_FCHMOD_ERRNOS = frozenset(
     e for e in (
         getattr(os, "errno", None),
@@ -171,6 +175,29 @@ def _check_writable_dir(parent: pathlib.Path) -> None:
         raise PermissionError(f"output parent is not writable: {parent}")
 
 
+def _assert_writable_dir(path: pathlib.Path, label: str = "directory") -> pathlib.Path:
+    p = _assert_safe_path(path, label=label)
+    cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    try:
+        st = os.lstat(cur)
+    except OSError as exc:
+        raise PermissionError(f"{label}: cannot stat {_scrub_pii(str(cur))}") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label}: not a directory ({_scrub_pii(str(cur))})")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+        raise PermissionError(f"{label}: read-only directory ({_scrub_pii(str(cur))})")
+    if hasattr(os, "statvfs"):
+        try:
+            vfs = os.statvfs(cur)
+            if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(cur))})")
+        except OSError:
+            pass
+    return p
+
+
 def _write_text_atomic(path: pathlib.Path, text: str, mode: int = 0o600) -> None:
     _assert_safe_path(path, label="output")
     try:
@@ -180,6 +207,7 @@ def _write_text_atomic(path: pathlib.Path, text: str, mode: int = 0o600) -> None
     if st is not None and not stat.S_ISREG(st.st_mode):
         raise ValueError(f"output: refusing non-regular target {path}")
     parent = path.parent
+    _assert_writable_dir(parent, label="output directory")
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _assert_safe_path(parent, label="output parent")
     _check_writable_dir(parent)

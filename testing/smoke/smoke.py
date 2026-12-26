@@ -96,7 +96,7 @@ _USR_MERGE_SYMLINKS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
 _TEST_NAME_BAD_RE = re.compile(r"[/\\\x00-\x1f\x7f]")
 
 _PII_PATH_RE = re.compile(
-    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
 )
 
 
@@ -116,8 +116,8 @@ def _assert_safe_path(path, *, label="path", allow_missing=False, expect_dir=Fal
     if "\x00" in raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
         raise ValueError(f"{label}: control character in path")
     p = pathlib.Path(raw)
-    if ".." in p.parts:
-        raise ValueError(f"{label}: parent traversal ('..') is forbidden: {raw!r}")
+    if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"{label}: parent traversal ('..') is forbidden: {_scrub_pii(repr(raw))}")
     if _is_virtual_fs_path(raw):
         raise ValueError(f"{label}: virtual filesystem path is forbidden: {raw!r}")
     abs_p = p if p.is_absolute() else (pathlib.Path.cwd() / p)
@@ -213,7 +213,10 @@ def _write_bytes_atomic_0600(path: pathlib.Path, data: bytes) -> None:
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(parent))
     try:
         try:
-            os.fchmod(fd, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
         except OSError:
             pass
         with os.fdopen(fd, "wb") as f:
@@ -897,12 +900,16 @@ def list_tests(all_tests, selected):
 
 
 def new_run_dir(root, label="box"):
+    _assert_writable_dir(root, label="results dir")
     root.mkdir(parents=True, exist_ok=True)
     while True:
         run_id = f"{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}-{label}-{secrets.token_hex(2)}"
         try:
             (root / run_id).mkdir(mode=0o700)  # exclusive: raises if it exists
-            os.chmod(root / run_id, 0o700)
+            try:
+                os.chmod(root / run_id, 0o700)
+            except OSError:
+                pass
             return run_id, root / run_id
         except FileExistsError:
             continue

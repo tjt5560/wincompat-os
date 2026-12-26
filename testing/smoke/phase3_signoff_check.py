@@ -52,13 +52,21 @@ def _is_forbidden_sys_path(raw: str) -> bool:
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
+_PII_PATH_RE = re.compile(
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
 def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path)
     if not raw or not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise ValueError(f"{label}: empty, whitespace, NUL, or control-character path refused")
     p = pathlib.Path(raw)
-    if ".." in p.parts:
-        raise ValueError(f"{label}: '..' traversal refused ({raw!r})")
+    if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"{label}: '..' traversal refused ({_scrub_pii(repr(raw))})")
     abs_norm = os.path.normpath(os.path.abspath(raw))
     real_norm = os.path.normpath(os.path.realpath(abs_norm))
     for cand in (raw, abs_norm, real_norm):
@@ -101,7 +109,9 @@ def _read_text(path):
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"log file: non-regular file refused ({p})")
+            raise ValueError(f"log file: non-regular file refused ({_scrub_pii(str(p))})")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"log file: unreadable file ({_scrub_pii(str(p))})")
         if st.st_size > MAX_LOG_BYTES:
             raise ValueError(f"log file: exceeds {MAX_LOG_BYTES} byte limit ({p})")
         chunks = []

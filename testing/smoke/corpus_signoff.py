@@ -67,13 +67,21 @@ def _has_control_chars(raw: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
 
 
+_PII_PATH_RE = re.compile(
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)"""
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
 def _assert_safe_path(path: pathlib.Path | str, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path)
     if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"{label}: empty, whitespace-only, NUL, or control-character path")
     path = pathlib.Path(raw)
-    if ".." in path.parts:
-        raise ValueError(f"{label}: refusing parent traversal in {path}")
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"{label}: refusing parent traversal in {_scrub_pii(str(path))}")
     abs_norm = os.path.normpath(os.path.abspath(raw))
     if _is_forbidden_sys_path(raw) or _is_forbidden_sys_path(abs_norm):
         raise ValueError(f"{label}: refusing system path {path}")
@@ -137,7 +145,9 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: refusing non-regular file {path}")
+            raise ValueError(f"{label}: refusing non-regular file {_scrub_pii(str(path))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label}: unreadable file {_scrub_pii(str(path))}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
         chunks = []
@@ -155,6 +165,29 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
     return b"".join(chunks).decode("utf-8", errors=errors)
 
 
+def _assert_writable_dir(path: pathlib.Path, label: str = "directory") -> pathlib.Path:
+    p = _assert_safe_path(path, label=label)
+    cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    try:
+        st = os.lstat(cur)
+    except OSError as exc:
+        raise PermissionError(f"{label}: cannot stat {_scrub_pii(str(cur))}") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label}: not a directory ({_scrub_pii(str(cur))})")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+        raise PermissionError(f"{label}: read-only directory ({_scrub_pii(str(cur))})")
+    if hasattr(os, "statvfs"):
+        try:
+            vfs = os.statvfs(cur)
+            if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(cur))})")
+        except OSError:
+            pass
+    return p
+
+
 def _write_json_atomic_0600(path: pathlib.Path, payload: dict) -> None:
     path = _assert_safe_path(path, label="run.json")
     try:
@@ -164,12 +197,16 @@ def _write_json_atomic_0600(path: pathlib.Path, payload: dict) -> None:
     if st is not None and not stat.S_ISREG(st.st_mode):
         raise ValueError(f"run.json: refusing non-regular target {path}")
     parent = path.parent
+    _assert_writable_dir(parent, label="output directory")
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _assert_safe_path(parent, label="run.json parent")
     data = json.dumps(payload, indent=1, allow_nan=False) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".corpus-", dir=str(parent))
     try:
-        os.fchmod(fd, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(data)
             fh.flush()
@@ -395,6 +432,7 @@ def main(argv=None):
         return 1
     out = ROOT / "testing/results/corpus-signoff" / f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}"
     try:
+        _assert_writable_dir(out, label="output directory")
         out.mkdir(parents=True, mode=0o700)
     except OSError as e:
         print(f"CORPUS-SIGNOFF: ERROR cannot create output directory {out}: {e}", file=sys.stderr)
