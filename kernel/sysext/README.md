@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # WCOS GPU `systemd-sysext` Packaging Scaffold
 
 Implements the ABI-locked `systemd-sysext` module packaging contract from

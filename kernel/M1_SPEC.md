@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Kernel & Core Systems — Milestone 1 spec (due M6)
 
 **Goal:** a bootable WCOS base kernel with process, memory and thread management that hosts the

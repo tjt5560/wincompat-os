@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Phase 1 close-out: Reliable Guest Environment
 
 Prepared by Kernel for the coordinator's sign-off, 2026-12-16. All times are ET. Results were
