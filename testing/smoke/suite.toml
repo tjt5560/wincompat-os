@@ -7322,3 +7322,12 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+[[test]]
+name = "compat.compat-c-helpers-and-peloader-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_compat_c_helpers_and_peloader_baremetal_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
