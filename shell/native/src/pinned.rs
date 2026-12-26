@@ -182,7 +182,7 @@ pub fn load_pinned_from_file(path: &std::path::Path) -> Vec<String> {
     };
     if meta.file_type().is_symlink()
         || !meta.file_type().is_file()
-        || meta.len() as usize > MAX_PINNED_INPUT_BYTES
+        || meta.len() > MAX_PINNED_INPUT_BYTES as u64
     {
         return default_pinned_ids();
     }
@@ -200,7 +200,7 @@ pub fn load_pinned_from_file(path: &std::path::Path) -> Vec<String> {
     let Ok(fmeta) = file.metadata() else {
         return default_pinned_ids();
     };
-    if !fmeta.is_file() || fmeta.len() as usize > MAX_PINNED_INPUT_BYTES {
+    if !fmeta.is_file() || fmeta.len() > MAX_PINNED_INPUT_BYTES as u64 {
         return default_pinned_ids();
     }
     if (fmeta.permissions().mode() & 0o444) == 0 {

@@ -537,7 +537,7 @@ fn existing_report_is_valid(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
-    if !meta.file_type().is_file() || meta.len() as usize > MAX_REPORT_BYTES {
+    if !meta.file_type().is_file() || meta.len() > MAX_REPORT_BYTES as u64 {
         return false;
     }
     let Ok(file) = OpenOptions::new()
@@ -550,7 +550,7 @@ fn existing_report_is_valid(path: &Path) -> bool {
     let Ok(fmeta) = file.metadata() else {
         return false;
     };
-    if !fmeta.file_type().is_file() || fmeta.len() as usize > MAX_REPORT_BYTES {
+    if !fmeta.file_type().is_file() || fmeta.len() > MAX_REPORT_BYTES as u64 {
         return false;
     }
     let mut buf = Vec::new();

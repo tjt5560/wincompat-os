@@ -651,7 +651,7 @@ pub fn load_retention_policy_from_file(path: &std::path::Path) -> RetentionPolic
     };
     if meta.file_type().is_symlink()
         || !meta.file_type().is_file()
-        || meta.len() as usize > MAX_RETENTION_SETTING_BYTES
+        || meta.len() > MAX_RETENTION_SETTING_BYTES as u64
     {
         return RetentionPolicy::Session;
     }
@@ -670,7 +670,7 @@ pub fn load_retention_policy_from_file(path: &std::path::Path) -> RetentionPolic
     let Ok(fmeta) = file.metadata() else {
         return RetentionPolicy::Session;
     };
-    if !fmeta.is_file() || fmeta.len() as usize > MAX_RETENTION_SETTING_BYTES {
+    if !fmeta.is_file() || fmeta.len() > MAX_RETENTION_SETTING_BYTES as u64 {
         return RetentionPolicy::Session;
     }
     if (fmeta.permissions().mode() & 0o444) == 0 {

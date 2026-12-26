@@ -220,7 +220,7 @@ pub fn read_about_info_from_path(path: Option<&Path>, theme: Theme) -> AboutInfo
     };
     if meta.file_type().is_symlink()
         || !meta.is_file()
-        || (meta.len() as usize) > MAX_BOOT_ENTRIES_BYTES
+        || meta.len() > MAX_BOOT_ENTRIES_BYTES as u64
     {
         return live_fallback;
     }
@@ -239,7 +239,7 @@ pub fn read_about_info_from_path(path: Option<&Path>, theme: Theme) -> AboutInfo
         return live_fallback;
     };
     use std::os::unix::fs::PermissionsExt;
-    if !fmeta.is_file() || (fmeta.len() as usize) > MAX_BOOT_ENTRIES_BYTES {
+    if !fmeta.is_file() || fmeta.len() > MAX_BOOT_ENTRIES_BYTES as u64 {
         return live_fallback;
     }
     if (fmeta.permissions().mode() & 0o444) == 0 {

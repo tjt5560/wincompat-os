@@ -314,9 +314,7 @@ pub fn load_corner_action_from_file(path: &std::path::Path) -> CornerAction {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return CornerAction::Off;
     };
-    if meta.file_type().is_symlink()
-        || !meta.is_file()
-        || meta.len() as usize > MAX_CORNER_ACTION_LEN
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_CORNER_ACTION_LEN as u64
     {
         return CornerAction::Off;
     }
@@ -336,7 +334,7 @@ pub fn load_corner_action_from_file(path: &std::path::Path) -> CornerAction {
         return CornerAction::Off;
     };
     if !fmeta.is_file()
-        || fmeta.len() as usize > MAX_CORNER_ACTION_LEN
+        || fmeta.len() > MAX_CORNER_ACTION_LEN as u64
         || (fmeta.permissions().mode() & 0o444) == 0
     {
         return CornerAction::Off;

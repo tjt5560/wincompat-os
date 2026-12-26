@@ -511,7 +511,7 @@ pub fn load_catalog_from_file(path: &std::path::Path) -> Result<ControllerCatalo
     };
     if meta.file_type().is_symlink()
         || !meta.is_file()
-        || meta.len() as usize > MAX_CATALOG_JSON_BYTES
+        || meta.len() > MAX_CATALOG_JSON_BYTES as u64
     {
         return Err("Controller catalog is not a valid local file.");
     }
@@ -531,7 +531,7 @@ pub fn load_catalog_from_file(path: &std::path::Path) -> Result<ControllerCatalo
         return Err("Controller catalog could not be inspected.");
     };
     if !fmeta.is_file()
-        || fmeta.len() as usize > MAX_CATALOG_JSON_BYTES
+        || fmeta.len() > MAX_CATALOG_JSON_BYTES as u64
         || (fmeta.permissions().mode() & 0o444) == 0
     {
         return Err("Controller catalog is not a valid local file.");

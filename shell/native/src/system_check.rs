@@ -381,7 +381,7 @@ pub fn load_report_from_path(path: &Path) -> Result<SystemCheckSummary, String> 
     if (meta.permissions().mode() & 0o444) == 0 {
         return Err("report file is unreadable".to_string());
     }
-    if meta.len() as usize > MAX_REPORT_JSON_BYTES {
+    if meta.len() > MAX_REPORT_JSON_BYTES as u64 {
         return Err("report file exceeds size limit".to_string());
     }
     const O_NOFOLLOW: i32 = 0x20000;

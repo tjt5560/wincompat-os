@@ -561,7 +561,7 @@ pub fn load_zone_modifier_from_file(path: &std::path::Path) -> ZoneModifier {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return ZoneModifier::Shift;
     };
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() as usize > MAX_MODIFIER_LEN {
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_MODIFIER_LEN as u64 {
         return ZoneModifier::Shift;
     }
     const O_NOFOLLOW: i32 = 0x20000;
@@ -580,7 +580,7 @@ pub fn load_zone_modifier_from_file(path: &std::path::Path) -> ZoneModifier {
         return ZoneModifier::Shift;
     };
     if !fmeta.is_file()
-        || fmeta.len() as usize > MAX_MODIFIER_LEN
+        || fmeta.len() > MAX_MODIFIER_LEN as u64
         || (fmeta.permissions().mode() & 0o444) == 0
     {
         return ZoneModifier::Shift;

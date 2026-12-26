@@ -679,7 +679,7 @@ pub fn load_phone_link_state_from_file(path: &Path) -> Result<PhoneLinkUiState, 
     use std::os::unix::fs::PermissionsExt;
     if !fmeta.is_file()
         || (fmeta.permissions().mode() & 0o444) == 0
-        || (fmeta.len() as usize) > MAX_PHONE_LINK_JSON_BYTES
+        || fmeta.len() > MAX_PHONE_LINK_JSON_BYTES as u64
     {
         return Err("Phone Link state file is invalid or too large.");
     }

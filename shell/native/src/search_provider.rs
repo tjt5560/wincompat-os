@@ -372,7 +372,7 @@ pub fn load_provider_from_file(path: &std::path::Path) -> SearchProvider {
     };
     if meta.file_type().is_symlink()
         || !meta.file_type().is_file()
-        || meta.len() as usize > MAX_CUSTOM_TEMPLATE_LEN
+        || meta.len() > MAX_CUSTOM_TEMPLATE_LEN as u64
     {
         return SearchProvider::None;
     }
@@ -392,7 +392,7 @@ pub fn load_provider_from_file(path: &std::path::Path) -> SearchProvider {
         return SearchProvider::None;
     };
     if !fmeta.is_file()
-        || fmeta.len() as usize > MAX_CUSTOM_TEMPLATE_LEN
+        || fmeta.len() > MAX_CUSTOM_TEMPLATE_LEN as u64
         || (fmeta.permissions().mode() & 0o444) == 0
     {
         return SearchProvider::None;

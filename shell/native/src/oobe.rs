@@ -239,9 +239,7 @@ fn read_regular_bounded(path: &Path, max_bytes: usize) -> Option<String> {
         .open(path)
         .ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file()
-        || (meta.permissions().mode() & 0o444) == 0
-        || (meta.len() as usize) > max_bytes
+    if !meta.is_file() || (meta.permissions().mode() & 0o444) == 0 || meta.len() > max_bytes as u64
     {
         return None;
     }
@@ -294,7 +292,7 @@ pub fn read_firstboot_flag(path: &Path) -> Option<FirstBootFlag> {
     if meta.file_type().is_symlink() || !meta.is_file() {
         return None;
     }
-    if meta.len() as usize > MAX_FIRSTBOOT_FLAG_BYTES {
+    if meta.len() > MAX_FIRSTBOOT_FLAG_BYTES as u64 {
         return None;
     }
     let raw = read_regular_bounded(path, MAX_FIRSTBOOT_FLAG_BYTES)?;
@@ -348,7 +346,7 @@ pub fn should_auto_launch(shell_conf_path: &Path) -> Option<(PathBuf, FirstBootF
         if !meta.file_type().is_symlink()
             && meta.is_file()
             && (meta.permissions().mode() & 0o444) != 0
-            && (meta.len() as usize) <= MAX_PRIVACY_BYTES
+            && meta.len() <= MAX_PRIVACY_BYTES as u64
         {
             if let Ok(raw) = fs::read_to_string(&priv_path) {
                 if parse_privacy(&raw).oobe_completed {
@@ -571,8 +569,7 @@ pub fn load_privacy(settings_path: &Path) -> PrivacyChoices {
     let Ok(meta) = fs::symlink_metadata(&p) else {
         return PrivacyChoices::default();
     };
-    if meta.file_type().is_symlink() || !meta.is_file() || (meta.len() as usize) > MAX_PRIVACY_BYTES
-    {
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_PRIVACY_BYTES as u64 {
         return PrivacyChoices::default();
     }
     match read_regular_bounded(&p, MAX_PRIVACY_BYTES) {

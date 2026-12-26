@@ -306,7 +306,7 @@ pub fn load_from_path(path: &Path) -> SettingsLoadReport {
     };
     if meta.file_type().is_symlink()
         || !meta.file_type().is_file()
-        || meta.len() as usize > MAX_SETTINGS_BYTES
+        || meta.len() > MAX_SETTINGS_BYTES as u64
     {
         return SettingsLoadReport {
             settings: Settings::default(),
@@ -330,7 +330,7 @@ pub fn load_from_path(path: &Path) -> SettingsLoadReport {
         };
     };
     use std::os::unix::fs::PermissionsExt;
-    if !fmeta.is_file() || fmeta.len() as usize > MAX_SETTINGS_BYTES {
+    if !fmeta.is_file() || fmeta.len() > MAX_SETTINGS_BYTES as u64 {
         return SettingsLoadReport {
             settings: Settings::default(),
             status: SettingsLoadStatus::Unreadable,

@@ -240,7 +240,7 @@ fn read_bounded_regular_file(path: &std::path::Path, max_bytes: usize) -> Result
             scrub_cli_user_path(&raw_s)
         ));
     }
-    if meta.len() as usize > max_bytes {
+    if meta.len() > max_bytes as u64 {
         return Err("file exceeds maximum size limit".to_string());
     }
     let mut buf = Vec::new();

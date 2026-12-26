@@ -9,10 +9,9 @@ code across all 60 shell/native/src/**/*.rs modules:
      (<= 102 audited bounds-checked sites across 21 files; zero new files or
      unchecked indexing sites may enter).
   3. Strict audit & ratchet on lossy integer narrowing `as` casts
-     (`as u8|u16|u32|i8|i16|i32|usize|isize` <= 108 total), plus a dedicated
-     ratchet on the 27 `meta.len() as usize` / `fmeta.len() as usize` file-size
-     narrowing casts across 14 modules (queued to widen to `as u64` in the next
-     `cargo test` window).
+     (`as u8|u16|u32|i8|i16|i32|usize|isize` <= 81 total), plus a strictly-zero
+     invariant on `meta.len() as usize` / `fmeta.len() as usize` file-size
+     narrowing casts across all 60 modules (all 27 widened to `as u64`).
   4. Byte-identical json.rs parity with security/rust-verifier/src/json.rs,
      MPL-2.0 SPDX headers, and zero PYTHONPATH= entries in suite.toml.
 
@@ -94,25 +93,6 @@ AUDITED_DIRECT_IDX_CAPS: dict[str, int] = {
     "shell/native/src/windows.rs": 4,
 }
 
-AUDITED_META_LEN_AS_USIZE_FILES = frozenset(
-    {
-        "shell/native/src/clipboard.rs",
-        "shell/native/src/compat_report.rs",
-        "shell/native/src/controller_launcher.rs",
-        "shell/native/src/custom_zones.rs",
-        "shell/native/src/hot_corners.rs",
-        "shell/native/src/main.rs",
-        "shell/native/src/night_light.rs",
-        "shell/native/src/oobe.rs",
-        "shell/native/src/personalize.rs",
-        "shell/native/src/phone_link_ui.rs",
-        "shell/native/src/pinned.rs",
-        "shell/native/src/search_provider.rs",
-        "shell/native/src/settings.rs",
-        "shell/native/src/system_check.rs",
-    }
-)
-
 
 def _iter_rs_files() -> list[Path]:
     return sorted(p for p in SRC_DIR.rglob("*.rs") if p.is_file())
@@ -191,34 +171,26 @@ class ShellNativeSplitAtIndexingAndNarrowingCastAuditTests(unittest.TestCase):
             )
         self.assertLessEqual(sum(counts.values()), 102)
 
-    def test_narrowing_as_casts_and_meta_len_as_usize_ratchet(self) -> None:
+    def test_narrowing_as_casts_and_zero_meta_len_as_usize_ratchet(self) -> None:
         total_narrow = 0
-        meta_len_files: set[str] = set()
-        meta_len_count = 0
+        meta_len_hits: list[str] = []
         for path in _iter_rs_files():
             rel = path.relative_to(ROOT).as_posix()
-            for _ln, code in _prod_code_lines(path.read_text(encoding="utf-8")):
+            for ln, code in _prod_code_lines(path.read_text(encoding="utf-8")):
                 total_narrow += len(NARROW_AS_RE.findall(code))
-                ml = len(META_LEN_AS_USIZE_RE.findall(code))
-                if ml:
-                    meta_len_files.add(rel)
-                    meta_len_count += ml
+                if META_LEN_AS_USIZE_RE.search(code):
+                    meta_len_hits.append(f"{rel}:{ln}: {code.strip()}")
 
         self.assertLessEqual(
             total_narrow,
-            108,
-            f"Narrowing `as` integer cast count regressed above audited ceiling (108): {total_narrow}",
+            81,
+            f"Narrowing `as` integer cast count regressed above audited ceiling (81): {total_narrow}",
         )
-        unexpected_meta = sorted(meta_len_files - AUDITED_META_LEN_AS_USIZE_FILES)
         self.assertEqual(
-            unexpected_meta,
+            meta_len_hits,
             [],
-            f"New `meta.len() as usize` narrowing casts introduced (compare as u64 instead): {unexpected_meta}",
-        )
-        self.assertLessEqual(
-            meta_len_count,
-            27,
-            f"`meta.len() as usize` count grew above audited ceiling (27): {meta_len_count}",
+            "Production `meta.len() as usize` narrowing casts are forbidden (compare as u64 instead):\n"
+            + "\n".join(meta_len_hits),
         )
 
     def test_json_rs_parity_and_zero_pythonpath(self) -> None:

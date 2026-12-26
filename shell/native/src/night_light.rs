@@ -294,7 +294,7 @@ pub fn load_schedule_from_file(path: &std::path::Path) -> ScheduleMode {
     };
     if meta.file_type().is_symlink()
         || !meta.is_file()
-        || meta.len() as usize > MAX_SCHEDULE_SETTING_BYTES
+        || meta.len() > MAX_SCHEDULE_SETTING_BYTES as u64
     {
         return ScheduleMode::Off;
     }
@@ -314,7 +314,7 @@ pub fn load_schedule_from_file(path: &std::path::Path) -> ScheduleMode {
         return ScheduleMode::Off;
     };
     if !fmeta.is_file()
-        || fmeta.len() as usize > MAX_SCHEDULE_SETTING_BYTES
+        || fmeta.len() > MAX_SCHEDULE_SETTING_BYTES as u64
         || (fmeta.permissions().mode() & 0o444) == 0
     {
         return ScheduleMode::Off;
