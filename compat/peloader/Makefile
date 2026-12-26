@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # WCOS PE loader (Compat team, M0 prototype)
 CC ?= gcc
 CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wno-unused-parameter
