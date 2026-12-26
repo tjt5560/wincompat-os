@@ -50,12 +50,13 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
     if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
         raise ValueError(f"invalid {label}: empty, whitespace-only, or control character")
     if ".." in path.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing '..' traversal in {label}: {path}")
+        raise ValueError(f"refusing '..' traversal in {label}: {_scrub_user_path(path)}")
     absp = os.path.abspath(path)
     for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        norm_c = "/" + cand.lstrip("/") if cand.startswith("/") else cand
         for root in _FORBIDDEN_ROOTS:
-            if cand == root or cand.startswith(root + os.sep):
-                raise ValueError(f"refusing system path in {label}: {cand}")
+            if norm_c == root or norm_c.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in {label}: {_scrub_user_path(cand)}")
     parts = [p for p in absp.split(os.sep) if p]
     cur = os.sep if absp.startswith(os.sep) else ""
     for idx, part in enumerate(parts):
@@ -65,16 +66,16 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
         except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode) and (check_final_symlink or idx < len(parts) - 1):
-            raise ValueError(f"refusing symlink component in {label}: {cur}")
+            raise ValueError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"refusing special file component in {label}: {cur}")
+            raise ValueError(f"refusing special file component in {label}: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"refusing non-directory ancestor in {label}: {cur}")
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return absp
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+|[A-Za-z]:\\Users\\[^\\/\s'\"`:;,)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)"
 )
 
 
@@ -375,7 +376,7 @@ def summarize_behavioural_alerts(
 
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0:
             empty["status"] = "unreadable"
             return empty
         with os.fdopen(fd, "rb") as stream:

@@ -29,6 +29,7 @@ from __future__ import annotations
 import ctypes
 import errno
 import os
+import re
 import platform
 import resource
 import stat
@@ -198,6 +199,14 @@ _ALLOWED_PROC_WRITES = frozenset({
     "/proc/self/uid_map",
 })
 
+_USER_PATH_RE = re.compile(
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
 
 def _read_file(path: str, limit: int = 4096) -> str:
     if (
@@ -236,7 +245,7 @@ def _read_file(path: str, limit: int = 4096) -> str:
         return ""
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0:
             os.close(fd)
             return ""
         with os.fdopen(fd, "rb") as f:
@@ -247,7 +256,7 @@ def _read_file(path: str, limit: int = 4096) -> str:
 
 def _write_proc(path: str, text: str) -> None:
     if path not in _ALLOWED_PROC_WRITES:
-        raise ValueError(f"refusing _write_proc target: {path!r}")
+        raise ValueError(f"refusing _write_proc target: {_scrub_user_path(path)!r}")
     if not isinstance(text, str) or not text or "\x00" in text or any(ord(c) < 0x20 or ord(c) == 0x7F for c in text):
         raise ValueError("invalid _write_proc payload")
     flags = (

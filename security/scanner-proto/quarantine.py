@@ -38,7 +38,7 @@ KEEP_FREE = 200 << 20            # left on the disk for updates
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 _USER_PATH_RE = re.compile(r"/(?:home|Users|run/media|media|mnt)/[^/\s\'\"\):,]+")
-_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s\'\"\):,]+")
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"\):,]+")
 
 
 def _scrub_user_path(text: object) -> str:
@@ -112,8 +112,9 @@ def _check_safe_path(path: str, label: str, *, check_final_symlink: bool = True)
     if ".." in path.replace("\\", "/").split("/"):
         raise QuarantineError(f"refusing '..' traversal in {label}: {_scrub_user_path(path)}")
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+        norm_c = "/" + cand.lstrip("/") if cand.startswith("/") else cand
         for root in _FORBIDDEN_ROOTS:
-            if cand == root or cand.startswith(root + os.sep):
+            if norm_c == root or norm_c.startswith(root + os.sep):
                 raise QuarantineError(f"refusing system path in {label}: {_scrub_user_path(path)}")
     absp = os.path.abspath(path)
     parts = [p for p in absp.split(os.sep) if p]

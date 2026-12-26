@@ -17,6 +17,7 @@ atomic mode 0600, refusing symlinks and /dev, /proc, /sys).
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import importlib.util
 import json
@@ -134,16 +135,80 @@ def _parse_cli_path(raw: str | Path, label: str) -> Path:
     return Path(s)
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+_FAT_CHMOD_ERRNOS = frozenset(
+    e for e in (
+        errno.EPERM,
+        getattr(errno, "EOPNOTSUPP", errno.EPERM),
+        getattr(errno, "ENOTSUP", errno.EPERM),
+        errno.EINVAL,
+    )
+)
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT_CHMOD_ERRNOS:
+            raise
+
+
+def _assert_writable_dir(path: Path, label: str = "out_dir") -> None:
+    cur = os.path.abspath(os.fspath(path))
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            parent = os.path.dirname(cur)
+            if not parent or parent == cur:
+                return
+            cur = parent
+            continue
+        except OSError as exc:
+            raise PermissionError(errno.EACCES, f"cannot inspect {label} ({_scrub_user_path(cur)}): {_scrub_user_path(exc)}") from None
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: refusing symlink ancestor: {_scrub_user_path(cur)}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"{label}: refusing non-directory ancestor: {_scrub_user_path(cur)}")
+        if (st.st_mode & 0o222) == 0:
+            raise PermissionError(errno.EACCES, f"read-only or unwritable {label}: {_scrub_user_path(cur)}")
+        is_ro = False
+        try:
+            sv = os.statvfs(cur)
+            flag = getattr(sv, "f_flag", None)
+            if isinstance(flag, int) and (flag & getattr(os, "ST_RDONLY", 1)):
+                is_ro = True
+        except OSError:
+            pass
+        if is_ro:
+            raise PermissionError(errno.EROFS, f"read-only filesystem for {label}: {_scrub_user_path(cur)}")
+        if not os.access(cur, os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, f"unwritable {label}: {_scrub_user_path(cur)}")
+        return
+
+
 def _check_safe_path(path: Path, label: str) -> None:
     s = os.fspath(path)
     if not isinstance(s, str) or not s.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in s):
         raise ValueError(f"{label}: empty, whitespace-only, or control character refused")
     if ".." in s.replace("\\", "/").split("/"):
-        raise ValueError(f"{label}: refusing '..' traversal: {s}")
+        raise ValueError(f"{label}: refusing '..' traversal: {_scrub_user_path(s)}")
     for cand in (os.path.normpath(os.path.abspath(s)), os.path.realpath(s)):
+        norm_c = "/" + cand.lstrip("/") if cand.startswith("/") else cand
         for bad in ("/dev", "/proc", "/sys"):
-            if cand == bad or cand.startswith(bad + "/"):
-                raise ValueError(f"{label}: refusing system path: {s}")
+            if norm_c == bad or norm_c.startswith(bad + "/"):
+                raise ValueError(f"{label}: refusing system path: {_scrub_user_path(s)}")
     abs_p = Path(os.path.abspath(s))
     cur = Path(abs_p.anchor)
     parts = abs_p.parts[1:]
@@ -154,11 +219,11 @@ def _check_safe_path(path: Path, label: str) -> None:
         except FileNotFoundError:
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{label}: refusing symlink: {cur}")
+            raise ValueError(f"{label}: refusing symlink: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"{label}: refusing special file: {cur}")
+            raise ValueError(f"{label}: refusing special file: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"{label}: refusing non-directory ancestor: {cur}")
+            raise ValueError(f"{label}: refusing non-directory ancestor: {_scrub_user_path(cur)}")
 
 
 def _read_regular_text(path: Path, label: str) -> str:
@@ -169,9 +234,11 @@ def _read_regular_text(path: Path, label: str) -> str:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: not a regular file: {path}")
+            raise ValueError(f"{label}: not a regular file: {_scrub_user_path(path)}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(errno.EACCES, f"{label}: file is not readable: {_scrub_user_path(path)}")
         if st.st_size > MAX_SCAN_BYTES:
-            raise ValueError(f"{label}: file exceeds {MAX_SCAN_BYTES} bytes: {path}")
+            raise ValueError(f"{label}: file exceeds {MAX_SCAN_BYTES} bytes: {_scrub_user_path(path)}")
         owned = False
         with os.fdopen(fd, "rb") as f:
             raw = f.read(MAX_SCAN_BYTES + 1)
@@ -192,7 +259,8 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     parent = out_path.parent
     _check_safe_path(parent, "out_dir")
     if out_path.exists() and out_path.is_dir():
-        raise ValueError(f"out_path is a directory: {out_path}")
+        raise ValueError(f"out_path is a directory: {_scrub_user_path(out_path)}")
+    _assert_writable_dir(parent, "out_dir")
     try:
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     except OSError as exc:
@@ -205,7 +273,7 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     except OSError as exc:
         raise OSError(f"cannot write output report {out_path.name} (read-only or unwritable): {exc.strerror or exc}") from None
     try:
-        os.fchmod(fd, 0o600)
+        _best_effort_fchmod(fd, 0o600)
         view = memoryview(payload)
         written = 0
         while written < len(view):
@@ -370,7 +438,7 @@ def main(argv: list[str] | None = None) -> int:
             out_path=out_path,
         )
     except Exception as exc:
-        print(f"PHASE6-SECRET-LEAK-AUDIT: FAIL ({exc})", file=sys.stderr)
+        print(f"PHASE6-SECRET-LEAK-AUDIT: FAIL ({_scrub_user_path(exc)})", file=sys.stderr)
         return 2
 
     if args.json:

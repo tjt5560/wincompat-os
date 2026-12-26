@@ -93,17 +93,63 @@ def _parse_cli_path(raw: str | Path, label: str) -> Path:
     return Path(s)
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _assert_writable_dir(path: Path, label: str = "out_dir") -> None:
+    cur = os.path.abspath(os.fspath(path))
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            parent = os.path.dirname(cur)
+            if not parent or parent == cur:
+                return
+            cur = parent
+            continue
+        except OSError as exc:
+            raise ReleaseAuditError("io", f"cannot inspect {label} ({_scrub_user_path(cur)}): {_scrub_user_path(exc)}") from None
+        if stat.S_ISLNK(st.st_mode):
+            raise ReleaseAuditError(label, f"refusing symlink ancestor: {_scrub_user_path(cur)}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise ReleaseAuditError(label, f"refusing non-directory ancestor: {_scrub_user_path(cur)}")
+        if (st.st_mode & 0o222) == 0:
+            raise ReleaseAuditError("io", f"read-only or unwritable {label}: {_scrub_user_path(cur)}")
+        is_ro = False
+        try:
+            sv = os.statvfs(cur)
+            flag = getattr(sv, "f_flag", None)
+            if isinstance(flag, int) and (flag & getattr(os, "ST_RDONLY", 1)):
+                is_ro = True
+        except OSError:
+            pass
+        if is_ro:
+            raise ReleaseAuditError("io", f"read-only filesystem for {label}: {_scrub_user_path(cur)}")
+        if not os.access(cur, os.W_OK | os.X_OK):
+            raise ReleaseAuditError("io", f"unwritable {label}: {_scrub_user_path(cur)}")
+        return
+
+
 def _check_safe_path(path: Path, label: str) -> None:
     raw = os.fspath(path)
     if not isinstance(raw, str) or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ReleaseAuditError(label, "empty, whitespace-only, or control-char path")
     if ".." in raw.replace("\\", "/").split("/"):
-        raise ReleaseAuditError(label, f"refusing '..' traversal: {raw}")
+        raise ReleaseAuditError(label, f"refusing '..' traversal: {_scrub_user_path(raw)}")
     absp = os.path.abspath(raw)
     for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        norm_c = "/" + cand.lstrip("/") if cand.startswith("/") else cand
         for bad in ("/dev", "/proc", "/sys"):
-            if cand == bad or cand.startswith(bad + os.sep):
-                raise ReleaseAuditError(label, f"refusing system path: {cand}")
+            if norm_c == bad or norm_c.startswith(bad + os.sep):
+                raise ReleaseAuditError(label, f"refusing system path: {_scrub_user_path(cand)}")
     parts = [p for p in absp.split(os.sep) if p]
     cur = os.sep if absp.startswith(os.sep) else ""
     for idx, part in enumerate(parts):
@@ -113,11 +159,11 @@ def _check_safe_path(path: Path, label: str) -> None:
         except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ReleaseAuditError(label, f"refusing symlink component: {cur}")
+            raise ReleaseAuditError(label, f"refusing symlink component: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ReleaseAuditError(label, f"refusing special file component: {cur}")
+            raise ReleaseAuditError(label, f"refusing special file component: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise ReleaseAuditError(label, f"refusing non-directory ancestor: {cur}")
+            raise ReleaseAuditError(label, f"refusing non-directory ancestor: {_scrub_user_path(cur)}")
 
 
 def _read_regular_bytes(path: Path, label: str, max_bytes: int = MAX_TEXT_BYTES) -> bytes:
@@ -132,13 +178,15 @@ def _read_regular_bytes(path: Path, label: str, max_bytes: int = MAX_TEXT_BYTES)
     try:
         fd = os.open(str(path), flags)
     except OSError as exc:
-        raise ReleaseAuditError(label, f"cannot open {path}: {exc}") from None
+        raise ReleaseAuditError(label, f"cannot open {_scrub_user_path(path)}: {_scrub_user_path(exc)}") from None
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ReleaseAuditError(label, f"not a regular file: {path}")
+            raise ReleaseAuditError(label, f"not a regular file: {_scrub_user_path(path)}")
+        if (st.st_mode & 0o444) == 0:
+            raise ReleaseAuditError(label, f"file is not readable: {_scrub_user_path(path)}")
         if st.st_size > max_bytes:
-            raise ReleaseAuditError(label, f"file exceeds size cap ({st.st_size} > {max_bytes}): {path}")
+            raise ReleaseAuditError(label, f"file exceeds size cap ({st.st_size} > {max_bytes}): {_scrub_user_path(path)}")
     except Exception:
         try:
             os.close(fd)
@@ -158,6 +206,7 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
         raise ReleaseAuditError("out_path", f"refusing directory target: {out_path}")
     parent = out_path.parent
     _check_safe_path(parent, "out_dir")
+    _assert_writable_dir(parent, "out_dir")
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     payload = (json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     try:
@@ -873,7 +922,7 @@ def main(argv: list[str] | None = None) -> int:
             out_path=_parse_cli_path(args.out, "output_path") if args.out is not None else None,
         )
     except Exception as exc:
-        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        msg = _scrub_user_path(exc)
         print(f"PHASE6-RELEASE-SECURITY-AUDIT: FAIL ({msg})", file=sys.stderr)
         return 2
 

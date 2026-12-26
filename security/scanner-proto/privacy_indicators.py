@@ -18,6 +18,7 @@ Security & privacy invariants:
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -102,15 +103,87 @@ def _parse_cli_path(raw: str | Path | None, label: str = "path") -> Path | None:
     return Path(raw_s)
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+_FAT_CHMOD_ERRNOS = frozenset(
+    e for e in (
+        errno.EPERM,
+        getattr(errno, "EOPNOTSUPP", errno.EPERM),
+        getattr(errno, "ENOTSUP", errno.EPERM),
+        errno.EINVAL,
+    )
+)
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT_CHMOD_ERRNOS:
+            raise
+
+
+def _best_effort_chmod(path: str, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT_CHMOD_ERRNOS:
+            raise
+
+
+def _assert_writable_dir(path: Path, label: str = "directory") -> None:
+    cur = os.path.abspath(os.fspath(path))
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            parent = os.path.dirname(cur)
+            if not parent or parent == cur:
+                return
+            cur = parent
+            continue
+        except OSError as exc:
+            raise PermissionError(errno.EACCES, f"cannot inspect {label} ({_scrub_user_path(cur)}): {_scrub_user_path(exc)}") from None
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink ancestor for {label}: {_scrub_user_path(cur)}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor for {label}: {_scrub_user_path(cur)}")
+        if (st.st_mode & 0o222) == 0:
+            raise PermissionError(errno.EACCES, f"read-only or unwritable {label}: {_scrub_user_path(cur)}")
+        is_ro = False
+        try:
+            sv = os.statvfs(cur)
+            flag = getattr(sv, "f_flag", None)
+            if isinstance(flag, int) and (flag & getattr(os, "ST_RDONLY", 1)):
+                is_ro = True
+        except OSError:
+            pass
+        if is_ro:
+            raise PermissionError(errno.EROFS, f"read-only filesystem for {label}: {_scrub_user_path(cur)}")
+        if not os.access(cur, os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, f"unwritable {label}: {_scrub_user_path(cur)}")
+        return
+
+
 def _check_safe_path(path: Path, label: str = "path", *, allow_socket_leaf: bool = False) -> None:
     raw = os.fspath(path)
     if not isinstance(raw, str) or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"invalid {label}")
     if ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing parent-traversal {label}: {path}")
+        raise ValueError(f"refusing parent-traversal {label}: {_scrub_user_path(path)}")
     for candidate in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
-        if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
-            raise ValueError(f"refusing system {label}: {path}")
+        norm_c = "/" + candidate.lstrip("/") if candidate.startswith("/") else candidate
+        if norm_c in ("/dev", "/proc", "/sys") or norm_c.startswith(("/dev/", "/proc/", "/sys/")):
+            raise ValueError(f"refusing system {label}: {_scrub_user_path(path)}")
     abs_p = Path(os.path.abspath(raw))
     cur = Path(abs_p.anchor)
     parts = abs_p.parts[1:]
@@ -121,14 +194,14 @@ def _check_safe_path(path: Path, label: str = "path", *, allow_socket_leaf: bool
         except FileNotFoundError:
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink component for {label}: {cur}")
+            raise ValueError(f"refusing symlink component for {label}: {_scrub_user_path(cur)}")
         is_leaf = idx == len(parts) - 1
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"refusing special file component for {label}: {cur}")
+            raise ValueError(f"refusing special file component for {label}: {_scrub_user_path(cur)}")
         if stat.S_ISSOCK(st.st_mode) and not (allow_socket_leaf and is_leaf):
-            raise ValueError(f"refusing socket component for {label}: {cur}")
+            raise ValueError(f"refusing socket component for {label}: {_scrub_user_path(cur)}")
         if not is_leaf and not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"refusing non-directory ancestor for {label}: {cur}")
+            raise ValueError(f"refusing non-directory ancestor for {label}: {_scrub_user_path(cur)}")
 
 
 def _read_regular_bounded(path: Path, max_bytes: int) -> bytes:
@@ -146,6 +219,8 @@ def _read_regular_bounded(path: Path, max_bytes: int) -> bytes:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"not a regular file: {path.name}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(errno.EACCES, f"file is not readable: {path.name}")
         if st.st_size > max_bytes:
             raise ValueError(f"file exceeds {max_bytes} byte limit: {path.name}")
         chunks: list[bytes] = []
@@ -449,13 +524,14 @@ def write_snapshot_atomic(out_path: Path, snapshot: dict[str, Any], mode: int = 
     if out_path.is_dir():
         raise ValueError(f"refusing to overwrite directory: {out_path}")
     parent = out_path.parent
+    _assert_writable_dir(parent, "snapshot directory")
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = (json.dumps(snapshot, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     tmp_name = str(parent / f".wcos-priv-{secrets.token_hex(6)}.tmp")
     wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(tmp_name, wflags, mode)
     try:
-        os.fchmod(fd, mode)
+        _best_effort_fchmod(fd, mode)
         view = memoryview(payload)
         written = 0
         while written < len(view):
@@ -492,12 +568,13 @@ def serve_unix_snapshot(
             raise ValueError(f"refusing to unlink non-socket path: {socket_path}")
         socket_path.unlink()
 
+    _assert_writable_dir(socket_path.parent, "socket directory")
     socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = (json.dumps(snapshot, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     served = 0
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
         srv.bind(str(socket_path))
-        os.chmod(str(socket_path), 0o660)
+        _best_effort_chmod(str(socket_path), 0o660)
         srv.listen(4)
         srv.settimeout(timeout_sec)
         while served < max_requests:
@@ -555,7 +632,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(json.dumps(snap, indent=2, sort_keys=True, allow_nan=False))
         except (OSError, ValueError) as exc:
-            print(f"error: {_HOME_PATH_RE.sub('/home/<user>', str(exc))}", file=sys.stderr)
+            print(f"error: {_scrub_user_path(exc)}", file=sys.stderr)
             return 2
         return 0
 
@@ -566,7 +643,7 @@ def main(argv: list[str] | None = None) -> int:
             raw = _read_regular_bounded(val_path, MAX_PW_DUMP_BYTES)
             obj = _strict_json_loads(raw.decode("utf-8"))
         except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            print(f"invalid: {exc}", file=sys.stderr)
+            print(f"invalid: {_scrub_user_path(exc)}", file=sys.stderr)
             return 2
         errs = validate_snapshot(obj)
         if errs:
@@ -592,7 +669,7 @@ def main(argv: list[str] | None = None) -> int:
                 timeout_sec=max(0.1, args.timeout),
             )
         except (OSError, ValueError) as exc:
-            print(f"error: {_HOME_PATH_RE.sub('/home/<user>', str(exc))}", file=sys.stderr)
+            print(f"error: {_scrub_user_path(exc)}", file=sys.stderr)
             return 2
         return 0
 

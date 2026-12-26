@@ -98,11 +98,12 @@ def _check_safe_path(path: str, *, code: str = "io", label: str = "path") -> str
     if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         raise BundleError(code, f"invalid {label}: empty, whitespace-only, or control character")
     if ".." in path.replace("\\", "/").split("/"):
-        raise BundleError(code, f"refusing '..' traversal in {label}: {path}")
+        raise BundleError(code, f"refusing '..' traversal in {label}: {_scrub_user_path(path)}")
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+        norm_c = "/" + cand.lstrip("/") if cand.startswith("/") else cand
         for root in _FORBIDDEN_ROOTS:
-            if cand == root or cand.startswith(root + os.sep):
-                raise BundleError(code, f"refusing system path in {label}: {path}")
+            if norm_c == root or norm_c.startswith(root + os.sep):
+                raise BundleError(code, f"refusing system path in {label}: {_scrub_user_path(path)}")
     abs_p = os.path.abspath(path)
     parts = [p for p in abs_p.split(os.sep) if p]
     cur = os.sep if abs_p.startswith(os.sep) else ""
@@ -113,11 +114,11 @@ def _check_safe_path(path: str, *, code: str = "io", label: str = "path") -> str
         except FileNotFoundError:
             break
         if stat.S_ISLNK(st.st_mode):
-            raise BundleError(code, f"refusing symlink component in {label}: {cur}")
+            raise BundleError(code, f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise BundleError("bad_bundle" if label == "bundle" else code, f"refusing special file component in {label}: {cur}")
+            raise BundleError("bad_bundle" if label == "bundle" else code, f"refusing special file component in {label}: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise BundleError(code, f"refusing non-directory ancestor in {label}: {cur}")
+            raise BundleError(code, f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return abs_p
 
 
@@ -148,7 +149,7 @@ def _write_all(fd: int, data: bytes) -> None:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,)\]]+|[A-Za-z]:\\Users\\[^\\/\s'\"`:;,)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s\'\"`:;,)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+)"
 )
 
 
@@ -196,16 +197,22 @@ def _assert_writable_dir(path: str, label: str = "directory") -> None:
             continue
         except OSError as exc:
             raise BundleError("io", f"cannot inspect {label} ({_scrub_user_path(cur)}): {exc.strerror or exc}") from None
+        if stat.S_ISLNK(st.st_mode):
+            raise BundleError("io", f"refusing symlink ancestor in {label}: {_scrub_user_path(cur)}")
         if not stat.S_ISDIR(st.st_mode):
             raise BundleError("io", f"{label} is not a directory: {_scrub_user_path(cur)}")
         if (st.st_mode & 0o222) == 0:
             raise BundleError("io", f"read-only or unwritable {label}: {_scrub_user_path(cur)}")
+        is_ro = False
         try:
             sv = os.statvfs(cur)
-            if sv.f_flag & getattr(os, "ST_RDONLY", 1):
-                raise BundleError("io", f"read-only filesystem for {label}: {_scrub_user_path(cur)}")
+            flag = getattr(sv, "f_flag", None)
+            if isinstance(flag, int) and (flag & getattr(os, "ST_RDONLY", 1)):
+                is_ro = True
         except OSError:
             pass
+        if is_ro:
+            raise BundleError("io", f"read-only filesystem for {label}: {_scrub_user_path(cur)}")
         if not os.access(cur, os.W_OK | os.X_OK):
             raise BundleError("io", f"unwritable {label}: {_scrub_user_path(cur)}")
         return
