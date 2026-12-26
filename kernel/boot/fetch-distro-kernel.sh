@@ -128,6 +128,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -148,10 +152,27 @@ if [ "$#" -gt 0 ]; then
   exit 2
 fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
+if [ "${OUT_DIR+set}" = set ] && [ -z "${OUT_DIR//[[:space:]]/}" ]; then
+  echo "error: OUT_DIR must not be empty" >&2
+  exit 2
+fi
+if [ "${WORK+set}" = set ] && [ -z "${WORK//[[:space:]]/}" ]; then
+  echo "error: WORK must not be empty" >&2
+  exit 2
+fi
 OUT_DIR="${OUT_DIR:-$HERE/work}"
 WORK="${WORK:-$OUT_DIR/distro}"
 _reject_unsafe_path "OUT_DIR" "$OUT_DIR"
 _reject_unsafe_path "WORK" "$WORK"
+for dir_pair in "OUT_DIR:$OUT_DIR" "WORK:$WORK"; do
+  d_label="${dir_pair%%:*}"
+  d_val="${dir_pair#*:}"
+  d_rp="$(realpath -m -- "$d_val" 2>/dev/null || true)"
+  if [ "$d_val" = "/" ] || [ "$d_rp" = "/" ] || { [ -e "$d_val" ] && [ ! -d "$d_val" ]; }; then
+    echo "error: ${d_label} must be a non-root directory path: $(_scrub_path "$d_val")" >&2
+    exit 2
+  fi
+done
 _reject_unsafe_path "vmlinuz-distro" "$OUT_DIR/vmlinuz-distro"
 _reject_unsafe_path "binfmt_misc.ko" "$OUT_DIR/binfmt_misc.ko"
 for out_target in "$OUT_DIR/vmlinuz-distro" "$OUT_DIR/binfmt_misc.ko"; do
@@ -162,6 +183,14 @@ for out_target in "$OUT_DIR/vmlinuz-distro" "$OUT_DIR/binfmt_misc.ko"; do
 done
 _reject_readonly_dir "OUT_DIR" "$OUT_DIR"
 _reject_readonly_dir "WORK" "$WORK"
+MISSING_TOOLS=()
+for t in apt-cache apt-get dpkg-deb awk; do
+  command -v "$t" >/dev/null 2>&1 || MISSING_TOOLS+=("$t")
+done
+if [ "${#MISSING_TOOLS[@]}" -gt 0 ]; then
+  echo "error: missing required tools: $(IFS=' '; echo "${MISSING_TOOLS[*]}")" >&2
+  exit 1
+fi
 mkdir -p "$WORK"; cd "$WORK"
 ROOT_TMP="$(mktemp -d "$WORK/root.XXXXXX")"
 chmod 700 "$ROOT_TMP" 2>/dev/null || true

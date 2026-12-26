@@ -95,6 +95,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -254,7 +258,7 @@ while [ "$#" -gt 0 ]; do
         exit 2
       fi
       VER="$1"
-      if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z._-]+)?$ ]]; then
+      if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z._-]+)?$ ]] || [[ "$VER" == *".."* ]]; then
         echo "error: invalid kernel version: $(_scrub_path "$VER")" >&2
         exit 2
       fi
@@ -264,8 +268,9 @@ while [ "$#" -gt 0 ]; do
 done
 
 _reject_unsafe_path "--modules-out" "$MODULES_OUT"
-if [ -L "$MODULES_OUT" ] || [ -p "$MODULES_OUT" ] || { [ -e "$MODULES_OUT" ] && [ ! -d "$MODULES_OUT" ]; }; then
-  echo "error: --modules-out must be a regular directory path: $(_scrub_path "$MODULES_OUT")" >&2
+MODULES_OUT_RP="$(realpath -m -- "$MODULES_OUT" 2>/dev/null || true)"
+if [ "$MODULES_OUT" = "/" ] || [ "$MODULES_OUT_RP" = "/" ] || [ -L "$MODULES_OUT" ] || [ -p "$MODULES_OUT" ] || { [ -e "$MODULES_OUT" ] && [ ! -d "$MODULES_OUT" ]; }; then
+  echo "error: --modules-out must be a regular non-root directory path: $(_scrub_path "$MODULES_OUT")" >&2
   exit 2
 fi
 
@@ -285,6 +290,10 @@ fi
 if [ "$DRY_RUN" = 0 ] && [ "${#MISSING[@]}" -gt 0 ]; then
   echo "error: missing build tools or headers: $(IFS=' '; echo "${MISSING[*]}")" >&2
   echo "hint (Debian): apt-get install make gcc binutils flex bison bc perl python3 tar xz-utils curl kmod zstd libelf-dev libssl-dev" >&2
+  exit 1
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "error: missing required tool: python3" >&2
   exit 1
 fi
 

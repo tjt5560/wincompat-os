@@ -136,6 +136,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -155,17 +159,31 @@ if [ "$#" -ne 1 ]; then
   echo "usage: build-wine-prefix-template.sh ROOTFS_DIR" >&2
   exit 2
 fi
+if [ "${FORCE_WINE_TEMPLATE+set}" = set ] && [ -z "$FORCE_WINE_TEMPLATE" ]; then
+  echo "error: FORCE_WINE_TEMPLATE must be 0 or 1" >&2
+  exit 2
+fi
 case "${FORCE_WINE_TEMPLATE:-0}" in
   0|1) ;;
   *) echo "error: FORCE_WINE_TEMPLATE must be 0 or 1" >&2; exit 2 ;;
 esac
 D="$1"
 _reject_unsafe_path "ROOTFS_DIR" "$D"
-if [ "$D" = "/" ] || [ -L "$D" ] || [ -p "$D" ] || [ ! -d "$D" ]; then
+D_RP="$(realpath -m -- "$D" 2>/dev/null || true)"
+if [ "$D" = "/" ] || [ "$D_RP" = "/" ] || [ -L "$D" ] || [ -p "$D" ] || [ ! -d "$D" ]; then
   echo "error: ROOTFS_DIR must be an existing non-root directory: $(_scrub_path "$D")" >&2
   exit 2
 fi
-[ -d "$D/etc" ] || { echo "build-wine-prefix-template: $(_scrub_path "$D") is not a rootfs tree" >&2; exit 2; }
+if [ -L "$D/etc" ] || [ ! -d "$D/etc" ]; then
+  echo "build-wine-prefix-template: $(_scrub_path "$D") is not a rootfs tree" >&2
+  exit 2
+fi
+for sub in usr proc dev; do
+  if [ -L "$D/$sub" ] || { [ -e "$D/$sub" ] && [ ! -d "$D/$sub" ]; }; then
+    echo "error: refusing non-directory ${sub} in ROOTFS_DIR: $(_scrub_path "$D/$sub")" >&2
+    exit 2
+  fi
+done
 _reject_readonly_dir "ROOTFS_DIR" "$D"
 _reject_readonly_dir "ROOTFS_DIR/usr" "$D/usr"
 
@@ -173,6 +191,22 @@ TPL="$D/usr/share/wcos/wine-prefix-template"
 STAMP="$TPL/.wcos-template-version"
 _reject_unsafe_path "TPL" "$TPL"
 _reject_unsafe_path "STAMP" "$STAMP"
+if [ -e "$TPL" ] && [ ! -d "$TPL" ]; then
+  echo "error: refusing non-directory TPL: $(_scrub_path "$TPL")" >&2
+  exit 2
+fi
+if [ -d "$STAMP" ]; then
+  echo "error: refusing directory STAMP: $(_scrub_path "$STAMP")" >&2
+  exit 2
+fi
+MISSING_TOOLS=()
+for t in sudo chroot mountpoint python3; do
+  command -v "$t" >/dev/null 2>&1 || MISSING_TOOLS+=("$t")
+done
+if [ "${#MISSING_TOOLS[@]}" -gt 0 ]; then
+  echo "error: missing required tools: $(IFS=' '; echo "${MISSING_TOOLS[*]}")" >&2
+  exit 1
+fi
 APP_ID=1001
 APP_HOME=/var/lib/wcos-app
 
