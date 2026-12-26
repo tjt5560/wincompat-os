@@ -250,6 +250,10 @@ if ! [[ "$TIMEOUT_S" =~ ^[1-9][0-9]*$ ]] || [ "$TIMEOUT_S" -gt 86400 ]; then
 fi
 if [ -n "$LOG_DIR" ]; then
   _reject_unsafe_path "--log-dir" "$LOG_DIR"
+  if [ -e "$LOG_DIR" ] && [ ! -d "$LOG_DIR" ]; then
+    echo "hwcheck-test: --log-dir must be a directory: $(_scrub_path "$LOG_DIR")" >&2
+    exit 2
+  fi
   _reject_readonly_dir "--log-dir" "$LOG_DIR"
 fi
 _reject_unsafe_path "HWCHECK_FAIL_DIR" "$FAIL_DIR"
@@ -341,7 +345,7 @@ if [ -L "$IMG" ] || [ -p "$IMG" ] || [ -d "$IMG" ]; then
 fi
 _reject_unreadable_file "--image" "$IMG"
 if [ ! -f "$IMG" ]; then
-  echo "SKIP: systemd UEFI image not found at $IMG (build with kernel/systemd-image/build-image.sh)"
+  echo "SKIP: systemd UEFI image not found at $(_scrub_path "$IMG") (build with kernel/systemd-image/build-image.sh)"
   exit 77
 fi
 
@@ -514,7 +518,7 @@ if [ "$FAIL" -ne 0 ]; then
     if mkdir -p "$SAVE_DIR" 2>/dev/null; then
       cp "$SERIAL_LOG" "$SAVE_DIR/serial.log" 2>/dev/null || true
       cp "$QEMU_ERR" "$SAVE_DIR/qemu.err" 2>/dev/null || true
-      echo "hwcheck-test: saved failure logs to $SAVE_DIR" >&2
+      echo "hwcheck-test: saved failure logs to $(_scrub_path "$SAVE_DIR")" >&2
     fi
   fi
 fi

@@ -122,7 +122,11 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
   exit 2
 fi
 CFG="$1"
-FRAG="${2:-$(cd "$HERE/.." && pwd)/config/wcos.config}"
+if [ "$#" -ge 2 ]; then
+  FRAG="$2"
+else
+  FRAG="$(cd "$HERE/.." && pwd)/config/wcos.config"
+fi
 _reject_unsafe_path "config" "$CFG"
 _reject_unsafe_path "fragment" "$FRAG"
 if [ -L "$CFG" ] || [ -p "$CFG" ] || [ ! -f "$CFG" ]; then
