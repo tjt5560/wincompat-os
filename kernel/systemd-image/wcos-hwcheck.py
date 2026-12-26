@@ -43,12 +43,12 @@ INTEL_XE_PREFIXES = (0x56, 0x64, 0xE2)
 
 MAX_SYSFS_BYTES = 1 * 1024 * 1024
 USER_PATH_PII_RE = re.compile(
-    r"""(?i)(/(?:home|Users|run/media|media|mnt|root)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+"""
+    r"""(?i)(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+|(?<![A-Za-z0-9_])/root(?:/[^/\s'"\\,;]*|(?=$|[\s'"\\,;:]))"""
 )
 
 
 def _redact_user_path(text: Any) -> str:
-    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", str(text))
+    return USER_PATH_PII_RE.sub(lambda m: f"{m.group(1)}[REDACTED]" if m.group(1) else "[REDACTED]", str(text))
 
 
 def _read_bytes(path: Path, max_bytes: int = MAX_SYSFS_BYTES) -> bytes | None:
