@@ -21,8 +21,8 @@ _scrub_path() {
   if [ -n "$sed_bin" ]; then
     s="$(printf '%s' "$s" | "$sed_bin" -E \
       -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#g' \
-      -e 's#(/(home|Users|run/media|media|mnt)/)[^/[:space:]:",;'\'']+#/<user-dir>#g' \
-      -e 's#/root(/[^[:space:]:",;'\'']*)?#/<user-dir>\1#g')"
+      -e 's#(/(home|Users|run/media|media|mnt)/)[^/\\[:space:]:",;'\'']+#/<user-dir>#g' \
+      -e 's#/root(/|$)#/<user-dir>\1#g')"
   fi
   if [ -n "$tr_bin" ]; then
     s="$(printf '%s' "$s" | "$tr_bin" '\000-\037\177' ' ')"
@@ -41,7 +41,7 @@ _reject_readonly_dir() {
     fi
     cur="$parent"
   done
-  if [ -e "$cur" ]; then
+  if [ ! -L "$cur" ] && [ -e "$cur" ]; then
     local mode_oct=""
     mode_oct="$(stat -c '%a' -- "$cur" 2>/dev/null || true)"
     if [ -n "$mode_oct" ] && (( (8#${mode_oct} & 8#222) == 0 )); then
@@ -49,7 +49,7 @@ _reject_readonly_dir() {
       exit 2
     fi
     if command -v python3 >/dev/null 2>&1; then
-      if ! python3 -c 'import os, sys; st = os.statvfs(sys.argv[1]); sys.exit(1 if (st.f_flag & getattr(os, "ST_RDONLY", 1)) else 0)' "$cur" 2>/dev/null; then
+      if ! python3 -c 'import os, sys; st = os.statvfs(sys.argv[1]); fl = getattr(st, "f_flag", None); sys.exit(1 if (isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1))) else 0)' "$cur" 2>/dev/null; then
         echo "error: refusing read-only filesystem for ${label}: $(_scrub_path "$cur")" >&2
         exit 2
       fi
@@ -102,7 +102,11 @@ _reject_unsafe_path() {
       IFS="$old_ifs"
       ;;
   esac
-  case "$p_norm" in
+  local p_slash="$p_norm"
+  while [[ "$p_slash" == //* ]]; do
+    p_slash="${p_slash#/}"
+  done
+  case "$p_slash" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
@@ -182,7 +186,7 @@ for _pe in "$ROOT/compat/peloader/fixtures/bin/hello_min.exe" "$ROOT/compat/pelo
   _reject_unreadable_file "pe-fixture" "$_pe"
 done
 cp -- "$ROOT"/compat/peloader/fixtures/bin/{hello_min,msgbox}.exe "$STAGE/opt/wcos/"
-cp "$HERE/init" "$STAGE/init"; chmod +x "$STAGE/init"
+cp "$HERE/init" "$STAGE/init"; chmod +x "$STAGE/init" 2>/dev/null || true
 # WCOS image: no kernel modules at all (binfmt_misc is built in; a foreign .ko only prints
 # "section size must match" into the console).
 TMP_OUT="$(mktemp "$WORK/.initramfs.cpio.gz.tmp.XXXXXX")"

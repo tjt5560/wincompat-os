@@ -17,8 +17,8 @@ _scrub_path() {
   if [ -n "$_sp_sed" ]; then
     _sp_s="$(printf '%s' "$_sp_s" | "$_sp_sed" -E \
       -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#g' \
-      -e 's#(/(home|Users|run/media|media|mnt)/)[^/[:space:]:",;'\'']+#/<user-dir>#g' \
-      -e 's#/root(/[^[:space:]:",;'\'']*)?#/<user-dir>\1#g')"
+      -e 's#(/(home|Users|run/media|media|mnt)/)[^/\\[:space:]:",;'\'']+#/<user-dir>#g' \
+      -e 's#/root(/|$)#/<user-dir>\1#g')"
   fi
   if [ -n "$_sp_tr" ]; then
     _sp_s="$(printf '%s' "$_sp_s" | "$_sp_tr" '\000-\037\177' ' ')"
@@ -36,7 +36,7 @@ _reject_readonly_dir() {
     fi
     _ro_cur="$_ro_parent"
   done
-  if [ -d "$_ro_cur" ]; then
+  if [ ! -L "$_ro_cur" ] && [ -d "$_ro_cur" ]; then
     _ro_mode="$(stat -c '%a' -- "$_ro_cur" 2>/dev/null || true)"
     case "$_ro_mode" in
       [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7])
@@ -47,7 +47,7 @@ _reject_readonly_dir() {
         ;;
     esac
     if command -v python3 >/dev/null 2>&1; then
-      if ! python3 -c 'import os, sys; st = os.statvfs(sys.argv[1]); sys.exit(1 if (st.f_flag & getattr(os, "ST_RDONLY", 1)) else 0)' "$_ro_cur" 2>/dev/null; then
+      if ! python3 -c 'import os, sys; st = os.statvfs(sys.argv[1]); fl = getattr(st, "f_flag", None); sys.exit(1 if (isinstance(fl, int) and (fl & getattr(os, "ST_RDONLY", 1))) else 0)' "$_ro_cur" 2>/dev/null; then
         echo "error: refusing read-only filesystem for ${_ro_label}: $(_scrub_path "$_ro_cur")" >&2
         exit 2
       fi
@@ -104,7 +104,14 @@ _reject_unsafe_path() {
       IFS="$_rp_old_ifs"
       ;;
   esac
-  case "$_rp_norm" in
+  _rp_slash="$_rp_norm"
+  while :; do
+    case "$_rp_slash" in
+      //*) _rp_slash="${_rp_slash#/}" ;;
+      *) break ;;
+    esac
+  done
+  case "$_rp_slash" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
       echo "error: refusing virtual system path in ${_rp_label}: $(_scrub_path "$_rp_p")" >&2
       exit 2
