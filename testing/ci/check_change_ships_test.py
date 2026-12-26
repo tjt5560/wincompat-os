@@ -179,9 +179,10 @@ def _validate_root(root: str | None) -> str | None:
         real = os.path.realpath(root)
     except OSError as exc:
         raise RuntimeError(f"invalid repo root: {exc}") from exc
-    for cand in (os.path.normpath(root), abs_norm, real):
+    collapsed = "/" + root.lstrip("/") if root.startswith("/") else root
+    for cand in (os.path.normpath(collapsed), os.path.normpath(root), abs_norm, real):
         if any(cand == r or cand.startswith(r + "/") for r in FORBIDDEN_SYSTEM_ROOTS):
-            raise RuntimeError(f"invalid repo root (/dev|/proc|/sys refused): {root!r}")
+            raise RuntimeError(f"invalid repo root (/dev|/proc|/sys refused): {_scrub_pii(repr(root))}")
     cur = abs_norm
     while True:
         try:

@@ -7567,3 +7567,43 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.apps-six-modules-strict-v2-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_apps_six_modules_strict_v2_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.env-dbus-defs-update-extras-strict-v2-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_env_dbus_defs_update_extras_strict_v2_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.ci-phase5-6-7-and-preview-strict-v2-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase7/tests/test_ci_phase5_6_7_and_preview_strict_v2_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.minipc-and-preview-scripts-strict-v2-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/preview/tests/test_minipc_and_preview_scripts_strict_v2_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.shell-seven-v2-batch3-modules-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_seven_v2_batch3_modules_baremetal_strict_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]

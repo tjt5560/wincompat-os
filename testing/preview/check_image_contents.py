@@ -51,7 +51,8 @@ class CheckError(Exception):
 
 
 def _is_forbidden_sys_path(raw: str) -> bool:
-    norm = os.path.normpath(raw)
+    collapsed = "/" + raw.lstrip("/") if raw.startswith("/") else raw
+    norm = os.path.normpath(collapsed)
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
@@ -136,8 +137,10 @@ def _assert_writable_dir(path: pathlib.Path, label: str = "directory") -> pathli
         vfs = os.statvfs(target)
     except OSError:
         vfs = None
-    if vfs is not None and hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
-        raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
+    if vfs is not None and hasattr(os, "ST_RDONLY"):
+        fl = getattr(vfs, "f_flag", None)
+        if isinstance(fl, int) and (fl & os.ST_RDONLY):
+            raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
     return p
 
 
@@ -330,7 +333,10 @@ class Guest:
         script = self.tmp / "debugfs.cmd"
         fd = os.open(script, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         try:
-            os.fchmod(fd, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
             os.write(fd, ("\n".join(commands) + "\n").encode("utf-8"))
         finally:
             os.close(fd)

@@ -44,7 +44,8 @@ def _reject_symlink(path: Path | str, label: str) -> Path:
     p = Path(raw)
     if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"Refusing parent traversal for {label}: {_scrub_user_path(path)}")
-    abs_norm = os.path.normpath(os.path.abspath(raw))
+    collapsed = "/" + raw.lstrip("/") if raw.startswith("/") else raw
+    abs_norm = os.path.normpath(os.path.abspath(collapsed))
     real_norm = os.path.normpath(os.path.realpath(abs_norm))
     for cand in (raw, abs_norm, real_norm):
         if any(cand == pref.rstrip("/") or cand.startswith(pref) for pref in FORBIDDEN_PREFIXES):
@@ -222,10 +223,12 @@ def _assert_writable_dir(path: Path, label: str) -> None:
     if hasattr(os, "statvfs"):
         try:
             vfs = os.statvfs(cur)
-            if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
-                raise PermissionError(f"Refusing read-only filesystem for {label}: {_scrub_user_path(cur)}")
         except OSError:
-            pass
+            vfs = None
+        if vfs is not None and hasattr(os, "ST_RDONLY"):
+            fl = getattr(vfs, "f_flag", None)
+            if isinstance(fl, int) and (fl & os.ST_RDONLY):
+                raise PermissionError(f"Refusing read-only filesystem for {label}: {_scrub_user_path(cur)}")
 
 
 def write_signoff_file(dest: Path | str, content: str) -> Path:

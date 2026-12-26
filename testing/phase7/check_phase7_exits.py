@@ -80,11 +80,12 @@ def _reject_special_or_symlink(path: Path | str) -> Path:
     path = Path(raw)
     if ".." in raw.replace("\\", "/").split("/") or ".." in path.parts:
         raise ValueError(f"refusing parent traversal in path: {_scrub_pii(str(path))}")
-    abs_norm = os.path.normpath(os.path.abspath(raw))
+    collapsed = "/" + raw.lstrip("/") if raw.startswith("/") else raw
+    abs_norm = os.path.normpath(os.path.abspath(collapsed))
     real_norm = os.path.normpath(os.path.realpath(abs_norm))
     for cand in (raw, abs_norm, real_norm):
         if any(cand == p.rstrip("/") or cand.startswith(p) for p in FORBIDDEN_PREFIXES):
-            raise ValueError(f"refusing special device/proc/sys path: {path}")
+            raise ValueError(f"refusing special device/proc/sys path: {_scrub_pii(str(path))}")
     cur = Path(abs_norm)
     for node in (cur, *cur.parents):
         try:
@@ -462,8 +463,10 @@ def _assert_writable_dir(path: Path, label: str = "directory") -> Path:
         vfs = os.statvfs(target)
     except OSError:
         vfs = None
-    if vfs is not None and hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
-        raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
+    if vfs is not None and hasattr(os, "ST_RDONLY"):
+        fl = getattr(vfs, "f_flag", None)
+        if isinstance(fl, int) and (fl & os.ST_RDONLY):
+            raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
     return p
 
 
