@@ -9263,3 +9263,19 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.manifest-firmware-hwcheck-and-ab-rollback-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_manifest_firmware_hwcheck_and_ab_rollback_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.fw-policy-wcos-fw-and-guest-boot-build-fail-closed-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/firewall/tests/test_fw_policy_wcos_fw_and_guest_boot_build_fail_closed_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
