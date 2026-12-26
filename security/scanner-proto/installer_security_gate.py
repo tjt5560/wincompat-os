@@ -185,8 +185,8 @@ def _reject_constant(tok: str) -> Any:
     raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
 
 
-_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)[^/\s'\"` :;,\)\]]+")
-_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"` :;,\)\]]+")
+_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)[^/\\\s'\"` :;,\)\]]+", re.IGNORECASE)
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"` :;,\)\]]+", re.IGNORECASE)
 
 
 def _scrub_user_path(text: object) -> str:
@@ -210,13 +210,18 @@ def _assert_writable_dir(dir_path: str, label: str = "output directory") -> None
     if (st.st_mode & 0o222) == 0:
         raise InstallerSecurityGateError("io_error", f"{label} is read-only: {_scrub_user_path(cur)}")
     if hasattr(os, "statvfs"):
+        is_ro = False
         try:
             sv = os.statvfs(cur)
             f_flag = getattr(sv, "f_flag", None)
             if isinstance(f_flag, int) and (f_flag & getattr(os, "ST_RDONLY", 1)):
-                raise InstallerSecurityGateError("io_error", f"{label} is on a read-only filesystem: {_scrub_user_path(cur)}")
+                is_ro = True
         except OSError:
             pass
+        if is_ro:
+            raise InstallerSecurityGateError("io_error", f"{label} is on a read-only filesystem: {_scrub_user_path(cur)}")
+    if not os.access(cur, os.W_OK | os.X_OK):
+        raise InstallerSecurityGateError("io_error", f"{label} is not writable: {_scrub_user_path(cur)}")
 
 
 def _assert_safe_path(path: str, *, label: str = "path") -> str:
@@ -235,7 +240,8 @@ def _assert_safe_path(path: str, *, label: str = "path") -> str:
             "invalid_path",
             f"refusing '..' traversal in {label}: {_scrub_user_path(path)}",
         )
-    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+    slash_norm = re.sub(r"^/+", "/", path) if path.startswith("/") else path
+    for cand in (slash_norm, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
                 raise InstallerSecurityGateError(
@@ -363,6 +369,7 @@ def _atomic_write_nofollow(
         raise InstallerSecurityGateError(
             "invalid_filename", f"unsafe output filename: {name!r}"
         )
+    _reject_forbidden_system_path(parent_dir)
     _assert_writable_dir(parent_dir, "output directory")
     dfd = _open_dir_nofollow(parent_dir)
     tmp_name = f".{name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"

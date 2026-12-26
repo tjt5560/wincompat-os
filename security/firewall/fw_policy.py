@@ -334,7 +334,8 @@ def parse_policy(data: bytes) -> Policy:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,\)\]]+)"
+    r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
+    re.IGNORECASE,
 )
 
 
@@ -354,7 +355,8 @@ def _check_safe_path(path: str) -> None:
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if ".." in parts:
         raise PolicyError("unreadable", f"policy path must not contain '..': {sp}")
-    for candidate in (path, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+    slash_norm = re.sub(r"^/+", "/", path) if path.startswith("/") else path
+    for candidate in (slash_norm, path, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
             raise PolicyError("unreadable", f"policy path must not point into /dev, /proc, or /sys: {sp}")
     try:
