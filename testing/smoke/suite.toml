@@ -8175,3 +8175,35 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.docs-compat-and-peloader-readme-spdx-and-hygiene-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/tests/test_docs_compat_and_peloader_readme_spdx_and_hygiene_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.boot-baseline-and-systemd-image-docs-spdx-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_boot_baseline_and_systemd_image_docs_spdx_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.docs-security-firewall-readme-and-legal-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/firewall/tests/test_docs_security_firewall_readme_and_legal_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.shell-spike-mockup-and-design-spdx-and-hygiene-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_shell_spike_mockup_and_design_spdx_and_hygiene_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
