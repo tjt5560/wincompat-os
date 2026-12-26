@@ -34,7 +34,10 @@ _USR_MERGE_DIRS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+    r"(?:/root(?=/|$)|/(?:home|Users|run/media|media|mnt)/[^/\\\s'\":\)]+"
+    r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"
+    r"|[A-Za-z]:/Users/[^/\s'\":\)]+)",
+    re.IGNORECASE,
 )
 
 
@@ -77,7 +80,7 @@ def _assert_writable_dir(path, label="directory"):
         vfs = os.statvfs(target)
     except OSError:
         vfs = None
-    if vfs is not None and hasattr(os, "ST_RDONLY") and isinstance(vfs.f_flag, int) and (vfs.f_flag & os.ST_RDONLY):
+    if vfs is not None and hasattr(os, "ST_RDONLY") and isinstance(getattr(vfs, "f_flag", None), int) and (vfs.f_flag & os.ST_RDONLY):
         raise PermissionError(f"{label} is on a read-only filesystem: {_scrub_pii(str(p))}")
     return p
 
@@ -96,13 +99,13 @@ def _assert_safe_path(raw, label="path"):
         raise ValueError(f"{label} must be a non-empty path without whitespace-only, NUL, or control characters")
     p = pathlib.Path(s)
     if ".." in s.replace("\\", "/").split("/") or ".." in p.parts:
-        raise ValueError(f"{label} must not contain '..' traversal: {s!r}")
+        raise ValueError(f"{label} must not contain '..' traversal: {_scrub_pii(repr(s))}")
     abs_norm = os.path.normpath(os.path.abspath(s))
     if _is_virtual_fs(s) or _is_virtual_fs(abs_norm):
-        raise ValueError(f"{label} must not point into /dev, /proc, or /sys: {s!r}")
+        raise ValueError(f"{label} must not point into /dev, /proc, or /sys: {_scrub_pii(repr(s))}")
     resolved = os.path.realpath(abs_norm)
     if _is_virtual_fs(resolved):
-        raise ValueError(f"{label} resolves into /dev, /proc, or /sys: {resolved!r}")
+        raise ValueError(f"{label} resolves into /dev, /proc, or /sys: {_scrub_pii(repr(resolved))}")
     cur = pathlib.Path(abs_norm)
     for anc in cur.parents:
         anc_s = str(anc)
@@ -113,11 +116,11 @@ def _assert_safe_path(raw, label="path"):
         except FileNotFoundError:
             continue
         except NotADirectoryError as exc:
-            raise ValueError(f"{label} has non-directory ancestor: {anc_s!r}") from exc
+            raise ValueError(f"{label} has non-directory ancestor: {_scrub_pii(repr(anc_s))}") from exc
         if stat.S_ISLNK(ast.st_mode) and anc_s not in _USR_MERGE_DIRS:
-            raise ValueError(f"{label} must not traverse a symlink: {anc_s!r}")
+            raise ValueError(f"{label} must not traverse a symlink: {_scrub_pii(repr(anc_s))}")
         if not stat.S_ISLNK(ast.st_mode) and not stat.S_ISDIR(ast.st_mode):
-            raise ValueError(f"{label} has non-directory ancestor: {anc_s!r}")
+            raise ValueError(f"{label} has non-directory ancestor: {_scrub_pii(repr(anc_s))}")
     try:
         st = os.lstat(str(cur))
     except FileNotFoundError:

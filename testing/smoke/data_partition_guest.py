@@ -388,7 +388,10 @@ def run_case(image, case_name, results_dir, timeout=300):
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+    r"(?:/root(?=/|$)|/(?:home|Users|run/media|media|mnt)/[^/\\\s'\":\)]+"
+    r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"
+    r"|[A-Za-z]:/Users/[^/\s'\":\)]+)",
+    re.IGNORECASE,
 )
 
 
@@ -413,14 +416,14 @@ def _assert_writable_dir(path, label: str = "directory") -> pathlib.Path:
         vfs = os.statvfs(target)
     except OSError:
         vfs = None
-    if vfs is not None and hasattr(os, "ST_RDONLY") and isinstance(vfs.f_flag, int) and (vfs.f_flag & os.ST_RDONLY):
+    if vfs is not None and hasattr(os, "ST_RDONLY") and isinstance(getattr(vfs, "f_flag", None), int) and (vfs.f_flag & os.ST_RDONLY):
         raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
     return p
 
 
 def _safe_chmod(path: pathlib.Path, mode: int) -> None:
     try:
-        _safe_chmod(path, mode)
+        os.chmod(path, mode)
     except OSError:
         pass
 

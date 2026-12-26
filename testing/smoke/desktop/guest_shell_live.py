@@ -24,7 +24,10 @@ MAX_THEME_LEN = 64
 _VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
 _USR_MERGE_DIRS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":\)]+"r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"r"|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+    r"(?:/root(?=/|$)|/(?:home|Users|run/media|media|mnt)/[^/\\\s'\":\)]+"
+    r"|[A-Za-z]:\\+Users\\+[^\\\s'\":\)]+"
+    r"|[A-Za-z]:/Users/[^/\s'\":\)]+)",
+    re.IGNORECASE,
 )
 
 
@@ -124,7 +127,7 @@ def _assert_writable_dir(path: pathlib.Path | str, label: str = "directory") -> 
         vfs = os.statvfs(target)
     except OSError:
         vfs = None
-    if vfs is not None and hasattr(os, "ST_RDONLY") and isinstance(vfs.f_flag, int) and (vfs.f_flag & os.ST_RDONLY):
+    if vfs is not None and hasattr(os, "ST_RDONLY") and isinstance(getattr(vfs, "f_flag", None), int) and (vfs.f_flag & os.ST_RDONLY):
         raise PermissionError(f"{label} is on a read-only filesystem: {_scrub_pii(str(p))}")
     return p
 
