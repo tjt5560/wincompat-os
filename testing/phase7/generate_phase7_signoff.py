@@ -179,6 +179,7 @@ def render_signoff_markdown(evidence: dict, *, allow_pending: bool = False) -> s
     )
     lines = [
         "# Phase 7 Sign-Off — Desktop Polish, Ecosystem & Broad Hardware Compatibility",
+        "<!-- SPDX-License-Identifier: MPL-2.0 -->",
         "",
         f"**Status:** {status_line}",
         f"**Generated (UTC):** `{evidence.get('generated_at_utc', 'unknown')}`",

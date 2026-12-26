@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Phase 2 exit criterion 2: these apps must all pass in 3 runs in a row on one image, on each machine.
 # Chosen on 2026-12-22, before the first run on the rebuilt image. Do not change it afterwards to fit a result.
 7zip-x64-installer-26.06

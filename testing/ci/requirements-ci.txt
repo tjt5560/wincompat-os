@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # The single Python dependency list for CI (testing/ci/requirements-ci.txt).
 # Installed into the CI parity image (testing/ci/container/Dockerfile), which every ci.yml job,
 # including build-test, runs in, and used by 'make ci-local' through the same image.

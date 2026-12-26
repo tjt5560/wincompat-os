@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Python fuzz tools for the CI fuzz job ('make fuzz-tools', testing/ci/fuzz_tools.sh).
 # Installed into the git-ignored venv .venv-fuzz/ from PyPI. Exact pins only (name==version).
 # Versions are the ones the CI parity image resolved from unpinned PyPI in the ci-local run that added
