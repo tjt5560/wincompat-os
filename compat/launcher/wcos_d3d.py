@@ -159,6 +159,8 @@ def _check_safe_path(path: str | os.PathLike[str]) -> Path:
             ast_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise _HwcheckReadError(HWERR_NOT_REGULAR, "report ancestor is not a directory") from exc
         if stat.S_ISLNK(ast_st.st_mode):
             raise _HwcheckReadError(HWERR_SYMLINK, "report ancestor is a symlink")
         if not stat.S_ISDIR(ast_st.st_mode):
@@ -167,6 +169,8 @@ def _check_safe_path(path: str | os.PathLike[str]) -> Path:
         st = os.lstat(raw)
     except FileNotFoundError:
         return p_obj
+    except NotADirectoryError as exc:
+        raise _HwcheckReadError(HWERR_NOT_REGULAR, "report ancestor is not a directory") from exc
     if stat.S_ISLNK(st.st_mode):
         raise _HwcheckReadError(HWERR_SYMLINK, "report is a symlink")
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
