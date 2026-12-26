@@ -321,7 +321,12 @@ def inspect_disk_footprint(image_path: Path | None) -> dict[str, Any]:
             "allocated_mib": None,
         }
 
-    st = image_path.stat()
+    _assert_safe_path(image_path, "disk-image")
+    st = os.lstat(str(image_path))
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"disk-image: not a regular file: {_redact_user_path(image_path)}")
+    if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+        raise ValueError(f"disk-image: unreadable file permissions: {_redact_user_path(image_path)}")
     apparent = st.st_size
     allocated = st.st_blocks * 512
     fmt = "qcow2" if image_path.suffix == ".qcow2" else "raw"
@@ -738,6 +743,19 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"error: {_redact_user_path(exc)}\n")
         return 2
 
+    if args.mem <= 0 or args.mem > 1048576:
+        sys.stderr.write("error: --mem must be between 1 and 1048576 MiB\n")
+        return 2
+    if args.smp <= 0 or args.smp > 1024:
+        sys.stderr.write("error: --smp must be between 1 and 1024\n")
+        return 2
+    if args.timeout <= 0 or args.timeout > 86400:
+        sys.stderr.write("error: --timeout must be between 1 and 86400 seconds\n")
+        return 2
+    if not isinstance(args.runner, str) or not args.runner.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in args.runner):
+        sys.stderr.write("error: --runner must not be empty or contain control characters\n")
+        return 2
+
     accel = detect_accel(args.accel)
     live_stats: dict[str, Any] | None = None
     disk_path: Path | None = None
@@ -756,6 +774,9 @@ def main(argv: list[str] | None = None) -> int:
         bundle_dir: Path | None = None
         image_path: Path | None = None
         if args.bundle is not None:
+            if not args.bundle.is_dir():
+                sys.stderr.write(f"error: --bundle must be an existing directory: {_redact_user_path(args.bundle)}\n")
+                return 2
             bundle_dir = args.bundle.resolve()
             candidates = sorted(bundle_dir.glob("wcos-*.qcow2")) + sorted(bundle_dir.glob("wcos-*.img"))
             if not candidates:

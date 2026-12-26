@@ -139,13 +139,25 @@ def parse_wall_times(wall_text: str) -> dict[str, dict[str, Any]]:
         if len(parts) != 7:
             raise ValueError(f"Malformed wall_times row: {line!r}")
         name, cpu, smp, ram_mib, mode, rc, wall_ms = parts
+        if name in rows:
+            raise ValueError(f"Duplicate wall_times entry: {name!r}")
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name) or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cpu):
+            raise ValueError(f"Control character in wall_times row: {name!r}")
+        vcpus_i = int(smp)
+        ram_i = int(ram_mib)
+        rc_i = int(rc)
+        wall_i = int(wall_ms)
+        if vcpus_i <= 0 or ram_i <= 0 or wall_i < 0:
+            raise ValueError(f"Invalid numeric bounds in wall_times row: {name!r}")
+        if mode not in ("before", "after"):
+            raise ValueError(f"Unsupported mode in wall_times row: {mode!r}")
         rows[name] = {
             "cpu_model": cpu,
-            "vcpus": int(smp),
-            "ram_mib": int(ram_mib),
+            "vcpus": vcpus_i,
+            "ram_mib": ram_i,
             "mode": mode,
-            "rc": int(rc),
-            "wall_ms": int(wall_ms),
+            "rc": rc_i,
+            "wall_ms": wall_i,
         }
     return rows
 
@@ -380,6 +392,8 @@ def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
 def build_report(baseline_dir: Path) -> dict[str, Any]:
     """Build a full Phase 6 constrained-RAM comparison report from a log dir."""
     _assert_safe_path(baseline_dir, "baseline-dir")
+    if not baseline_dir.is_dir():
+        raise ValueError(f"baseline-dir must be an existing directory: {_redact_user_path(baseline_dir)}")
     wall_path = baseline_dir / "wall_times.txt"
     if not wall_path.is_file():
         raise FileNotFoundError(f"Missing wall_times.txt in {baseline_dir}")

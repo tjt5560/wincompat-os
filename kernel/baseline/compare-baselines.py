@@ -15,6 +15,7 @@ import argparse
 import difflib
 import errno
 import json
+import math
 import os
 import re
 import secrets
@@ -221,6 +222,20 @@ def load_entry(spec):
     accel = env.get("accel", "unknown")
     if not label:
         label = f"{variant} ({runner}/{accel})"
+    if not str(label).strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in str(label)):
+        raise ValueError(f"{path}: label must not be empty or contain control characters")
+    for sec_name, sec_dict, num_keys in (
+        ("budgets", data.get("budgets") or {}, ("idle_ram_max_mib", "disk_apparent_max_gib", "boot_multi_user_kvm_max_s")),
+        ("metrics.boot_time", (data.get("metrics") or {}).get("boot_time") or {}, ("multi_user_guest_s", "boot_complete_guest_s")),
+        ("metrics.idle_ram", (data.get("metrics") or {}).get("idle_ram") or {}, ("measured_mib",)),
+        ("metrics.disk_footprint", (data.get("metrics") or {}).get("disk_footprint") or {}, ("footprint_gib", "allocated_mib")),
+        ("checks.idle_ram", (data.get("checks") or {}).get("idle_ram") or {}, ("pct_of_min_target",)),
+        ("checks.disk_footprint", (data.get("checks") or {}).get("disk_footprint") or {}, ("pct_of_min_target",)),
+    ):
+        for nk in num_keys:
+            nv = sec_dict.get(nk)
+            if nv is not None and (isinstance(nv, bool) or not isinstance(nv, (int, float)) or not math.isfinite(float(nv))):
+                raise ValueError(f"{path}: {sec_name}.{nk} must be a finite number")
     return {
         "label": label,
         "path": path,
@@ -378,6 +393,9 @@ def main(argv=None):
                 return 2
     args = ap.parse_args(argv)
 
+    if not isinstance(args.title, str) or not args.title.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in args.title):
+        sys.stderr.write("compare-baselines: --title must not be empty or contain control characters\n")
+        return 2
     try:
         entries = [load_entry(spec) for spec in args.inputs]
         report = render_report(entries, title=args.title)
@@ -403,7 +421,7 @@ def main(argv=None):
             diff = difflib.unified_diff(
                 existing.splitlines(keepends=True),
                 report.splitlines(keepends=True),
-                fromfile=args.check,
+                fromfile=_redact_user_path(args.check),
                 tofile="generated",
             )
             sys.stdout.writelines(diff)
