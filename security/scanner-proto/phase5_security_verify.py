@@ -24,6 +24,7 @@ Exit status is 0 on pass and 2 on any fail-closed rejection.
 from __future__ import annotations
 
 import argparse
+import errno
 import base64
 import copy
 import hashlib
@@ -374,16 +375,50 @@ def verify_phase5_security_chain(
 
 
 
+_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)[^/\s'\"` :;,\)\]]+")
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"` :;,\)\]]+")
+
+
+def _scrub_user_path(text: object) -> str:
+    s = _USER_PATH_RE.sub(r"\1<redacted>", str(text))
+    return _WIN_USER_PATH_RE.sub("<user-path>", s)
+
+
+def _assert_writable_dir(dir_path: str, stage: str = "receipt") -> None:
+    cur = os.path.abspath(dir_path)
+    while True:
+        try:
+            st = os.lstat(cur)
+            break
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return
+            cur = parent
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise Phase5SecurityVerifyError(stage, f"output directory ancestor is not a real directory: {_scrub_user_path(cur)}")
+    if (st.st_mode & 0o222) == 0:
+        raise Phase5SecurityVerifyError(stage, f"output directory is read-only: {_scrub_user_path(cur)}")
+    if hasattr(os, "statvfs"):
+        try:
+            sv = os.statvfs(cur)
+            f_flag = getattr(sv, "f_flag", None)
+            if isinstance(f_flag, int) and (f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise Phase5SecurityVerifyError(stage, f"output directory is on a read-only filesystem: {_scrub_user_path(cur)}")
+        except OSError:
+            pass
+
+
 def _reject_unsafe_path(path: str, stage: str) -> str:
     if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         raise Phase5SecurityVerifyError(stage, "invalid empty, whitespace-only, or control-char path")
     if ".." in path.replace("\\", "/").split("/"):
-        raise Phase5SecurityVerifyError(stage, f"refusing '..' traversal: {path}")
+        raise Phase5SecurityVerifyError(stage, f"refusing '..' traversal: {_scrub_user_path(path)}")
     abs_p = os.path.abspath(path)
     for cand in (os.path.normpath(abs_p), os.path.realpath(abs_p), os.path.realpath(os.path.dirname(abs_p))):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise Phase5SecurityVerifyError(stage, f"forbidden system path: {cand}")
+                raise Phase5SecurityVerifyError(stage, f"forbidden system path: {_scrub_user_path(cand)}")
     parts = [p for p in abs_p.split(os.sep) if p]
     cur = os.sep if abs_p.startswith(os.sep) else ""
     for idx, part in enumerate(parts):
@@ -394,11 +429,11 @@ def _reject_unsafe_path(path: str, stage: str) -> str:
             break
         leaf_stage = "iso_open" if (stage == "iso_path" and idx == len(parts) - 1) else stage
         if stat.S_ISLNK(st.st_mode):
-            raise Phase5SecurityVerifyError(leaf_stage, f"refusing symlink component: {cur}")
+            raise Phase5SecurityVerifyError(leaf_stage, f"refusing symlink component: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise Phase5SecurityVerifyError(leaf_stage, f"refusing special file component: {cur}")
+            raise Phase5SecurityVerifyError(leaf_stage, f"refusing special file component: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise Phase5SecurityVerifyError(stage, f"refusing non-directory ancestor: {cur}")
+            raise Phase5SecurityVerifyError(stage, f"refusing non-directory ancestor: {_scrub_user_path(cur)}")
     return abs_p
 
 
@@ -413,6 +448,8 @@ def _open_regular_nofollow(path: str, stage: str) -> tuple[int, os.stat_result]:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise Phase5SecurityVerifyError(stage, f"not a regular file: {os.path.basename(abs_p)}")
+        if (st.st_mode & 0o444) == 0:
+            raise Phase5SecurityVerifyError(stage, f"file is unreadable (mode 0000): {os.path.basename(abs_p)}")
         return fd, st
     except Exception:
         os.close(fd)
@@ -1260,7 +1297,11 @@ def _generate_temp_ed25519_key(work_dir: str) -> tuple[str, bytes, Any]:
         ["openssl", "genpkey", "-algorithm", "ED25519", "-out", priv_pem],
         check=True, capture_output=True,
     )
-    os.chmod(priv_pem, 0o600)
+    try:
+        os.chmod(priv_pem, 0o600)
+    except OSError as chmod_err:
+        if chmod_err.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
+            raise
     subprocess.run(
         ["openssl", "pkey", "-in", priv_pem, "-pubout", "-outform", "DER", "-out", pub_der],
         check=True, capture_output=True,
@@ -1577,10 +1618,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.func(args)
     except Phase5SecurityVerifyError as exc:
-        print(f"PHASE5-SECURITY-CHAIN: FAIL ({exc})", file=sys.stderr)
+        print(f"PHASE5-SECURITY-CHAIN: FAIL ({_scrub_user_path(exc)})", file=sys.stderr)
         return 2
     except Exception as exc:
-        print(f"PHASE5-SECURITY-CHAIN: FAIL (unexpected: {exc})", file=sys.stderr)
+        print(f"PHASE5-SECURITY-CHAIN: FAIL (unexpected: {_scrub_user_path(exc)})", file=sys.stderr)
         return 2
 
 

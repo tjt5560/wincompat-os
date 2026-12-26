@@ -132,6 +132,40 @@ def validate_privacy_defaults(privacy: Any) -> dict[str, Any]:
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
+_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)[^/\s'\"` :;,\)\]]+")
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"` :;,\)\]]+")
+
+
+def _scrub_user_path(text: object) -> str:
+    s = _USER_PATH_RE.sub(r"\1<redacted>", str(text))
+    return _WIN_USER_PATH_RE.sub("<user-path>", s)
+
+
+def _assert_writable_dir(dir_path: str, label: str = "output directory") -> None:
+    cur = os.path.abspath(dir_path)
+    while True:
+        try:
+            st = os.lstat(cur)
+            break
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return
+            cur = parent
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise InstallerTrustError("io", f"{label} ancestor is not a real directory: {_scrub_user_path(cur)}")
+    if (st.st_mode & 0o222) == 0:
+        raise InstallerTrustError("io", f"{label} is read-only: {_scrub_user_path(cur)}")
+    if hasattr(os, "statvfs"):
+        try:
+            sv = os.statvfs(cur)
+            f_flag = getattr(sv, "f_flag", None)
+            if isinstance(f_flag, int) and (f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise InstallerTrustError("io", f"{label} is on a read-only filesystem: {_scrub_user_path(cur)}")
+        except OSError:
+            pass
+
+
 
 def _reject_constant(tok: str) -> Any:
     raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
@@ -141,11 +175,11 @@ def _check_safe_path(path: str, label: str = "path") -> str:
     if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
         raise InstallerTrustError("io", f"invalid {label}")
     if ".." in path.replace("\\", "/").split("/"):
-        raise InstallerTrustError("io", f"refusing '..' traversal in {label}: {path}")
+        raise InstallerTrustError("io", f"refusing '..' traversal in {label}: {_scrub_user_path(path)}")
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise InstallerTrustError("io", f"refusing to access system path: {path}")
+                raise InstallerTrustError("io", f"refusing to access system path: {_scrub_user_path(path)}")
     absp = os.path.abspath(path)
     parts = [p for p in absp.split(os.sep) if p]
     cur = os.sep if absp.startswith(os.sep) else ""
@@ -156,11 +190,11 @@ def _check_safe_path(path: str, label: str = "path") -> str:
         except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
-            raise InstallerTrustError("io", f"refusing symlink component in {label}: {cur}")
+            raise InstallerTrustError("io", f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise InstallerTrustError("io", f"refusing special file component in {label}: {cur}")
+            raise InstallerTrustError("io", f"refusing special file component in {label}: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise InstallerTrustError("io", f"refusing non-directory ancestor in {label}: {cur}")
+            raise InstallerTrustError("io", f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return absp
 
 
@@ -189,6 +223,8 @@ def _read_regular_at(dfd: int, name: str, max_bytes: int) -> bytes:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise InstallerTrustError("io", f"{name} is not a regular file")
+        if (st.st_mode & 0o444) == 0:
+            raise InstallerTrustError("io", f"{name} is unreadable (mode 0000)")
         if st.st_size > max_bytes:
             raise InstallerTrustError("bad_manifest", f"{name} exceeds size cap ({st.st_size} > {max_bytes})")
         chunks: list[bytes] = []
@@ -424,6 +460,8 @@ def verify_image_for_install(
 
 
 def _atomic_write_nofollow(parent_dir: str, name: str, payload: bytes, mode: int = 0o644) -> None:
+    _check_safe_path(parent_dir, "output directory")
+    _assert_writable_dir(parent_dir, "output directory")
     if os.path.islink(parent_dir):
         raise InstallerTrustError("io", f"output directory must not be a symlink: {parent_dir}")
     target = os.path.join(parent_dir, name)

@@ -185,6 +185,40 @@ def _reject_constant(tok: str) -> Any:
     raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
 
 
+_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)[^/\s'\"` :;,\)\]]+")
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"` :;,\)\]]+")
+
+
+def _scrub_user_path(text: object) -> str:
+    s = _USER_PATH_RE.sub(r"\1<redacted>", str(text))
+    return _WIN_USER_PATH_RE.sub("<user-path>", s)
+
+
+def _assert_writable_dir(dir_path: str, label: str = "output directory") -> None:
+    cur = os.path.abspath(dir_path)
+    while True:
+        try:
+            st = os.lstat(cur)
+            break
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return
+            cur = parent
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise InstallerSecurityGateError("io_error", f"{label} ancestor is not a real directory: {_scrub_user_path(cur)}")
+    if (st.st_mode & 0o222) == 0:
+        raise InstallerSecurityGateError("io_error", f"{label} is read-only: {_scrub_user_path(cur)}")
+    if hasattr(os, "statvfs"):
+        try:
+            sv = os.statvfs(cur)
+            f_flag = getattr(sv, "f_flag", None)
+            if isinstance(f_flag, int) and (f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise InstallerSecurityGateError("io_error", f"{label} is on a read-only filesystem: {_scrub_user_path(cur)}")
+        except OSError:
+            pass
+
+
 def _assert_safe_path(path: str, *, label: str = "path") -> str:
     if (
         not isinstance(path, str)
@@ -199,14 +233,14 @@ def _assert_safe_path(path: str, *, label: str = "path") -> str:
     if ".." in path.replace("\\", "/").split("/"):
         raise InstallerSecurityGateError(
             "invalid_path",
-            f"refusing '..' traversal in {label}: {path}",
+            f"refusing '..' traversal in {label}: {_scrub_user_path(path)}",
         )
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
                 raise InstallerSecurityGateError(
                     "forbidden_path",
-                    f"refusing to access system path in {label}: {path}",
+                    f"refusing to access system path in {label}: {_scrub_user_path(path)}",
                 )
     abs_path = os.path.abspath(path)
     parts = [part for part in abs_path.split(os.path.sep) if part]
@@ -220,17 +254,17 @@ def _assert_safe_path(path: str, *, label: str = "path") -> str:
         if stat.S_ISLNK(st.st_mode):
             raise InstallerSecurityGateError(
                 "io_error",
-                f"refusing symlink component in {label}: {cur}",
+                f"refusing symlink component in {label}: {_scrub_user_path(cur)}",
             )
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
             raise InstallerSecurityGateError(
                 "io_error",
-                f"refusing special file component in {label}: {cur}",
+                f"refusing special file component in {label}: {_scrub_user_path(cur)}",
             )
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
             raise InstallerSecurityGateError(
                 "io_error",
-                f"refusing non-directory ancestor in {label}: {cur}",
+                f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}",
             )
     return abs_path
 
@@ -280,7 +314,11 @@ def _read_regular_file_nofollow(path: str, max_bytes: int) -> bytes:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
                 raise InstallerSecurityGateError(
-                    "not_regular_file", f"not a regular file: {path}"
+                    "not_regular_file", f"not a regular file: {_scrub_user_path(path)}"
+                )
+            if (st.st_mode & 0o444) == 0:
+                raise InstallerSecurityGateError(
+                    "io_error", f"file is unreadable (mode 0000): {_scrub_user_path(path)}"
                 )
             if st.st_size > max_bytes:
                 raise InstallerSecurityGateError(
@@ -325,6 +363,7 @@ def _atomic_write_nofollow(
         raise InstallerSecurityGateError(
             "invalid_filename", f"unsafe output filename: {name!r}"
         )
+    _assert_writable_dir(parent_dir, "output directory")
     dfd = _open_dir_nofollow(parent_dir)
     tmp_name = f".{name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     try:

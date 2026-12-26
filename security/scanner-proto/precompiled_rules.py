@@ -18,6 +18,7 @@ Implements docs/security/PRECOMPILED_RULES_DESIGN.md:
 from __future__ import annotations
 
 import argparse
+import errno
 import base64
 import fcntl
 import hashlib
@@ -105,15 +106,49 @@ def _reject_constant(token: str) -> Any:
     raise ValueError(f"disallowed JSON constant: {token!r}")
 
 
+_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)[^/\s'\"` :;,\)\]]+")
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"` :;,\)\]]+")
+
+
+def _scrub_user_path(text: object) -> str:
+    s = _USER_PATH_RE.sub(r"\1<redacted>", str(text))
+    return _WIN_USER_PATH_RE.sub("<user-path>", s)
+
+
+def _assert_writable_dir(dir_path: str, label: str = "output directory") -> None:
+    cur = os.path.abspath(dir_path)
+    while True:
+        try:
+            st = os.lstat(cur)
+            break
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return
+            cur = parent
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise PrecompiledRulesError("io", f"{label} ancestor is not a real directory: {_scrub_user_path(cur)}")
+    if (st.st_mode & 0o222) == 0:
+        raise PrecompiledRulesError("io", f"{label} is read-only: {_scrub_user_path(cur)}")
+    if hasattr(os, "statvfs"):
+        try:
+            sv = os.statvfs(cur)
+            f_flag = getattr(sv, "f_flag", None)
+            if isinstance(f_flag, int) and (f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise PrecompiledRulesError("io", f"{label} is on a read-only filesystem: {_scrub_user_path(cur)}")
+        except OSError:
+            pass
+
+
 def _check_safe_path(path: str, label: str = "path") -> None:
     if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         raise PrecompiledRulesError("io", f"invalid {label}")
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if ".." in parts:
-        raise PrecompiledRulesError("io", f"{label} must not contain '..': {path}")
+        raise PrecompiledRulesError("io", f"{label} must not contain '..': {_scrub_user_path(path)}")
     for candidate in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
-            raise PrecompiledRulesError("io", f"{label} must not point into /dev, /proc, or /sys: {path}")
+            raise PrecompiledRulesError("io", f"{label} must not point into /dev, /proc, or /sys: {_scrub_user_path(path)}")
     absp = os.path.abspath(path)
     abs_parts = [p for p in absp.split(os.sep) if p]
     cur = os.sep if absp.startswith(os.sep) else ""
@@ -124,11 +159,11 @@ def _check_safe_path(path: str, label: str = "path") -> None:
         except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
-            raise PrecompiledRulesError("io", f"{label} must not have symlink component: {cur}")
+            raise PrecompiledRulesError("io", f"{label} must not have symlink component: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise PrecompiledRulesError("io", f"{label} must not use special file: {cur}")
+            raise PrecompiledRulesError("io", f"{label} must not use special file: {_scrub_user_path(cur)}")
         if idx < len(abs_parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise PrecompiledRulesError("io", f"{label} has non-directory ancestor: {cur}")
+            raise PrecompiledRulesError("io", f"{label} has non-directory ancestor: {_scrub_user_path(cur)}")
 
 
 def _open_dir_nofollow(path: str) -> int:
@@ -149,6 +184,8 @@ def _read_regular_at(dir_fd: int, name: str, max_bytes: int) -> bytes:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise PrecompiledRulesError("corrupt", f"{name} is not a regular file")
+        if (st.st_mode & 0o444) == 0:
+            raise PrecompiledRulesError("io", f"{name} is unreadable (mode 0000)")
         if st.st_size > max_bytes:
             raise PrecompiledRulesError("size_limit", f"{name} exceeds {max_bytes} bytes")
         chunks: list[bytes] = []
@@ -168,6 +205,7 @@ def _read_regular_at(dir_fd: int, name: str, max_bytes: int) -> bytes:
 
 def _atomic_write_file(dir_path: str, filename: str, data: bytes, mode: int = 0o644) -> None:
     _check_safe_path(dir_path, "output directory")
+    _assert_writable_dir(dir_path, "output directory")
     dfd = _open_dir_nofollow(dir_path)
     os.close(dfd)
     dest = os.path.join(dir_path, filename)
@@ -178,7 +216,11 @@ def _atomic_write_file(dir_path: str, filename: str, data: bytes, mode: int = 0o
     try:
         try:
             _write_all(fd, data)
-            os.fchmod(fd, mode)
+            try:
+                os.fchmod(fd, mode)
+            except OSError as chmod_err:
+                if chmod_err.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
+                    raise
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -284,6 +326,7 @@ def build_pack(
 ) -> dict[str, Any]:
     """Compile verified signed definitions into a signed precompiled pack (pack.json, pack.sig, rules.bin)."""
     _check_safe_path(out_dir, "output directory")
+    _assert_writable_dir(out_dir, "output directory")
     os.makedirs(out_dir, mode=0o755, exist_ok=True)
     # Verify out_dir is a real directory, not a symlink race, and refuse pre-existing target symlinks early.
     dfd = _open_dir_nofollow(out_dir)

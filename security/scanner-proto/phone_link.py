@@ -27,6 +27,7 @@ Design invariants:
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import ipaddress
 import json
@@ -52,6 +53,51 @@ HEX_FP_RE = re.compile(r"^[0-9a-f]{64}$")
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
+_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)[^/\s'\"` :;,\)\]]+")
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"` :;,\)\]]+")
+
+
+def _scrub_user_path(text: object) -> str:
+    s = _USER_PATH_RE.sub(r"\1<redacted>", str(text))
+    return _WIN_USER_PATH_RE.sub("<user-path>", s)
+
+
+def _assert_writable_dir(dir_path: str | Path, label: str = "output directory") -> None:
+    cur = os.path.abspath(os.fspath(dir_path))
+    while True:
+        try:
+            st = os.lstat(cur)
+            break
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return
+            cur = parent
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise PermissionError(f"{label} ancestor is not a real directory: {_scrub_user_path(cur)}")
+    if (st.st_mode & 0o222) == 0:
+        raise PermissionError(f"{label} is read-only (mode {oct(stat.S_IMODE(st.st_mode))}): {_scrub_user_path(cur)}")
+    if hasattr(os, "statvfs"):
+        is_ro = False
+        try:
+            sv = os.statvfs(cur)
+            f_flag = getattr(sv, "f_flag", None)
+            if isinstance(f_flag, int) and (f_flag & getattr(os, "ST_RDONLY", 1)):
+                is_ro = True
+        except OSError:
+            pass
+        if is_ro:
+            raise PermissionError(f"{label} is on a read-only filesystem: {_scrub_user_path(cur)}")
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
+            raise
+
+
 
 def _parse_cli_path(raw: str | Path, *, label: str = "path") -> Path:
     raw_s = os.fspath(raw) if isinstance(raw, Path) else raw
@@ -65,11 +111,11 @@ def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
     if not isinstance(raw, str) or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"invalid {label}: empty, whitespace-only, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing '..' traversal in {label}: {raw}")
+        raise ValueError(f"refusing '..' traversal in {label}: {_scrub_user_path(raw)}")
     for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
-                raise ValueError(f"refusing system path in {label}: {raw}")
+                raise ValueError(f"refusing system path in {label}: {_scrub_user_path(raw)}")
     p = Path(os.path.abspath(raw))
     cur = Path(p.anchor)
     parts = p.parts[1:]
@@ -80,11 +126,11 @@ def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
         except FileNotFoundError:
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink component in {label}: {cur}")
+            raise ValueError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"refusing special file component in {label}: {cur}")
+            raise ValueError(f"refusing special file component in {label}: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"refusing non-directory ancestor in {label}: {cur}")
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return p
 
 
@@ -301,6 +347,8 @@ def load_state(path: Path) -> dict[str, Any]:
         max_bytes = 1024 * 1024
         if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
             raise ValueError("invalid phone link state file")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(f"phone link state file is unreadable (mode 0000): {_scrub_user_path(path)}")
         chunks: list[bytes] = []
         total = 0
         while True:
@@ -322,13 +370,14 @@ def load_state(path: Path) -> dict[str, Any]:
 
 def save_state_atomic(path: Path, state: dict[str, Any], mode: int = 0o600) -> None:
     _assert_safe_path(path, label="state_path")
+    _assert_writable_dir(path.parent, label="state_path parent")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = (json.dumps(state, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     tmp_path = path.parent / f".wcos-plink-{secrets.token_hex(6)}.tmp"
     wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(str(tmp_path), wflags, mode)
     try:
-        os.fchmod(fd, mode)
+        _best_effort_fchmod(fd, mode)
         view = memoryview(payload)
         written = 0
         while written < len(view):
@@ -401,7 +450,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
             return 0
     except (OSError, ValueError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(f"ERROR: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
     return 2
 

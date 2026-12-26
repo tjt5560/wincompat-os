@@ -46,6 +46,41 @@ def _sanitize_reason(reason: str) -> str:
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
+_USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)[^/\s'\"` :;,\)\]]+")
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s'\"` :;,\)\]]+")
+
+
+def _scrub_user_path(text: object) -> str:
+    s = _USER_PATH_RE.sub(r"\1<redacted>", str(text))
+    return _WIN_USER_PATH_RE.sub("<user-path>", s)
+
+
+def _assert_writable_dir(dir_path: str, label: str = "state directory") -> None:
+    cur = os.path.abspath(dir_path)
+    while True:
+        try:
+            st = os.lstat(cur)
+            break
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return
+            cur = parent
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise OSError(errno.ENOTDIR, f"{label} ancestor is not a real directory", _scrub_user_path(cur))
+    if (st.st_mode & 0o222) == 0:
+        raise OSError(errno.EROFS, f"{label} is read-only", _scrub_user_path(cur))
+    if hasattr(os, "statvfs"):
+        try:
+            sv = os.statvfs(cur)
+            f_flag = getattr(sv, "f_flag", None)
+            if isinstance(f_flag, int) and (f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise OSError(errno.EROFS, f"{label} is on a read-only filesystem", _scrub_user_path(cur))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+
+
 
 def _is_forbidden_system_path(path: str) -> bool:
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
@@ -59,9 +94,9 @@ def _check_safe_path(path: str, label: str = "path") -> str:
     if not isinstance(path, str) or not path.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
         raise ValueError(f"invalid {label}: empty or control character")
     if ".." in path.replace("\\", "/").split("/"):
-        raise ValueError(f"refusing '..' traversal in {label}: {path}")
+        raise ValueError(f"refusing '..' traversal in {label}: {_scrub_user_path(path)}")
     if _is_forbidden_system_path(path):
-        raise ValueError(f"refusing system path in {label}: {path}")
+        raise ValueError(f"refusing system path in {label}: {_scrub_user_path(path)}")
     abs_p = os.path.abspath(path)
     parts = [p for p in abs_p.split(os.sep) if p]
     cur = os.sep if abs_p.startswith(os.sep) else ""
@@ -72,11 +107,11 @@ def _check_safe_path(path: str, label: str = "path") -> str:
         except (FileNotFoundError, NotADirectoryError):
             break
         if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"refusing symlink component in {label}: {cur}")
+            raise ValueError(f"refusing symlink component in {label}: {_scrub_user_path(cur)}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
-            raise ValueError(f"refusing special file component in {label}: {cur}")
+            raise ValueError(f"refusing special file component in {label}: {_scrub_user_path(cur)}")
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"refusing non-directory ancestor in {label}: {cur}")
+            raise ValueError(f"refusing non-directory ancestor in {label}: {_scrub_user_path(cur)}")
     return abs_p
 
 
@@ -104,7 +139,7 @@ def _read_json_nofollow(path: str) -> dict[str, Any] | None:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_STATE_BYTES:
+        if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0 or st.st_size > MAX_STATE_BYTES:
             return None
         chunks: list[bytes] = []
         total = 0
@@ -130,6 +165,7 @@ def _write_json_atomic(path: str, data: dict[str, Any]) -> None:
     except ValueError as exc:
         raise OSError(errno.ELOOP if "symlink" in str(exc) else errno.EPERM, str(exc), path) from None
     parent = os.path.dirname(abs_path)
+    _assert_writable_dir(parent, "state directory")
     os.makedirs(parent, mode=0o700, exist_ok=True)
     dflags = (
         os.O_RDONLY
