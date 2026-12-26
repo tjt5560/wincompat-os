@@ -287,11 +287,17 @@ pub fn load_corner_action_from_file(path: &std::path::Path) -> CornerAction {
     let Some(raw) = path.to_str() else {
         return CornerAction::Off;
     };
+    let vfs = format!("/{}", raw.trim_start_matches('/'));
     if !path.is_absolute()
         || raw.len() > 4096
         || raw.contains('\0')
         || raw.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
+        || matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return CornerAction::Off;
     }
@@ -325,10 +331,14 @@ pub fn load_corner_action_from_file(path: &std::path::Path) -> CornerAction {
     else {
         return CornerAction::Off;
     };
+    use std::os::unix::fs::PermissionsExt;
     let Ok(fmeta) = file.metadata() else {
         return CornerAction::Off;
     };
-    if !fmeta.is_file() || fmeta.len() as usize > MAX_CORNER_ACTION_LEN {
+    if !fmeta.is_file()
+        || fmeta.len() as usize > MAX_CORNER_ACTION_LEN
+        || (fmeta.permissions().mode() & 0o444) == 0
+    {
         return CornerAction::Off;
     }
     let mut buf = Vec::new();
@@ -360,11 +370,18 @@ pub fn save_corner_action_atomic(
     let Some(raw) = path.to_str() else {
         return Err("Hot corners settings path is invalid.");
     };
+    use std::os::unix::fs::PermissionsExt;
+    let vfs = format!("/{}", raw.trim_start_matches('/'));
     if !path.is_absolute()
         || raw.len() > 4096
         || raw.contains('\0')
         || raw.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
+        || matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return Err("Hot corners settings path is invalid.");
     }
@@ -379,6 +396,13 @@ pub fn save_corner_action_atomic(
             if m.file_type().is_symlink() || !m.is_dir() {
                 return Err("Hot corners settings folder is not a safe local directory.");
             }
+        }
+    }
+    if let Ok(pm) = std::fs::symlink_metadata(parent) {
+        if (pm.permissions().mode() & 0o222) == 0 {
+            return Err(
+                "Storage is read-only. Hot corner changes stay active for this session only.",
+            );
         }
     }
     if let Ok(m) = std::fs::symlink_metadata(path) {

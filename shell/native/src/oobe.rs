@@ -273,12 +273,13 @@ fn is_forbidden_oobe_path(path: &Path) -> bool {
     {
         return true;
     }
-    if s == "/dev"
-        || s.starts_with("/dev/")
-        || s == "/proc"
-        || s.starts_with("/proc/")
-        || s == "/sys"
-        || s.starts_with("/sys/")
+    let vfs = format!("/{}", s.trim_start_matches('/'));
+    if vfs == "/dev"
+        || vfs.starts_with("/dev/")
+        || vfs == "/proc"
+        || vfs.starts_with("/proc/")
+        || vfs == "/sys"
+        || vfs.starts_with("/sys/")
     {
         return true;
     }
@@ -1425,7 +1426,10 @@ impl OobePanel {
                         let _ = io::stdout().flush();
                         w.set_visible(false);
                     }
-                    Err(e) => slbl.set_text(&format!("Could not save settings: {e}")),
+                    Err(e) => slbl.set_text(&format!(
+                        "Could not save settings: {}",
+                        crate::text::scrub_user_path(&e.to_string())
+                    )),
                 }
             });
         }
@@ -1456,7 +1460,7 @@ impl OobePanel {
                                 let _ = io::stdout().flush();
                                 w.set_visible(false);
                             }
-                            Err(e) => slbl.set_text(&format!("Could not save settings: {e}")),
+                            Err(e) => slbl.set_text(&format!("Could not save settings: {}", crate::text::scrub_user_path(&e.to_string()))),
                         }
                     }
                     Err(msg) => slbl.set_text(msg),

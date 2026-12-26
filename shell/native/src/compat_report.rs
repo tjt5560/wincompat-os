@@ -455,6 +455,7 @@ fn has_disallowed_path_component(path: &Path) -> bool {
     s.is_empty()
         || s.bytes().any(|b| b < 0x20 || b == 0x7F)
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
 }
 
 fn has_symlink_ancestor(path: &Path) -> bool {
@@ -473,12 +474,13 @@ fn has_symlink_ancestor(path: &Path) -> bool {
 
 fn is_forbidden_system_path(path: &Path) -> bool {
     let s = path.to_string_lossy();
-    s == "/dev"
-        || s.starts_with("/dev/")
-        || s == "/proc"
-        || s.starts_with("/proc/")
-        || s == "/sys"
-        || s.starts_with("/sys/")
+    let vfs = format!("/{}", s.trim_start_matches('/'));
+    vfs == "/dev"
+        || vfs.starts_with("/dev/")
+        || vfs == "/proc"
+        || vfs.starts_with("/proc/")
+        || vfs == "/sys"
+        || vfs.starts_with("/sys/")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -770,11 +772,17 @@ pub fn save_report_opt_in(path: &Path, json_text: &str, opt_in: bool) -> Result<
 
     fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600)).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
-        format!("Could not enforce 0600 permissions on report file: {e}")
+        format!(
+            "Could not enforce 0600 permissions on report file: {}",
+            crate::text::scrub_user_path(&e.to_string())
+        )
     })?;
     fs::rename(&tmp_path, path).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
-        format!("Could not finalize report file: {e}")
+        format!(
+            "Could not finalize report file: {}",
+            crate::text::scrub_user_path(&e.to_string())
+        )
     })?;
     Ok(())
 }

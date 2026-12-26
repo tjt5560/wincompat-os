@@ -833,11 +833,20 @@ pub fn load_recent_queries_from_file(path: &std::path::Path) -> Vec<String> {
     let Some(raw_path) = path.to_str() else {
         return Vec::new();
     };
+    let vfs = format!("/{}", raw_path.trim_start_matches('/'));
     if !path.is_absolute()
         || raw_path.len() > 4096
         || raw_path.contains('\0')
         || raw_path.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw_path
+            .replace('\\', "/")
+            .split('/')
+            .any(|seg| seg == "..")
+        || matches!(vfs.as_str(), "/dev" | "/proc" | "/sys")
+        || vfs.starts_with("/dev/")
+        || vfs.starts_with("/proc/")
+        || vfs.starts_with("/sys/")
     {
         return Vec::new();
     }
@@ -869,10 +878,14 @@ pub fn load_recent_queries_from_file(path: &std::path::Path) -> Vec<String> {
     else {
         return Vec::new();
     };
+    use std::os::unix::fs::PermissionsExt;
     let Ok(fmeta) = file.metadata() else {
         return Vec::new();
     };
-    if !fmeta.is_file() || fmeta.len() > MAX_RECENT_BYTES {
+    if !fmeta.is_file()
+        || fmeta.len() > MAX_RECENT_BYTES
+        || (fmeta.permissions().mode() & 0o444) == 0
+    {
         return Vec::new();
     }
     let mut buf = Vec::new();

@@ -79,14 +79,40 @@ const MIN_NOTICE_WIDTH: i32 = 120;
 /// Redact raw `/home/<user>` or `/Users/<user>` segments so notices never leak local paths.
 pub fn scrub_notice_user_path(s: &str) -> String {
     let mut out = sanitize_notice_text(s);
-    for prefix in ["/home/", "/Users/"] {
+    for prefix in ["/home/", "/Users/", "/run/media/", "/media/", "/mnt/"] {
         while let Some(pos) = out.find(prefix) {
             let after = pos + prefix.len();
             let end = out[after..]
-                .find(|c: char| c == '/' || c.is_whitespace() || c == ':' || c == ',' || c == ')')
+                .find(|c: char| {
+                    c == '/' || c == '\\' || c.is_whitespace() || c == ':' || c == ',' || c == ')'
+                })
                 .map(|i| after + i)
                 .unwrap_or(out.len());
             out.replace_range(pos..end, "<user-path>");
+        }
+    }
+    // Scrub Windows user-profile paths (forward or backslash) to <user-path>.
+    let mut idx = 0;
+    while idx + 9 <= out.len() {
+        let b = out.as_bytes();
+        let is_win = b[idx].is_ascii_alphabetic()
+            && b[idx + 1] == b':'
+            && (b[idx + 2] == b'\\' || b[idx + 2] == b'/')
+            && out[idx + 3..].len() >= 6
+            && (out[idx + 3..idx + 9].eq_ignore_ascii_case("Users\\")
+                || out[idx + 3..idx + 9].eq_ignore_ascii_case("Users/"));
+        if is_win {
+            let after = idx + 9;
+            let end = out[after..]
+                .find(|c: char| {
+                    c == '/' || c == '\\' || c.is_whitespace() || c == ':' || c == ',' || c == ')'
+                })
+                .map(|i| after + i)
+                .unwrap_or(out.len());
+            out.replace_range(idx..end, "<user-path>");
+            idx += "<user-path>".len();
+        } else {
+            idx += out[idx..].chars().next().map_or(1, char::len_utf8);
         }
     }
     out
