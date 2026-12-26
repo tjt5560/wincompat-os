@@ -101,20 +101,11 @@ class PalettePersonalizeSettingsThemeWallpaperSafetyTests(unittest.TestCase):
             )
 
             unreachable_hits = re.findall(r"\bunreachable!\s*\(", code)
-            if rel == "shell/native/src/palette.rs":
-                # Ratchet cap on the 2 guarded math-parser unreachable!() arms
-                # (lines 391 and 497); may shrink to 0 once cleaned up.
-                self.assertLessEqual(
-                    len(unreachable_hits),
-                    2,
-                    f"New unreachable!() introduced in {rel}: {len(unreachable_hits)}",
-                )
-            else:
-                self.assertEqual(
-                    unreachable_hits,
-                    [],
-                    f"unreachable!() forbidden in prod {rel}",
-                )
+            self.assertEqual(
+                unreachable_hits,
+                [],
+                f"unreachable!() forbidden in prod {rel}: {unreachable_hits}",
+            )
 
             cmds = re.findall(r"Command::new\s*\([^)]*\)", prod)
             self.assertEqual(cmds, [], f"Unexpected Command::new in {rel}: {cmds}")

@@ -412,10 +412,12 @@ impl AutoTilingManager {
                 self.desktops[evict] = DesktopTilingState::new(desktop_id);
                 return &mut self.desktops[evict];
             }
-            return self.desktops.last_mut().expect("non-empty at cap");
+            let last = self.desktops.len() - 1;
+            return &mut self.desktops[last];
         }
+        let idx = self.desktops.len();
         self.desktops.push(DesktopTilingState::new(desktop_id));
-        self.desktops.last_mut().expect("just pushed")
+        &mut self.desktops[idx]
     }
 
     pub fn mode_for(&self, desktop_id: u32) -> DesktopLayoutMode {

@@ -13,9 +13,8 @@ Audits:
 
 Locks:
   1. MPL-2.0 SPDX headers, zero unsafe blocks, zero Command::new shell/subprocess
-     spawns, zero .expect()/panic!() outside #[cfg(test)], zero .unwrap() in
-     the 5 clean modules, and strict ceiling + audited-pattern lock on the 10
-     existing UTF-8/banner .unwrap() sites in compat_report.rs.
+     spawns, and zero .unwrap()/.expect()/panic!()/unreachable!()/todo!()/
+     unimplemented!() across all 6 modules outside #[cfg(test)].
   2. Explicit path/input validation, symlink/system-path/traversal/NUL rejection,
      and PII/host-path scrubbing across all 6 modules.
   3. Zero external network/telemetry URLs, zero host-path/PII leaks, byte-identical
@@ -40,21 +39,12 @@ MODULES = (
     "shell/native/src/phone_link_ui.rs",
 )
 
-STRICT_ZERO_UNWRAP_MODULES = (
-    "shell/native/src/system_check.rs",
-    "shell/native/src/hwcheck.rs",
-    "shell/native/src/install_handoff.rs",
-    "shell/native/src/compat.rs",
-    "shell/native/src/phone_link_ui.rs",
-)
-
 FORBIDDEN_URL_RE = re.compile(r"\b(?:https?|wss?|ftp)://", re.IGNORECASE)
 UNSAFE_RE = re.compile(r"\bunsafe\b")
-EXPECT_OR_PANIC_RE = re.compile(r"(?:\.expect\s*\(|\bpanic!\s*\()")
-UNWRAP_RE = re.compile(r"\.unwrap\s*\(")
-AUDITED_COMPAT_REPORT_UNWRAP_RE = re.compile(
-    r"(?:chars\(\)\.next\(\)\.unwrap\(\)|report_path_recovery_banner\(&ReportPathStatus::[A-Za-z0-9_().,:\s]+\)\.unwrap\(\))"
+EXPECT_OR_PANIC_RE = re.compile(
+    r"(?:\.expect\s*\(|\b(?:panic|unreachable|todo|unimplemented)!\s*\()"
 )
+UNWRAP_RE = re.compile(r"\.unwrap\s*\(")
 
 # Split forbidden host-path tokens so this test never triggers self-scans.
 FORBIDDEN_HOST_TOKENS = (
@@ -128,27 +118,11 @@ class SystemCheckHwcheckCompatAndPhoneLinkSafetyTests(unittest.TestCase):
             )
 
             unwrap_hits = [(n, ln.strip()) for n, ln in prod_lines if UNWRAP_RE.search(ln)]
-            if rel in STRICT_ZERO_UNWRAP_MODULES:
-                self.assertEqual(
-                    unwrap_hits,
-                    [],
-                    f"{rel} must contain zero .unwrap() in prod code: {unwrap_hits}",
-                )
-            else:
-                # compat_report.rs has 10 audited non-I/O .unwrap() sites (7 UTF-8 loop
-                # chars().next().unwrap() and 3 non-Ready recovery banner lookups); lock
-                # strict ceiling and pattern so zero new .unwrap() sites can ever enter.
-                self.assertLessEqual(
-                    len(unwrap_hits),
-                    10,
-                    f"{rel} .unwrap() count regressed above audited baseline (10): {unwrap_hits}",
-                )
-                for line_no, code in unwrap_hits:
-                    self.assertRegex(
-                        code,
-                        AUDITED_COMPAT_REPORT_UNWRAP_RE,
-                        f"{rel}:{line_no} introduced unaudited .unwrap(): {code}",
-                    )
+            self.assertEqual(
+                unwrap_hits,
+                [],
+                f"{rel} must contain zero .unwrap() in prod code: {unwrap_hits}",
+            )
 
         self.assertGreater(total_prod_lines, 3800)
 

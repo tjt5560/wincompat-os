@@ -13,9 +13,8 @@ Audits:
 
 Locks:
   1. MPL-2.0 SPDX headers, zero unsafe blocks, zero Command::new shell/subprocess
-     spawns, zero .unwrap()/panic!() across all 6 modules outside #[cfg(test)],
-     zero .expect() in 5/6 modules, and strict ceiling + audited-pattern lock on
-     the 2 internal Vec-invariant .expect() sites in auto_tiling.rs.
+     spawns, and zero .unwrap()/.expect()/panic!()/unreachable!()/todo!()/
+     unimplemented!() across all 6 modules outside #[cfg(test)].
   2. Explicit path/input sanitization, argv-only command builders, secret/private-key
      clipboard filtering, and symlink/system-path/traversal/NUL rejection.
   3. Zero external network/telemetry URLs, zero host-path leaks, byte-identical
@@ -40,24 +39,13 @@ MODULES = (
     "shell/native/src/color_picker.rs",
 )
 
-STRICT_ZERO_EXPECT_MODULES = (
-    "shell/native/src/apps.rs",
-    "shell/native/src/audio_mixer.rs",
-    "shell/native/src/capture.rs",
-    "shell/native/src/clipboard.rs",
-    "shell/native/src/color_picker.rs",
-)
-
 MOD_TESTS_RE = re.compile(r"^\s*#\[cfg\(test\)\]\s*\n\s*mod\s+tests\b", re.M)
 FORBIDDEN_URL_RE = re.compile(r"\b(?:https?|wss?|ftp)://", re.IGNORECASE)
 UNSAFE_RE = re.compile(r"\bunsafe\b")
-UNWRAP_OR_PANIC_RE = re.compile(r"(?:\.unwrap\s*\(|\bpanic!\s*\()")
-EXPECT_RE = re.compile(r"\.expect\s*\(")
-AUDITED_AUTO_TILING_EXPECT_RE = re.compile(
-    r'self\.desktops\.last_mut\(\)\.expect\("(?:'
-    r'non-empty at cap|just pushed'
-    r')"\)'
+UNWRAP_OR_PANIC_RE = re.compile(
+    r"(?:\.unwrap\s*\(|\b(?:panic|unreachable|todo|unimplemented)!\s*\()"
 )
+EXPECT_RE = re.compile(r"\.expect\s*\(")
 
 # Split forbidden host-path tokens so this test never triggers self-scans.
 FORBIDDEN_HOST_TOKENS = (
@@ -131,26 +119,11 @@ class AppsAudioTilingCaptureClipboardColorPickerSafetyTests(unittest.TestCase):
             )
 
             expect_hits = [(n, ln.strip()) for n, ln in prod_lines if EXPECT_RE.search(ln)]
-            if rel in STRICT_ZERO_EXPECT_MODULES:
-                self.assertEqual(
-                    expect_hits,
-                    [],
-                    f"{rel} must contain zero .expect() in prod code: {expect_hits}",
-                )
-            else:
-                # auto_tiling.rs has 2 audited internal Vec-invariant .expect() sites
-                # in desktop_mut(); lock ceiling and exact pattern so zero new ones enter.
-                self.assertLessEqual(
-                    len(expect_hits),
-                    2,
-                    f"{rel} .expect() count regressed above audited baseline (2): {expect_hits}",
-                )
-                for line_no, code in expect_hits:
-                    self.assertRegex(
-                        code,
-                        AUDITED_AUTO_TILING_EXPECT_RE,
-                        f"{rel}:{line_no} introduced unaudited .expect(): {code}",
-                    )
+            self.assertEqual(
+                expect_hits,
+                [],
+                f"{rel} must contain zero .expect() in prod code: {expect_hits}",
+            )
 
         self.assertGreater(total_prod_lines, 3100)
 

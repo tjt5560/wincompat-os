@@ -388,7 +388,7 @@ impl<'a> MathParser<'a> {
                         }
                         lhs % rhs
                     }
-                    _ => unreachable!(),
+                    _ => return None,
                 };
                 if !lhs.is_finite() {
                     return None;
@@ -494,7 +494,7 @@ impl<'a> MathParser<'a> {
                             "round" => arg.round(),
                             "floor" => arg.floor(),
                             "ceil" => arg.ceil(),
-                            _ => unreachable!(),
+                            _ => return None,
                         };
                         return res.is_finite().then_some(res);
                     }

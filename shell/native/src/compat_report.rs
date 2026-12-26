@@ -128,7 +128,9 @@ fn redact_emails(s: &str) -> String {
                 continue;
             }
         }
-        let ch = s[i..].chars().next().unwrap();
+        let Some(ch) = s[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -151,7 +153,9 @@ fn redact_unix_paths(s: &str) -> String {
         if let Some(prefix) = PREFIXES.iter().find(|p| rest.starts_with(*p)) {
             let mut end = i + prefix.len();
             while end < s.len() {
-                let ch = s[end..].chars().next().unwrap();
+                let Some(ch) = s[end..].chars().next() else {
+                    break;
+                };
                 if is_path_stop(ch) {
                     break;
                 }
@@ -163,7 +167,9 @@ fn redact_unix_paths(s: &str) -> String {
                 continue;
             }
         }
-        let ch = rest.chars().next().unwrap();
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -188,7 +194,9 @@ fn redact_windows_paths(s: &str) -> String {
         if win_user || unc {
             let mut end = i + if win_user { 9 } else { 2 };
             while end < s.len() {
-                let ch = s[end..].chars().next().unwrap();
+                let Some(ch) = s[end..].chars().next() else {
+                    break;
+                };
                 if is_path_stop(ch) {
                     break;
                 }
@@ -198,7 +206,9 @@ fn redact_windows_paths(s: &str) -> String {
             i = end;
             continue;
         }
-        let ch = s[i..].chars().next().unwrap();
+        let Some(ch) = s[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -266,7 +276,9 @@ fn redact_tokens_and_addrs(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < s.len() {
-        let ch = s[i..].chars().next().unwrap();
+        let Some(ch) = s[i..].chars().next() else {
+            break;
+        };
         if ch.is_whitespace() {
             out.push(ch);
             i += ch.len_utf8();
@@ -274,7 +286,9 @@ fn redact_tokens_and_addrs(s: &str) -> String {
         }
         let mut end = i;
         while end < s.len() {
-            let c = s[end..].chars().next().unwrap();
+            let Some(c) = s[end..].chars().next() else {
+                break;
+            };
             if c.is_whitespace() {
                 break;
             }
@@ -662,11 +676,20 @@ pub fn recovery_banner_for_save_error(err: &str) -> (&'static str, String) {
             "Turn on the local save switch above after reviewing the redacted preview, then choose Save local report.".to_string(),
         )
     } else if lower.contains("symbolic link") {
-        report_path_recovery_banner(&ReportPathStatus::SymlinkTarget).unwrap()
+        (
+            "Report destination refused",
+            "For safety, Compatibility Center will not overwrite or write through a symbolic link. Remove the link or choose a regular folder for local reports.".to_string(),
+        )
     } else if lower.contains("system path") || lower.contains("system directory") {
-        report_path_recovery_banner(&ReportPathStatus::ForbiddenSystemPath).unwrap()
+        (
+            "Report destination blocked",
+            "System paths such as /dev, /proc, and /sys cannot store compatibility reports. Choose a regular folder under your home directory or clear WCOS_COMPAT_REPORT_DIR.".to_string(),
+        )
     } else {
-        report_path_recovery_banner(&ReportPathStatus::UnwritablePath(err.to_string())).unwrap()
+        (
+            "Report folder is not writable",
+            "Compatibility Center cannot write to the report path. Check folder permissions or pick a writable folder in WCOS_COMPAT_REPORT_DIR, then try saving again.".to_string(),
+        )
     }
 }
 
