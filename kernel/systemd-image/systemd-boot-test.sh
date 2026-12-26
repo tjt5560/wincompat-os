@@ -167,6 +167,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -184,6 +188,10 @@ _reject_unsafe_path() {
 }
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="${WORK:-$HERE/work}"
 EXTRA=()
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "usage: $0 [--extra-units DIR]"
+  exit 0
+fi
 if [ "${1:-}" = --extra-units ]; then
   [ $# -eq 2 ] || { echo "usage: $0 [--extra-units DIR]" >&2; exit 2; }
   _reject_unsafe_path "--extra-units" "$2"
@@ -202,6 +210,7 @@ if [ -d "$LOG" ] || [ -p "$LOG" ]; then
   echo "error: refusing non-regular QEMU_LOG target: $(_scrub_path "$LOG")" >&2; exit 2
 fi
 _reject_unsafe_path "WORK" "$WORK"
+if [ -e "$WORK" ] && [ ! -d "$WORK" ]; then echo "error: refusing non-directory WORK: $(_scrub_path "$WORK")" >&2; exit 2; fi
 _reject_readonly_dir "WORK" "$WORK"
 _reject_unsafe_path "QEMU_LOG lock" "$LOG.lock"
 _reject_readonly_dir "QEMU_LOG parent" "$(dirname -- "$LOG")"
@@ -209,14 +218,14 @@ _reject_readonly_dir "QEMU_LOG parent" "$(dirname -- "$LOG")"
 mkdir -p "$(dirname "$LOG")" "$WORK"
 if command -v flock >/dev/null 2>&1; then
   exec 9>"$LOG.lock"
-  flock -n 9 || { echo "waiting for lock on $LOG.lock..." >&2; flock 9; }
+  flock -n 9 || { echo "waiting for lock on $(_scrub_path "$LOG.lock")..." >&2; flock 9; }
 fi
 CLEAN=$(mktemp "$WORK/systemd-boot-test.clean.XXXXXX")
 chmod 600 "$CLEAN" 2>/dev/null || true
 trap 'rm -f "$CLEAN"' EXIT INT TERM
 start=$(date +%s)
 rc=0; WCOS_LOG_LOCKED=1 QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh" "${EXTRA[@]}" || rc=$?
-echo "boot finished in $(( $(date +%s) - start ))s (qemu exit $rc), log: $LOG"
+echo "boot finished in $(( $(date +%s) - start ))s (qemu exit $rc), log: $(_scrub_path "$LOG")"
 head -c 16777216 "$LOG" | tr -d '\r' > "$CLEAN"
 pass=0; fail=0
 expect() { if grep -aEq "$2" "$CLEAN"; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }

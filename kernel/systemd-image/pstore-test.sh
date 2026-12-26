@@ -156,6 +156,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -171,11 +175,15 @@ _reject_unsafe_path() {
     esac
   fi
 }
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "usage: QEMU_LOG=... $0"
+  exit 0
+fi
 if [ "$#" -gt 0 ]; then
   echo "usage: QEMU_LOG=... $0" >&2
   exit 2
 fi
-HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
+HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="${WORK:-$HERE/work}"
 if [ "${QEMU_LOG+set}" = "set" ]; then LOG="$QEMU_LOG"; else LOG="$WORK/pstore-test.log"; fi
 _reject_unsafe_path "QEMU_LOG" "$LOG"
 if [ -L "$LOG" ] || [ -p "$LOG" ] || [ -d "$LOG" ]; then
@@ -183,6 +191,7 @@ if [ -L "$LOG" ] || [ -p "$LOG" ] || [ -d "$LOG" ]; then
   exit 2
 fi
 _reject_unsafe_path "WORK" "$WORK"
+if [ -e "$WORK" ] && [ ! -d "$WORK" ]; then echo "error: refusing non-directory WORK: $(_scrub_path "$WORK")" >&2; exit 2; fi
 _reject_unsafe_path "QEMU_LOG.lock" "$LOG.lock"
 _reject_readonly_dir "QEMU_LOG" "$(dirname "$LOG")"
 _reject_readonly_dir "WORK" "$WORK"
@@ -190,7 +199,7 @@ _reject_readonly_dir "WORK" "$WORK"
 mkdir -p "$(dirname "$LOG")" "$WORK"
 if command -v flock >/dev/null 2>&1; then
   exec 9>"$LOG.lock"
-  flock -n 9 || { echo "waiting for lock on $LOG.lock..." >&2; flock 9; }
+  flock -n 9 || { echo "waiting for lock on $(_scrub_path "$LOG.lock")..." >&2; flock 9; }
 fi
 FLAG=$(mktemp "$WORK/pstore-flag.XXXXXX.img")
 CLEAN=$(mktemp "$WORK/pstore-test.clean.XXXXXX")
@@ -200,7 +209,7 @@ truncate -s 1M "$FLAG"
 start=$(date +%s)
 WCOS_LOG_LOCKED=1 QEMU_LOG="$LOG" QEMU_REBOOT=1 QEMU_EXTRA="-drive file=$FLAG,if=none,id=wcosflag,format=raw,readonly=on -device virtio-blk-pci,drive=wcosflag,serial=wcospstore" \
   rc=0; "$HERE/run-uefi-qemu.sh" || rc=$?
-echo "boots finished in $(( $(date +%s) - start ))s (qemu exit $rc), log: $LOG"
+echo "boots finished in $(( $(date +%s) - start ))s (qemu exit $rc), log: $(_scrub_path "$LOG")"
 head -c 16777216 "$LOG" | tr -d '\r' > "$CLEAN"
 pass=0; fail=0
 expect() { if grep -aEq "$2" "$CLEAN"; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }

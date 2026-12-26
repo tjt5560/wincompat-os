@@ -188,6 +188,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -259,9 +263,11 @@ if ! [[ "$TIMEOUT_S" =~ ^[1-9][0-9]*$ ]] || [ "$TIMEOUT_S" -gt 86400 ]; then
 fi
 if [ -n "$LOG_DIR" ]; then
   _reject_unsafe_path "--log-dir" "$LOG_DIR"
+  if [ -e "$LOG_DIR" ] && [ ! -d "$LOG_DIR" ]; then echo "virtio-gpu-test: --log-dir must be a directory: $(_scrub_path "$LOG_DIR")" >&2; exit 2; fi
   _reject_readonly_dir "--log-dir" "$LOG_DIR"
 fi
 _reject_unsafe_path "GRAPHICS_FAIL_DIR" "$FAIL_DIR"
+if [ -e "$FAIL_DIR" ] && [ ! -d "$FAIL_DIR" ]; then echo "virtio-gpu-test: GRAPHICS_FAIL_DIR must be a directory: $(_scrub_path "$FAIL_DIR")" >&2; exit 2; fi
 MAX_LOG_BYTES=16777216
 
 PASS=0
@@ -367,7 +373,7 @@ if [ -L "$IMG" ] || [ -p "$IMG" ] || [ -d "$IMG" ]; then
 fi
 _reject_unreadable_file "--image" "$IMG"
 if [ ! -f "$IMG" ]; then
-  echo "SKIP: systemd UEFI image not found at $IMG (build with kernel/systemd-image/build-image.sh)"
+  echo "SKIP: systemd UEFI image not found at $(_scrub_path "$IMG") (build with kernel/systemd-image/build-image.sh)"
   exit 77
 fi
 

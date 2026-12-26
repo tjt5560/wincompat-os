@@ -173,6 +173,10 @@ _reject_unsafe_path() {
       echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
+    if [ -e "$parent" ] && [ ! -d "$parent" ]; then
+      echo "error: refusing non-directory ancestor in ${label}: $(_scrub_path "$parent")" >&2
+      exit 2
+    fi
     cur="$parent"
   done
   local check_dir
@@ -254,8 +258,13 @@ fi
 if ! [[ "$WATCHDOG_SEC" =~ ^[1-9][0-9]*$ ]]; then
   echo "service-supervision-test: --watchdog-sec must be a positive integer (got '$(_scrub_path "$WATCHDOG_SEC")')" >&2; exit 2
 fi
-if [ -n "$LOG_DIR" ]; then _reject_unsafe_path "--log-dir" "$LOG_DIR"; _reject_readonly_dir "--log-dir" "$LOG_DIR"; fi
+if [ -n "$LOG_DIR" ]; then
+  _reject_unsafe_path "--log-dir" "$LOG_DIR"
+  if [ -e "$LOG_DIR" ] && [ ! -d "$LOG_DIR" ]; then echo "service-supervision-test: --log-dir must be a directory: $(_scrub_path "$LOG_DIR")" >&2; exit 2; fi
+  _reject_readonly_dir "--log-dir" "$LOG_DIR"
+fi
 _reject_unsafe_path "SUPERVISION_FAIL_DIR" "$FAIL_DIR"
+if [ -e "$FAIL_DIR" ] && [ ! -d "$FAIL_DIR" ]; then echo "service-supervision-test: SUPERVISION_FAIL_DIR must be a directory: $(_scrub_path "$FAIL_DIR")" >&2; exit 2; fi
 if [ -n "${OVMF_CODE:-}" ]; then _reject_unsafe_path "OVMF_CODE" "$OVMF_CODE"; fi
 if [ -n "${OVMF_VARS:-}" ]; then _reject_unsafe_path "OVMF_VARS" "$OVMF_VARS"; fi
 MAX_LOG_BYTES=16777216
@@ -380,7 +389,7 @@ fi
 
 _reject_unsafe_path "--image" "$IMG"
 if [ -L "$IMG" ] || [ -p "$IMG" ] || [ -d "$IMG" ]; then
-  echo "service-supervision-test: refusing non-regular --image: $IMG" >&2; exit 2
+  echo "service-supervision-test: refusing non-regular --image: $(_scrub_path "$IMG")" >&2; exit 2
 fi
 if [ -e "$IMG" ]; then
   _reject_unreadable_file "--image" "$IMG"
