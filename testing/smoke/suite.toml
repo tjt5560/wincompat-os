@@ -8551,3 +8551,11 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.m1-spec-adr0003-and-native-cargo-offline-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_m1_spec_adr0003_and_native_cargo_offline_parity_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
