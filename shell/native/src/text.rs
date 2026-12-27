@@ -115,7 +115,7 @@ pub fn scrub_root_path(raw: &str, replacement: &str) -> String {
     while i < bytes.len() {
         let is_root = bytes
             .get(i..i.saturating_add(5))
-            .is_some_and(|w| w.eq_ignore_ascii_case(b"/root"));
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"/root") || w.eq_ignore_ascii_case(b"\\root"));
         if is_root {
             let after = i.saturating_add(5);
             let next_ch = raw.get(after..).and_then(|s| s.chars().next());
@@ -227,11 +227,15 @@ fn scrub_user_path_percent_aware(raw: &str, replacement: &str) -> String {
         let Some(rest) = decoded.get(i..) else {
             break;
         };
-        if let Some(prefix) = ["C:\\Users\\", "c:\\Users\\"]
-            .iter()
-            .find(|p| rest.starts_with(*p))
-        {
-            let after = i.saturating_add(prefix.len());
+        let is_win_users = dec_bytes.get(i).is_some_and(|b| b.is_ascii_alphabetic())
+            && dec_bytes.get(i.saturating_add(1)) == Some(&b':')
+            && matches!(dec_bytes.get(i.saturating_add(2)), Some(b'\\') | Some(b'/'))
+            && dec_bytes
+                .get(i.saturating_add(3)..i.saturating_add(8))
+                .is_some_and(|w| w.eq_ignore_ascii_case(b"users"))
+            && matches!(dec_bytes.get(i.saturating_add(8)), Some(b'\\') | Some(b'/'));
+        if is_win_users {
+            let after = i.saturating_add(9);
             let end = decoded
                 .get(after..)
                 .and_then(|s| {
@@ -507,5 +511,29 @@ mod tests {
             "%2Frootfs/etc/os-release"
         );
         assert_eq!(scrub_user_path("%2Froot-cert.pem"), "%2Froot-cert.pem");
+    }
+
+    #[test]
+    fn scrub_user_path_redacts_literal_backslash_paths_and_preserves_rootfs() {
+        assert_eq!(scrub_user_path(r"/home\alice/x"), "/<user-dir>/x");
+        assert_eq!(
+            scrub_user_path(r"/home\alice\Documents\notes.txt"),
+            r"/<user-dir>\Documents\notes.txt"
+        );
+        assert_eq!(scrub_user_path(r"\home\alice\x"), r"/<user-dir>\x");
+        assert_eq!(scrub_user_path(r"/Users\alice\x"), r"/<user-dir>\x");
+        assert_eq!(scrub_user_path(r"\Users\alice\x"), r"/<user-dir>\x");
+        assert_eq!(
+            scrub_user_path(r"/root\secret.txt"),
+            r"/<user-dir>\secret.txt"
+        );
+        assert_eq!(
+            scrub_user_path(r"\root\secret.txt"),
+            r"/<user-dir>\secret.txt"
+        );
+        assert_eq!(scrub_user_path("/rootfs"), "/rootfs");
+        assert_eq!(scrub_user_path("/root-cert.pem"), "/root-cert.pem");
+        assert_eq!(scrub_user_path(r"/rootfs\etc"), r"/rootfs\etc");
+        assert_eq!(scrub_user_path(r"\rootfs"), r"\rootfs");
     }
 }

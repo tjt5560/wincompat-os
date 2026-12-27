@@ -1354,5 +1354,24 @@ mod tests {
             bsl_out.contains("/rootfs%5Cetc"),
             "/rootfs%5Cetc mangled: {bsl_out}"
         );
+        let lit = r"lit /home\alice/x and /home\alice\Documents\notes.txt and \home\alice\x and /Users\alice\x and \Users\alice\x and /root\secret.txt; keep /rootfs and /root-cert.pem and /rootfs\etc";
+        let lit_out = redact_comment(lit);
+        assert!(
+            !lit_out.to_lowercase().contains("alice"),
+            "literal-backslash user path leaked: {lit_out}"
+        );
+        assert!(
+            !lit_out.to_lowercase().contains("secret.txt"),
+            "literal-backslash root path leaked: {lit_out}"
+        );
+        assert!(lit_out.contains("/rootfs"), "/rootfs mangled: {lit_out}");
+        assert!(
+            lit_out.contains("/root-cert.pem"),
+            "/root-cert.pem mangled: {lit_out}"
+        );
+        assert!(
+            lit_out.contains(r"/rootfs\etc"),
+            "/rootfs\\etc mangled: {lit_out}"
+        );
     }
 }

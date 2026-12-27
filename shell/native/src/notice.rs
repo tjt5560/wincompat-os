@@ -78,44 +78,8 @@ const MIN_NOTICE_WIDTH: i32 = 120;
 
 /// Redact raw `/home/<user>` or `/Users/<user>` segments so notices never leak local paths.
 pub fn scrub_notice_user_path(s: &str) -> String {
-    let mut out = sanitize_notice_text(s);
-    for prefix in ["/home/", "/Users/", "/run/media/", "/media/", "/mnt/"] {
-        while let Some(pos) = out.find(prefix) {
-            let after = pos + prefix.len();
-            let end = out[after..]
-                .find(|c: char| {
-                    c == '/' || c == '\\' || c.is_whitespace() || c == ':' || c == ',' || c == ')'
-                })
-                .map(|i| after + i)
-                .unwrap_or(out.len());
-            out.replace_range(pos..end, "<user-path>");
-        }
-    }
-    // Scrub Windows user-profile paths (forward or backslash) to <user-path>.
-    let mut idx = 0;
-    while idx + 9 <= out.len() {
-        let b = out.as_bytes();
-        let is_win = matches!(
-            b.get(idx..idx + 9),
-            Some([d, b':', b'\\' | b'/', rest @ ..])
-                if d.is_ascii_alphabetic()
-                    && (rest.eq_ignore_ascii_case(b"Users\\")
-                        || rest.eq_ignore_ascii_case(b"Users/"))
-        );
-        if is_win {
-            let after = idx + 9;
-            let end = out[after..]
-                .find(|c: char| {
-                    c == '/' || c == '\\' || c.is_whitespace() || c == ':' || c == ',' || c == ')'
-                })
-                .map(|i| after + i)
-                .unwrap_or(out.len());
-            out.replace_range(idx..end, "<user-path>");
-            idx += "<user-path>".len();
-        } else {
-            idx += out[idx..].chars().next().map_or(1, char::len_utf8);
-        }
-    }
+    let cleaned = sanitize_notice_text(s);
+    let out = crate::text::scrub_user_path(&cleaned).replace("/<user-dir>", "<user-path>");
     crate::text::scrub_root_path(&out, "<user-path>")
 }
 
@@ -416,5 +380,21 @@ mod tests {
         assert!(scrubbed.contains("bare <user-path>."));
         assert!(scrubbed.contains("/rootfs/etc/os-release"));
         assert!(scrubbed.contains("/root-cert.pem"));
+    }
+
+    #[test]
+    fn scrub_notice_redacts_literal_backslash_paths_and_preserves_rootfs() {
+        let scrubbed = scrub_notice_user_path(
+            r"Blocked /home\alice/x /home\alice\Documents\notes.txt \home\alice\x /Users\alice\x \Users\alice\x /root\secret.txt; keep /rootfs /root-cert.pem /rootfs\etc",
+        );
+        assert!(
+            !scrubbed.to_lowercase().contains("alice"),
+            "leaked: {scrubbed}"
+        );
+        assert!(!scrubbed.contains("/root\\"), "leaked /root: {scrubbed}");
+        assert!(scrubbed.contains("<user-path>"));
+        assert!(scrubbed.contains("/rootfs"));
+        assert!(scrubbed.contains("/root-cert.pem"));
+        assert!(scrubbed.contains(r"/rootfs\etc"));
     }
 }

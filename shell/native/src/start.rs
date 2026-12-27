@@ -592,17 +592,8 @@ pub fn bound_start_search_results<T>(mut items: Vec<T>) -> Vec<T> {
 
 /// Redact raw `/home/<user>` or `/Users/<user>` segments and control chars from Start status copy.
 pub fn scrub_start_error_for_ui(msg: &str) -> String {
-    let mut out = clean(msg, 256);
-    for prefix in ["/home/", "/Users/"] {
-        while let Some(pos) = out.find(prefix) {
-            let after = pos + prefix.len();
-            let end = out[after..]
-                .find(|c: char| c == '/' || c.is_whitespace() || c == ':' || c == ',' || c == ')')
-                .map(|i| after + i)
-                .unwrap_or(out.len());
-            out.replace_range(pos..end, "<user-path>");
-        }
-    }
+    let cleaned = clean(msg, 256);
+    let out = crate::text::scrub_user_path(&cleaned).replace("/<user-dir>", "<user-path>");
     crate::text::scrub_root_path(&out, "<user-path>")
 }
 
@@ -1720,5 +1711,21 @@ MimeType=text/plain;application/json;
         assert!(root_scrubbed.contains("/rootfs/etc/os-release"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scrub_start_error_redacts_literal_backslash_paths_and_preserves_rootfs() {
+        let scrubbed = scrub_start_error_for_ui(
+            r"Failed /home\alice/x /home\alice\Documents\notes.txt \home\alice\x /Users\alice\x \Users\alice\x /root\secret.txt; keep /rootfs /root-cert.pem /rootfs\etc",
+        );
+        assert!(
+            !scrubbed.to_lowercase().contains("alice"),
+            "leaked: {scrubbed}"
+        );
+        assert!(!scrubbed.contains("/root\\"), "leaked /root: {scrubbed}");
+        assert!(scrubbed.contains("<user-path>"));
+        assert!(scrubbed.contains("/rootfs"));
+        assert!(scrubbed.contains("/root-cert.pem"));
+        assert!(scrubbed.contains(r"/rootfs\etc"));
     }
 }

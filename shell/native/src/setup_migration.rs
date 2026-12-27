@@ -92,40 +92,7 @@ pub enum SetupMigrationStep {
 }
 
 fn scrub_user_path(raw: &str) -> String {
-    let mut out = raw.to_string();
-    for prefix in ["/home/", "/Users/", "/run/media/", "/media/", "/mnt/"] {
-        while let Some(idx) = out.find(prefix) {
-            let after = idx + prefix.len();
-            let rest = &out[after..];
-            let end = rest
-                .find(['/', '\\'])
-                .map(|n| after + n)
-                .unwrap_or(out.len());
-            out.replace_range(idx..end, "/<user-dir>");
-        }
-    }
-    let mut idx = 0;
-    while idx + 9 <= out.len() {
-        let b = out.as_bytes();
-        let is_win = matches!(
-            b.get(idx..idx + 9),
-            Some([d, b':', b'\\' | b'/', rest @ ..])
-                if d.is_ascii_alphabetic()
-                    && (rest.eq_ignore_ascii_case(b"Users\\")
-                        || rest.eq_ignore_ascii_case(b"Users/"))
-        );
-        if is_win {
-            let after = idx + 9;
-            let end = out[after..]
-                .find(['\\', '/'])
-                .map(|n| after + n)
-                .unwrap_or(out.len());
-            out.replace_range(idx..end, "/<user-dir>");
-            idx += "/<user-dir>".len();
-        } else {
-            idx += out[idx..].chars().next().map_or(1, char::len_utf8);
-        }
-    }
+    let out = crate::text::scrub_user_path(raw);
     crate::text::scrub_root_path(&out, "/<user-dir>")
 }
 
@@ -749,6 +716,26 @@ mod tests {
         assert_eq!(
             scrub_user_path("/rootfs/etc/os-release /root-cert.pem"),
             "/rootfs/etc/os-release /root-cert.pem"
+        );
+    }
+
+    #[test]
+    fn scrub_user_path_redacts_literal_backslash_paths_and_preserves_rootfs() {
+        assert_eq!(scrub_user_path(r"/home\alice/x"), "/<user-dir>/x");
+        assert_eq!(
+            scrub_user_path(r"/home\alice\Documents\notes.txt"),
+            r"/<user-dir>\Documents\notes.txt"
+        );
+        assert_eq!(scrub_user_path(r"\home\alice\x"), r"/<user-dir>\x");
+        assert_eq!(scrub_user_path(r"/Users\alice\x"), r"/<user-dir>\x");
+        assert_eq!(scrub_user_path(r"\Users\alice\x"), r"/<user-dir>\x");
+        assert_eq!(
+            scrub_user_path(r"/root\secret.txt"),
+            r"/<user-dir>\secret.txt"
+        );
+        assert_eq!(
+            scrub_user_path(r"/rootfs /root-cert.pem /rootfs\etc"),
+            r"/rootfs /root-cert.pem /rootfs\etc"
         );
     }
 }

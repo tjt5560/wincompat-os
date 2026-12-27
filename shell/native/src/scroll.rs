@@ -463,4 +463,25 @@ mod tests {
         let rootfs_cleaned = sanitize_surface_name("/rootfs/etc/os-release");
         assert!(rootfs_cleaned.contains("rootfs"));
     }
+
+    #[test]
+    fn scrub_surface_user_path_redacts_literal_backslash_paths_and_preserves_rootfs() {
+        for sample in [
+            r"/home\alice/x",
+            r"/home\alice\Documents\notes.txt",
+            r"\home\alice\x",
+            r"/Users\alice\x",
+            r"\Users\alice\x",
+        ] {
+            let out = scrub_surface_user_path(sample);
+            assert!(!out.contains("alice"), "leaked username in {sample}: {out}");
+            assert!(out.contains("user"), "missing redaction in {sample}: {out}");
+        }
+        let root_out = scrub_surface_user_path(r"/root\secret.txt");
+        assert!(!root_out.contains("/root"), "leaked /root: {root_out}");
+        assert!(root_out.contains("user"), "missing redaction: {root_out}");
+        assert_eq!(scrub_surface_user_path("/rootfs"), "/rootfs");
+        assert_eq!(scrub_surface_user_path("/root-cert.pem"), "/root-cert.pem");
+        assert_eq!(scrub_surface_user_path(r"/rootfs\etc"), r"/rootfs\etc");
+    }
 }
