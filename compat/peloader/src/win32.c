@@ -6,6 +6,10 @@
 #include "win32.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <termios.h>
 #include <limits.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -79,16 +83,32 @@ static WINAPI HANDLE k32_GetStdHandle(DWORD which)
     }
 }
 
+static int wcos_file_write_fd(HANDLE h);
+
 static WINAPI BOOL k32_WriteFile(HANDLE h, const void *buf, DWORD n, DWORD *written, void *overlapped)
 {
-    (void)overlapped;
     int fd = handle_to_fd(h);
+    int is_file = 0;
+    if (fd < 0) {
+        fd = wcos_file_write_fd(h);
+        if (fd == -2) {
+            if (written) *written = 0;
+            g_last_error = 5;
+            return 0;
+        }
+        is_file = fd >= 0;
+    }
     if (fd < 0) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+    if (is_file && overlapped) {
+        if (written) *written = 0;
+        g_last_error = 50;
+        return 0;
+    }
     if (n == 0) { if (written) *written = 0; return 1; }
     if (!buf || n > WIN32_MAX_WRITE_BYTES) { g_last_error = ERROR_INVALID_PARAMETER; if (written) *written = 0; return 0; }
     ssize_t r;
     do { r = write(fd, buf, n); } while (r < 0 && errno == EINTR);
-    if (r < 0) g_last_error = ERROR_WRITE_FAULT;
+    if (r < 0) g_last_error = is_file && errno == ENOSPC ? 112 : ERROR_WRITE_FAULT;
     if (written) *written = r > 0 ? (DWORD)r : 0;
     return r >= 0;
 }
@@ -181,6 +201,8 @@ static WINAPI void k32_GetSystemTimeAsFileTime(WCOS_FILETIME *ft)
     ft->dwHighDateTime = (DWORD)(ticks >> 32);
 }
 
+static BOOL wcos_close_object(HANDLE h);
+
 static WINAPI BOOL k32_CloseHandle(HANDLE h)
 {
     if (!h || h == WIN32_INVALID_HANDLE) {
@@ -188,8 +210,7 @@ static WINAPI BOOL k32_CloseHandle(HANDLE h)
         return 0;
     }
     if (handle_to_fd(h) >= 0) return 1;
-    g_last_error = ERROR_INVALID_HANDLE;
-    return 0;
+    return wcos_close_object(h);
 }
 
 static WINAPI void k32_InitializeCriticalSection(WCOS_CRITICAL_SECTION *cs)
@@ -769,6 +790,499 @@ static void win32_scrub_text(const char *src, char *dst, size_t dst_cap)
     win32_scrub_text_raw(mid, dst, dst_cap);
 }
 
+/* Synchronous regular-file handles and single-threaded events.
+ * Handle values are never reused, so a closed handle cannot alias a new object. */
+#define WCOS_MAX_OBJECTS 64
+#define WCOS_OBJ_FILE 1
+#define WCOS_OBJ_EVENT 2
+
+typedef struct {
+    uintptr_t id;
+    int kind;
+    int fd;
+    int readable, writable;
+    DWORD share;
+    dev_t dev;
+    ino_t ino;
+    int manual, signaled;
+} wcos_object;
+
+static wcos_object g_objects[WCOS_MAX_OBJECTS];
+static uintptr_t g_object_serial = 0x10000;
+static uint16_t *g_cmdline_w;
+static char *g_cmdline_w_src;
+static int g_cleanup_registered;
+
+static void wcos_release_objects(void)
+{
+    for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++) {
+        if (g_objects[i].kind == WCOS_OBJ_FILE && g_objects[i].fd >= 0) close(g_objects[i].fd);
+        memset(&g_objects[i], 0, sizeof g_objects[i]);
+    }
+}
+
+static void wcos_cleanup_at_exit(void)
+{
+    wcos_release_objects();
+    free(g_cmdline_w);
+    free(g_cmdline_w_src);
+    g_cmdline_w = NULL;
+    g_cmdline_w_src = NULL;
+}
+
+static int wcos_register_cleanup(void)
+{
+    if (!g_cleanup_registered) {
+        if (atexit(wcos_cleanup_at_exit) != 0) return 0;
+        g_cleanup_registered = 1;
+    }
+    return 1;
+}
+
+static wcos_object *wcos_find_object(HANDLE h)
+{
+    uintptr_t v = (uintptr_t)h;
+    if (!v) return NULL;
+    for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++)
+        if (g_objects[i].kind && g_objects[i].id == v) return &g_objects[i];
+    return NULL;
+}
+
+static wcos_object *wcos_free_object(void)
+{
+    if (!wcos_register_cleanup()) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; return NULL; }
+    for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++)
+        if (!g_objects[i].kind) return &g_objects[i];
+    g_last_error = 4; /* ERROR_TOO_MANY_OPEN_FILES */
+    return NULL;
+}
+
+static HANDLE wcos_publish_object(wcos_object *o)
+{
+    g_object_serial += 4;
+    o->id = g_object_serial;
+    return (HANDLE)o->id;
+}
+
+static DWORD wcos_errno(int e)
+{
+    switch (e) {
+    case ENOENT: return 2;       /* ERROR_FILE_NOT_FOUND */
+    case ENOTDIR: return 3;      /* ERROR_PATH_NOT_FOUND */
+    case EACCES: case EPERM: case EROFS: case EISDIR: return 5;
+    case EBADF: return ERROR_INVALID_HANDLE;
+    case ENOMEM: return ERROR_NOT_ENOUGH_MEMORY;
+    case EEXIST: return 80;      /* ERROR_FILE_EXISTS */
+    case EMFILE: case ENFILE: return 4;
+    case ENAMETOOLONG: return 206;
+    case ENOSPC: return 112;     /* ERROR_DISK_FULL */
+    case EPIPE: return 109;      /* ERROR_BROKEN_PIPE */
+    case ELOOP: return 1921;     /* ERROR_CANT_RESOLVE_FILENAME */
+    case EINVAL: return ERROR_INVALID_PARAMETER;
+    default: return 31;          /* ERROR_GEN_FAILURE */
+    }
+}
+
+/* Write without letting SIGPIPE terminate the loader when a reader has gone away. */
+static ssize_t wcos_write_fd(int fd, const void *buf, size_t n)
+{
+    sigset_t set, old, pending;
+    sigemptyset(&set);
+    sigaddset(&set, SIGPIPE);
+    if (sigprocmask(SIG_BLOCK, &set, &old) != 0) return -1;
+    int was_pending = sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1;
+    ssize_t r;
+    do { r = write(fd, buf, n); } while (r < 0 && errno == EINTR);
+    int saved = errno;
+    if (r < 0 && saved == EPIPE && !was_pending &&
+        sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1) {
+        struct timespec zero = {0, 0};
+        while (sigtimedwait(&set, NULL, &zero) < 0 && errno == EINTR) {}
+    }
+    sigprocmask(SIG_SETMASK, &old, NULL);
+    errno = saved;
+    return r;
+}
+
+static WINAPI uint16_t *k32_GetCommandLineW(void)
+{
+    if (g_cmdline_w && g_cmdline_w_src && strcmp(g_cmdline_w_src, g_cmdline) == 0)
+        return g_cmdline_w;
+    if (!wcos_register_cleanup()) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; return NULL; }
+    int n = k32_MultiByteToWideChar(65001, 0, g_cmdline, -1, NULL, 0);
+    if (n <= 0) return NULL;
+    uint16_t *w = malloc((size_t)n * sizeof *w);
+    char *src = strdup(g_cmdline);
+    if (!w || !src) {
+        free(w);
+        free(src);
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return NULL;
+    }
+    if (k32_MultiByteToWideChar(65001, 0, g_cmdline, -1, w, n) != n) {
+        free(w);
+        free(src);
+        return NULL;
+    }
+    free(g_cmdline_w);
+    free(g_cmdline_w_src);
+    g_cmdline_w = w;
+    g_cmdline_w_src = src;
+    return w;
+}
+
+static int wcos_console_fd(HANDLE h, struct termios *t)
+{
+    int fd = handle_to_fd(h);
+    if (fd < 0) {
+        g_last_error = ERROR_INVALID_HANDLE;
+        return -1;
+    }
+    if (tcgetattr(fd, t) != 0) {
+        g_last_error = ERROR_INVALID_HANDLE;
+        return -1;
+    }
+    return fd;
+}
+
+static WINAPI BOOL k32_GetConsoleMode(HANDLE h, DWORD *mode)
+{
+    struct termios t;
+    int fd = wcos_console_fd(h, &t);
+    if (fd < 0) return 0;
+    if (!mode) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+    DWORD m = 0;
+    if (fd == 0) {
+        if (t.c_lflag & ISIG) m |= 0x0001;   /* ENABLE_PROCESSED_INPUT */
+        if (t.c_lflag & ICANON) m |= 0x0002; /* ENABLE_LINE_INPUT */
+        if (t.c_lflag & ECHO) m |= 0x0004;   /* ENABLE_ECHO_INPUT */
+    } else {
+        if (t.c_oflag & OPOST) m |= 0x0001;  /* ENABLE_PROCESSED_OUTPUT */
+        m |= 0x0002;                         /* ENABLE_WRAP_AT_EOL_OUTPUT */
+    }
+    *mode = m;
+    return 1;
+}
+
+static WINAPI BOOL k32_WriteConsoleW(HANDLE h, const void *buffer, DWORD n, DWORD *written, void *reserved)
+{
+    if (written) *written = 0;
+    struct termios t;
+    int fd = wcos_console_fd(h, &t);
+    if (fd < 0) return 0;
+    if (fd == 0) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+    if (reserved || n > WIN32_MAX_WRITE_BYTES / 2U || (n && !buffer)) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    const unsigned char *bytes = buffer;
+    DWORD i = 0;
+    while (i < n) {
+        char out[1024];
+        size_t used = 0;
+        DWORD start = i;
+        size_t ends[256];
+        DWORD units[256];
+        size_t chars = 0;
+        while (i < n && chars < 256) {
+            uint16_t c, d = 0;
+            memcpy(&c, bytes + (size_t)i * 2U, sizeof c);
+            uint32_t cp = c;
+            DWORD adv = 1;
+            if (c >= 0xD800u && c <= 0xDBFFu) {
+                if (i + 1 < n) memcpy(&d, bytes + (size_t)(i + 1) * 2U, sizeof d);
+                if (d >= 0xDC00u && d <= 0xDFFFu) {
+                    cp = 0x10000u + (((uint32_t)(c - 0xD800u) << 10) | (uint32_t)(d - 0xDC00u));
+                    adv = 2;
+                } else cp = 0xFFFDu;
+            } else if (c >= 0xDC00u && c <= 0xDFFFu) cp = 0xFFFDu;
+            if (cp < 0x80u) out[used++] = (char)cp;
+            else if (cp < 0x800u) {
+                out[used++] = (char)(0xC0u | (cp >> 6));
+                out[used++] = (char)(0x80u | (cp & 0x3Fu));
+            } else if (cp < 0x10000u) {
+                out[used++] = (char)(0xE0u | (cp >> 12));
+                out[used++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+                out[used++] = (char)(0x80u | (cp & 0x3Fu));
+            } else {
+                out[used++] = (char)(0xF0u | (cp >> 18));
+                out[used++] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+                out[used++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+                out[used++] = (char)(0x80u | (cp & 0x3Fu));
+            }
+            i += adv;
+            ends[chars] = used;
+            units[chars] = i - start;
+            chars++;
+        }
+        size_t done = 0;
+        int failed = 0;
+        while (done < used) {
+            ssize_t r = wcos_write_fd(fd, out + done, used - done);
+            if (r <= 0) {
+                g_last_error = r < 0 && errno == EPIPE ? 109 : ERROR_WRITE_FAULT;
+                failed = 1;
+                break;
+            }
+            done += (size_t)r;
+        }
+        DWORD complete = 0;
+        for (size_t k = 0; k < chars && ends[k] <= done; k++) complete = units[k];
+        if (written) *written = start + complete;
+        if (failed) return 0;
+    }
+    return 1;
+}
+
+/* Strict UTF-16 to UTF-8: never replace characters in a path, which could name a different file. */
+static int wcos_path_to_utf8(const uint16_t *w, char *out, size_t cap)
+{
+    if (!w || !w[0]) { g_last_error = 3; return 0; }
+    size_t len = 0;
+    while (len < cap && w[len]) len++;
+    if (len >= cap) { g_last_error = 206; return 0; }
+    size_t o = 0;
+    for (size_t i = 0; i < len; i++) {
+        uint32_t cp = w[i];
+        if (cp >= 0xD800u && cp <= 0xDBFFu) {
+            if (i + 1 >= len || w[i + 1] < 0xDC00u || w[i + 1] > 0xDFFFu) {
+                g_last_error = ERROR_NO_UNICODE_TRANSLATION;
+                return 0;
+            }
+            cp = 0x10000u + ((cp - 0xD800u) << 10) + (uint32_t)(w[++i] - 0xDC00u);
+        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+            g_last_error = ERROR_NO_UNICODE_TRANSLATION;
+            return 0;
+        }
+        if (cp == '\\') cp = '/';
+        if (cp == ':') { g_last_error = 50; return 0; } /* no drive letters or alternate streams */
+        unsigned char b[4];
+        size_t k;
+        if (cp < 0x80u) { b[0] = (unsigned char)cp; k = 1; }
+        else if (cp < 0x800u) {
+            b[0] = (unsigned char)(0xC0u | (cp >> 6));
+            b[1] = (unsigned char)(0x80u | (cp & 0x3Fu)); k = 2;
+        } else if (cp < 0x10000u) {
+            b[0] = (unsigned char)(0xE0u | (cp >> 12));
+            b[1] = (unsigned char)(0x80u | ((cp >> 6) & 0x3Fu));
+            b[2] = (unsigned char)(0x80u | (cp & 0x3Fu)); k = 3;
+        } else {
+            b[0] = (unsigned char)(0xF0u | (cp >> 18));
+            b[1] = (unsigned char)(0x80u | ((cp >> 12) & 0x3Fu));
+            b[2] = (unsigned char)(0x80u | ((cp >> 6) & 0x3Fu));
+            b[3] = (unsigned char)(0x80u | (cp & 0x3Fu)); k = 4;
+        }
+        if (o + k >= cap) { g_last_error = 206; return 0; }
+        memcpy(out + o, b, k);
+        o += k;
+    }
+    out[o] = '\0';
+    if (out[0] == '/' && out[1] == '/') { g_last_error = 50; return 0; } /* UNC and device namespaces */
+    return 1;
+}
+
+static WINAPI HANDLE k32_CreateFileW(const uint16_t *name, DWORD access, DWORD share, void *security,
+                                     DWORD disposition, DWORD flags, HANDLE template_file)
+{
+    char path[PATH_MAX];
+    if (!wcos_path_to_utf8(name, path, sizeof path)) return WIN32_INVALID_HANDLE;
+    if (security || template_file) { g_last_error = 50; return WIN32_INVALID_HANDLE; }
+    if (disposition < 1 || disposition > 5 || (share & ~7u)) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return WIN32_INVALID_HANDLE;
+    }
+    const DWORD allowed_access = 0x80000000u | 0x40000000u | 0x10000000u | 0x00120116u | 0x00120089u;
+    const DWORD allowed_flags = 0x00000001u | 0x00000020u | 0x00000080u | 0x08000000u | 0x10000000u;
+    if (access & ~allowed_access) { g_last_error = 50; return WIN32_INVALID_HANDLE; }
+    if (flags & ~allowed_flags) { g_last_error = 50; return WIN32_INVALID_HANDLE; }
+    int rd = (access & (0x80000000u | 0x10000000u | 0x00000001u)) != 0;
+    int wr = (access & (0x40000000u | 0x10000000u | 0x00000002u | 0x00000004u)) != 0;
+    if (!rd && !wr) { g_last_error = ERROR_INVALID_PARAMETER; return WIN32_INVALID_HANDLE; }
+    if (disposition == 5 && !wr) { g_last_error = ERROR_INVALID_PARAMETER; return WIN32_INVALID_HANDLE; }
+    /* Truncation requires a writable descriptor; refuse read-only CREATE_ALWAYS. */
+    if (disposition == 2 && !wr) { g_last_error = 50; return WIN32_INVALID_HANDLE; }
+
+    wcos_object *slot = wcos_free_object();
+    if (!slot) return WIN32_INVALID_HANDLE;
+
+    int base = (rd && wr ? O_RDWR : wr ? O_WRONLY : O_RDONLY) | O_CLOEXEC | O_NONBLOCK | O_NOCTTY;
+    if (wr && (access & 4u) && !(access & (0x40000000u | 0x10000000u | 2u))) base |= O_APPEND;
+    mode_t mode = (flags & 1u) ? 0444 : 0666;
+    int fd = -1, existed = 0;
+
+    if (disposition == 1 || disposition == 2 || disposition == 4) {
+        do { fd = open(path, base | O_CREAT | O_EXCL, mode); } while (fd < 0 && errno == EINTR);
+        if (fd < 0 && errno == EEXIST && disposition != 1) {
+            do { fd = open(path, base); } while (fd < 0 && errno == EINTR);
+            existed = fd >= 0;
+        }
+    } else {
+        do { fd = open(path, base); } while (fd < 0 && errno == EINTR);
+        existed = fd >= 0;
+    }
+    if (fd < 0) {
+        int saved = errno;
+        g_last_error = wcos_errno(saved);
+        if (saved == ENOENT) {
+            char *slash = strrchr(path, '/');
+            if (slash && slash != path) {
+                struct stat parent;
+                *slash = '\0';
+                if (stat(path, &parent) != 0 || !S_ISDIR(parent.st_mode)) g_last_error = 3;
+                *slash = '/';
+            }
+        }
+        return WIN32_INVALID_HANDLE;
+    }
+    int created = !existed;
+
+    DWORD error = 0;
+    struct stat st;
+    if (fstat(fd, &st) != 0) error = wcos_errno(errno);
+    else if (!S_ISREG(st.st_mode)) error = 50;
+    if (!error) {
+        for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++) {
+            const wcos_object *o = &g_objects[i];
+            if (o->kind != WCOS_OBJ_FILE || o->dev != st.st_dev || o->ino != st.st_ino) continue;
+            if ((rd && !(o->share & 1u)) || (wr && !(o->share & 2u)) ||
+                (o->readable && !(share & 1u)) || (o->writable && !(share & 2u))) {
+                error = 32; /* ERROR_SHARING_VIOLATION */
+                break;
+            }
+        }
+    }
+    if (!error && fd <= 2) {
+        int moved = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+        if (moved < 0) error = wcos_errno(errno);
+        else { close(fd); fd = moved; }
+    }
+    if (!error) {
+        int fl = fcntl(fd, F_GETFL);
+        if (fl < 0 || fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) < 0) error = wcos_errno(errno);
+    }
+    if (!error && existed && (disposition == 2 || disposition == 5)) {
+        int rc;
+        do { rc = ftruncate(fd, 0); } while (rc < 0 && errno == EINTR);
+        if (rc < 0) error = wcos_errno(errno);
+    }
+    if (error) {
+        close(fd);
+        if (created) unlink(path);
+        g_last_error = error;
+        return WIN32_INVALID_HANDLE;
+    }
+    memset(slot, 0, sizeof *slot);
+    slot->kind = WCOS_OBJ_FILE;
+    slot->fd = fd;
+    slot->readable = rd;
+    slot->writable = wr;
+    slot->share = share;
+    slot->dev = st.st_dev;
+    slot->ino = st.st_ino;
+    if (disposition == 2 || disposition == 4) g_last_error = existed ? 183 : 0;
+    return wcos_publish_object(slot);
+}
+
+static WINAPI BOOL k32_ReadFile(HANDLE h, void *buf, DWORD n, DWORD *got, void *overlapped)
+{
+    if (got) *got = 0;
+    int fd = handle_to_fd(h);
+    wcos_object *o = wcos_find_object(h);
+    if (fd < 0) {
+        if (!o || o->kind != WCOS_OBJ_FILE) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+        fd = o->fd;
+        if (!o->readable) { g_last_error = 5; return 0; }
+    }
+    if (overlapped) { g_last_error = 50; return 0; }
+    if (!got || n > WIN32_MAX_WRITE_BYTES || (n && !buf)) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    if (n == 0) return 1;
+    ssize_t r;
+    do { r = read(fd, buf, n); } while (r < 0 && errno == EINTR);
+    if (r < 0) { g_last_error = errno == EBADF ? 5 : wcos_errno(errno); return 0; }
+    if (r == 0) {
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode)) {
+            g_last_error = 109; /* ERROR_BROKEN_PIPE */
+            return 0;
+        }
+    }
+    *got = (DWORD)r;
+    return 1;
+}
+
+static WINAPI HANDLE k32_CreateEventW(void *security, BOOL manual, BOOL initial, const uint16_t *name)
+{
+    if (security || name) { g_last_error = 50; return NULL; }
+    wcos_object *o = wcos_free_object();
+    if (!o) return NULL;
+    memset(o, 0, sizeof *o);
+    o->kind = WCOS_OBJ_EVENT;
+    o->fd = -1;
+    o->manual = manual != 0;
+    o->signaled = initial != 0;
+    return wcos_publish_object(o);
+}
+
+static WINAPI BOOL k32_SetEvent(HANDLE h)
+{
+    wcos_object *o = wcos_find_object(h);
+    if (!o || o->kind != WCOS_OBJ_EVENT) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+    o->signaled = 1;
+    return 1;
+}
+
+static WINAPI BOOL k32_ResetEvent(HANDLE h)
+{
+    wcos_object *o = wcos_find_object(h);
+    if (!o || o->kind != WCOS_OBJ_EVENT) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+    o->signaled = 0;
+    return 1;
+}
+
+static WINAPI DWORD k32_WaitForSingleObject(HANDLE h, DWORD ms)
+{
+    wcos_object *o = wcos_find_object(h);
+    if (!o) { g_last_error = ERROR_INVALID_HANDLE; return 0xFFFFFFFFu; }
+    if (o->kind != WCOS_OBJ_EVENT) { g_last_error = 50; return 0xFFFFFFFFu; }
+    if (o->signaled) {
+        if (!o->manual) o->signaled = 0;
+        return 0;
+    }
+    if (ms == 0) return 258; /* WAIT_TIMEOUT */
+    /* The diagnostic loader has no guest threads that could signal this event. */
+    if (ms == 0xFFFFFFFFu || ms > WIN32_MAX_SLEEP_MS) {
+        g_last_error = 50;
+        return 0xFFFFFFFFu;
+    }
+    struct timespec req = {(time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L};
+    while (nanosleep(&req, &req) < 0) {
+        if (errno != EINTR) { g_last_error = wcos_errno(errno); return 0xFFFFFFFFu; }
+    }
+    return 258;
+}
+
+
+static int wcos_file_write_fd(HANDLE h)
+{
+    wcos_object *o = wcos_find_object(h);
+    if (!o || o->kind != WCOS_OBJ_FILE) return -1;
+    return o->writable ? o->fd : -2;
+}
+
+static BOOL wcos_close_object(HANDLE h)
+{
+    wcos_object *o = wcos_find_object(h);
+    if (!o) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+    int rc = 0, saved = 0;
+    if (o->kind == WCOS_OBJ_FILE) { rc = close(o->fd); saved = errno; }
+    memset(o, 0, sizeof *o);
+    if (rc < 0) { g_last_error = wcos_errno(saved); return 0; }
+    return 1;
+}
+
 /* user32!MessageBoxA has no display yet (Graphics M1): log it headlessly and return IDOK. */
 static WINAPI int u32_MessageBoxA(HANDLE hwnd, const char *text, const char *caption, unsigned type)
 {
@@ -826,6 +1340,15 @@ static const export_entry exports[] = {
     {"kernel32.dll", "GetProcAddress", (void *)k32_GetProcAddress},
     {"kernel32.dll", "MultiByteToWideChar", (void *)k32_MultiByteToWideChar},
     {"kernel32.dll", "WideCharToMultiByte", (void *)k32_WideCharToMultiByte},
+    {"kernel32.dll", "GetCommandLineW", (void *)k32_GetCommandLineW},
+    {"kernel32.dll", "GetConsoleMode", (void *)k32_GetConsoleMode},
+    {"kernel32.dll", "WriteConsoleW", (void *)k32_WriteConsoleW},
+    {"kernel32.dll", "ReadFile", (void *)k32_ReadFile},
+    {"kernel32.dll", "CreateFileW", (void *)k32_CreateFileW},
+    {"kernel32.dll", "CreateEventW", (void *)k32_CreateEventW},
+    {"kernel32.dll", "SetEvent", (void *)k32_SetEvent},
+    {"kernel32.dll", "ResetEvent", (void *)k32_ResetEvent},
+    {"kernel32.dll", "WaitForSingleObject", (void *)k32_WaitForSingleObject},
     {"user32.dll", "MessageBoxA", (void *)u32_MessageBoxA},
 };
 
@@ -858,6 +1381,7 @@ int win32_run_exe(void *entry, const char *cmdline)
     g_last_error = 0;
     g_unhandled_exc_filter = NULL;
     g_cmdline = cmdline ? cmdline : "";
+    wcos_release_objects();
     fflush(NULL);
     g_in_run = 1;
     if (setjmp(g_exit_jmp) == 0) {
@@ -865,6 +1389,7 @@ int win32_run_exe(void *entry, const char *cmdline)
         g_exit_code = (int)r;
     }
     g_in_run = 0;
+    wcos_release_objects();
     fflush(NULL);
     return g_exit_code;
 }
