@@ -65,6 +65,12 @@ static int is_root_after_boundary(unsigned char c)
     return c == '\0' || (!is_root_ident_char(c) && c != '-');
 }
 
+static int is_file_localhost_prefix(const char *in, const char *p)
+{
+    const size_t n = 16; /* strlen("file://localhost") */
+    return (size_t)(p - in) >= n && strncasecmp(p - n, "file://localhost", n) == 0;
+}
+
 static void scrub_user_path(const char *in, char *out, size_t outsz)
 {
     if (!out || outsz == 0) return;
@@ -94,7 +100,7 @@ static void scrub_user_path(const char *in, char *out, size_t outsz)
         }
         if (matched) continue;
         if (strncasecmp(p, "/root", 5) == 0 &&
-            (p == in || !is_root_ident_char((unsigned char)p[-1])) &&
+            (p == in || !is_root_ident_char((unsigned char)p[-1]) || is_file_localhost_prefix(in, p)) &&
             is_root_after_boundary((unsigned char)p[5])) {
             for (size_t r = 0; r < rep_len && j + 1 < outsz; r++) out[j++] = rep[r];
             p += 5;

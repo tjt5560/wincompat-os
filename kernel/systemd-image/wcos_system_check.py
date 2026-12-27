@@ -95,8 +95,8 @@ SSID_KV_RE = re.compile(r'(?i)\b(e?ssid)\s*([:=])\s*(?:"[^"]*"|\'[^\']*\'|[^\s,;
 LINUX_HOME_RE = re.compile(r"(?i)/(?:var/)?home/[^/\\\s\"']+")
 MEDIA_USER_RE = re.compile(r"(?i)/(?:(?:run/)?media|mnt)/[^/\\\s\"']+")
 MACOS_HOME_RE = re.compile(r"(?i)/Users/[^/\\\s\"']+")
-ROOT_SUBPATH_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])/root/[^/\\\s\"']+")
-ROOT_HOME_RE = re.compile(r"""(?i)(?<![A-Za-z0-9_])/root(?![A-Za-z0-9_-])""")
+ROOT_SUBPATH_RE = re.compile(r"(?i)(?:(?<=file://localhost)|(?<![A-Za-z0-9_]))/root/[^/\\\s\"']+")
+ROOT_HOME_RE = re.compile(r"""(?i)(?:(?<=file://localhost)|(?<![A-Za-z0-9_]))/root(?![A-Za-z0-9_-])""")
 WIN_HOME_RE = re.compile(r"(?i)([A-Z]:[/\\]+Users[/\\]+)[^/\\\s\"']+")
 SAFE_GENERIC_TOKENS = frozenset({"root", "wcos", "live", "user", "localhost", "linux", "box"})
 
