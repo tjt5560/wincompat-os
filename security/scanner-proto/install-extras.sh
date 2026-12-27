@@ -56,7 +56,7 @@ _scrub_path() {
     return 0
   fi
   out="$s"
-  if [[ "$out" == *%* || "$out" == *\\* ]]; then
+  if [[ "$out" == *%* || "$out" == *\\* || "$out" == *\&* ]]; then
     local rest="$out" res="" tok dec sub hex val ch t
     while [ -n "$rest" ]; do
       if [[ "$rest" =~ ^([[:space:]]+)(.*)$ ]]; then
@@ -65,16 +65,16 @@ _scrub_path() {
       elif [[ "$rest" =~ ^([^[:space:]]+)(.*)$ ]]; then
         tok="${BASH_REMATCH[1]}"
         rest="${BASH_REMATCH[2]}"
-        if [[ "$tok" == *%* || "$tok" == *\\* ]]; then
+        if [[ "$tok" == *%* || "$tok" == *\\* || "$tok" == *\&* ]]; then
           dec="$tok"
           local _pass nxt
           for _pass in 1 2 3; do
             nxt=""
             t="$dec"
-            while [[ "$t" =~ ^([^%]*)%([0-9A-Fa-f]{2})(.*)$ ]]; do
+            while [[ "$t" =~ ^([^%]*)%([uU]00)?([0-9A-Fa-f]{2})(.*)$ ]]; do
               nxt+="${BASH_REMATCH[1]}"
-              hex="${BASH_REMATCH[2]}"
-              t="${BASH_REMATCH[3]}"
+              hex="${BASH_REMATCH[3]}"
+              t="${BASH_REMATCH[4]}"
               val=$((16#$hex))
               if [ "$val" -ge 33 ] && [ "$val" -le 126 ]; then
                 printf -v ch "\\x$hex"
@@ -84,6 +84,9 @@ _scrub_path() {
               fi
             done
             nxt+="$t"
+            if [[ "$nxt" == *\&* ]]; then
+              nxt="$(printf '%s' "$nxt" | "$sed_bin" -E 's@&#(92|[xX]5[cC]);|&[bB][sS][oO][lL];@\\@g; s@&#(47|[xX]2[fF]);|&[sS][oO][lL];@/@g')"
+            fi
             if [ "$nxt" = "$dec" ]; then
               break
             fi

@@ -218,6 +218,26 @@ pub(crate) fn decode_pct_ascii(token: &str) -> String {
     let mut i = 0usize;
     while let Some(&b) = bytes.get(i) {
         if b == b'%' {
+            if let (Some(&u), Some(b'0'), Some(b'0'), Some(&h1), Some(&h2)) = (
+                bytes.get(i + 1),
+                bytes.get(i + 2),
+                bytes.get(i + 3),
+                bytes.get(i + 4),
+                bytes.get(i + 5),
+            ) {
+                if matches!(u, b'u' | b'U') {
+                    if let (Some(d1), Some(d2)) =
+                        ((h1 as char).to_digit(16), (h2 as char).to_digit(16))
+                    {
+                        let val = ((d1 << 4) | d2) as u8;
+                        if (0x21..=0x7E).contains(&val) {
+                            out.push(val as char);
+                            i = i.saturating_add(6);
+                            continue;
+                        }
+                    }
+                }
+            }
             if let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2)) {
                 if let (Some(d1), Some(d2)) = ((h1 as char).to_digit(16), (h2 as char).to_digit(16))
                 {
@@ -227,6 +247,32 @@ pub(crate) fn decode_pct_ascii(token: &str) -> String {
                         i = i.saturating_add(3);
                         continue;
                     }
+                }
+            }
+        } else if b == b'&' {
+            if let Some(tail) = token.get(i..) {
+                const ENTITIES: [(&str, char); 6] = [
+                    ("&#92;", '\\'),
+                    ("&#47;", '/'),
+                    ("&#x5c;", '\\'),
+                    ("&#x2f;", '/'),
+                    ("&bsol;", '\\'),
+                    ("&sol;", '/'),
+                ];
+                let mut matched = false;
+                for (ent, ch) in ENTITIES {
+                    if tail
+                        .get(..ent.len())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(ent))
+                    {
+                        out.push(ch);
+                        i = i.saturating_add(ent.len());
+                        matched = true;
+                        break;
+                    }
+                }
+                if matched {
+                    continue;
                 }
             }
         }
@@ -241,7 +287,7 @@ pub(crate) fn decode_pct_ascii(token: &str) -> String {
 }
 
 pub(crate) fn scrub_percent_encoded_tokens(text: &str, scrub: impl Fn(&str) -> String) -> String {
-    if !text.contains('%') && !text.contains('\\') {
+    if !text.contains('%') && !text.contains('\\') && !text.contains('&') {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len());
@@ -274,7 +320,7 @@ pub(crate) fn scrub_percent_encoded_tokens(text: &str, scrub: impl Fn(&str) -> S
                 end = end.saturating_add(ch.len_utf8());
             }
             if let Some(tok) = rest.get(..end) {
-                if tok.contains('%') || tok.contains('\\') {
+                if tok.contains('%') || tok.contains('\\') || tok.contains('&') {
                     let mut dec = decode_pct_ascii(tok);
                     for _ in 0..2 {
                         let nxt = decode_pct_ascii(&dec);
@@ -531,6 +577,13 @@ mod boundary_tests {
         );
         assert!(!enc_rt.contains("secret.txt"));
         assert!(enc_rt.contains("/rootfs%5cetc"));
+        let uni = scrub_user_path("/home%u005calice/x /home%u002falice/x /home&#92;alice/x /home&bsol;alice/x /root%u005csecret.txt /root&#92;secret.txt /rootfs /root-cert.pem /rootfs\\etc /rootfs%u005cetc");
+        assert!(!uni.to_ascii_lowercase().contains("alice"));
+        assert!(!uni.contains("secret.txt"));
+        assert!(uni.contains("/rootfs "));
+        assert!(uni.contains("/root-cert.pem"));
+        assert!(uni.contains("/rootfs\\etc"));
+        assert!(uni.contains("/rootfs%u005cetc"));
         assert!(lit.contains("/rootfs "));
         assert!(lit.contains("/root-cert.pem"));
         assert!(lit.contains("/rootfs\\etc"));

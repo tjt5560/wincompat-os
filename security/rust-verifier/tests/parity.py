@@ -514,14 +514,17 @@ def _scrub_pii(text: object) -> str:
     def _core(text: object) -> str:
         return _PII_RE.sub("/<user-dir>", str(text))
     out = str(text)
-    if "%" in out or "\\" in out:
+    if "%" in out or "\\" in out or "&" in out:
         def _pct_tok(m: re.Match[str]) -> str:
             tok = m.group(0)
-            if "%" not in tok and "\\" not in tok:
+            if "%" not in tok and "\\" not in tok and "&" not in tok:
                 return tok
             dec = tok
             for _ in range(3):
-                nxt = re.sub(r"%([0-9A-Fa-f]{2})", lambda hm: chr(int(hm.group(1), 16)) if 0x21 <= int(hm.group(1), 16) <= 0x7E else hm.group(0), dec)
+                nxt = re.sub(r"%(?:[uU]00)?([0-9A-Fa-f]{2})", lambda hm: chr(int(hm.group(1), 16)) if 0x21 <= int(hm.group(1), 16) <= 0x7E else hm.group(0), dec)
+                if "&" in nxt:
+                    nxt = re.sub(r"(?i)&#(?:92|x5c);|&bsol;", "\\\\", nxt)
+                    nxt = re.sub(r"(?i)&#(?:47|x2f);|&sol;", "/", nxt)
                 if nxt == dec:
                     break
                 dec = nxt

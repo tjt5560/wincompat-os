@@ -67,14 +67,17 @@ def scrub_text(raw: Any, max_len: int = MAX_SUMMARY_LEN) -> str:
         return ""
     cleaned = "".join(ch if ch >= " " and ch != "\x7f" else " " for ch in raw).strip()
     cleaned = _EMAIL_RE.sub("<redacted-email>", cleaned)
-    if "%" in cleaned or "\\" in cleaned:
+    if "%" in cleaned or "\\" in cleaned or "&" in cleaned:
         def _pct_tok(m: re.Match[str]) -> str:
             tok = m.group(0)
-            if "%" not in tok and "\\" not in tok:
+            if "%" not in tok and "\\" not in tok and "&" not in tok:
                 return tok
             dec = tok
             for _ in range(3):
-                nxt = re.sub(r"%([0-9A-Fa-f]{2})", lambda hm: chr(int(hm.group(1), 16)) if 0x21 <= int(hm.group(1), 16) <= 0x7E else hm.group(0), dec)
+                nxt = re.sub(r"%(?:[uU]00)?([0-9A-Fa-f]{2})", lambda hm: chr(int(hm.group(1), 16)) if 0x21 <= int(hm.group(1), 16) <= 0x7E else hm.group(0), dec)
+                if "&" in nxt:
+                    nxt = re.sub(r"(?i)&#(?:92|x5c);|&bsol;", "\\\\", nxt)
+                    nxt = re.sub(r"(?i)&#(?:47|x2f);|&sol;", "/", nxt)
                 if nxt == dec:
                     break
                 dec = nxt
@@ -214,14 +217,17 @@ def _scrub_user_path(text: object) -> str:
         out = _USER_PATH_RE.sub("/<user-dir>", str(text))
         return _WIN_USER_PATH_RE.sub("/<user-dir>", out)
     out = str(text)
-    if "%" in out or "\\" in out:
+    if "%" in out or "\\" in out or "&" in out:
         def _pct_tok(m: re.Match[str]) -> str:
             tok = m.group(0)
-            if "%" not in tok and "\\" not in tok:
+            if "%" not in tok and "\\" not in tok and "&" not in tok:
                 return tok
             dec = tok
             for _ in range(3):
-                nxt = re.sub(r"%([0-9A-Fa-f]{2})", lambda hm: chr(int(hm.group(1), 16)) if 0x21 <= int(hm.group(1), 16) <= 0x7E else hm.group(0), dec)
+                nxt = re.sub(r"%(?:[uU]00)?([0-9A-Fa-f]{2})", lambda hm: chr(int(hm.group(1), 16)) if 0x21 <= int(hm.group(1), 16) <= 0x7E else hm.group(0), dec)
+                if "&" in nxt:
+                    nxt = re.sub(r"(?i)&#(?:92|x5c);|&bsol;", "\\\\", nxt)
+                    nxt = re.sub(r"(?i)&#(?:47|x2f);|&sol;", "/", nxt)
                 if nxt == dec:
                     break
                 dec = nxt

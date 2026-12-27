@@ -351,6 +351,13 @@ mod tests {
         );
         assert!(!enc_rt.contains("secret.txt"));
         assert!(enc_rt.contains("/rootfs%5cetc"));
+        let uni = scrub_user_paths("/home%u005calice/x /home%u002falice/x /home&#92;alice/x /home&bsol;alice/x /root%u005csecret.txt /root&#92;secret.txt /rootfs /root-cert.pem /rootfs\\etc /rootfs%u005cetc");
+        assert!(!uni.to_ascii_lowercase().contains("alice"));
+        assert!(!uni.contains("secret.txt"));
+        assert!(uni.contains("/rootfs "));
+        assert!(uni.contains("/root-cert.pem"));
+        assert!(uni.contains("/rootfs\\etc"));
+        assert!(uni.contains("/rootfs%u005cetc"));
         assert!(lit.contains("/rootfs "));
         assert!(lit.contains("/root-cert.pem"));
         assert!(lit.contains("/rootfs\\etc"));
