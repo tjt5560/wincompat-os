@@ -85,7 +85,7 @@ def classify(path: str) -> str:
 
 
 _PII_PATH_RE = re.compile(
-    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|/root(?:/[^/\\\s'"\):]+)?(?![A-Za-z0-9_.-])|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    r"""(?:/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|/root(?:/[^/\\\s'"\):]+)?(?![A-Za-z0-9_-])|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
     re.IGNORECASE,
 )
 
