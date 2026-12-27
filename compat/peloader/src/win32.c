@@ -68,6 +68,7 @@ static const char *g_cmdline = "";
 #define WIN32_HMOD_RPCRT4 ((HANDLE)0x42)
 #define WIN32_HMOD_CRYPT32 ((HANDLE)0x43)
 #define WIN32_HMOD_UXTHEME ((HANDLE)0x44)
+#define WIN32_HMOD_DWMAPI ((HANDLE)0x45)
 
 typedef struct {
     DWORD dwLowDateTime;
@@ -324,6 +325,7 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
     if (strcasecmp(name, "rpcrt4.dll") == 0 || strcasecmp(name, "rpcrt4") == 0) return WIN32_HMOD_RPCRT4;
     if (strcasecmp(name, "crypt32.dll") == 0 || strcasecmp(name, "crypt32") == 0) return WIN32_HMOD_CRYPT32;
     if (strcasecmp(name, "uxtheme.dll") == 0 || strcasecmp(name, "uxtheme") == 0) return WIN32_HMOD_UXTHEME;
+    if (strcasecmp(name, "dwmapi.dll") == 0 || strcasecmp(name, "dwmapi") == 0) return WIN32_HMOD_DWMAPI;
     g_last_error = ERROR_MOD_NOT_FOUND;
     return NULL;
 }
@@ -372,6 +374,7 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
     else if (hModule == WIN32_HMOD_RPCRT4) dll = "rpcrt4.dll";
     else if (hModule == WIN32_HMOD_CRYPT32) dll = "crypt32.dll";
     else if (hModule == WIN32_HMOD_UXTHEME) dll = "uxtheme.dll";
+    else if (hModule == WIN32_HMOD_DWMAPI) dll = "dwmapi.dll";
     else {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -4796,6 +4799,49 @@ static WINAPI int fc_SystemParametersInfoForDpi(uint32_t a0, uint32_t a1, void *
     return 0;
 }
 
+/* Unavailable desktop window manager calls. No caller memory is read, changed, or freed. */
+static WINAPI int fc_DwmDefWindowProc(void * a0, uint32_t a1, uintptr_t a2, intptr_t a3, void * a4)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int32_t fc_DwmExtendFrameIntoClientArea(void * a0, const void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI int32_t fc_DwmGetColorizationColor(void * a0, void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI int32_t fc_DwmGetWindowAttribute(void * a0, uint32_t a1, void * a2, uint32_t a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI int32_t fc_DwmIsCompositionEnabled(void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI int32_t fc_DwmSetWindowAttribute(void * a0, uint32_t a1, const void * a2, uint32_t a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -5059,6 +5105,12 @@ static const export_entry exports[] = {
     {"user32.dll", "PhysicalToLogicalPoint", (void *)fc_PhysicalToLogicalPoint},
     {"user32.dll", "SetGestureConfig", (void *)fc_SetGestureConfig},
     {"user32.dll", "SystemParametersInfoForDpi", (void *)fc_SystemParametersInfoForDpi},
+    {"dwmapi.dll", "DwmDefWindowProc", (void *)fc_DwmDefWindowProc},
+    {"dwmapi.dll", "DwmExtendFrameIntoClientArea", (void *)fc_DwmExtendFrameIntoClientArea},
+    {"dwmapi.dll", "DwmGetColorizationColor", (void *)fc_DwmGetColorizationColor},
+    {"dwmapi.dll", "DwmGetWindowAttribute", (void *)fc_DwmGetWindowAttribute},
+    {"dwmapi.dll", "DwmIsCompositionEnabled", (void *)fc_DwmIsCompositionEnabled},
+    {"dwmapi.dll", "DwmSetWindowAttribute", (void *)fc_DwmSetWindowAttribute},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

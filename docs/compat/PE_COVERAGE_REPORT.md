@@ -9,7 +9,7 @@ make -C compat/peloader && python3 compat/peloader/tools/corpus_coverage.py --wr
 ```
 
 This is a static report of what each binary asks of the platform. "implemented" counts imports
-that the 253-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
+that the 259-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
 The apps themselves are verified by the Wine guest checks (`kernel/boot/guest/wcos-wine-tests.sh`
 and `docs/compat/COMPATIBILITY_STATUS.md`).
 The ten `wininet.dll` shims are fail-closed: every call returns failure with error 12163 (disconnected).
@@ -26,14 +26,15 @@ The ten WinSCP delay-import shims (`kernel32.dll`, `advapi32.dll`, `rpcrt4.dll`)
 The eleven WinSCP `crypt32.dll` shims are also fail-closed: every call fails, returns no certificate or store, and changes no caller memory.
 The eleven WinSCP `uxtheme.dll` shims are also fail-closed: every call fails, draws nothing, returns no theme or paint object, and changes no caller memory.
 The ten WinSCP `user32.dll` DPI and gesture shims are also fail-closed: every call fails and changes no caller memory.
+The six WinSCP `dwmapi.dll` shims are also fail-closed: every call fails and changes no caller memory.
 
 ## Summary
 
 - Entries parsed: 25/25 (skipped: 0, parse errors: 0)
-- Total ordinary imports: 15176 (846 resolved by M0 shim); total delay imports: 231
-- Delay imports with a matching M0 shim: 209/231 (static match; the loader binds delay imports at load time for x86-64 images and rejects unresolved ones unless --lenient is used)
+- Total ordinary imports: 15176 (853 resolved by M0 shim); total delay imports: 231
+- Delay imports with a matching M0 shim: 215/231 (static match; the loader binds delay imports at load time for x86-64 images and rejects unresolved ones unless --lenient is used)
 - Unique imported DLLs: 113
-- Unique imported Win32 APIs: 10721 (254 resolved by M0 shim)
+- Unique imported Win32 APIs: 10721 (260 resolved by M0 shim)
 
 ## Per-binary import and directory summary
 
@@ -50,12 +51,12 @@ The ten WinSCP `user32.dll` DPI and gesture shims are also fail-closed: every ca
 | `jq-1.8.2` | jq JSON processor (jq-windows-amd64.exe) | jq.exe | PE32+ | 29/214 (13.6%) | 0 | 0 | 3 | none |
 | `ripgrep-16.0.0` | ripgrep (rg.exe, x64 MSVC build) | rg.exe | PE32+ | 35/131 (26.7%) | 1 | 0 | 0 | none |
 | `psftp-0.85` | PuTTY SFTP client (psftp.exe, x64) | psftp.exe | PE32+ | 36/157 (22.9%) | 0 | 0 | - | none |
-| `sumatrapdf-3.6.1-x64` | SumatraPDF portable PDF reader (SumatraPDF.exe, x64) | SumatraPDF.exe | PE32+ | 60/595 (10.1%) | 139 | 0 | 0 | none |
+| `sumatrapdf-3.6.1-x64` | SumatraPDF portable PDF reader (SumatraPDF.exe, x64) | SumatraPDF.exe | PE32+ | 62/595 (10.4%) | 139 | 0 | 0 | none |
 | `age-1.4.0-x64` | age file encryption tool (age.exe, x64, Go) | age.exe | PE32+ | 12/48 (25.0%) | 0 | 0 | - | none |
-| `windirstat-2.9.3-x64` | WinDirStat portable (WinDirStat.exe, x64) | WinDirStat.exe | PE32+ | 96/578 (16.6%) | 24 | 0 | 2 | none |
+| `windirstat-2.9.3-x64` | WinDirStat portable (WinDirStat.exe, x64) | WinDirStat.exe | PE32+ | 97/578 (16.8%) | 24 | 0 | 2 | none |
 | `syncthing-2.2.0-x64` | Syncthing (syncthing.exe, x64, Go) | syncthing.exe | PE32+ | 28/139 (20.1%) | 0 | 9 | 2 | none |
-| `notepadpp-x64-8.9.9.1` | Notepad++ portable, x64 (whole folder) | notepad++.exe | PE32+ | 70/633 (11.1%) | 0 | 0 | 0 | none |
-| `notepadpp-x86-8.9.9.1` | Notepad++ portable, 32-bit (whole folder) | notepad++.exe | PE32 | 70/627 (11.2%) | 0 | 0 | 0 | none |
+| `notepadpp-x64-8.9.9.1` | Notepad++ portable, x64 (whole folder) | notepad++.exe | PE32+ | 72/633 (11.4%) | 0 | 0 | 0 | none |
+| `notepadpp-x86-8.9.9.1` | Notepad++ portable, 32-bit (whole folder) | notepad++.exe | PE32 | 72/627 (11.5%) | 0 | 0 | 0 | none |
 | `winscp-portable-6.7.2` | WinSCP portable, 32-bit (whole folder) | WinSCP.exe | PE32 | 52/887 (5.9%) | 67 | 647 | 0 | none |
 | `keepassxc-portable-2.7.12` | KeePassXC portable, 64-bit (whole folder) | KeePassXC-2.7.12-Win64/KeePassXC.exe | PE32+ | 1/3913 (0.0%) | 0 | 46 | 0 | none |
 | `peazip-portable-11.5.0` | PeaZip portable, 64-bit (whole folder, LCL) | peazip_portable-11.5.0.WIN64/peazip.exe | PE32+ | 48/522 (9.2%) | 0 | 0 | 1 | none |
