@@ -53,6 +53,7 @@ static const char *g_cmdline = "";
 #define WIN32_HMOD_BCRYPT ((HANDLE)0x33)
 #define WIN32_HMOD_MSIMG32 ((HANDLE)0x34)
 #define WIN32_HMOD_GDI32 ((HANDLE)0x35)
+#define WIN32_HMOD_WININET ((HANDLE)0x36)
 #define WIN32_HMOD_SELF ((HANDLE)0x40)
 
 typedef struct {
@@ -296,6 +297,7 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
     if (strcasecmp(name, "bcrypt.dll") == 0 || strcasecmp(name, "bcrypt") == 0) return WIN32_HMOD_BCRYPT;
     if (strcasecmp(name, "msimg32.dll") == 0 || strcasecmp(name, "msimg32") == 0) return WIN32_HMOD_MSIMG32;
     if (strcasecmp(name, "gdi32.dll") == 0 || strcasecmp(name, "gdi32") == 0) return WIN32_HMOD_GDI32;
+    if (strcasecmp(name, "wininet.dll") == 0 || strcasecmp(name, "wininet") == 0) return WIN32_HMOD_WININET;
     g_last_error = ERROR_MOD_NOT_FOUND;
     return NULL;
 }
@@ -330,6 +332,7 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
     else if (hModule == WIN32_HMOD_BCRYPT) dll = "bcrypt.dll";
     else if (hModule == WIN32_HMOD_MSIMG32) dll = "msimg32.dll";
     else if (hModule == WIN32_HMOD_GDI32) dll = "gdi32.dll";
+    else if (hModule == WIN32_HMOD_WININET) dll = "wininet.dll";
     else {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -2988,6 +2991,79 @@ static WINAPI int32_t shl_UrlEscapeW(const uint16_t *url, uint16_t *escaped, DWO
     return 0;
 }
 
+/* WinINet: the diagnostic loader is offline. Every function fails with
+ * ERROR_INTERNET_DISCONNECTED and no Internet handle is ever created. */
+#define WINET_DISCONNECTED 12163U
+
+static WINAPI HANDLE net_InternetOpenW(const uint16_t *agent, DWORD access, const uint16_t *proxy,
+                                       const uint16_t *bypass, DWORD flags)
+{
+    (void)agent; (void)access; (void)proxy; (void)bypass; (void)flags;
+    g_last_error = WINET_DISCONNECTED;
+    return NULL;
+}
+static WINAPI HANDLE net_InternetConnectW(HANDLE h, const uint16_t *server, uint16_t port,
+                                          const uint16_t *user, const uint16_t *password,
+                                          DWORD service, DWORD flags, uintptr_t context)
+{
+    (void)h; (void)server; (void)port; (void)user; (void)password; (void)service; (void)flags; (void)context;
+    g_last_error = WINET_DISCONNECTED;
+    return NULL;
+}
+static WINAPI HANDLE net_HttpOpenRequestW(HANDLE h, const uint16_t *verb, const uint16_t *object,
+                                          const uint16_t *version, const uint16_t *referrer,
+                                          const uint16_t **accept, DWORD flags, uintptr_t context)
+{
+    (void)h; (void)verb; (void)object; (void)version; (void)referrer; (void)accept; (void)flags; (void)context;
+    g_last_error = WINET_DISCONNECTED;
+    return NULL;
+}
+static WINAPI BOOL net_HttpSendRequestA(HANDLE h, const char *headers, DWORD headers_len,
+                                        void *optional, DWORD optional_len)
+{
+    (void)h; (void)headers; (void)headers_len; (void)optional; (void)optional_len;
+    g_last_error = WINET_DISCONNECTED;
+    return 0;
+}
+static WINAPI HANDLE net_InternetOpenUrlW(HANDLE h, const uint16_t *url, const uint16_t *headers,
+                                          DWORD headers_len, DWORD flags, uintptr_t context)
+{
+    (void)h; (void)url; (void)headers; (void)headers_len; (void)flags; (void)context;
+    g_last_error = WINET_DISCONNECTED;
+    return NULL;
+}
+static WINAPI BOOL net_InternetReadFile(HANDLE h, void *buffer, DWORD size, DWORD *read_bytes)
+{
+    (void)h; (void)buffer; (void)size;
+    if (read_bytes) *read_bytes = 0;
+    g_last_error = WINET_DISCONNECTED;
+    return 0;
+}
+static WINAPI BOOL net_HttpQueryInfoW(HANDLE h, DWORD level, void *buffer, DWORD *buffer_len, DWORD *index)
+{
+    (void)h; (void)level; (void)buffer; (void)buffer_len; (void)index;
+    g_last_error = WINET_DISCONNECTED;
+    return 0;
+}
+static WINAPI BOOL net_InternetSetOptionW(HANDLE h, DWORD option, void *buffer, DWORD buffer_len)
+{
+    (void)h; (void)option; (void)buffer; (void)buffer_len;
+    g_last_error = WINET_DISCONNECTED;
+    return 0;
+}
+static WINAPI BOOL net_InternetGetLastResponseInfoA(DWORD *error, char *buffer, DWORD *buffer_len)
+{
+    (void)error; (void)buffer; (void)buffer_len;
+    g_last_error = WINET_DISCONNECTED;
+    return 0;
+}
+static WINAPI BOOL net_InternetCloseHandle(HANDLE h)
+{
+    (void)h;
+    g_last_error = WINET_DISCONNECTED;
+    return 0;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -3071,6 +3147,16 @@ static const export_entry exports[] = {
     {"shlwapi.dll", "SHDeleteValueW", (void *)shl_SHDeleteValueW},
     {"shlwapi.dll", "SHDeleteKeyW", (void *)shl_SHDeleteKeyW},
     {"shlwapi.dll", "UrlEscapeW", (void *)shl_UrlEscapeW},
+    {"wininet.dll", "InternetOpenW", (void *)net_InternetOpenW},
+    {"wininet.dll", "InternetConnectW", (void *)net_InternetConnectW},
+    {"wininet.dll", "HttpOpenRequestW", (void *)net_HttpOpenRequestW},
+    {"wininet.dll", "HttpSendRequestA", (void *)net_HttpSendRequestA},
+    {"wininet.dll", "InternetOpenUrlW", (void *)net_InternetOpenUrlW},
+    {"wininet.dll", "InternetReadFile", (void *)net_InternetReadFile},
+    {"wininet.dll", "HttpQueryInfoW", (void *)net_HttpQueryInfoW},
+    {"wininet.dll", "InternetSetOptionW", (void *)net_InternetSetOptionW},
+    {"wininet.dll", "InternetGetLastResponseInfoA", (void *)net_InternetGetLastResponseInfoA},
+    {"wininet.dll", "InternetCloseHandle", (void *)net_InternetCloseHandle},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

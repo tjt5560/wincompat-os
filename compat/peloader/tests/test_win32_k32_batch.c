@@ -49,7 +49,7 @@ static void *resolve_k32(const char *name)
 
 int main(void)
 {
-    check(win32_export_count() == 73, "win32_export_count == 73");
+    check(win32_export_count() == 83, "win32_export_count == 83");
 
     typedef DWORD (WINAPI *fn_GetLastError)(void);
     typedef void (WINAPI *fn_SetLastError)(DWORD);
