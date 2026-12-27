@@ -286,9 +286,10 @@ static void test_delay(int is64, int rva_based)
     CHECK(!strcmp(r.dll[2], "USERENV.dll") && !strcmp(r.name[2], "GetUserProfileDirectoryW") && r.hint[2] == 9 && r.iat[2] == 0x1440);
     /* the ordinary import walker must not see delay imports */
     CHECK(pe_foreach_import(&img, NULL, NULL, err, sizeof err) == 0);
-    /* the resolver knows ExitProcess and not GetUserProfileDirectoryW */
+    /* the resolver knows ExitProcess and GetUserProfileDirectoryW, but not other USERENV functions */
     CHECK(win32_resolve(r.dll[0], r.name[0], (uint16_t)r.hint[0], 0) != NULL);
-    CHECK(win32_resolve(r.dll[2], r.name[2], (uint16_t)r.hint[2], 0) == NULL);
+    CHECK(win32_resolve(r.dll[2], r.name[2], (uint16_t)r.hint[2], 0) != NULL);
+    CHECK(win32_resolve(r.dll[2], "GetUserProfileDirectoryA", 0, 0) == NULL);
 }
 
 static void expect_delay_fail(const char *what, void (*mut)(synth *), int is64, int rva_based)

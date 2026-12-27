@@ -214,6 +214,7 @@ class TestNotreadyBrokerPeloaderAndCompatListStrictParityContract(unittest.TestC
             "compat/peloader/tests/test_win32_msimg32.c",
             "compat/peloader/tests/test_win32_shlwapi_registry.c",
             "compat/peloader/tests/test_win32_wininet.c",
+            "compat/peloader/tests/test_win32_failclosed.c",
             "compat/peloader/tests/test_win32_oleaut32.c",
             "compat/peloader/fixtures/src/hello_crt.c",
             "compat/peloader/fixtures/src/hello_min.c",

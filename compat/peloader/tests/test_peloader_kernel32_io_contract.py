@@ -60,7 +60,7 @@ class TestKernel32IoContract(unittest.TestCase):
                             str(PE / "fixtures" / "bin" / "hello_crt.exe")],
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(json.loads(p.stdout)["coverage"]["resolver_exports"], 88)
+        self.assertEqual(json.loads(p.stdout)["coverage"]["resolver_exports"], 96)
 
         generator = self.build("dirs", PE / "tests" / "test_pe_dirs.c")
         synth = self.dir / "synth"
@@ -85,7 +85,7 @@ class TestKernel32IoContract(unittest.TestCase):
         summary = json.loads(p.stdout)["summary"]
         self.assertEqual(summary["parsed"], 1)
         self.assertEqual(summary["total_delay_imports"], 3)
-        self.assertEqual(summary["total_delay_implemented"], 1)
+        self.assertEqual(summary["total_delay_implemented"], 2)
 
 
 if __name__ == "__main__":

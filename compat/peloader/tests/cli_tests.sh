@@ -327,10 +327,10 @@ if [ -n "$SYN" ] && [ -d "$SYN" ] && command -v python3 >/dev/null 2>&1; then
   for v in delay32 delay64 delay_va32; do
     rc=0; out=$("$BIN" --coverage --json "$SYN/$v.exe") || rc=$?
     check "$v: dlls and functions" jq_py "$rc == 0 and [x['name'] for x in d['delay_imports']['dlls']]==['KERNEL32.dll','USERENV.dll'] and d['delay_imports']['total']==3 and d['delay_imports']['error'] is None" <<<"$out"
-    check "$v: shim coverage marks ExitProcess implemented" jq_py "d['coverage']['delay_implemented']==1 and d['coverage']['delay_missing']==2 and d['coverage']['delay_total']==3 and d['delay_imports']['dlls'][0]['functions'][0]['implemented'] is True and d['delay_imports']['dlls'][1]['functions'][0]['implemented'] is False and d['imports']['total']==0" <<<"$out"
+    check "$v: shim coverage marks ExitProcess and GetUserProfileDirectoryW implemented" jq_py "d['coverage']['delay_implemented']==2 and d['coverage']['delay_missing']==1 and d['coverage']['delay_total']==3 and d['delay_imports']['dlls'][0]['functions'][0]['implemented'] is True and d['delay_imports']['dlls'][0]['functions'][1]['implemented'] is False and d['delay_imports']['dlls'][1]['functions'][0]['implemented'] is True and d['imports']['total']==0" <<<"$out"
   done
   out=$("$BIN" --coverage "$SYN/delay64.exe")
-  check "delay64: text report" grep -q "Win32 delay-import coverage: 1/3" <<<"$out"
+  check "delay64: text report" grep -q "Win32 delay-import coverage: 2/3" <<<"$out"
   out=$("$BIN" --json "$SYN/delay64.exe")
   check "delay64: no implemented flags without --coverage" bash -c '! grep -q "\"implemented\"" ' <<<"$out"
   # malformed directories: the report still prints (exit 0) and carries the error in the failing section only

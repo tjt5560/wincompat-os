@@ -55,6 +55,11 @@ static const char *g_cmdline = "";
 #define WIN32_HMOD_GDI32 ((HANDLE)0x35)
 #define WIN32_HMOD_WININET ((HANDLE)0x36)
 #define WIN32_HMOD_OLEAUT32 ((HANDLE)0x37)
+#define WIN32_HMOD_COMDLG32 ((HANDLE)0x38)
+#define WIN32_HMOD_USERENV ((HANDLE)0x39)
+#define WIN32_HMOD_POWRPROF ((HANDLE)0x3a)
+#define WIN32_HMOD_VIRTDISK ((HANDLE)0x3b)
+#define WIN32_HMOD_MPR ((HANDLE)0x3c)
 #define WIN32_HMOD_SELF ((HANDLE)0x40)
 
 typedef struct {
@@ -300,6 +305,11 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
     if (strcasecmp(name, "gdi32.dll") == 0 || strcasecmp(name, "gdi32") == 0) return WIN32_HMOD_GDI32;
     if (strcasecmp(name, "wininet.dll") == 0 || strcasecmp(name, "wininet") == 0) return WIN32_HMOD_WININET;
     if (strcasecmp(name, "oleaut32.dll") == 0 || strcasecmp(name, "oleaut32") == 0) return WIN32_HMOD_OLEAUT32;
+    if (strcasecmp(name, "comdlg32.dll") == 0 || strcasecmp(name, "comdlg32") == 0) return WIN32_HMOD_COMDLG32;
+    if (strcasecmp(name, "userenv.dll") == 0 || strcasecmp(name, "userenv") == 0) return WIN32_HMOD_USERENV;
+    if (strcasecmp(name, "powrprof.dll") == 0 || strcasecmp(name, "powrprof") == 0) return WIN32_HMOD_POWRPROF;
+    if (strcasecmp(name, "virtdisk.dll") == 0 || strcasecmp(name, "virtdisk") == 0) return WIN32_HMOD_VIRTDISK;
+    if (strcasecmp(name, "mpr.dll") == 0 || strcasecmp(name, "mpr") == 0) return WIN32_HMOD_MPR;
     g_last_error = ERROR_MOD_NOT_FOUND;
     return NULL;
 }
@@ -336,6 +346,11 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
     else if (hModule == WIN32_HMOD_GDI32) dll = "gdi32.dll";
     else if (hModule == WIN32_HMOD_WININET) dll = "wininet.dll";
     else if (hModule == WIN32_HMOD_OLEAUT32) dll = "oleaut32.dll";
+    else if (hModule == WIN32_HMOD_COMDLG32) dll = "comdlg32.dll";
+    else if (hModule == WIN32_HMOD_USERENV) dll = "userenv.dll";
+    else if (hModule == WIN32_HMOD_POWRPROF) dll = "powrprof.dll";
+    else if (hModule == WIN32_HMOD_VIRTDISK) dll = "virtdisk.dll";
+    else if (hModule == WIN32_HMOD_MPR) dll = "mpr.dll";
     else {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -3544,6 +3559,64 @@ static WINAPI int32_t oa_VariantChangeType(oa_variant *dest, const oa_variant *s
 #undef OA_READ
 #undef OA_WRITE
 
+/* Unavailable dialogs, user profiles, power information, virtual disks and network drives. */
+static WINAPI BOOL fc_ChooseColorW(void *color)
+{
+    (void)color;
+    g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
+    return 0;
+}
+
+static WINAPI BOOL fc_GetSaveFileNameW(void *file)
+{
+    (void)file;
+    g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
+    return 0;
+}
+
+static WINAPI BOOL fc_GetOpenFileNameW(void *file)
+{
+    (void)file;
+    g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
+    return 0;
+}
+
+static WINAPI BOOL fc_GetUserProfileDirectoryW(HANDLE token, uint16_t *dir, DWORD *size)
+{
+    (void)token; (void)dir; (void)size;
+    g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
+    return 0;
+}
+
+static WINAPI int32_t fc_CallNtPowerInformation(int32_t level, void *input, DWORD input_len, void *output, DWORD output_len)
+{
+    (void)level; (void)input; (void)input_len; (void)output; (void)output_len;
+    g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
+    return (int32_t)0xC00000BBU; /* STATUS_NOT_SUPPORTED */
+}
+
+static WINAPI DWORD fc_OpenVirtualDisk(void *storage, const uint16_t *path, DWORD access, DWORD flags, void *params, HANDLE *handle)
+{
+    (void)storage; (void)path; (void)access; (void)flags; (void)params;
+    g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
+    if (handle) *handle = NULL;
+    return 50U;
+}
+
+static WINAPI DWORD fc_CompactVirtualDisk(HANDLE handle, DWORD flags, void *params, void *overlapped)
+{
+    (void)handle; (void)flags; (void)params; (void)overlapped;
+    g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
+    return 50U;
+}
+
+static WINAPI DWORD fc_WNetAddConnection2W(void *resource, const uint16_t *password, const uint16_t *user, DWORD flags)
+{
+    (void)resource; (void)password; (void)user; (void)flags;
+    g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
+    return 50U;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -3642,6 +3715,14 @@ static const export_entry exports[] = {
     {"oleaut32.dll", "VariantInit", (void *)oa_VariantInit},
     {"oleaut32.dll", "VariantClear", (void *)oa_VariantClear},
     {"oleaut32.dll", "VariantChangeType", (void *)oa_VariantChangeType},
+    {"comdlg32.dll", "ChooseColorW", (void *)fc_ChooseColorW},
+    {"comdlg32.dll", "GetSaveFileNameW", (void *)fc_GetSaveFileNameW},
+    {"comdlg32.dll", "GetOpenFileNameW", (void *)fc_GetOpenFileNameW},
+    {"userenv.dll", "GetUserProfileDirectoryW", (void *)fc_GetUserProfileDirectoryW},
+    {"powrprof.dll", "CallNtPowerInformation", (void *)fc_CallNtPowerInformation},
+    {"virtdisk.dll", "OpenVirtualDisk", (void *)fc_OpenVirtualDisk},
+    {"virtdisk.dll", "CompactVirtualDisk", (void *)fc_CompactVirtualDisk},
+    {"mpr.dll", "WNetAddConnection2W", (void *)fc_WNetAddConnection2W},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)
