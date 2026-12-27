@@ -501,7 +501,7 @@ int main(void)
     H m = GetModule("OLEAUT32.dll");
     CHECK(m != NULL);
     for (size_t i = 0; i < 5; i++) CHECK(m && GetProc(m, names[i]) == fns[i]);
-    CHECK(win32_resolve("shlwapi.dll", NULL, 219, 1) == NULL);
+    CHECK(win32_resolve("shlwapi.dll", NULL, 218, 1) == NULL);
     CHECK(win32_resolve("shlwapi.dll", NULL, 2, 1) == NULL);
     CHECK(win32_resolve("oleaut32.dll", NULL, 4, 1) == NULL);
     CHECK(win32_resolve("", NULL, 2, 1) == NULL);

@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 96-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 103-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,7 +74,7 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 96-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 103-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **File, console and event shims:** `GetCommandLineW` returns the command line as UTF-16.
@@ -94,7 +94,7 @@ imports and through `GetProcAddress`. `PathAppendW` appends beneath the first pa
 `.` and `..` components; its destination holds 260 UTF-16 units, and it leaves the destination unchanged on failure.
 `PathIsNetworkPathW` recognizes UNC paths only. `PathFileExistsW` uses the same host path rules as `CreateFileW`.
 `PathMatchSpecW` supports semicolon-separated patterns with `*` and `?`, folding ASCII and Latin-1 letter case;
-it matches `*.*` only against names containing a dot. Other SHLWAPI functions and SHLWAPI ordinal imports remain unresolved.
+it matches `*.*` only against names containing a dot. Other SHLWAPI functions remain unresolved, as do SHLWAPI ordinal imports other than 219 (`QISearch`).
 
 **SHLWAPI string shims:** `StrStrW` finds the first case-sensitive occurrence of a UTF-16 substring,
 `StrStrIW` finds the first case-insensitive occurrence, and `StrRStrIW` finds the last case-insensitive occurrence.
@@ -120,7 +120,7 @@ rectangles outside the source bitmap return failure. There is still no display d
 in-memory registry under the predefined root keys. Key and value names are case-insensitive, setting a value creates
 missing subkeys, and deleting a key removes its descendants. The registry is limited to 64 MiB, is cleared for each
 program run, and is not shared with Wine or written to disk. `UrlEscapeW` percent-encodes URLs with the documented
-escape flags. SHLWAPI ordinal 219 is `QISearch`, a separate COM interface lookup function, and remains unresolved.
+escape flags. SHLWAPI ordinal 219 is `QISearch`, a separate COM interface lookup function described below.
 
 **WinINet shims:** The diagnostic loader has no network access. `InternetOpenW`, `InternetConnectW`,
 `HttpOpenRequestW` and `InternetOpenUrlW` always return NULL, and `HttpSendRequestA`, `InternetReadFile`,
@@ -131,8 +131,7 @@ other output buffers are left unchanged. These imports are counted as resolved b
 do not provide working network functionality.
 
 **OLEAUT32 shims:** `SysAllocString`, `SysFreeString`, `VariantInit`, `VariantClear` and `VariantChangeType`
-resolve by name and by ordinals 2, 6, 8, 9 and 12, for both ordinary and delay-load imports. Other ordinal imports,
-including SHLWAPI ordinal 219 (`QISearch`), remain unresolved. Strings use the standard BSTR length prefix.
+resolve by name and by ordinals 2, 6, 8, 9 and 12, for both ordinary and delay-load imports. SHLWAPI ordinal 219 (`QISearch`) also resolves; all other ordinal imports remain unresolved. Strings use the standard BSTR length prefix.
 At most 2,048 strings and 16 MiB in total are allocated, and each string holds at most 1 MiB of UTF-16 data;
 remaining strings are released at the start and end of each program run. Variants support empty and null values,
 signed and unsigned integers, single and double floating-point values, booleans and strings. Arrays, references,
@@ -146,6 +145,14 @@ and `CompactVirtualDisk`, and `mpr.dll` `WNetAddConnection2W` always fail. They 
 `CallNtPowerInformation` returns `STATUS_NOT_SUPPORTED` (0xC00000BB). `OpenVirtualDisk` clears a non-null output handle.
 Other caller data is left unchanged, and no dialogs, disks or network connections are opened. These imports count as
 resolved because they bind to a shim, but they do not provide the corresponding functionality.
+
+**Unavailable COM, internet session and UI Automation shims:** `shlwapi.dll` `QISearch` (by name and ordinal 219),
+`urlmon.dll` `CoInternetGetSession`, and `uiautomationcore.dll` `UiaRaiseStructureChangedEvent`,
+`UiaGetReservedNotSupportedValue`, `UiaRaiseAutomationEvent`, `UiaReturnRawElementProvider` and `UiaHostProviderFromHwnd`
+always fail. `QISearch` returns `E_NOINTERFACE`; `UiaReturnRawElementProvider` returns zero, exposing no provider;
+the others return `E_NOTIMPL`. All seven set the last error to 50 (`ERROR_NOT_SUPPORTED`) and clear non-null output
+pointers. They do not inspect input objects, create internet sessions or send accessibility events. They count as
+resolved because they bind to a shim, but they do not provide the corresponding functionality. GDI+ remains unresolved.
 
 **Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), SEH/unwind tables, DLL loading,
 resources, or threads, so normal CRT programs don't run. Delay imports are bound at load time through the same resolver as ordinary imports; unresolved delay imports

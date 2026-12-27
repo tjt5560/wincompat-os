@@ -60,6 +60,8 @@ static const char *g_cmdline = "";
 #define WIN32_HMOD_POWRPROF ((HANDLE)0x3a)
 #define WIN32_HMOD_VIRTDISK ((HANDLE)0x3b)
 #define WIN32_HMOD_MPR ((HANDLE)0x3c)
+#define WIN32_HMOD_URLMON ((HANDLE)0x3d)
+#define WIN32_HMOD_UIAUTOMATIONCORE ((HANDLE)0x3e)
 #define WIN32_HMOD_SELF ((HANDLE)0x40)
 
 typedef struct {
@@ -310,6 +312,8 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
     if (strcasecmp(name, "powrprof.dll") == 0 || strcasecmp(name, "powrprof") == 0) return WIN32_HMOD_POWRPROF;
     if (strcasecmp(name, "virtdisk.dll") == 0 || strcasecmp(name, "virtdisk") == 0) return WIN32_HMOD_VIRTDISK;
     if (strcasecmp(name, "mpr.dll") == 0 || strcasecmp(name, "mpr") == 0) return WIN32_HMOD_MPR;
+    if (strcasecmp(name, "urlmon.dll") == 0 || strcasecmp(name, "urlmon") == 0) return WIN32_HMOD_URLMON;
+    if (strcasecmp(name, "uiautomationcore.dll") == 0 || strcasecmp(name, "uiautomationcore") == 0) return WIN32_HMOD_UIAUTOMATIONCORE;
     g_last_error = ERROR_MOD_NOT_FOUND;
     return NULL;
 }
@@ -351,6 +355,8 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
     else if (hModule == WIN32_HMOD_POWRPROF) dll = "powrprof.dll";
     else if (hModule == WIN32_HMOD_VIRTDISK) dll = "virtdisk.dll";
     else if (hModule == WIN32_HMOD_MPR) dll = "mpr.dll";
+    else if (hModule == WIN32_HMOD_URLMON) dll = "urlmon.dll";
+    else if (hModule == WIN32_HMOD_UIAUTOMATIONCORE) dll = "uiautomationcore.dll";
     else {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -3617,6 +3623,62 @@ static WINAPI DWORD fc_WNetAddConnection2W(void *resource, const uint16_t *passw
     return 50U;
 }
 
+/* Unavailable COM interface lookup, internet sessions and UI Automation. */
+#define FC_E_NOINTERFACE ((int32_t)0x80004002U)
+#define FC_E_NOTIMPL ((int32_t)0x80004001U)
+
+static WINAPI int32_t fc_QISearch(void *object, const void *table, const void *iid, void **out)
+{
+    (void)object; (void)table; (void)iid;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_E_NOINTERFACE;
+}
+
+static WINAPI int32_t fc_CoInternetGetSession(DWORD mode, void **out, DWORD reserved)
+{
+    (void)mode; (void)reserved;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_E_NOTIMPL;
+}
+
+static WINAPI int32_t fc_UiaRaiseStructureChangedEvent(void *provider, int32_t type, int32_t *runtime_id, int32_t length)
+{
+    (void)provider; (void)type; (void)runtime_id; (void)length;
+    g_last_error = 50U;
+    return FC_E_NOTIMPL;
+}
+
+static WINAPI int32_t fc_UiaGetReservedNotSupportedValue(void **out)
+{
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_E_NOTIMPL;
+}
+
+static WINAPI int32_t fc_UiaRaiseAutomationEvent(void *provider, int32_t event)
+{
+    (void)provider; (void)event;
+    g_last_error = 50U;
+    return FC_E_NOTIMPL;
+}
+
+static WINAPI intptr_t fc_UiaReturnRawElementProvider(HANDLE hwnd, uintptr_t wparam, intptr_t lparam, void *element)
+{
+    (void)hwnd; (void)wparam; (void)lparam; (void)element;
+    g_last_error = 50U;
+    return 0; /* No provider is exposed to the client. */
+}
+
+static WINAPI int32_t fc_UiaHostProviderFromHwnd(HANDLE hwnd, void **out)
+{
+    (void)hwnd;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_E_NOTIMPL;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -3723,6 +3785,13 @@ static const export_entry exports[] = {
     {"virtdisk.dll", "OpenVirtualDisk", (void *)fc_OpenVirtualDisk},
     {"virtdisk.dll", "CompactVirtualDisk", (void *)fc_CompactVirtualDisk},
     {"mpr.dll", "WNetAddConnection2W", (void *)fc_WNetAddConnection2W},
+    {"shlwapi.dll", "QISearch", (void *)fc_QISearch},
+    {"urlmon.dll", "CoInternetGetSession", (void *)fc_CoInternetGetSession},
+    {"uiautomationcore.dll", "UiaRaiseStructureChangedEvent", (void *)fc_UiaRaiseStructureChangedEvent},
+    {"uiautomationcore.dll", "UiaGetReservedNotSupportedValue", (void *)fc_UiaGetReservedNotSupportedValue},
+    {"uiautomationcore.dll", "UiaRaiseAutomationEvent", (void *)fc_UiaRaiseAutomationEvent},
+    {"uiautomationcore.dll", "UiaReturnRawElementProvider", (void *)fc_UiaReturnRawElementProvider},
+    {"uiautomationcore.dll", "UiaHostProviderFromHwnd", (void *)fc_UiaHostProviderFromHwnd},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)
@@ -3737,6 +3806,8 @@ void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_
         default: return NULL;
         }
     }
+    if (dll && *dll && by_ordinal && strcasecmp(dll, "shlwapi.dll") == 0 && ordinal == 219)
+        return (void *)fc_QISearch;
     if (!dll || !*dll || by_ordinal || !name || !*name) return NULL;
     for (size_t i = 0; i < sizeof exports / sizeof exports[0]; i++)
         if (strcasecmp(dll, exports[i].dll) == 0 && strcmp(name, exports[i].name) == 0) return exports[i].fn;

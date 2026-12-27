@@ -461,7 +461,7 @@ int main(void)
     CHECK(GetProc(m, "SHDeleteKeyA") == NULL);
     CHECK(win32_resolve("kernel32.dll", "PathAppendW", 0, 0) == NULL);
     CHECK(win32_resolve("shlwapi.dll", "pathappendw", 0, 0) == NULL);
-    CHECK(win32_resolve("shlwapi.dll", NULL, 219, 1) == NULL);
+    CHECK(win32_resolve("shlwapi.dll", NULL, 218, 1) == NULL);
 
     test_strings();
     test_delay();

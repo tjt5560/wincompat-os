@@ -432,17 +432,17 @@ static void test_delay(void)
                           .unimplemented_stub = win32_unimplemented_stub(), .quiet = 1};
         CHECK(pe_parse(&img, s.buf, sizeof s.buf, err, sizeof err) == 0);
         int rc = pe_load(&img, &o, &l, err, sizeof err);
-        if (k >= 5) {
+        if (k > 5) {
             CHECK(rc != 0);
             if (rc == 0) pe_unload(&l);
             continue;
         }
         CHECK(rc == 0);
-        if (rc != 0) { fprintf(stderr, "load %s: %s\n", names[k], err); continue; }
+        if (rc != 0) { fprintf(stderr, "load %s: %s\n", k == 5 ? "QISearch" : names[k], err); continue; }
         uint64_t a, b;
         memcpy(&a, l.base + IAT, 8);
         memcpy(&b, l.base + ORDINARY_IAT, 8);
-        CHECK(a == (uint64_t)(uintptr_t)res("shlwapi.dll", names[k]));
+        CHECK(a == (uint64_t)(uintptr_t)res("shlwapi.dll", k == 5 ? "QISearch" : names[k]));
         CHECK(a == b);
         CHECK(l.delay_imports_bound == 2 && l.imports_unresolved == 0);
         pe_unload(&l);
