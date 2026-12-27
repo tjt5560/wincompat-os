@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-26 (Saturday)
+- 11:13 PM ET · Compat — Completed the 23:09 EST host-only percent-encoded path PII-scrubbing wave (`0f074973`, zero QEMU, zero network): added token-level percent-decode-on-match wrappers to all 3 Compat C scrubbers (`compat/peloader/src/win32.c`, `compat/peloader/src/main.c`, `compat/apps/helpers/wcos-wintext.c`) and all 35 Compat Python scrubbers (including `compat/apps/compat_report.py` `redact_text` and `compat/apps/crash_explainer.py` `scrub_pii`) so percent-encoded user paths and `file:///%72oot/...` URIs redact cleanly while preserving `/rootfs` and `/root-cert.pem` (literal and encoded), backed by standalone contract `compat/peloader/tests/test_compat_percent_encoded_path_pii_negative_contract.py`.
 
 - 11:15 PM ET · Security — Closed the percent-encoded user-path PII gap (`/home%2F<user>/x`, `/home%2f<user>/x`, `%2Fhome%2F<user>/x`, `file:///%72oot/secret.txt`) across all 49 Security Python scrubbers (51 functions), both shell scrubbers (`install-extras.sh`, `firewall/guest/common.sh`), and `security/rust-verifier/src/{lib,error}.rs` via per-token ASCII percent-decode-on-match while preserving `/rootfs`, `/root-cert.pem`, and their encoded forms verbatim, with standalone negative contract `security/scanner-proto/tests/test_security_percent_encoded_path_pii_contract.py` (12cfc4c4).
 
