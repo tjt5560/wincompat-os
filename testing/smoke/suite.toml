@@ -11358,3 +11358,21 @@ timeout_sec = 120
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.system-check-display-connectors-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_system_check_display_connectors_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.release-security-preflight-source-bundle-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_release_security_preflight_source_bundle_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
