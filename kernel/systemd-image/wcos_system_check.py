@@ -544,12 +544,12 @@ def _numeric_suffix_key(name: str, prefix: str) -> tuple[int, str]:
     return (10**9, name)
 
 
-def _inspect_webcams(sysfs_root: Path) -> dict[str, Any]:
-    """Read video device driver links without opening cameras or reading device attributes."""
+def _inspect_class_drivers(sysfs_root: Path, class_name: str, prefix: str) -> dict[str, Any]:
+    """Read device driver links without opening devices or reading device attributes."""
     def result(status: str, devices: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         return {"status": status, "informational": True, "devices": devices or []}
 
-    root = sysfs_root / "class" / "video4linux"
+    root = sysfs_root / "class" / class_name
     try:
         mode = os.lstat(root).st_mode
     except FileNotFoundError:
@@ -559,7 +559,7 @@ def _inspect_webcams(sysfs_root: Path) -> dict[str, Any]:
     if not stat.S_ISDIR(mode):
         return result("unavailable")
     try:
-        names = [name for name in os.listdir(root) if re.fullmatch(r"video[0-9]+", name)]
+        names = [name for name in os.listdir(root) if re.fullmatch(prefix + r"[0-9]+", name)]
     except FileNotFoundError:
         return result("unavailable")
     except OSError:
@@ -595,10 +595,15 @@ def _inspect_webcams(sysfs_root: Path) -> dict[str, Any]:
                 if not driver:
                     return result("unreadable")
                 break
-            devices.append({"video": name, "driver": driver, "bound": driver is not None})
+            devices.append({prefix: name, "driver": driver, "bound": driver is not None})
     except OSError:
         return result("unreadable")
     return result("detected" if devices else "none_detected", devices)
+
+
+def _inspect_webcams(sysfs_root: Path) -> dict[str, Any]:
+    """Read video device driver links without opening cameras or reading device attributes."""
+    return _inspect_class_drivers(sysfs_root, "video4linux", "video")
 
 
 def inspect_peripherals(*, sysfs_root: Path, dev_root: Path) -> dict[str, Any]:
@@ -769,6 +774,7 @@ def inspect_peripherals(*, sysfs_root: Path, dev_root: Path) -> dict[str, Any]:
         "thermal": thermal_info,
         "power_supply": power_supply_info,
         "webcams": _inspect_webcams(sysfs_root),
+        "input_devices": _inspect_class_drivers(sysfs_root, "input", "input"),
     }
 
 def inspect_dmesg_errors(

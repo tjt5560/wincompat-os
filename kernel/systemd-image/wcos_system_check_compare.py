@@ -470,57 +470,57 @@ def _compare_audio(before, after):
     return result
 
 
-def _webcams(report, label):
+def _class_devices(report, label, section, prefix, kind):
     peripherals = report.get("details", {}).get("peripherals")
-    if not isinstance(peripherals, dict) or "webcams" not in peripherals:
+    if not isinstance(peripherals, dict) or section not in peripherals:
         return "unknown", MISSING
-    data = _obj(peripherals["webcams"], f"{label} webcams")
+    data = _obj(peripherals[section], f"{label} {section}")
     status = data.get("status")
     if not isinstance(status, str) or status not in (
         "detected", "none_detected", "unavailable", "unreadable", "unknown", "skip", "not_installed"
     ):
-        raise CompareError(f"{label} webcams has an invalid status")
+        raise CompareError(f"{label} {section} has an invalid status")
     if peripherals.get("status") in ("skip", "not_installed", "unknown"):
         return "unknown", MISSING
     if status not in ("detected", "none_detected"):
         return status, MISSING
     devices = {}
     unknown = False
-    for item in _list(data.get("devices"), f"{label} webcam devices"):
-        _obj(item, f"{label} webcam devices")
-        video = item.get("video")
-        if not isinstance(video, str) or not re.fullmatch(r"video[0-9]+", video):
-            raise CompareError(f"{label} webcam entry has an invalid video device")
+    for item in _list(data.get("devices"), f"{label} {kind} devices"):
+        _obj(item, f"{label} {kind} devices")
+        video = item.get(prefix)
+        if not isinstance(video, str) or not re.fullmatch(prefix + r"[0-9]+", video):
+            raise CompareError(f"{label} {kind} entry has an invalid {prefix} device")
         if video in devices:
-            raise CompareError(f"{label} webcam entries contain a duplicate video device")
+            raise CompareError(f"{label} {kind} entries contain a duplicate {prefix} device")
         if "driver" not in item:
             unknown = True
             devices[video] = None
             continue
         driver = item["driver"]
         if driver is not None and (not isinstance(driver, str) or not driver):
-            raise CompareError(f"{label} webcam entry has an invalid driver")
+            raise CompareError(f"{label} {kind} entry has an invalid driver")
         bound = driver is not None
         if "bound" in item and (not isinstance(item["bound"], bool) or item["bound"] != bound):
-            raise CompareError(f"{label} webcam entry has inconsistent driver information")
+            raise CompareError(f"{label} {kind} entry has inconsistent driver information")
         devices[video] = {"driver": driver, "bound": bound}
     if (status == "detected") != bool(devices):
-        raise CompareError(f"{label} webcams has an inconsistent status")
+        raise CompareError(f"{label} {section} has an inconsistent status")
     if unknown:
         return "unknown", MISSING
     return status, devices
 
 
-def _compare_webcams(before, after):
-    a_status, a = _webcams(before, "before report")
-    b_status, b = _webcams(after, "after report")
+def _compare_class_devices(before, after, section, prefix, kind):
+    a_status, a = _class_devices(before, "before report", section, prefix, kind)
+    b_status, b = _class_devices(after, "after report", section, prefix, kind)
     result = {"change": "unknown", "informational": True, "devices": []}
     if a is MISSING or b is MISSING:
         result["before"] = a_status
         result["after"] = b_status
         return result
     for video in sorted(set(a) | set(b), key=lambda name: (len(name), name)):
-        ident = {"video": video}
+        ident = {prefix: video}
         if video not in a:
             result["devices"].append({"device": ident, "change": "added", "before": None, "after": b[video]})
         elif video not in b:
@@ -529,6 +529,10 @@ def _compare_webcams(before, after):
             result["devices"].append({"device": ident, **_diff(a[video], b[video])})
     result["change"] = _aggregate(result["devices"])
     return result
+
+
+def _compare_webcams(before, after):
+    return _compare_class_devices(before, after, "webcams", "video", "webcam")
 
 
 def compare(before, after):
@@ -615,6 +619,7 @@ def compare(before, after):
         "usb_interface_drivers": usb_interfaces,
         "audio_cards": _compare_audio(a, b),
         "webcams": _compare_webcams(a, b),
+        "input_devices": _compare_class_devices(a, b, "input_devices", "input", "input"),
         "modules": driver_fields,
         "ab_driver_readiness": ab_fields,
         "note": "Loaded modules and USB devices are recorded as limited samples in saved reports.",
@@ -679,6 +684,8 @@ def _scrub_result(result, scrubber):
     audio_cards["cards"] = [clean_diff(e) for e in audio_cards["cards"]]
     webcams = drivers["webcams"]
     webcams["devices"] = [clean_diff(e) for e in webcams["devices"]]
+    input_devices = drivers["input_devices"]
+    input_devices["devices"] = [clean_diff(e) for e in input_devices["devices"]]
     for group in (drivers["modules"], drivers["ab_driver_readiness"], result["firmware"]["fields"]):
         for key, entry in group.items():
             group[key] = clean_diff(entry)
