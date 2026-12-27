@@ -645,11 +645,141 @@ def check_firmware_license_gate(firmware_root: str, build_manifest: str) -> dict
     return gate
 
 
+_SOURCE_BUNDLE_CHECK = r"""
+import importlib.util, json, sys
+from pathlib import Path
+
+def fail(message):
+    print(json.dumps({"passed": False, "errors": [message]}))
+    raise SystemExit(2)
+
+try:
+    helper, repo, manifest, firmware_root = sys.argv[1:]
+    spec = importlib.util.spec_from_file_location("_wcos_preflight_source_bundle", helper)
+    bundle = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = bundle
+    spec.loader.exec_module(bundle)
+    path = bundle.audit._parse_cli_path(manifest, "source_bundle_manifest")
+    saved = bundle._load_manifest(path)
+    firmware = saved.get("firmware")
+    if not isinstance(firmware, dict) or not firmware:
+        fail("source bundle manifest has no firmware section")
+    current = bundle.audit._collect_firmware_licenses(firmware_root)
+    for item in current["files"]:
+        item["bundle_path"] = "licenses/firmware/" + item["path"][len("usr/share/licenses/wcos-firmware/"):]
+    errors = []
+    if bundle._canonical(firmware.get("files")) != bundle._canonical(current["files"]):
+        errors.append("staged firmware license documents no longer match the source bundle manifest")
+    if bundle._canonical(firmware.get("firmware_manifest")) != bundle._canonical(current["firmware_manifest"]):
+        errors.append("staged firmware manifest no longer matches the source bundle manifest")
+    if errors:
+        print(json.dumps({"passed": False, "errors": errors}))
+        raise SystemExit(2)
+    verified = bundle.verify_manifest(Path(repo), path, firmware_root=firmware_root)
+    if bundle._canonical(verified) != bundle._canonical(saved):
+        fail("source bundle manifest changed during verification")
+    fw = verified.get("firmware")
+    if not isinstance(fw, dict) or not fw:
+        fail("source bundle manifest has no firmware section")
+    if (fw.get("review_status") != "pending_human_review"
+            or fw.get("status") != "PENDING_HUMAN_SIGNOFF"
+            or fw.get("human_signoff_required") is not True
+            or fw.get("redistribution_approved") is not False
+            or verified.get("public_release_human_review_still_required") is not True):
+        fail("source bundle manifest must keep firmware review pending human review")
+    after = bundle.audit._collect_firmware_licenses(firmware_root)
+    for item in after["files"]:
+        item["bundle_path"] = "licenses/firmware/" + item["path"][len("usr/share/licenses/wcos-firmware/"):]
+    if bundle._canonical(after["files"]) != bundle._canonical(fw.get("files")) or (
+            bundle._canonical(after["firmware_manifest"]) != bundle._canonical(fw.get("firmware_manifest"))):
+        fail("staged firmware license documents no longer match the source bundle manifest")
+    print(json.dumps({
+        "passed": True,
+        "errors": [],
+        "manifest_sha256": verified["manifest_sha256"],
+        "firmware_files": [
+            {"path": item["path"], "kind": item["kind"], "sha256": item["sha256"]}
+            for item in fw["files"]
+        ],
+    }))
+except SystemExit:
+    raise
+except Exception as exc:
+    message = str(exc)
+    try:
+        message = bundle.audit._scrub_user_path(message)
+    except Exception:
+        pass
+    fail("source bundle manifest verification failed: " + message)
+"""
+
+
+def check_source_bundle_manifest_gate(
+    repo_root: Path, source_bundle_manifest: str | Path, firmware_root: str | Path,
+) -> dict[str, Any]:
+    """Verify a saved source bundle manifest against the staged firmware documents."""
+    gate: dict[str, Any] = {
+        "passed": False,
+        "status": "FAIL",
+        "review_status": "pending_human_review",
+        "redistribution_approved": False,
+        "errors": [],
+    }
+    try:
+        manifest = _parse_cli_path(source_bundle_manifest, "source_bundle_manifest")
+        firmware = _parse_cli_path(firmware_root, "firmware_root")
+        env = dict(os.environ)
+        env.pop("PYTHONPATH", None)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        result = subprocess.run(
+            [
+                sys.executable, "-B", "-c", _SOURCE_BUNDLE_CHECK,
+                str(HERE / "source_bundle_manifest.py"), str(repo_root),
+                os.fspath(manifest), os.fspath(firmware),
+            ],
+            capture_output=True, text=True, timeout=120, env=env, check=False,
+        )
+        doc = json.loads(result.stdout)
+    except PreflightError as exc:
+        gate["errors"].append(_scrub_user_path(exc))
+        return gate
+    except (OSError, ValueError, UnicodeError, subprocess.SubprocessError, RecursionError):
+        gate["errors"].append("source bundle manifest verification could not run or returned an invalid report")
+        return gate
+
+    if (not isinstance(doc, dict) or not isinstance(doc.get("passed"), bool)
+            or not isinstance(doc.get("errors"), list)
+            or not all(isinstance(e, str) for e in doc["errors"])):
+        gate["errors"].append("source bundle manifest verification returned an invalid report")
+        return gate
+    if result.returncode != 0 or not doc["passed"] or doc["errors"]:
+        gate["errors"].extend(_scrub_user_path(e) for e in doc["errors"])
+        if not gate["errors"]:
+            gate["errors"].append("source bundle manifest verification failed")
+        return gate
+    digest = doc.get("manifest_sha256")
+    files = doc.get("firmware_files")
+    if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or not isinstance(files, list) or not files
+            or not all(isinstance(f, dict) and set(f) == {"path", "kind", "sha256"}
+                       and all(isinstance(v, str) for v in f.values()) for f in files)):
+        gate["errors"].append("source bundle manifest verification returned an invalid report")
+        return gate
+    gate["manifest_sha256"] = digest
+    gate["firmware_files"] = [
+        {k: _scrub_user_path(v) for k, v in f.items()} for f in files
+    ]
+    gate["passed"] = True
+    gate["status"] = "PASS"
+    return gate
+
+
 def run_release_security_preflight(
     repo_root: Path,
     *,
     firmware_root: str | None = None,
     firmware_build_manifest: str | None = None,
+    source_bundle_manifest: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run all automated Section 1 release-security preflight checks and track Section 2 human gates."""
     _check_safe_path(repo_root, "repo_root")
@@ -668,6 +798,11 @@ def run_release_security_preflight(
         if firmware_root is None or firmware_build_manifest is None:
             raise PreflightError("firmware", "--firmware-root and --firmware-build-manifest must be given together")
         checks["firmware_license_audit"] = check_firmware_license_gate(firmware_root, firmware_build_manifest)
+    if source_bundle_manifest is not None:
+        if firmware_root is None:
+            raise PreflightError("source_bundle_manifest", "--source-bundle-manifest requires --firmware-root")
+        checks["source_bundle_manifest"] = check_source_bundle_manifest_gate(
+            root, source_bundle_manifest, firmware_root)
     failing = [name for name, res in checks.items() if not res.get("passed")]
     human_gates = build_remaining_human_gates()
     if firmware_requested:
@@ -711,8 +846,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--firmware-root", default=None, help="Optional staged root for the firmware license audit")
     ap.add_argument("--firmware-build-manifest", default=None,
                     help="Build manifest with firmware records; required with --firmware-root")
+    ap.add_argument("--source-bundle-manifest", default=None,
+                    help="Optional saved source bundle manifest to verify; requires --firmware-root")
     os.umask(0o077)
     args = ap.parse_args(argv)
+    if args.source_bundle_manifest is not None and args.firmware_root is None:
+        ap.error("--source-bundle-manifest requires --firmware-root")
     if (args.firmware_root is None) != (args.firmware_build_manifest is None):
         ap.error("--firmware-root and --firmware-build-manifest must be given together")
 
@@ -726,10 +865,19 @@ def main(argv: list[str] | None = None) -> int:
                     _parse_cli_path(args.firmware_build_manifest, "firmware_build_manifest"))))
                 if out == fw_build or out == fw_root or fw_root in out.parents:
                     raise PreflightError("output_path", "output must not overwrite the firmware root or its build manifest")
+            extra: dict[str, Any] = {}
+            if args.source_bundle_manifest is not None:
+                saved = _parse_cli_path(args.source_bundle_manifest, "source_bundle_manifest")
+                if args.out is not None:
+                    out = _parse_cli_path(args.out, "output_path")
+                    if out.resolve() == saved.resolve():
+                        raise PreflightError("output_path", "output must not overwrite the source bundle manifest")
+                extra["source_bundle_manifest"] = args.source_bundle_manifest
             report = run_release_security_preflight(
                 repo_root,
                 firmware_root=args.firmware_root,
                 firmware_build_manifest=args.firmware_build_manifest,
+                **extra,
             )
         else:
             report = run_release_security_preflight(repo_root)
