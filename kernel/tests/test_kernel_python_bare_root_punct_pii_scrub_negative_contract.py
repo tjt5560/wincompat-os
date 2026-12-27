@@ -15,7 +15,7 @@ import sys
 import unittest
 
 REPO = Path(__file__).resolve().parents[2]
-BARE_ROOT_LEAK_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])/root(?=/|$|[\s'\"\\,;:.)\]])")
+BARE_ROOT_LEAK_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])/root(?![A-Za-z0-9_-])")
 
 MODULES = (
     "kernel/baseline/compare-baselines.py",
@@ -87,6 +87,10 @@ class TestKernelPythonBareRootPunctPiiScrubNegativeContract(unittest.TestCase):
             "/root]",
             "[/ROOT]",
             "bad path (/root) and /root] and /root.",
+            "/root!",
+            "blocked /ROOT!",
+            "/root?",
+            "check /ROOT?",
         )
         preserve_samples = (
             "/rootfs",

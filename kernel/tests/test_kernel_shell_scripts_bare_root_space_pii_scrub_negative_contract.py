@@ -13,7 +13,7 @@ import subprocess
 import unittest
 
 REPO = Path(__file__).resolve().parents[2]
-BARE_ROOT_LEAK_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])/root(?=/|$|[\s'\"\\,;:.)\]])")
+BARE_ROOT_LEAK_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])/root(?![A-Za-z0-9_-])")
 FUNC_DEF_RE = re.compile(r"(?ms)^([A-Za-z_][A-Za-z0-9_]*scrub[A-Za-z0-9_]*)\s*\(\)\s*\{.*?\n\}")
 
 
@@ -57,6 +57,10 @@ class TestKernelShellScriptsBareRootSpacePiiScrubNegativeContract(unittest.TestC
             "(/ROOT)",
             "/root]",
             "[/ROOT]",
+            "/root!",
+            "blocked /ROOT!",
+            "/root?",
+            "check /ROOT?",
             "/root/SecretRootAcct/file.bin",
             "/ROOT/SecretRootAcct/file.bin",
             "/Home/MixedCaseUser/file.bin",

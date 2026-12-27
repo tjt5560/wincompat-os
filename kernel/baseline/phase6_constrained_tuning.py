@@ -252,7 +252,7 @@ def compare_pair(
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+|(?<![A-Za-z0-9_])/root(?:/[^/\\\s'"\,;]*|(?=$|[\s'"\\,;:.)\]]))""",
+    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+|(?<![A-Za-z0-9_])/root(?:/[^/\\\s'"\,;]*|(?![A-Za-z0-9_-]))""",
     re.IGNORECASE,
 )
 
