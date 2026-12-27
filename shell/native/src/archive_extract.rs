@@ -42,6 +42,7 @@ struct State {
     scanned_sha256: Option<String>,
     staging_base: PathBuf,
     saving: bool,
+    saved_copy: Option<SavedCopy>,
 }
 
 struct Shared {
@@ -297,6 +298,7 @@ impl ArchiveExtractPreview {
                 scanned_sha256: None,
                 staging_base: request.base.clone(),
                 saving: false,
+                saved_copy: None,
             }),
             changed: Condvar::new(),
         });
@@ -1202,6 +1204,15 @@ fn save_worker(request: &SaveRequest, shared: &Shared) -> Result<PathBuf, String
         Ok(()) => {
             if let Some(copy) = pending.as_mut() {
                 copy.active = false;
+                let dir_id = destination_dir
+                    .as_ref()
+                    .and_then(|dir| dir.metadata().ok())
+                    .map(|meta| identity(&meta));
+                s.saved_copy = Some(SavedCopy {
+                    path: request.destination.clone(),
+                    id: copy.id,
+                    dir_id,
+                });
             }
             finish_save(&mut s);
             shared.changed.notify_all();
@@ -1229,5 +1240,41 @@ impl ArchiveExtractPreview {
             .as_ref()
             .and_then(|p| p.parent())
             .map(Path::to_path_buf)
+    }
+}
+
+struct SavedCopy {
+    path: PathBuf,
+    id: (u64, u64),
+    dir_id: Option<(u64, u64)>,
+}
+
+impl ArchiveScanJob {
+    /// Whether this extraction has saved a verified copy.
+    pub fn has_saved_copy(&self) -> bool {
+        self.shared.lock().saved_copy.is_some()
+    }
+
+    /// Check that the most recently saved copy is still where it was saved.
+    /// Only metadata is read; the file is never opened or launched.
+    pub fn saved_copy_target(&self) -> Result<(PathBuf, PathBuf), String> {
+        let s = self.shared.lock();
+        let saved = s
+            .saved_copy
+            .as_ref()
+            .ok_or_else(|| "no saved copy is available".to_string())?;
+        let unavailable =
+            || "The saved copy is unavailable. It may have been moved or removed.".to_string();
+        let (parent, name) = validate_save_destination(&saved.path).map_err(|_| unavailable())?;
+        let dir = open_save_directory(parent, &[]).map_err(|_| unavailable())?;
+        let dir_meta = dir.metadata().map_err(|_| unavailable())?;
+        if saved.dir_id != Some(identity(&dir_meta)) {
+            return Err(unavailable());
+        }
+        let meta = fs::symlink_metadata(anchored(&dir, name)).map_err(|_| unavailable())?;
+        if !meta.is_file() || meta.file_type().is_symlink() || identity(&meta) != saved.id {
+            return Err(unavailable());
+        }
+        Ok((saved.path.clone(), parent.to_path_buf()))
     }
 }

@@ -275,6 +275,7 @@ struct ArchiveScanUi {
     dialog: glib::object::WeakRef<gtk::Window>,
     save: gtk::Button,
     save_status: gtk::Label,
+    show_saved: gtk::Button,
     save_dialog: RefCell<Option<gtk::Window>>,
     saving: RefCell<Option<wcos_shell::files_tabs_archive::archive_extract::ArchiveSaveCopy>>,
     rendered: RefCell<Option<wcos_shell::files_tabs_archive::archive_extract::ArchiveScanState>>,
@@ -679,6 +680,107 @@ impl ArchiveScanUi {
         explorer.win.present();
     }
 
+    fn update_show_saved(&self) {
+        let available = self
+            .job
+            .borrow()
+            .as_ref()
+            .is_some_and(|job| job.has_saved_copy());
+        self.show_saved.set_visible(available);
+        self.show_saved.set_sensitive(available);
+    }
+
+    /// Reveal and select the saved copy in Files without opening it.
+    fn show_saved_copy(&self) {
+        if self.closed.get() {
+            return;
+        }
+        let Some(explorer) = self.explorer.upgrade() else {
+            return;
+        };
+        let unavailable = "The saved copy is unavailable. It may have been moved or removed.";
+        let target = {
+            let job = self.job.borrow();
+            match job.as_ref() {
+                Some(job) => job.saved_copy_target(),
+                None => Err(unavailable.to_string()),
+            }
+        };
+        let (path, folder) = match target {
+            Ok(target) => target,
+            Err(_) => {
+                self.set_save_status(unavailable);
+                return;
+            }
+        };
+        let listed = fsops::list_dir(&folder).is_ok_and(|entries| {
+            entries
+                .iter()
+                .any(|e| e.path == path && !e.is_dir && !e.is_symlink)
+        });
+        if !listed {
+            self.set_save_status(unavailable);
+            return;
+        }
+
+        let previous = explorer.place.borrow().clone();
+        let history = explorer.history.borrow().clone();
+        let future = explorer.future.borrow().clone();
+        let search = explorer.search.text().to_string();
+        let selected: Vec<PathBuf> = explorer.selected().into_iter().map(|r| r.path).collect();
+        let hidden = explorer.revealed_archive_file.borrow().clone();
+
+        *explorer.revealed_archive_file.borrow_mut() = Some(path.clone());
+        explorer.go(Place::Folder(folder), true);
+        let still_available = self
+            .job
+            .borrow()
+            .as_ref()
+            .is_some_and(|job| job.saved_copy_target().is_ok());
+        let position = (0..explorer.selection.n_items()).find(|pos| {
+            explorer
+                .row_at(*pos)
+                .is_some_and(|r| r.path == path && !r.is_dir)
+        });
+        match position {
+            Some(pos) if still_available => {
+                explorer.selection.select_item(pos, true);
+                explorer
+                    .view
+                    .scroll_to(pos, None, gtk::ListScrollFlags::NONE, None);
+                let message = format!(
+                    "Showing saved copy \"{}\". It has not been opened.",
+                    clean(
+                        &path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        200
+                    )
+                );
+                explorer.say(&message);
+                self.set_save_status(&message);
+                explorer.win.present();
+            }
+            _ => {
+                *explorer.revealed_archive_file.borrow_mut() = hidden;
+                *explorer.history.borrow_mut() = history;
+                *explorer.future.borrow_mut() = future;
+                explorer.go(previous, false);
+                explorer.search.set_text(&search);
+                for pos in 0..explorer.selection.n_items() {
+                    if explorer
+                        .row_at(pos)
+                        .is_some_and(|r| selected.contains(&r.path))
+                    {
+                        explorer.selection.select_item(pos, false);
+                    }
+                }
+                self.set_save_status(unavailable);
+            }
+        }
+    }
+
     /// Leave the temporary folder once its staged file is no longer available.
     fn leave_removed_folder(&self, force: bool) {
         use wcos_shell::files_tabs_archive::archive_extract::ArchiveScanState;
@@ -764,6 +866,7 @@ impl ArchiveScanUi {
             return;
         }
         self.poll_save();
+        self.update_show_saved();
         self.leave_removed_folder(false);
         let current = {
             let job = self.job.borrow();
@@ -867,6 +970,7 @@ impl ArchiveScanUi {
         drop(job);
         self.dismiss_save_dialog();
         self.set_save_status("");
+        self.update_show_saved();
         self.leave_removed_folder(true);
         true
     }
@@ -947,6 +1051,11 @@ fn attach_archive_scan(
     let save_status = archive_save_label("");
     save_status.set_visible(false);
     root.append(&save_status);
+    let show_saved = gtk::Button::with_label("Show saved copy");
+    show_saved.set_halign(gtk::Align::Start);
+    show_saved.set_sensitive(false);
+    show_saved.set_visible(false);
+    root.append(&show_saved);
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     actions.append(&scan);
     actions.append(&reveal);
@@ -970,6 +1079,7 @@ fn attach_archive_scan(
         dialog: dialog.downgrade(),
         save: save.clone(),
         save_status,
+        show_saved: show_saved.clone(),
         save_dialog: RefCell::new(None),
         saving: RefCell::new(None),
         rendered: RefCell::new(None),
@@ -1014,6 +1124,13 @@ fn attach_archive_scan(
     save.connect_clicked(move |_| {
         if let Some(ui) = weak.upgrade() {
             ui.choose_save_destination();
+        }
+    });
+
+    let weak = Rc::downgrade(&ui);
+    show_saved.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.show_saved_copy();
         }
     });
 
@@ -1669,7 +1786,9 @@ impl Explorer {
     }
 
     fn go_back(self: &Rc<Self>) {
-        if let Some(p) = self.history.borrow_mut().pop() {
+        // Release the history borrow before navigating, which reads it again.
+        let previous = self.history.borrow_mut().pop();
+        if let Some(p) = previous {
             let current = self.place.borrow().clone();
             self.future.borrow_mut().push(current);
             self.go(p, false);
@@ -1677,7 +1796,8 @@ impl Explorer {
     }
 
     fn go_forward(self: &Rc<Self>) {
-        if let Some(p) = self.future.borrow_mut().pop() {
+        let next = self.future.borrow_mut().pop();
+        if let Some(p) = next {
             let current = self.place.borrow().clone();
             self.history.borrow_mut().push(current);
             self.go(p, false);
