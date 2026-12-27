@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 221-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 232-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,7 +74,7 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 221-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 232-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **File, console and event shims:** `GetCommandLineW` returns the command line as UTF-16.
@@ -233,6 +233,15 @@ detect its failure only through the last error. `RegDeleteKeyExW` and `UuidCreat
 delete a registry key nor create a UUID. These imports can be resolved statically from PE32 images, including both
 RVA-based and address-based delay descriptors. The diagnostic loader still loads and executes only x86-64 PE32+
 images. They count as resolved because they match a shim, but they do not provide the underlying functionality.
+
+**Unavailable WinSCP certificate shims:** `crypt32.dll` provides fail-closed shims for `CertCloseStore`,
+`CertDuplicateCertificateContext`, `CertFindCertificateInStore`, `CertFindChainInStore`,
+`CertFreeCertificateContext`, `CertGetNameStringW`, `CertNameToStrW`, `CertOpenStore`, `CertOpenSystemStoreW`,
+`CryptDecodeObject`, `PFXImportCertStore`. All eleven return zero or `NULL`, set the last error to 50
+(`ERROR_NOT_SUPPORTED`), neither read nor change caller memory, and neither allocate nor free memory. This includes
+previous certificate and chain contexts passed to the search functions. `CertFreeCertificateContext` also returns
+`FALSE`, unlike the Windows function, which always returns nonzero. These imports can be resolved statically from
+PE32 images; the diagnostic loader still loads and executes only x86-64 PE32+ images.
 
 **Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), SEH/unwind tables, DLL loading,
 resources, or threads, so normal CRT programs don't run. Delay imports are bound at load time through the same resolver as ordinary imports; unresolved delay imports

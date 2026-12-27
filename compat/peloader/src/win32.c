@@ -66,6 +66,7 @@ static const char *g_cmdline = "";
 #define WIN32_HMOD_SELF ((HANDLE)0x40)
 #define WIN32_HMOD_ADVAPI32 ((HANDLE)0x41)
 #define WIN32_HMOD_RPCRT4 ((HANDLE)0x42)
+#define WIN32_HMOD_CRYPT32 ((HANDLE)0x43)
 
 typedef struct {
     DWORD dwLowDateTime;
@@ -320,6 +321,7 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
     if (strcasecmp(name, "gdiplus.dll") == 0 || strcasecmp(name, "gdiplus") == 0) return WIN32_HMOD_GDIPLUS;
     if (strcasecmp(name, "advapi32.dll") == 0 || strcasecmp(name, "advapi32") == 0) return WIN32_HMOD_ADVAPI32;
     if (strcasecmp(name, "rpcrt4.dll") == 0 || strcasecmp(name, "rpcrt4") == 0) return WIN32_HMOD_RPCRT4;
+    if (strcasecmp(name, "crypt32.dll") == 0 || strcasecmp(name, "crypt32") == 0) return WIN32_HMOD_CRYPT32;
     g_last_error = ERROR_MOD_NOT_FOUND;
     return NULL;
 }
@@ -366,6 +368,7 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
     else if (hModule == WIN32_HMOD_GDIPLUS) dll = "gdiplus.dll";
     else if (hModule == WIN32_HMOD_ADVAPI32) dll = "advapi32.dll";
     else if (hModule == WIN32_HMOD_RPCRT4) dll = "rpcrt4.dll";
+    else if (hModule == WIN32_HMOD_CRYPT32) dll = "crypt32.dll";
     else {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -4565,6 +4568,84 @@ static WINAPI int32_t fc_UuidCreate(void * a0)
     return 50;
 }
 
+/* Unavailable certificate store calls. No caller memory is read, changed, or freed. */
+static WINAPI int fc_CertCloseStore(void * a0, uint32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI const void * fc_CertDuplicateCertificateContext(const void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return NULL;
+}
+
+static WINAPI const void * fc_CertFindCertificateInStore(void * a0, uint32_t a1, uint32_t a2, uint32_t a3, const void * a4, const void * a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    g_last_error = 50U;
+    return NULL;
+}
+
+static WINAPI const void * fc_CertFindChainInStore(void * a0, uint32_t a1, uint32_t a2, uint32_t a3, const void * a4, const void * a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    g_last_error = 50U;
+    return NULL;
+}
+
+static WINAPI int fc_CertFreeCertificateContext(const void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI uint32_t fc_CertGetNameStringW(const void * a0, uint32_t a1, uint32_t a2, void * a3, void * a4, uint32_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI uint32_t fc_CertNameToStrW(uint32_t a0, void * a1, uint32_t a2, void * a3, uint32_t a4)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI void * fc_CertOpenStore(const void * a0, uint32_t a1, uintptr_t a2, uint32_t a3, const void * a4)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
+    g_last_error = 50U;
+    return NULL;
+}
+
+static WINAPI void * fc_CertOpenSystemStoreW(uintptr_t a0, const void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return NULL;
+}
+
+static WINAPI int fc_CryptDecodeObject(uint32_t a0, const void * a1, const void * a2, uint32_t a3, uint32_t a4, void * a5, void * a6)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI void * fc_PFXImportCertStore(void * a0, const void * a1, uint32_t a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return NULL;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -4796,6 +4877,17 @@ static const export_entry exports[] = {
     {"kernel32.dll", "ProcessIdToSessionId", (void *)fc_ProcessIdToSessionId},
     {"advapi32.dll", "RegDeleteKeyExW", (void *)fc_RegDeleteKeyExW},
     {"rpcrt4.dll", "UuidCreate", (void *)fc_UuidCreate},
+    {"crypt32.dll", "CertCloseStore", (void *)fc_CertCloseStore},
+    {"crypt32.dll", "CertDuplicateCertificateContext", (void *)fc_CertDuplicateCertificateContext},
+    {"crypt32.dll", "CertFindCertificateInStore", (void *)fc_CertFindCertificateInStore},
+    {"crypt32.dll", "CertFindChainInStore", (void *)fc_CertFindChainInStore},
+    {"crypt32.dll", "CertFreeCertificateContext", (void *)fc_CertFreeCertificateContext},
+    {"crypt32.dll", "CertGetNameStringW", (void *)fc_CertGetNameStringW},
+    {"crypt32.dll", "CertNameToStrW", (void *)fc_CertNameToStrW},
+    {"crypt32.dll", "CertOpenStore", (void *)fc_CertOpenStore},
+    {"crypt32.dll", "CertOpenSystemStoreW", (void *)fc_CertOpenSystemStoreW},
+    {"crypt32.dll", "CryptDecodeObject", (void *)fc_CryptDecodeObject},
+    {"crypt32.dll", "PFXImportCertStore", (void *)fc_PFXImportCertStore},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

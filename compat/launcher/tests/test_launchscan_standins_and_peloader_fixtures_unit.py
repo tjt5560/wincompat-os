@@ -205,7 +205,7 @@ class TestLaunchScanStandinsAndPeloaderFixtures(unittest.TestCase):
         self.assertIn("__attribute__((ms_abi))", impl)
         self.assertIn("g_exit_code = 3;", impl)
         exports = re.findall(r'\{"([^"]+\.dll)",\s*"([^"]+)",', impl)
-        self.assertEqual(len(exports), 221, f"unexpected export count: {exports}")
+        self.assertEqual(len(exports), 232, f"unexpected export count: {exports}")
         self.assertEqual(len(set(exports)), len(exports), f"duplicate export entries: {exports}")
         export_pairs = set(exports)
         for needed in (
@@ -388,6 +388,17 @@ class TestLaunchScanStandinsAndPeloaderFixtures(unittest.TestCase):
             ("kernel32.dll", "ProcessIdToSessionId"),
             ("advapi32.dll", "RegDeleteKeyExW"),
             ("rpcrt4.dll", "UuidCreate"),
+            ("crypt32.dll", "CertCloseStore"),
+            ("crypt32.dll", "CertDuplicateCertificateContext"),
+            ("crypt32.dll", "CertFindCertificateInStore"),
+            ("crypt32.dll", "CertFindChainInStore"),
+            ("crypt32.dll", "CertFreeCertificateContext"),
+            ("crypt32.dll", "CertGetNameStringW"),
+            ("crypt32.dll", "CertNameToStrW"),
+            ("crypt32.dll", "CertOpenStore"),
+            ("crypt32.dll", "CertOpenSystemStoreW"),
+            ("crypt32.dll", "CryptDecodeObject"),
+            ("crypt32.dll", "PFXImportCertStore"),
         ):
             self.assertIn(needed, export_pairs)
         # `Beep` is deliberately absent so unimpl.c exercises the trap stub.
