@@ -31,7 +31,7 @@ MAX_CONFIG_BYTES = 8 * 1024 * 1024
 
 
 USER_PATH_PII_RE = re.compile(
-    r"""(/(?:home|Users|run/media|media|mnt)/|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+|(?:(?<=file://localhost)|(?<![A-Za-z0-9_]))/root(?:/[^/\\\s'"\,;]*|(?![A-Za-z0-9_-]))""",
+    r"""([/\\](?:home|Users|run[/\\]media|media|mnt)[/\\]|[A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s'"\,;]+|(?:(?<=file://localhost)|(?<![A-Za-z0-9_]))[/\\]root(?:[/\\][^/\\\s'"\,;]*|(?![A-Za-z0-9_-]))""",
     re.IGNORECASE,
 )
 

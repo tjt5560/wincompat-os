@@ -111,8 +111,8 @@ static void scrub_user_path_once(const char *in, char *out, size_t outsz)
         out[0] = '\0';
         return;
     }
-    static const char *const posix_prefixes[] = {
-        "/home/", "/Users/", "/run/media/", "/media/", "/mnt/"
+    static const char *const posix_names[] = {
+        "home", "Users", "media", "mnt"
     };
     const char *rep = "/<user-dir>";
     size_t rep_len = strlen(rep);
@@ -120,19 +120,33 @@ static void scrub_user_path_once(const char *in, char *out, size_t outsz)
     const char *p = in;
     while (*p && j + 1 < outsz) {
         int matched = 0;
-        for (size_t k = 0; k < sizeof(posix_prefixes) / sizeof(posix_prefixes[0]); k++) {
-            size_t plen = strlen(posix_prefixes[k]);
-            if (strncasecmp(p, posix_prefixes[k], plen) == 0) {
-                const char *q = p + plen;
+        if (p[0] == '/' || p[0] == '\\') {
+            const char *q = NULL;
+            if (strncasecmp(p + 1, "run", 3) == 0 &&
+                (p[4] == '/' || p[4] == '\\') &&
+                strncasecmp(p + 5, "media", 5) == 0 &&
+                (p[10] == '/' || p[10] == '\\')) {
+                q = p + 11;
+            } else {
+                for (size_t k = 0; k < sizeof(posix_names) / sizeof(posix_names[0]); k++) {
+                    size_t nlen = strlen(posix_names[k]);
+                    if (strncasecmp(p + 1, posix_names[k], nlen) == 0 &&
+                        (p[1 + nlen] == '/' || p[1 + nlen] == '\\')) {
+                        q = p + 2 + nlen;
+                        break;
+                    }
+                }
+            }
+            if (q) {
                 while (*q && *q != '/' && *q != '\\' && *q != ' ' && *q != '\t' && *q != ':' && *q != '"' && *q != '\'') q++;
                 for (size_t r = 0; r < rep_len && j + 1 < outsz; r++) out[j++] = rep[r];
                 p = q;
                 matched = 1;
-                break;
             }
         }
         if (matched) continue;
-        if (strncasecmp(p, "/root", 5) == 0 &&
+        if ((p[0] == '/' || p[0] == '\\') &&
+            strncasecmp(p + 1, "root", 4) == 0 &&
             (p == in || !is_root_ident_char((unsigned char)p[-1]) || is_file_localhost_prefix(in, p)) &&
             is_root_after_boundary((unsigned char)p[5])) {
             for (size_t r = 0; r < rep_len && j + 1 < outsz; r++) out[j++] = rep[r];
