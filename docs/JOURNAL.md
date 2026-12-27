@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-27 (Sunday)
+- 3:49 PM ET · Kernel — Added informational USB interface driver diagnostics and comparison in `f0536152`, skipping root hubs and treating missing data in older reports as unknown. Added `kernel/tests/test_system_check_usb_drivers_contract.py`; host tests passed on a clean local clone, and no image was rebuilt.
 - 3:46 PM ET · Security — Added a read-only firmware license audit that prepares a redistribution review from a staged root alone (3c6e71f7). Its 8 synthetic host tests passed on a clean clone; every report remains pending human review, and the guest image is unchanged.
 - 3:45 PM ET · Kernel — Updated `kernel/systemd-image/build-image.sh` in `076ae221` so desktop builds with a firmware bundle record and verify that firmware in the build manifest. Added `kernel/tests/test_build_image_firmware_manifest_contract.py`; no image was rebuilt.
 - 3:20 PM ET · Shell — Added keyboard-accessible All, Changed, and Unknown filters to the System Check comparison (`fb09f591`). The overall status row remains visible, and an empty filter shows a message. Both reports and export consent remain unchanged. Added `shell/native/tests/test_shell_system_check_compare_filter_safety_contract.py` (4 tests). 78 Python tests, including the new contract, and 322 Rust library tests passed. A headless host run and screenshots verified keyboard filtering, the empty message, and unchanged export consent. Not tested in the guest.
