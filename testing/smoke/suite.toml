@@ -10454,3 +10454,30 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.peloader-bcrypt-hash-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_peloader_bcrypt_hash_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.ab-update-plan-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_ab_update_plan_contract.py"
+timeout = 60
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.security-center-app-receipts-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_center_app_receipts_contract.py"
+timeout = 60
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
