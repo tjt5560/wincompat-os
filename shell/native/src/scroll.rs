@@ -19,10 +19,11 @@ fn scroll_hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-fn scroll_decode_percent_with_spans(raw: &str) -> (String, Vec<usize>) {
+fn scroll_decode_percent_once_with_spans(raw: &str) -> (String, Vec<usize>, bool) {
     let bytes = raw.as_bytes();
     let mut decoded = String::with_capacity(raw.len());
     let mut orig_starts = Vec::with_capacity(raw.len().saturating_add(1));
+    let mut changed = false;
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes.get(i) == Some(&b'%') {
@@ -36,6 +37,7 @@ fn scroll_decode_percent_with_spans(raw: &str) -> (String, Vec<usize>) {
                         decoded.push(char::from(val));
                         orig_starts.push(i);
                         i = i.saturating_add(3);
+                        changed = true;
                         continue;
                     }
                 }
@@ -51,6 +53,28 @@ fn scroll_decode_percent_with_spans(raw: &str) -> (String, Vec<usize>) {
         i = i.saturating_add(ch.len_utf8());
     }
     orig_starts.push(raw.len());
+    (decoded, orig_starts, changed)
+}
+
+fn scroll_decode_percent_with_spans(raw: &str) -> (String, Vec<usize>) {
+    let (mut decoded, mut orig_starts, mut changed) = scroll_decode_percent_once_with_spans(raw);
+    for _ in 0..3 {
+        if !changed || !decoded.contains('%') {
+            break;
+        }
+        let (next_decoded, step_starts, next_changed) =
+            scroll_decode_percent_once_with_spans(&decoded);
+        if !next_changed {
+            break;
+        }
+        let mut composed = Vec::with_capacity(step_starts.len());
+        for idx in step_starts {
+            composed.push(orig_starts.get(idx).copied().unwrap_or(raw.len()));
+        }
+        decoded = next_decoded;
+        orig_starts = composed;
+        changed = next_changed;
+    }
     (decoded, orig_starts)
 }
 
@@ -387,6 +411,26 @@ mod tests {
             .to_ascii_lowercase()
             .contains("root"));
         assert!(sanitize_surface_name("file:///%72ootfs/etc/os-release").contains("%72ootfs"));
+        assert!(!sanitize_surface_name("/home%252Falice/x").contains("alice"));
+        assert!(!sanitize_surface_name("/home%252falice/x").contains("alice"));
+        assert!(!sanitize_surface_name("%252Fhome%252Falice/x").contains("alice"));
+        assert!(!sanitize_surface_name("file:///%2572oot/secret.txt")
+            .to_lowercase()
+            .contains("%2572oot"));
+        assert!(sanitize_surface_name("file:///%2572ootfs/etc/os-release").contains("%2572ootfs"));
+        assert_eq!(
+            scrub_surface_user_path("%252Frootfs/etc/os-release"),
+            "%252Frootfs/etc/os-release"
+        );
+        assert_eq!(
+            scrub_surface_user_path("file:///%2572ootfs/etc/os-release"),
+            "file:///%2572ootfs/etc/os-release"
+        );
+        assert_eq!(
+            sanitize_surface_name("%252Froot-cert.pem"),
+            "%252Froot-cert.pem"
+        );
+        assert_eq!(scrub_surface_user_path("100%2525 ok"), "100%2525 ok");
         assert!(sanitize_surface_name("%2Froot-cert.pem").contains("%2Froot-cert.pem"));
         let rootfs_cleaned = sanitize_surface_name("/rootfs/etc/os-release");
         assert!(rootfs_cleaned.contains("rootfs"));

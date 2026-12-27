@@ -24,26 +24,36 @@ def _scrub_pii(text: str) -> str:
     raw = str(text)
     if "%" not in raw:
         return _USER_PATH_RE.sub("<user-path>", raw)
-    decoded_chars = []
-    orig_starts = []
-    i = 0
-    n = len(raw)
-    while i < n:
-        if i + 2 < n and raw[i] == "%":
-            hex_pair = raw[i + 1 : i + 3]
-            if all(ch in "0123456789abcdefABCDEF" for ch in hex_pair):
-                byte_val = int(hex_pair, 16)
-                if 0x20 <= byte_val < 0x7F:
-                    decoded_chars.append(chr(byte_val))
-                    orig_starts.append(i)
-                    i += 3
-                    continue
-        decoded_chars.append(raw[i])
-        orig_starts.append(i)
-        i += 1
-    orig_starts.append(n)
-    decoded = "".join(decoded_chars)
-    matches = list(_USER_PATH_RE.finditer(decoded))
+    cur = raw
+    orig_starts = list(range(len(raw) + 1))
+    for _ in range(4):
+        if "%" not in cur:
+            break
+        decoded_chars = []
+        step_starts = []
+        changed = False
+        i = 0
+        n = len(cur)
+        while i < n:
+            if i + 2 < n and cur[i] == "%":
+                hex_pair = cur[i + 1 : i + 3]
+                if all(ch in "0123456789abcdefABCDEF" for ch in hex_pair):
+                    byte_val = int(hex_pair, 16)
+                    if 0x20 <= byte_val < 0x7F:
+                        decoded_chars.append(chr(byte_val))
+                        step_starts.append(i)
+                        i += 3
+                        changed = True
+                        continue
+            decoded_chars.append(cur[i])
+            step_starts.append(i)
+            i += 1
+        if not changed:
+            break
+        step_starts.append(n)
+        cur = "".join(decoded_chars)
+        orig_starts = [orig_starts[idx] for idx in step_starts]
+    matches = list(_USER_PATH_RE.finditer(cur))
     if not matches:
         return raw
     out = []

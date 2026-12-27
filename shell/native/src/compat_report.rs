@@ -147,10 +147,11 @@ fn report_hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-fn report_decode_percent_with_spans(raw: &str) -> (String, Vec<usize>) {
+fn report_decode_percent_once_with_spans(raw: &str) -> (String, Vec<usize>, bool) {
     let bytes = raw.as_bytes();
     let mut decoded = String::with_capacity(raw.len());
     let mut orig_starts = Vec::with_capacity(raw.len().saturating_add(1));
+    let mut changed = false;
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes.get(i) == Some(&b'%') {
@@ -164,6 +165,7 @@ fn report_decode_percent_with_spans(raw: &str) -> (String, Vec<usize>) {
                         decoded.push(char::from(val));
                         orig_starts.push(i);
                         i = i.saturating_add(3);
+                        changed = true;
                         continue;
                     }
                 }
@@ -179,6 +181,28 @@ fn report_decode_percent_with_spans(raw: &str) -> (String, Vec<usize>) {
         i = i.saturating_add(ch.len_utf8());
     }
     orig_starts.push(raw.len());
+    (decoded, orig_starts, changed)
+}
+
+fn report_decode_percent_with_spans(raw: &str) -> (String, Vec<usize>) {
+    let (mut decoded, mut orig_starts, mut changed) = report_decode_percent_once_with_spans(raw);
+    for _ in 0..3 {
+        if !changed || !decoded.contains('%') {
+            break;
+        }
+        let (next_decoded, step_starts, next_changed) =
+            report_decode_percent_once_with_spans(&decoded);
+        if !next_changed {
+            break;
+        }
+        let mut composed = Vec::with_capacity(step_starts.len());
+        for idx in step_starts {
+            composed.push(orig_starts.get(idx).copied().unwrap_or(raw.len()));
+        }
+        decoded = next_decoded;
+        orig_starts = composed;
+        changed = next_changed;
+    }
     (decoded, orig_starts)
 }
 
@@ -1245,6 +1269,32 @@ mod tests {
         assert!(
             enc_out.contains("%2Froot-cert.pem"),
             "encoded /root-cert.pem mangled: {enc_out}"
+        );
+        let dbl = "double /home%252Falice/x and /home%252falice/x and %252Fhome%252Falice/x and file:///%2572oot/secret.txt; keep file:///%2572ootfs/etc/os-release and %252Frootfs/etc/os-release and %252Froot-cert.pem and 100%2525 ok";
+        let dbl_out = redact_comment(dbl);
+        assert!(
+            !dbl_out.contains("alice"),
+            "double-encoded home leaked: {dbl_out}"
+        );
+        assert!(
+            !dbl_out.contains("%2572oot/"),
+            "double-encoded root leaked: {dbl_out}"
+        );
+        assert!(
+            dbl_out.contains("file:///%2572ootfs/etc/os-release"),
+            "double-encoded rootfs mangled: {dbl_out}"
+        );
+        assert!(
+            dbl_out.contains("%252Frootfs/etc/os-release"),
+            "double-encoded /rootfs mangled: {dbl_out}"
+        );
+        assert!(
+            dbl_out.contains("%252Froot-cert.pem"),
+            "double-encoded /root-cert.pem mangled: {dbl_out}"
+        );
+        assert!(
+            dbl_out.contains("100%2525 ok"),
+            "100%2525 ok mangled: {dbl_out}"
         );
     }
 }
