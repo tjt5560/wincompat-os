@@ -235,19 +235,19 @@ static int win32_is_pct_tok_delim(unsigned char c)
 
 static void win32_scrub_text(const char *src, char *dst, size_t dst_cap)
 {
-    win32_scrub_text_raw(src, dst, dst_cap);
-    if (!dst || dst_cap == 0 || (!strchr(dst, '%') && !strchr(dst, '\\'))) return;
+    if (!dst || dst_cap == 0) return;
+    if (!src || (!strchr(src, '%') && !strchr(src, '\\'))) {
+        win32_scrub_text_raw(src, dst, dst_cap);
+        return;
+    }
 
-    char inbuf[2048];
-    size_t in_len = strlen(dst);
-    if (in_len >= sizeof(inbuf)) return;
-    memcpy(inbuf, dst, in_len + 1);
-
+    char mid[2048];
+    size_t mid_cap = sizeof(mid);
     size_t d = 0;
-    const char *p = inbuf;
-    while (*p && d + 1 < dst_cap) {
+    const char *p = src;
+    while (*p && d + 1 < mid_cap) {
         if (win32_is_pct_tok_delim((unsigned char)*p)) {
-            dst[d++] = *p++;
+            mid[d++] = *p++;
             continue;
         }
         const char *tok_start = p;
@@ -319,11 +319,12 @@ static void win32_scrub_text(const char *src, char *dst, size_t dst_cap)
                 }
             }
         }
-        for (size_t k = 0; k < emit_len && d + 1 < dst_cap; k++) {
-            dst[d++] = emit[k];
+        for (size_t k = 0; k < emit_len && d + 1 < mid_cap; k++) {
+            mid[d++] = emit[k];
         }
     }
-    dst[d] = '\0';
+    mid[d] = '\0';
+    win32_scrub_text_raw(mid, dst, dst_cap);
 }
 
 /* user32!MessageBoxA has no display yet (Graphics M1): log it headlessly and return IDOK. */

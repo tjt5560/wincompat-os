@@ -72,7 +72,7 @@ import sys
 from typing import Any, Sequence
 
 def _scrub_user_path(text: object) -> str:
-    return _scrub_pct_tokens(_scrub_user_path_raw(text), _scrub_user_path_raw)
+    return _scrub_user_path_raw(_scrub_pct_tokens(str(text), _scrub_user_path_raw))
 
 SCHEMA_VERSION = "wcos-compat-feedback-triage-v1"
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]

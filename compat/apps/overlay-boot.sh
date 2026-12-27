@@ -31,9 +31,60 @@ case "$KIND" in suite|probe) ;; *) echo "bad --kind $KIND" >&2; exit 64;; esac
 MAX_LOG_BYTES=$((32 * 1024 * 1024))
 
 scrub_path() {
-  local _sed
+  local s="${1:-}" _sed _expr
   _sed="$(command -v sed 2>/dev/null || { [ -x /usr/bin/sed ] && echo /usr/bin/sed || echo /bin/sed; })"
-  printf '%s' "$1" | "$_sed" -E 's#[A-Za-z]:[/\\]+Users[/\\]+[^]/\\[:space:]"'\''):]+#/<user-dir>#gI; s#/(home|Users|run/media|media|mnt)/[^]/[:space:]"'\''):]+#/<user-dir>#gI; s#/root/[^]/[:space:]"'\''):]+#/<user-dir>#gI; s#/root(/|$|[^A-Za-z0-9_-])#/<user-dir>\1#gI'
+  _expr='s#[A-Za-z]:[/\\]+Users[/\\]+[^]/\\[:space:]"'\''):]+#/<user-dir>#gI; s#[/\\](home|Users|run[/\\]media|media|mnt)[/\\][^]/\\[:space:]"'\''):]+#/<user-dir>#gI; s#[/\\]root[/\\][^]/\\[:space:]"'\''):]+#/<user-dir>#gI; s#[/\\]root($|[^A-Za-z0-9_-])#/<user-dir>\1#gI'
+  if [[ "$s" == *%* ]]; then
+    local out="" rest="$s" tok dec prev pass hex val ch scrubbed tmp i len
+    while [ -n "$rest" ]; do
+      if [[ "$rest" =~ ^([[:space:]]+) ]]; then
+        out+="${BASH_REMATCH[1]}"
+        rest="${rest#"${BASH_REMATCH[1]}"}"
+        continue
+      fi
+      if [[ "$rest" =~ ^([^[:space:]]+) ]]; then
+        tok="${BASH_REMATCH[1]}"
+        rest="${rest#"$tok"}"
+      else
+        break
+      fi
+      if [[ "$tok" == *%* ]]; then
+        dec="$tok"
+        for pass in 1 2 3; do
+          prev="$dec"
+          tmp=""
+          i=0
+          len=${#dec}
+          while [ "$i" -lt "$len" ]; do
+            if [ "${dec:i:1}" = "%" ] && [ $((i + 2)) -lt "$len" ] && [[ "${dec:i+1:2}" =~ ^[0-9A-Fa-f]{2}$ ]]; then
+              hex="${dec:i+1:2}"
+              val=$((16#$hex))
+              if [ "$val" -ge 32 ] && [ "$val" -le 126 ]; then
+                printf -v ch "\x$hex"
+                tmp+="$ch"
+                i=$((i + 3))
+                continue
+              fi
+            fi
+            tmp+="${dec:i:1}"
+            i=$((i + 1))
+          done
+          dec="$tmp"
+          [ "$dec" = "$prev" ] && break
+        done
+        if [ "$dec" != "$tok" ]; then
+          scrubbed="$(printf '%s' "$dec" | "$_sed" -E "$_expr")"
+          if [ "$scrubbed" != "$dec" ]; then
+            out+="$scrubbed"
+            continue
+          fi
+        fi
+      fi
+      out+="$tok"
+    done
+    s="$out"
+  fi
+  printf '%s' "$s" | "$_sed" -E "$_expr"
 }
 
 check_safe_path() {  # LABEL PATH MODE(file|newdir)

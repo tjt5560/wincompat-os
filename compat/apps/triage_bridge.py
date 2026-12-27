@@ -102,7 +102,7 @@ def _scrub_user_path_raw(text: object) -> str:
 
 
 def _scrub_user_path(text: object) -> str:
-    return _scrub_pct_tokens(_scrub_user_path_raw(text), _scrub_user_path_raw)
+    return _scrub_user_path_raw(_scrub_pct_tokens(str(text), _scrub_user_path_raw))
 
 def _raw_cli_path(raw: str) -> pathlib.Path:
     if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):

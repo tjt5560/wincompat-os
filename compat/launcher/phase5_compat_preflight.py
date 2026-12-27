@@ -80,7 +80,7 @@ def _scrub_user_path_raw(text: object) -> str:
 
 
 def _scrub_user_path(text: object) -> str:
-    return _scrub_pct_tokens(_scrub_user_path_raw(text), _scrub_user_path_raw)
+    return _scrub_user_path_raw(_scrub_pct_tokens(str(text), _scrub_user_path_raw))
 
 def _load_module(name: str, path: pathlib.Path) -> Any:
     spec = importlib.util.spec_from_file_location(name, str(path))

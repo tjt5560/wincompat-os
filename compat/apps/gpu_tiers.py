@@ -315,7 +315,7 @@ def _scrub_user_path_raw(text: object) -> str:
 
 
 def _scrub_user_path(text: object) -> str:
-    return _scrub_pct_tokens(_scrub_user_path_raw(text), _scrub_user_path_raw)
+    return _scrub_user_path_raw(_scrub_pct_tokens(str(text), _scrub_user_path_raw))
 
 def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HWCHECK_BYTES) -> dict[str, Any]:
     """Safely read a wcos-hwcheck --json report (O_NOFOLLOW + S_ISREG + size cap).

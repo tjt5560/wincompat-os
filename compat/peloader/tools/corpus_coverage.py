@@ -69,7 +69,7 @@ import tempfile
 import tomllib
 
 def _scrub_user_path(text: object) -> str:
-    return _scrub_pct_tokens(_scrub_user_path_raw(text), _scrub_user_path_raw)
+    return _scrub_user_path_raw(_scrub_pct_tokens(str(text), _scrub_user_path_raw))
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))

@@ -143,7 +143,7 @@ def _scrub_user_path_raw(text: object) -> str:
 
 
 def _scrub_user_path(text: object) -> str:
-    return _scrub_pct_tokens(_scrub_user_path_raw(text), _scrub_user_path_raw)
+    return _scrub_user_path_raw(_scrub_pct_tokens(str(text), _scrub_user_path_raw))
 
 def _assert_safe_path_no_symlinks(path: pathlib.Path, label: str) -> None:
     raw = str(path)

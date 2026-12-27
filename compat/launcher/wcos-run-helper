@@ -150,7 +150,7 @@ def _scrub_user_path_raw(text):
 
 
 def _scrub_user_path(text):
-    return _scrub_pct_tokens(_scrub_user_path_raw(text), _scrub_user_path_raw)
+    return _scrub_user_path_raw(_scrub_pct_tokens(str(text), _scrub_user_path_raw))
 
 def _chmod_best_effort(path, mode):
     try:

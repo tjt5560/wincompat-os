@@ -83,7 +83,7 @@ MISSING_DLL_RE = re.compile(
 
 
 def _scrub_user_path(text: object) -> str:
-    return _scrub_pct_tokens(_scrub_user_path_raw(text), _scrub_user_path_raw)
+    return _scrub_user_path_raw(_scrub_pct_tokens(str(text), _scrub_user_path_raw))
 
 def scrub_pii(text: str, *, max_chars: int = MAX_EXCERPT_CHARS) -> str:
     """Scrub user paths, emails, IPv4 addresses, and token-like strings."""
@@ -98,8 +98,8 @@ def scrub_pii(text: str, *, max_chars: int = MAX_EXCERPT_CHARS) -> str:
         s = TOKEN_RE.sub("<redacted-token>", s)
         return s
 
-    cleaned = _apply_pii_patterns(text)
-    cleaned = _scrub_pct_tokens(cleaned, _apply_pii_patterns)
+    cleaned = _scrub_pct_tokens(text, _apply_pii_patterns)
+    cleaned = _apply_pii_patterns(cleaned)
     cleaned = "".join(ch if ch == "\n" or ord(ch) >= 0x20 else " " for ch in cleaned).strip()
     if len(cleaned) > max_chars:
         cleaned = cleaned[: max_chars - 3].rstrip() + "..."

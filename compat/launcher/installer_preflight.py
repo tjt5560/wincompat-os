@@ -148,7 +148,7 @@ def _scrub_user_path_raw(text: object) -> str:
 
 
 def _scrub_user_path(text: object) -> str:
-    return _scrub_pct_tokens(_scrub_user_path_raw(text), _scrub_user_path_raw)
+    return _scrub_user_path_raw(_scrub_pct_tokens(str(text), _scrub_user_path_raw))
 
 def _invalid(code: str, message: str, path: str) -> dict[str, Any]:
     return {

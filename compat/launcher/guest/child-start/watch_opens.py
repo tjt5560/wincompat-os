@@ -69,7 +69,7 @@ def _scrub_user_paths_raw(text) -> str:
 
 
 def _scrub_user_paths(text) -> str:
-    return _scrub_pct_tokens(_scrub_user_paths_raw(text), _scrub_user_paths_raw)
+    return _scrub_user_paths_raw(_scrub_pct_tokens(str(text), _scrub_user_paths_raw))
 
 _scrub_user_path = _scrub_user_paths
 
