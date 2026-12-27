@@ -51,6 +51,8 @@ static const char *g_cmdline = "";
 #define WIN32_HMOD_USER32 ((HANDLE)0x31)
 #define WIN32_HMOD_SHLWAPI ((HANDLE)0x32)
 #define WIN32_HMOD_BCRYPT ((HANDLE)0x33)
+#define WIN32_HMOD_MSIMG32 ((HANDLE)0x34)
+#define WIN32_HMOD_GDI32 ((HANDLE)0x35)
 #define WIN32_HMOD_SELF ((HANDLE)0x40)
 
 typedef struct {
@@ -292,6 +294,8 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
     if (strcasecmp(name, "user32.dll") == 0 || strcasecmp(name, "user32") == 0) return WIN32_HMOD_USER32;
     if (strcasecmp(name, "shlwapi.dll") == 0 || strcasecmp(name, "shlwapi") == 0) return WIN32_HMOD_SHLWAPI;
     if (strcasecmp(name, "bcrypt.dll") == 0 || strcasecmp(name, "bcrypt") == 0) return WIN32_HMOD_BCRYPT;
+    if (strcasecmp(name, "msimg32.dll") == 0 || strcasecmp(name, "msimg32") == 0) return WIN32_HMOD_MSIMG32;
+    if (strcasecmp(name, "gdi32.dll") == 0 || strcasecmp(name, "gdi32") == 0) return WIN32_HMOD_GDI32;
     g_last_error = ERROR_MOD_NOT_FOUND;
     return NULL;
 }
@@ -324,6 +328,8 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
     else if (hModule == WIN32_HMOD_USER32) dll = "user32.dll";
     else if (hModule == WIN32_HMOD_SHLWAPI) dll = "shlwapi.dll";
     else if (hModule == WIN32_HMOD_BCRYPT) dll = "bcrypt.dll";
+    else if (hModule == WIN32_HMOD_MSIMG32) dll = "msimg32.dll";
+    else if (hModule == WIN32_HMOD_GDI32) dll = "gdi32.dll";
     else {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -833,6 +839,7 @@ static char *g_cmdline_w_src;
 static int g_cleanup_registered;
 
 static void bc_release_all(void);
+static void gd_release_all(void);
 static void wcos_release_objects(void)
 {
     for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++) {
@@ -840,6 +847,7 @@ static void wcos_release_objects(void)
         memset(&g_objects[i], 0, sizeof g_objects[i]);
     }
     bc_release_all();
+    gd_release_all();
 }
 
 static void wcos_cleanup_at_exit(void)
@@ -2167,6 +2175,349 @@ static WINAPI BC_STATUS bc_BCryptGetProperty(HANDLE h, const uint16_t *prop, uin
     return BC_SUCCESS;
 }
 
+/* ---------------- memory bitmaps and msimg32.dll drawing ----------------
+ * API (accessed 2026-12-27):
+ * https://learn.microsoft.com/windows/win32/api/wingdi/nf-wingdi-gradientfill
+ * https://learn.microsoft.com/windows/win32/api/wingdi/nf-wingdi-alphablend
+ * https://learn.microsoft.com/windows/win32/api/wingdi/nf-wingdi-createdibsection
+ * Only 32-bit uncompressed memory bitmaps are supported; there is no display DC. */
+#define GD_MAX_OBJECTS 64
+#define GD_MAX_BYTES (64U * 1024U * 1024U)
+#define GD_DEFAULT_BITMAP ((HANDLE)(uintptr_t)0x50)
+#define GD_DC 1
+#define GD_BITMAP 2
+#define ERROR_NOT_SUPPORTED 50
+
+typedef struct {
+    int kind;
+    uintptr_t id;
+    int32_t width, height;
+    int top_down;
+    uint8_t *pixels;
+    size_t bytes;
+    uintptr_t bitmap; /* selected bitmap for a DC */
+} gd_object;
+
+static gd_object gd_objects[GD_MAX_OBJECTS];
+static uintptr_t gd_serial = 0x20000000;
+
+static void gd_release_all(void)
+{
+    for (size_t i = 0; i < GD_MAX_OBJECTS; i++) free(gd_objects[i].pixels);
+    memset(gd_objects, 0, sizeof gd_objects);
+}
+
+static gd_object *gd_find_id(uintptr_t id, int kind)
+{
+    if (!id) return NULL;
+    for (size_t i = 0; i < GD_MAX_OBJECTS; i++)
+        if (gd_objects[i].kind == kind && gd_objects[i].id == id) return &gd_objects[i];
+    return NULL;
+}
+
+static gd_object *gd_find(HANDLE h, int kind) { return gd_find_id((uintptr_t)h, kind); }
+
+static gd_object *gd_alloc(int kind)
+{
+    if (!wcos_register_cleanup() || gd_serial >= UINTPTR_MAX - 16) {
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return NULL;
+    }
+    for (size_t i = 0; i < GD_MAX_OBJECTS; i++) {
+        if (!gd_objects[i].kind) {
+            memset(&gd_objects[i], 0, sizeof gd_objects[i]);
+            gd_serial += 16;
+            gd_objects[i].id = gd_serial;
+            gd_objects[i].kind = kind;
+            return &gd_objects[i];
+        }
+    }
+    g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+    return NULL;
+}
+
+static gd_object *gd_surface(HANDLE h)
+{
+    gd_object *dc = gd_find(h, GD_DC);
+    if (!dc) { g_last_error = ERROR_INVALID_HANDLE; return NULL; }
+    gd_object *b = gd_find_id(dc->bitmap, GD_BITMAP);
+    if (!b) g_last_error = ERROR_INVALID_HANDLE;
+    return b;
+}
+
+static uint8_t *gd_pixel(gd_object *b, int64_t x, int64_t y)
+{
+    int64_t row = b->top_down ? y : (int64_t)b->height - 1 - y;
+    return b->pixels + ((size_t)row * (size_t)b->width + (size_t)x) * 4;
+}
+
+typedef struct {
+    DWORD size;
+    int32_t width, height;
+    uint16_t planes, bit_count;
+    DWORD compression, size_image;
+    int32_t x_ppm, y_ppm;
+    DWORD clr_used, clr_important;
+} gd_bitmap_header;
+
+static WINAPI HANDLE gd_CreateCompatibleDC(HANDLE h)
+{
+    if (h && !gd_find(h, GD_DC)) { g_last_error = ERROR_INVALID_HANDLE; return NULL; }
+    gd_object *dc = gd_alloc(GD_DC);
+    return dc ? (HANDLE)dc->id : NULL;
+}
+
+static WINAPI HANDLE gd_CreateDIBSection(HANDLE h, const gd_bitmap_header *info, unsigned usage,
+                                         void **bits, HANDLE section, DWORD offset)
+{
+    if (bits) *bits = NULL;
+    if (h && !gd_find(h, GD_DC)) { g_last_error = ERROR_INVALID_HANDLE; return NULL; }
+    if (!info || !bits) { g_last_error = ERROR_INVALID_PARAMETER; return NULL; }
+    if (info->size != sizeof(gd_bitmap_header) || info->width <= 0 || info->height == 0 ||
+        info->height == INT32_MIN || info->planes != 1) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    if (info->bit_count != 32 || info->compression != 0 || usage != 0 || section || offset) {
+        g_last_error = ERROR_NOT_SUPPORTED;
+        return NULL;
+    }
+    uint64_t w = (uint64_t)info->width;
+    uint64_t ht = info->height < 0 ? (uint64_t)(-(int64_t)info->height) : (uint64_t)info->height;
+    size_t used = 0;
+    for (size_t i = 0; i < GD_MAX_OBJECTS; i++)
+        if (gd_objects[i].kind == GD_BITMAP) used += gd_objects[i].bytes;
+    if (w > GD_MAX_BYTES / 4 || ht > GD_MAX_BYTES / (w * 4) ||
+        w * ht * 4 > GD_MAX_BYTES - used) {
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return NULL;
+    }
+    size_t bytes = (size_t)(w * ht * 4);
+    gd_object *b = gd_alloc(GD_BITMAP);
+    if (!b) return NULL;
+    b->pixels = calloc(1, bytes);
+    if (!b->pixels) {
+        memset(b, 0, sizeof *b);
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return NULL;
+    }
+    b->width = (int32_t)w;
+    b->height = (int32_t)ht;
+    b->top_down = info->height < 0;
+    b->bytes = bytes;
+    *bits = b->pixels;
+    return (HANDLE)b->id;
+}
+
+static WINAPI HANDLE gd_SelectObject(HANDLE hdc, HANDLE object)
+{
+    gd_object *dc = gd_find(hdc, GD_DC);
+    if (!dc) { g_last_error = ERROR_INVALID_HANDLE; return NULL; }
+    uintptr_t next = 0;
+    if (object != GD_DEFAULT_BITMAP) {
+        gd_object *b = gd_find(object, GD_BITMAP);
+        if (!b) { g_last_error = ERROR_INVALID_HANDLE; return NULL; }
+        for (size_t i = 0; i < GD_MAX_OBJECTS; i++) {
+            gd_object *other = &gd_objects[i];
+            if (other != dc && other->kind == GD_DC && other->bitmap == b->id) {
+                g_last_error = ERROR_INVALID_PARAMETER;
+                return NULL;
+            }
+        }
+        next = b->id;
+    }
+    HANDLE previous = dc->bitmap ? (HANDLE)dc->bitmap : GD_DEFAULT_BITMAP;
+    dc->bitmap = next;
+    return previous;
+}
+
+static WINAPI BOOL gd_DeleteDC(HANDLE hdc)
+{
+    gd_object *dc = gd_find(hdc, GD_DC);
+    if (!dc) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+    memset(dc, 0, sizeof *dc);
+    return 1;
+}
+
+static WINAPI BOOL gd_DeleteObject(HANDLE object)
+{
+    if (object == GD_DEFAULT_BITMAP) return 1;
+    gd_object *b = gd_find(object, GD_BITMAP);
+    if (!b) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+    for (size_t i = 0; i < GD_MAX_OBJECTS; i++) {
+        if (gd_objects[i].kind == GD_DC && gd_objects[i].bitmap == b->id) {
+            g_last_error = ERROR_INVALID_PARAMETER;
+            return 0;
+        }
+    }
+    free(b->pixels);
+    memset(b, 0, sizeof *b);
+    return 1;
+}
+
+typedef struct {
+    int32_t x, y;
+    uint16_t red, green, blue, alpha;
+} gd_vertex;
+
+static int64_t gd_min(int64_t a, int64_t b) { return a < b ? a : b; }
+static int64_t gd_max(int64_t a, int64_t b) { return a > b ? a : b; }
+
+static __int128 gd_edge(const gd_vertex *a, const gd_vertex *b, int64_t x, int64_t y)
+{
+    return ((__int128)b->x - a->x) * ((__int128)y - a->y) -
+           ((__int128)b->y - a->y) * ((__int128)x - a->x);
+}
+
+static uint16_t gd_channel(const gd_vertex *v, int c)
+{
+    return c == 0 ? v->blue : c == 1 ? v->green : v->red;
+}
+
+static WINAPI BOOL mi_GradientFill(HANDLE hdc, gd_vertex *vertices, DWORD nvertex,
+                                   void *mesh, DWORD nmesh, DWORD mode)
+{
+    gd_object *dst = gd_surface(hdc);
+    if (!dst) return 0;
+    if (!vertices || !mesh || !nvertex || !nmesh || mode > 2) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    size_t stride = mode == 2 ? 12 : 8;
+    /* Validate the whole mesh before changing any pixel. */
+    for (DWORD i = 0; i < nmesh; i++) {
+        DWORD idx[3] = {0, 0, 0};
+        memcpy(idx, (const uint8_t *)mesh + (size_t)i * stride, stride);
+        for (size_t j = 0; j < stride / 4; j++) {
+            if (idx[j] >= nvertex) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+        }
+        const gd_vertex *a = &vertices[idx[0]], *b = &vertices[idx[1]];
+        if (mode == 2) {
+            const gd_vertex *c = &vertices[idx[2]];
+            if (gd_edge(a, b, c->x, c->y) == 0) {
+                g_last_error = ERROR_INVALID_PARAMETER;
+                return 0;
+            }
+        } else if (a->x == b->x || a->y == b->y) {
+            g_last_error = ERROR_INVALID_PARAMETER;
+            return 0;
+        }
+    }
+
+    for (DWORD i = 0; i < nmesh; i++) {
+        DWORD idx[3] = {0, 0, 0};
+        memcpy(idx, (const uint8_t *)mesh + (size_t)i * stride, stride);
+        const gd_vertex *a = &vertices[idx[0]], *b = &vertices[idx[1]];
+        const gd_vertex *c = mode == 2 ? &vertices[idx[2]] : b;
+        int64_t left = gd_min(a->x, gd_min(b->x, c->x));
+        int64_t right = gd_max(a->x, gd_max(b->x, c->x));
+        int64_t top = gd_min(a->y, gd_min(b->y, c->y));
+        int64_t bottom = gd_max(a->y, gd_max(b->y, c->y));
+        if (mode == 2) { right++; bottom++; } /* include triangle boundary vertices */
+        left = gd_max(left, 0); top = gd_max(top, 0);
+        right = gd_min(right, dst->width); bottom = gd_min(bottom, dst->height);
+        __int128 area = mode == 2 ? gd_edge(a, b, c->x, c->y) : 0;
+
+        for (int64_t y = top; y < bottom; y++) {
+            for (int64_t x = left; x < right; x++) {
+                uint8_t *p = gd_pixel(dst, x, y);
+                if (mode == 2) {
+                    __int128 w0 = gd_edge(b, c, x, y);
+                    __int128 w1 = gd_edge(c, a, x, y);
+                    __int128 w2 = gd_edge(a, b, x, y);
+                    __int128 total = area;
+                    if (total < 0) { total = -total; w0 = -w0; w1 = -w1; w2 = -w2; }
+                    if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+                    for (int k = 0; k < 3; k++) {
+                        __int128 v = w0 * (gd_channel(a, k) >> 8) +
+                                     w1 * (gd_channel(b, k) >> 8) +
+                                     w2 * (gd_channel(c, k) >> 8);
+                        p[k] = (uint8_t)(v / total);
+                    }
+                } else {
+                    int64_t start = mode == 0 ? a->x : a->y;
+                    int64_t end = mode == 0 ? b->x : b->y;
+                    int64_t pos = mode == 0 ? x : y;
+                    int64_t num = pos - start, den = end - start;
+                    if (den < 0) { num = -num; den = -den; }
+                    for (int k = 0; k < 3; k++) {
+                        int64_t c0 = gd_channel(a, k) >> 8, c1 = gd_channel(b, k) >> 8;
+                        p[k] = (uint8_t)((c0 * (den - num) + c1 * num) / den);
+                    }
+                }
+                p[3] = 255;
+            }
+        }
+    }
+    return 1;
+}
+
+typedef struct {
+    uint8_t op, flags, constant_alpha, alpha_format;
+} gd_blend;
+
+static WINAPI BOOL mi_AlphaBlend(HANDLE hdc_dst, int xdst, int ydst, int wdst, int hdst,
+                                 HANDLE hdc_src, int xsrc, int ysrc, int wsrc, int hsrc,
+                                 gd_blend blend)
+{
+    gd_object *dst = gd_surface(hdc_dst);
+    if (!dst) return 0;
+    gd_object *src = gd_surface(hdc_src);
+    if (!src) return 0;
+    if (wdst <= 0 || hdst <= 0 || wsrc <= 0 || hsrc <= 0 ||
+        blend.op != 0 || blend.flags != 0 || (blend.alpha_format & ~1u) != 0 ||
+        xsrc < 0 || ysrc < 0 ||
+        (int64_t)xsrc + wsrc > src->width || (int64_t)ysrc + hsrc > src->height) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+
+    int per_pixel = blend.alpha_format == 1;
+    if (per_pixel) {
+        for (int64_t y = ysrc; y < (int64_t)ysrc + hsrc; y++) {
+            for (int64_t x = xsrc; x < (int64_t)xsrc + wsrc; x++) {
+                const uint8_t *s = gd_pixel(src, x, y);
+                if (s[0] > s[3] || s[1] > s[3] || s[2] > s[3]) {
+                    g_last_error = ERROR_INVALID_PARAMETER;
+                    return 0;
+                }
+            }
+        }
+    }
+
+    int64_t left = gd_max(xdst, 0), top = gd_max(ydst, 0);
+    int64_t right = gd_min((int64_t)xdst + wdst, dst->width);
+    int64_t bottom = gd_min((int64_t)ydst + hdst, dst->height);
+    if (left >= right || top >= bottom) return 1; /* fully clipped */
+
+    uint8_t *snapshot = NULL;
+    if (src == dst) {
+        snapshot = malloc(src->bytes);
+        if (!snapshot) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
+        memcpy(snapshot, src->pixels, src->bytes);
+    }
+    gd_object source = *src;
+    if (snapshot) source.pixels = snapshot;
+
+    for (int64_t y = top; y < bottom; y++) {
+        int64_t sy = ysrc + (y - ydst) * hsrc / hdst;
+        for (int64_t x = left; x < right; x++) {
+            int64_t sx = xsrc + (x - xdst) * wsrc / wdst;
+            const uint8_t *s = gd_pixel(&source, sx, sy);
+            uint8_t *d = gd_pixel(dst, x, y);
+            uint32_t sa = per_pixel ? s[3] : 255;
+            uint32_t inverse = 65025u - sa * blend.constant_alpha;
+            for (int k = 0; k < 4; k++) {
+                uint32_t sc = k == 3 ? sa : s[k];
+                uint32_t value = (sc * blend.constant_alpha * 255u + d[k] * inverse + 32512u) / 65025u;
+                d[k] = (uint8_t)(value > 255 ? 255 : value);
+            }
+        }
+    }
+    free(snapshot);
+    return 1;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -2238,6 +2589,13 @@ static const export_entry exports[] = {
     {"bcrypt.dll", "BCryptHashData", (void *)bc_BCryptHashData},
     {"bcrypt.dll", "BCryptFinishHash", (void *)bc_BCryptFinishHash},
     {"bcrypt.dll", "BCryptDestroyHash", (void *)bc_BCryptDestroyHash},
+    {"msimg32.dll", "GradientFill", (void *)mi_GradientFill},
+    {"msimg32.dll", "AlphaBlend", (void *)mi_AlphaBlend},
+    {"gdi32.dll", "CreateCompatibleDC", (void *)gd_CreateCompatibleDC},
+    {"gdi32.dll", "CreateDIBSection", (void *)gd_CreateDIBSection},
+    {"gdi32.dll", "SelectObject", (void *)gd_SelectObject},
+    {"gdi32.dll", "DeleteDC", (void *)gd_DeleteDC},
+    {"gdi32.dll", "DeleteObject", (void *)gd_DeleteObject},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)
