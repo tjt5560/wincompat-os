@@ -160,7 +160,8 @@ class ShellNativeManifestNoticesAndSessionParityContractTest(unittest.TestCase):
             self.assertNotIn("https://", txt)
             self.assertIn("[Desktop Entry]", txt)
             kv = {}
-            for ln in txt.splitlines():
+            main_entry = txt.split("[Desktop Action ", 1)[0]
+            for ln in main_entry.splitlines():
                 if "=" in ln and not ln.lstrip().startswith("#"):
                     k, v = ln.split("=", 1)
                     kv[k.strip()] = v.strip()
@@ -171,7 +172,7 @@ class ShellNativeManifestNoticesAndSessionParityContractTest(unittest.TestCase):
             self.assertTrue(kv.get("Icon"))
             self.assertTrue(kv.get("Categories"))
             if df.name == "org.wcos.SystemCheck.desktop":
-                self.assertEqual(kv.get("Exec"), "/usr/bin/wcos-system-check")
+                self.assertEqual(kv.get("Exec"), "/usr/libexec/wcos/wcos-shell --show-system-check")
                 self.assertEqual(kv.get("X-WCOS-Live-Desktop"), "true")
 
         menu_xml = SHELL_SESSION / "labwc" / "menu.xml"

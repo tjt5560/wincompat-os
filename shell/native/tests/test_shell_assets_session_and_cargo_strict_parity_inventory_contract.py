@@ -74,7 +74,7 @@ class ShellAssetsSessionAndCargoStrictParityInventoryTests(unittest.TestCase):
         self.assertIn("org.wcos.SystemCheck.desktop", by_name)
         sc = by_name["org.wcos.SystemCheck.desktop"]
         self.assertEqual(sc.get("Name"), "WCOS System Check")
-        self.assertEqual(sc.get("Exec"), "/usr/bin/wcos-system-check")
+        self.assertEqual(sc.get("Exec"), "/usr/libexec/wcos/wcos-shell --show-system-check")
         self.assertEqual(sc.get("Terminal"), "false")
         self.assertEqual(sc.get("StartupWMClass"), "org.wcos.SystemCheck")
         self.assertEqual(sc.get("X-WCOS-Live-Desktop"), "true")

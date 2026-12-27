@@ -103,7 +103,7 @@ class ShellBaremetalDisplayGeometryOobeAndScalingStrictParityTests(unittest.Test
         self.assertIn("AwaitingConfirmation", sc)
 
         desktop = _read("shell/session/applications/org.wcos.SystemCheck.desktop")
-        self.assertIn("Exec=/usr/bin/wcos-system-check", desktop)
+        self.assertIn("Exec=/usr/libexec/wcos/wcos-shell --show-system-check", desktop)
 
     def test_baremetal_resolution_scaling_and_multimonitor_bounds_matrix(self) -> None:
         screens = [

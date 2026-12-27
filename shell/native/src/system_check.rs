@@ -12,7 +12,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use crate::json::{self, Value};
 use crate::text;
@@ -856,6 +856,101 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         items,
         remediation_hints: parse_remediation_hints(&val)?,
     })
+}
+
+/// Location metadata from the report just printed by the local checker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreshReportLocation {
+    pub bundle_dir: PathBuf,
+    pub persistence: String,
+    pub bundle_name: String,
+}
+
+pub fn fresh_report_location(raw: &str) -> Result<FreshReportLocation, String> {
+    parse_system_check_report_json(raw)?;
+    let val = match json::parse(raw) {
+        Ok(v) => v,
+        Err(_) => {
+            let normalized = normalize_launcher_measurements(raw)
+                .ok_or_else(|| "invalid system check report JSON".to_string())?;
+            json::parse(&normalized).map_err(|_| "invalid system check report JSON".to_string())?
+        }
+    };
+    if obj_get(&val, "schema").and_then(val_str) != Some("wcos-system-check-v1")
+        || !matches!(obj_get(&val, "checks"), Some(Value::Obj(_)))
+    {
+        return Err("The local checker didn't return a new System Check report.".to_string());
+    }
+    let field = |key: &str| {
+        obj_get(&val, key)
+            .and_then(val_str)
+            .ok_or_else(|| format!("The new System Check report is missing {key}."))
+    };
+    let timestamp = field("timestamp_utc")?;
+    if timestamp.len() != 16
+        || !timestamp.ends_with('Z')
+        || !timestamp
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == 'T' || c == 'Z')
+    {
+        return Err("The new System Check report has an invalid timestamp.".to_string());
+    }
+    Ok(FreshReportLocation {
+        bundle_dir: PathBuf::from(field("bundle_dir")?),
+        persistence: field("persistence")?.to_string(),
+        bundle_name: format!("wcos-system-check-{timestamp}"),
+    })
+}
+
+/// Read the saved report produced by this run. Only a file identical to the
+/// checker's output is accepted, so an older or modified report is never shown.
+pub fn read_fresh_report(
+    raw: &str,
+    candidates: &[PathBuf],
+) -> Result<(PathBuf, SystemCheckSummary), String> {
+    let expected = fresh_report_location(raw)?;
+    let mut paths = vec![expected.bundle_dir.join("report.json")];
+    for base in candidates {
+        let path = base.join(&expected.bundle_name).join("report.json");
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    for path in paths {
+        if validate_safe_local_path(&path, "report file").is_err() {
+            continue;
+        }
+        let Ok(file) = OpenOptions::new()
+            .read(true)
+            .custom_flags(0x20000 | 0x800 | 0x80000)
+            .open(&path)
+        else {
+            continue;
+        };
+        let Ok(meta) = file.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let mut saved = String::new();
+        let limit = u64::try_from(MAX_REPORT_JSON_BYTES)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        if file.take(limit).read_to_string(&mut saved).is_err()
+            || saved.len() > MAX_REPORT_JSON_BYTES
+        {
+            continue;
+        }
+        if saved.trim_end_matches('\n') == raw.trim_end_matches('\n') {
+            let summary = parse_system_check_report_json(&saved)?;
+            return Ok((path, summary));
+        }
+    }
+    Err(
+        "The new System Check report couldn't be read from local storage. Run System Check again."
+            .to_string(),
+    )
 }
 
 /// Safely read and parse a local `report.json` file (refuses symlinks, non-regular files,

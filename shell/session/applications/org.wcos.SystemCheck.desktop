@@ -5,7 +5,7 @@ Version=1.0
 Name=WCOS System Check
 GenericName=Hardware & System Diagnostics
 Comment=Run offline hardware, compatibility, and security checks and save a privacy-scrubbed report
-Exec=/usr/bin/wcos-system-check
+Exec=/usr/libexec/wcos/wcos-shell --show-system-check
 Icon=utilities-system-monitor
 Terminal=false
 StartupNotify=true
@@ -13,3 +13,8 @@ StartupWMClass=org.wcos.SystemCheck
 Categories=System;Utility;
 Keywords=system check;diagnostics;hardware;report;usb;compatibility;security;
 X-WCOS-Live-Desktop=true
+Actions=RunSystemCheck;
+
+[Desktop Action RunSystemCheck]
+Name=Run System Check
+Exec=/usr/libexec/wcos/wcos-shell --run-system-check

@@ -125,7 +125,8 @@ class DesktopAssetsLaunchersLabwcGraphicsAndDesignParityContractTest(unittest.Te
             self.assertNotIn("http://", txt)
             self.assertNotIn("https://", txt)
             kv = {}
-            for ln in txt.splitlines():
+            main_entry = txt.split("[Desktop Action ", 1)[0]
+            for ln in main_entry.splitlines():
                 if "=" in ln and not ln.lstrip().startswith("#"):
                     k, v = ln.split("=", 1)
                     kv[k.strip()] = v.strip()
@@ -135,11 +136,15 @@ class DesktopAssetsLaunchersLabwcGraphicsAndDesignParityContractTest(unittest.Te
             self.assertTrue(kv.get("Icon"))
             exec_cmd = kv.get("Exec", "")
             self.assertTrue(
-                exec_cmd.startswith(("/usr/bin/wcos-", "wcos-explorer")),
+                exec_cmd.startswith(("/usr/bin/wcos-", "wcos-explorer"))
+                or (
+                    df.name == "org.wcos.SystemCheck.desktop"
+                    and exec_cmd == "/usr/libexec/wcos/wcos-shell --show-system-check"
+                ),
                 f"Unexpected Exec target in {df.name}: {exec_cmd!r}",
             )
             if df.name == "org.wcos.SystemCheck.desktop":
-                self.assertEqual(kv.get("Exec"), "/usr/bin/wcos-system-check")
+                self.assertEqual(kv.get("Exec"), "/usr/libexec/wcos/wcos-shell --show-system-check")
                 self.assertEqual(kv.get("X-WCOS-Live-Desktop"), "true")
                 self.assertIn("offline", kv.get("Comment", "").lower())
 

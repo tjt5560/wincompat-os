@@ -53,7 +53,7 @@ class SystemCheckUiAndLauncherContractTest(unittest.TestCase):
         de = cp["Desktop Entry"]
         self.assertEqual(de.get("Type"), "Application")
         self.assertEqual(de.get("Name"), "WCOS System Check")
-        self.assertEqual(de.get("Exec"), "/usr/bin/wcos-system-check")
+        self.assertEqual(de.get("Exec"), "/usr/libexec/wcos/wcos-shell --show-system-check")
         self.assertEqual(de.get("Terminal"), "false")
         self.assertEqual(de.get("X-WCOS-Live-Desktop"), "true")
         self.assertIn("System", de.get("Categories", ""))

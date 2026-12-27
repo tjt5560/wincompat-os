@@ -366,15 +366,15 @@ class SystemCheckLauncherWindowSafetyContractTest(unittest.TestCase):
         main = (SRC / "main.rs").read_text(encoding="utf-8")
         for name in ("system_check", "system_check_view", "system_check_window"):
             self.assertIn(f"mod {name};", main)
-        self.assertIn("system_check_window::SHOW_SYSTEM_CHECK_FLAG", main)
-        self.assertIn("return system_check_window::run();", main)
+        self.assertIn("system_check_window::launch_mode(&pre_args)", main)
+        self.assertIn("return system_check_window::run(requested_run);", main)
         start = (SRC / "start.rs").read_text(encoding="utf-8")
         self.assertIn('entry.app.id == "org.wcos.SystemCheck.desktop"', start)
         self.assertIn("crate::system_check_window::open_from_start()", start)
         desktop = (REPO / "shell/session/applications/org.wcos.SystemCheck.desktop").read_text(
             encoding="utf-8"
         )
-        self.assertIn("Exec=/usr/bin/wcos-system-check", desktop)
+        self.assertIn("Exec=/usr/libexec/wcos/wcos-shell --show-system-check", desktop)
         win = production(WINDOW)
         self.assertIn('pub const SHOW_SYSTEM_CHECK_FLAG: &str = "--show-system-check";', win)
         self.assertIn("gtk::ApplicationWindow::builder()", win)
@@ -387,8 +387,9 @@ class SystemCheckLauncherWindowSafetyContractTest(unittest.TestCase):
         launcher = function_body(win, "fn run_launcher(")
         self.assertLess(
             launcher.index("authorized_system_check_argv(consent"),
-            launcher.index("Command::new(program)"),
+            launcher.index("execute_launcher(&argv)"),
         )
+        self.assertIn("Command::new(program)", function_body(win, "fn execute_launcher("))
         for signature, action in (
             ("fn start_check(", "run_launcher(consent)"),
             ("fn open_saved(", "state.view.load_file("),

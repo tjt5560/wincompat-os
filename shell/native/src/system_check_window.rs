@@ -23,10 +23,60 @@ use crate::system_check::{
 use crate::system_check_view::{SystemCheckViewEvent, SystemCheckViewModel};
 
 pub const SHOW_SYSTEM_CHECK_FLAG: &str = "--show-system-check";
+pub const RUN_SYSTEM_CHECK_FLAG: &str = "--run-system-check";
 const LAUNCHER_TIMEOUT: Duration = Duration::from_secs(120);
 
-fn run_launcher(consent: SystemCheckConsentStage) -> Result<String, String> {
+fn run_launcher(
+    consent: SystemCheckConsentStage,
+) -> Result<crate::system_check::SystemCheckSummary, String> {
     let argv = authorized_system_check_argv(consent, SYSTEM_CHECK_BIN, None)?;
+    let raw = execute_launcher(&argv)?;
+    let location = crate::system_check::fresh_report_location(&raw)?;
+    let candidates = report_directories(&location.persistence);
+    crate::system_check::read_fresh_report(&raw, &candidates).map(|(_, summary)| summary)
+}
+
+/// The checker scrubs private paths in its output, so look in the same local
+/// directories it writes to. The saved content must match this run exactly.
+fn report_directories(persistence: &str) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    match persistence {
+        "usb" => {
+            dirs.push(PathBuf::from("/run/wcos/usb-reports"));
+            dirs.push(PathBuf::from("/mnt/wcos-persist"));
+            for root in ["/run/media", "/media"] {
+                for first in subdirectories(Path::new(root)) {
+                    dirs.extend(subdirectories(&first));
+                    dirs.push(first);
+                }
+            }
+        }
+        "desktop" => {
+            if let Some(home) = std::env::var_os("HOME") {
+                dirs.push(PathBuf::from(home).join("Desktop"));
+            }
+        }
+        "tmp" => dirs.push(PathBuf::from("/tmp")),
+        _ => {}
+    }
+    dirs
+}
+
+fn subdirectories(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .map(|e| e.path())
+        .take(256)
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+fn execute_launcher(argv: &[String]) -> Result<String, String> {
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| "System Check launcher is unavailable.".to_string())?;
@@ -359,7 +409,16 @@ impl Widgets {
                 let mut state = me.state.borrow_mut();
                 state.running = false;
                 let consent = state.consent;
-                let loaded = result.and_then(|raw| state.view.load_json(consent, &raw));
+                let loaded = match result {
+                    Ok(summary) => state.view.load_summary(consent, &summary),
+                    Err(e) => {
+                        // Keep the view cleared and export disabled after a failed run.
+                        let _ = state
+                            .view
+                            .load_json(SystemCheckConsentStage::AwaitingConfirmation, "");
+                        Err(e)
+                    }
+                };
                 state.message = loaded.err().unwrap_or_default();
             }
             me.render();
@@ -382,7 +441,7 @@ impl Widgets {
     }
 }
 
-fn build_window(app: &gtk::Application) {
+fn build_window(app: &gtk::Application, requested_run: bool) {
     let theme = crate::load_settings().theme;
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&format!(
@@ -420,6 +479,11 @@ fn build_window(app: &gtk::Application) {
     for point in &prompt.bullets {
         consent.append(&label(point));
     }
+    if requested_run {
+        consent.append(&label(
+            "Choose Run System Check to start a new offline check, or Cancel to close this window.",
+        ));
+    }
     let consent_actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let confirm_run = button(&prompt.confirm_label);
     let confirm_saved = button("View a saved report");
@@ -436,6 +500,9 @@ fn build_window(app: &gtk::Application) {
     let results = vertical(12);
     let headline = heading("");
     let location = label("");
+    let run = button("Run System Check");
+    run.set_halign(gtk::Align::Start);
+    results.append(&run);
     results.append(&headline);
     results.append(&location);
     let badges = gtk::Grid::new();
@@ -484,10 +551,8 @@ fn build_window(app: &gtk::Application) {
     path.update_property(&[gtk::accessible::Property::Label("Full path to report.json")]);
     saved_label.set_mnemonic_widget(Some(&path));
     let open = button("Open report");
-    let run = button("Run System Check");
     saved_row.append(&path);
     saved_row.append(&open);
-    saved_row.append(&run);
     results.append(&saved_row);
     root.append(&results);
 
@@ -654,12 +719,22 @@ pub fn open_from_start() -> bool {
     }
 }
 
-pub fn run() -> glib::ExitCode {
+/// Which System Check window a command line requests. Neither option runs the
+/// checker until the user confirms the Privacy & Trust notice.
+pub fn launch_mode(args: &[String]) -> Option<bool> {
+    match args {
+        [flag] if flag == SHOW_SYSTEM_CHECK_FLAG => Some(false),
+        [flag] if flag == RUN_SYSTEM_CHECK_FLAG => Some(true),
+        _ => None,
+    }
+}
+
+pub fn run(requested_run: bool) -> glib::ExitCode {
     let app = gtk::Application::builder()
         .application_id("org.wcos.SystemCheck")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(build_window);
+    app.connect_activate(move |app| build_window(app, requested_run));
     app.run_with_args::<&str>(&["wcos-shell"])
 }
 
@@ -676,6 +751,35 @@ mod tests {
             let err = run_launcher(consent).unwrap_err();
             assert!(err.contains("must confirm"));
         }
+    }
+
+    #[test]
+    fn desktop_launch_modes_are_exact() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(launch_mode(&args(&["--show-system-check"])), Some(false));
+        assert_eq!(launch_mode(&args(&["--run-system-check"])), Some(true));
+        assert_eq!(launch_mode(&args(&[])), None);
+        assert_eq!(
+            launch_mode(&args(&["--run-system-check", "--confirmed"])),
+            None
+        );
+        assert_eq!(launch_mode(&args(&["--toggle-start"])), None);
+    }
+
+    #[test]
+    fn local_checker_process_returns_output_and_reports_failure() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            execute_launcher(&args(&["/bin/sh", "-c", "printf fresh"])).unwrap(),
+            "fresh"
+        );
+        assert!(execute_launcher(&args(&["/bin/sh", "-c", "exit 2"]))
+            .unwrap_err()
+            .contains("couldn't finish"));
+        assert!(execute_launcher(&args(&["/nonexistent/wcos-system-check"]))
+            .unwrap_err()
+            .contains("couldn't start"));
+        assert!(execute_launcher(&[]).is_err());
     }
 
     #[test]

@@ -222,7 +222,7 @@ class WcosSystemCheckE2EContractTest(unittest.TestCase):
         desktop_txt = DESKTOP_FILE.read_text(encoding="utf-8")
         self.assertIn("SPDX-License-Identifier: MPL-2.0", desktop_txt.splitlines()[0])
         self.assertIn("Name=WCOS System Check", desktop_txt)
-        self.assertIn("Exec=/usr/bin/wcos-system-check", desktop_txt)
+        self.assertIn("Exec=/usr/libexec/wcos/wcos-shell --show-system-check", desktop_txt)
         self.assertIn("Terminal=false", desktop_txt)
         self.assertIn("X-WCOS-Live-Desktop=true", desktop_txt)
 
