@@ -128,6 +128,7 @@ class Phase6ReleaseSecurityChecklistParityTests(unittest.TestCase):
             "third_party_license_inventory",
             "release_privacy_parity",
             "secret_leak_audit",
+            "source_offer_audit",
         }
         self.assertEqual(set(doc["checks"].keys()), expected_checks)
         for name, result in doc["checks"].items():
@@ -141,6 +142,11 @@ class Phase6ReleaseSecurityChecklistParityTests(unittest.TestCase):
         self.assertTrue(
             doc["checks"]["secret_leak_audit"][
                 "gitleaks_full_history_scan_still_required"
+            ]
+        )
+        self.assertTrue(
+            doc["checks"]["source_offer_audit"][
+                "public_release_human_review_still_required"
             ]
         )
         self.assertIn('"public_release_human_review_still_required": true', redist_txt)

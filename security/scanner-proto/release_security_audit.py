@@ -801,6 +801,41 @@ def check_secret_leak_audit(repo_root: Path) -> dict[str, Any]:
         "findings": findings,
     }
 
+def check_source_offer_audit(repo_root: Path) -> dict[str, Any]:
+    """Run offline source_offer_audit.py (GPL/LGPL corresponding-source & dynamic-linking Gate #2)."""
+    findings: list[str] = []
+    soa_script = repo_root / "security" / "scanner-proto" / "source_offer_audit.py"
+    soa_net: list[str] = []
+    soa_doc: dict[str, Any] | None = None
+    if not soa_script.is_file() or soa_script.is_symlink():
+        findings.append("security/scanner-proto/source_offer_audit.py missing or symlink")
+    else:
+        soa_net = _find_network_imports(soa_script)
+        if soa_net:
+            findings.append(f"source_offer_audit.py has forbidden network imports: {soa_net}")
+        soa_mod = _load_py_module("wcos_audit_source_offer", soa_script)
+        soa_doc = soa_mod.run_source_offer_audit(repo_root)
+        if not soa_doc.get("passed"):
+            findings.extend(soa_doc.get("findings", []))
+
+    return {
+        "passed": len(findings) == 0,
+        "schema": (soa_doc or {}).get("schema", ""),
+        "public_release_human_review_still_required": bool(
+            (soa_doc or {}).get("public_release_human_review_still_required", True)
+        ),
+        "source_offer_bundle_packaged": bool(
+            (soa_doc or {}).get("source_offer_bundle_packaged", False)
+        ),
+        "checklist_sha256": ((soa_doc or {}).get("legal_review_checklist") or {}).get(
+            "checklist_sha256", ""
+        ),
+        "source_offer_audit_sha256": (soa_doc or {}).get("audit_sha256", ""),
+        "source_offer_audit_net_imports": soa_net,
+        "findings": findings,
+    }
+
+
 def check_host_security_env(repo_root: Path) -> dict[str, Any]:
     """Run offline security_env_preflight.py and verify zero network imports (fail-closed)."""
     findings: list[str] = []
@@ -868,6 +903,7 @@ def run_release_security_audit(
     lic_inv = check_third_party_license_inventory(repo_root)
     priv_par = check_release_privacy_parity(repo_root)
     sec_leak = check_secret_leak_audit(repo_root)
+    src_offer = check_source_offer_audit(repo_root)
 
     checks: dict[str, Any] = {
         "license_and_spdx": lic_spdx,
@@ -877,6 +913,7 @@ def run_release_security_audit(
         "third_party_license_inventory": lic_inv,
         "release_privacy_parity": priv_par,
         "secret_leak_audit": sec_leak,
+        "source_offer_audit": src_offer,
     }
 
     if iso_path is not None:

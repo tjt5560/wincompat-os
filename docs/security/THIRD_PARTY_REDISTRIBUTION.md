@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 
 **Status:** Phase 6 offline inventory verified; human legal/source-packaging sign-off still required before general public binary ISO release.
-**Verifier:** `security/scanner-proto/license_inventory.py` (chained automatically by `security/scanner-proto/release_security_audit.py`).
+**Verifiers:** `security/scanner-proto/license_inventory.py` and `security/scanner-proto/source_offer_audit.py` (both chained automatically by `security/scanner-proto/release_security_audit.py`).
 
 This note records the licence posture and redistribution obligations for third-party components bundled in WCOS preview and release images, backed by automated offline verification of the repository.
 
@@ -57,6 +57,10 @@ Run either the standalone inventory or the unified Phase 6 release security audi
 ```bash
 python3 security/scanner-proto/license_inventory.py \
   --out /tmp/wcos-phase6-license-inventory.json
+
+python3 security/scanner-proto/source_offer_audit.py \
+  --out /tmp/wcos-phase6-source-offer-audit.json \
+  --checklist-out /tmp/wcos-phase6-legal-review-checklist.json
 
 python3 security/scanner-proto/release_security_audit.py \
   --out /tmp/wcos-phase6-release-audit.json

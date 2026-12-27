@@ -71,7 +71,11 @@ these limitations stated plainly. General public release requires completing:
      coverage for WCOS (`MPL-2.0`), Linux (`GPL-2.0-only`), Wine
      (`LGPL-2.1-or-later`), and GTK 4 (`LGPL-2.1-or-later`). See
      `docs/security/THIRD_PARTY_REDISTRIBUTION.md` for the full crate breakdown
-     and GPL/LGPL redistribution obligations.
+     and GPL/LGPL redistribution obligations. `security/scanner-proto/source_offer_audit.py`
+     (`wcos-phase6-source-offer-audit-v1`, also chained by `release_security_audit.py`)
+     validates pinned Linux/Wine/GTK 4 metadata, dynamic-linking boundaries, optional
+     release source-offer manifests, and emits a machine-readable legal-review checklist
+     artifact (`wcos-phase6-legal-review-checklist-v1`).
    - **Remaining human legal gate:** Package the GPL/LGPL corresponding-source
      or written-offer archive and confirm dynamic-linking compliance for GTK 4
      and Wine before publishing binary release archives broadly.
