@@ -67,6 +67,7 @@ static const char *g_cmdline = "";
 #define WIN32_HMOD_ADVAPI32 ((HANDLE)0x41)
 #define WIN32_HMOD_RPCRT4 ((HANDLE)0x42)
 #define WIN32_HMOD_CRYPT32 ((HANDLE)0x43)
+#define WIN32_HMOD_UXTHEME ((HANDLE)0x44)
 
 typedef struct {
     DWORD dwLowDateTime;
@@ -322,6 +323,7 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
     if (strcasecmp(name, "advapi32.dll") == 0 || strcasecmp(name, "advapi32") == 0) return WIN32_HMOD_ADVAPI32;
     if (strcasecmp(name, "rpcrt4.dll") == 0 || strcasecmp(name, "rpcrt4") == 0) return WIN32_HMOD_RPCRT4;
     if (strcasecmp(name, "crypt32.dll") == 0 || strcasecmp(name, "crypt32") == 0) return WIN32_HMOD_CRYPT32;
+    if (strcasecmp(name, "uxtheme.dll") == 0 || strcasecmp(name, "uxtheme") == 0) return WIN32_HMOD_UXTHEME;
     g_last_error = ERROR_MOD_NOT_FOUND;
     return NULL;
 }
@@ -369,6 +371,7 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
     else if (hModule == WIN32_HMOD_ADVAPI32) dll = "advapi32.dll";
     else if (hModule == WIN32_HMOD_RPCRT4) dll = "rpcrt4.dll";
     else if (hModule == WIN32_HMOD_CRYPT32) dll = "crypt32.dll";
+    else if (hModule == WIN32_HMOD_UXTHEME) dll = "uxtheme.dll";
     else {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -4646,6 +4649,82 @@ static WINAPI void * fc_PFXImportCertStore(void * a0, const void * a1, uint32_t 
     return NULL;
 }
 
+/* Unavailable theme and buffered paint calls. No caller memory is read, changed, or freed. */
+static WINAPI void * fc_BeginBufferedAnimation(void * a0, void * a1, const void * a2, int32_t a3, void * a4, void * a5, void * a6, void * a7)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    g_last_error = 50U;
+    return NULL;
+}
+
+static WINAPI void * fc_BeginBufferedPaint(void * a0, const void * a1, int32_t a2, void * a3, void * a4)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
+    g_last_error = 50U;
+    return NULL;
+}
+
+static WINAPI int32_t fc_BufferedPaintInit(void)
+{
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI int fc_BufferedPaintRenderAnimation(void * a0, void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int32_t fc_BufferedPaintSetAlpha(void * a0, const void * a1, uint8_t a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI int32_t fc_BufferedPaintStopAllAnimations(void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI int32_t fc_BufferedPaintUnInit(void)
+{
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI int32_t fc_DrawThemeTextEx(void * a0, void * a1, int32_t a2, int32_t a3, const void * a4, int32_t a5, uint32_t a6, void * a7, const void * a8)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7; (void)a8;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI int32_t fc_EndBufferedAnimation(void * a0, int a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI int32_t fc_EndBufferedPaint(void * a0, int a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI void * fc_OpenThemeDataForDpi(void * a0, const void * a1, uint32_t a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return NULL;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -4888,6 +4967,17 @@ static const export_entry exports[] = {
     {"crypt32.dll", "CertOpenSystemStoreW", (void *)fc_CertOpenSystemStoreW},
     {"crypt32.dll", "CryptDecodeObject", (void *)fc_CryptDecodeObject},
     {"crypt32.dll", "PFXImportCertStore", (void *)fc_PFXImportCertStore},
+    {"uxtheme.dll", "BeginBufferedAnimation", (void *)fc_BeginBufferedAnimation},
+    {"uxtheme.dll", "BeginBufferedPaint", (void *)fc_BeginBufferedPaint},
+    {"uxtheme.dll", "BufferedPaintInit", (void *)fc_BufferedPaintInit},
+    {"uxtheme.dll", "BufferedPaintRenderAnimation", (void *)fc_BufferedPaintRenderAnimation},
+    {"uxtheme.dll", "BufferedPaintSetAlpha", (void *)fc_BufferedPaintSetAlpha},
+    {"uxtheme.dll", "BufferedPaintStopAllAnimations", (void *)fc_BufferedPaintStopAllAnimations},
+    {"uxtheme.dll", "BufferedPaintUnInit", (void *)fc_BufferedPaintUnInit},
+    {"uxtheme.dll", "DrawThemeTextEx", (void *)fc_DrawThemeTextEx},
+    {"uxtheme.dll", "EndBufferedAnimation", (void *)fc_EndBufferedAnimation},
+    {"uxtheme.dll", "EndBufferedPaint", (void *)fc_EndBufferedPaint},
+    {"uxtheme.dll", "OpenThemeDataForDpi", (void *)fc_OpenThemeDataForDpi},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

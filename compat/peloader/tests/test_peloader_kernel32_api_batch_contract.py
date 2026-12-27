@@ -76,7 +76,7 @@ class TestPeloaderKernel32ApiBatchContract(unittest.TestCase):
             self.assertEqual(rep.returncode, 0, rep.stderr)
             data = json.loads(rep.stdout)
             cov = data["coverage"]
-            self.assertEqual(cov["resolver_exports"], 232)
+            self.assertEqual(cov["resolver_exports"], 243)
             self.assertEqual(cov["implemented"], 9)
             self.assertEqual(cov["total"], 47)
             self.assertEqual(cov["missing"], 38)
@@ -84,9 +84,9 @@ class TestPeloaderKernel32ApiBatchContract(unittest.TestCase):
     def test_corpus_coverage_report_in_sync_and_improved(self) -> None:
         self.assertTrue(COVERAGE_DOC.is_file())
         doc = COVERAGE_DOC.read_text(encoding="utf-8")
-        self.assertIn("232-function M0 shim", doc)
-        self.assertIn("830 resolved by M0 shim", doc)
-        self.assertIn("233 resolved by M0 shim", doc)
+        self.assertIn("243-function M0 shim", doc)
+        self.assertIn("846 resolved by M0 shim", doc)
+        self.assertIn("244 resolved by M0 shim", doc)
         chk = subprocess.run(
             ["python3", str(COVERAGE_TOOL), "--check"],
             cwd=str(REPO_ROOT),
