@@ -2998,3 +2998,16 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
 - 11:12 PM ET · Testing — Hardened all 36 Testing Python scrubbers (33 regex-bearing modules + 3 delegators) to redact percent-encoded path separators and characters (`/home%2F...`, `%2Fhome%2F...`, `file:///%72oot/...`) while preserving `/rootfs`, `/root-cert.pem`, and their encoded forms; added and registered standalone contract `testing.all-36-python-scrubbers-percent-encoded-pii-negative-contract` (`0.10s`, `suite.toml` at 1,041 entries) and refreshed `docs/roadmap/PHASE7_SIGNOFF.md` (`5/5` PASS, `spdx=1407/1407`).
 - 11:13 PM ET · Testing — Registered and smoke-verified Kernel (`kernel.percent-encoded-user-path-pii-scrub-negative-contract`, `0.29s`) and Security (`security.percent-encoded-path-pii-contract`, `0.65s`) 23:09 EST percent-encoded PII contracts (`suite.toml` at 1,043 entries) and refreshed `docs/roadmap/PHASE7_SIGNOFF.md` (`5/5` PASS, `spdx=1410/1410`).
 - 11:14 PM ET · Testing — Registered and smoke-verified Compat's 23:09 EST percent-encoded PII contract (`compat.percent-encoded-path-pii-negative-contract`, `suite.toml` at 1,044 entries) and refreshed `docs/roadmap/PHASE7_SIGNOFF.md` (`5/5` PASS).
+
+## 2026-12-26 23:13 EST — Shell — Redact percent-encoded user paths across Rust and Python scrubbers
+
+- **Commit:** `be9ca1d5` (local only, DCO `-s`).
+- **Changes:**
+  - Added span-mapped printable-ASCII percent decoding to `shell/native/src/text.rs` (`scrub_user_path_percent_aware`), `shell/native/src/scroll.rs` (`scrub_surface_user_path_percent_aware`), and `shell/native/src/compat_report.rs` (`redact_unix_paths_percent_aware`), plus unit tests covering `/home%2F<user>/x`, `/home%2f<user>/x`, `%2Fhome%2F<user>/x`, and `file:///%72oot/secret.txt` while keeping `file:///%72ootfs/etc/os-release`, `%2Frootfs/etc/os-release`, and `%2Froot-cert.pem` byte-for-byte unchanged (zero `unsafe`, zero panics, zero `[idx]`, zero narrowing `as` casts).
+  - Added the same span-mapped percent decoding to `_scrub_pii` in all 7 Shell Python scrubbers (`shell/mockup/{fonts,screenshot}.py`, `shell/spike/harness/{scoring,spike_harness}.py`, `shell/native/tests/{atspi_nodes,live_shell_test,probe_window}.py`).
+  - Added standalone negative contract `shell/tests/test_shell_percent_encoded_path_pii_negative_contract.py` (`0755`, `MPL-2.0`, zero `PYTHONPATH`, `HOME=/nonexistent`).
+- **Verification (offline, zero QEMU, zero network):**
+  - `cargo fmt --all --check` OK; `cargo clippy --lib --locked --offline -j2 -- -D warnings` OK.
+  - `cargo test --offline -j2`: `--lib` **309/309**, `--bin wcos-shell` **376/376**, `--bin wcos-explorer` **22/22**.
+  - `py_compile -W error::SyntaxWarning`: **8/8 OK**; 9 Shell contract suites (`-W error::ResourceWarning`): **22/22 OK (`1.131s`)**.
+  - `shell_quiet.py --scan-only`: **PASS (`8115` strings)**; `testing/docs/`: **26/26 OK (`2.028s`)**; `check_phase7_exits.py --dry-run --strict-spdx`: **5/5 PASS (`spdx=1410/1410, missing=0`)**; `json.rs` parity: **IDENTICAL**.
