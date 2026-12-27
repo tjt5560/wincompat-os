@@ -11160,3 +11160,30 @@ timeout_sec = 120
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.peloader-winscp-delay-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_peloader_winscp_delay_contract.py"
+timeout = 180
+timeout_sec = 180
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.system-check-usb-drivers-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_system_check_usb_drivers_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.system-check-compare-search-safety-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_system_check_compare_search_safety_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
