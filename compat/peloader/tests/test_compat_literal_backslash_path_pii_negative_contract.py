@@ -83,7 +83,9 @@ def _build_cases() -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
         ("users_bs", f"open /{us}{bs}{u}{bs}x"),
         ("lead_bs_users", f"open {bs}{us}{bs}{u}{bs}x"),
         ("root_bs_secret", f"open /{r}{bs}secret.txt"),
+        ("file_root_bs_secret", f"open file:///{r}{bs}secret.txt"),
         ("lead_bs_root_secret", f"open {bs}{r}{bs}secret.txt"),
+        ("file_lead_bs_root_secret", f"open file:///{bs}{r}{bs}secret.txt"),
     ]
     keep_cases = [
         ("literal_rootfs", f"mounted /{r}fs/etc/os-release ok"),
@@ -108,6 +110,7 @@ class TestCompatLiteralBackslashPathPii(unittest.TestCase):
                 for lbl, out in _run_c_cases(tmp, snippet, fn_call, pii_cases):
                     self.assertNotIn("alice", out.casefold(), f"{name}.{fn_call} {lbl}: {out}")
                     self.assertNotIn("root", out.casefold(), f"{name}.{fn_call} {lbl}: {out}")
+                    self.assertNotIn("secret.txt", out.casefold(), f"{name}.{fn_call} {lbl}: {out}")
                     self.assertIn("/<user-dir>", out, f"{name}.{fn_call} {lbl}: {out}")
                 for (lbl, sample), (_, out) in zip(keep_cases, _run_c_cases(tmp, snippet, fn_call, keep_cases)):
                     self.assertEqual(out, sample, f"{name}.{fn_call} mangled {lbl}: {out}")
@@ -145,6 +148,7 @@ class TestCompatLiteralBackslashPathPii(unittest.TestCase):
                 out = fn(sample)
                 self.assertNotIn("alice", out.casefold(), f"{rel} {lbl}: {out}")
                 self.assertNotIn("root", out.casefold(), f"{rel} {lbl}: {out}")
+                self.assertNotIn("secret.txt", out.casefold(), f"{rel} {lbl}: {out}")
             for lbl, sample in keep_cases:
                 self.assertEqual(fn(sample), sample, f"{rel} mangled {lbl}")
 
@@ -158,6 +162,7 @@ class TestCompatLiteralBackslashPathPii(unittest.TestCase):
                 out = fn(sample)
                 self.assertNotIn("alice", out.casefold(), f"{mod_path.name}.{fn_name} {lbl}: {out}")
                 self.assertNotIn("root", out.casefold(), f"{mod_path.name}.{fn_name} {lbl}: {out}")
+                self.assertNotIn("secret.txt", out.casefold(), f"{mod_path.name}.{fn_name} {lbl}: {out}")
             for lbl, sample in keep_cases:
                 self.assertEqual(fn(sample), sample, f"{mod_path.name}.{fn_name} mangled {lbl}")
 

@@ -241,7 +241,13 @@ static void scrub_user_path_utf8_raw(const char *src, char *out, size_t outsz)
                 if (pos + rlen >= outsz) rlen = outsz - 1 - pos;
                 memcpy(out + pos, rep, rlen);
                 pos += rlen;
-                s += 5;
+                if (s[5] == '/' || s[5] == '\\') {
+                    const char *u = s + 6;
+                    while (*u && !wt_is_path_delim((unsigned char)*u)) u++;
+                    s = u;
+                } else {
+                    s += 5;
+                }
                 matched = 1;
             }
         }

@@ -508,7 +508,7 @@ static void scrub_user_path_raw(const char *path, char *out, size_t outsz)
     if (!out || outsz == 0) return;
     out[0] = '\0';
     if (!path) return;
-    static const char *const prefixes[] = {"/home/", "/Users/", "/run/media/", "/media/", "/mnt/"};
+    static const char *const prefixes[] = {"/home/", "/root/", "/Users/", "/run/media/", "/media/", "/mnt/"};
     const char *s = path;
     size_t pos = 0;
     while (*s && pos + 1 < outsz) {
@@ -546,7 +546,13 @@ static void scrub_user_path_raw(const char *path, char *out, size_t outsz)
                 if (pos + rlen >= outsz) rlen = outsz - 1 - pos;
                 memcpy(out + pos, rep, rlen);
                 pos += rlen;
-                s += 5;
+                if (s[5] == '/' || s[5] == '\\') {
+                    const char *u = s + 6;
+                    while (*u && !is_path_sep_or_delim((unsigned char)*u)) u++;
+                    s = u;
+                } else {
+                    s += 5;
+                }
                 matched = 1;
             }
         }
