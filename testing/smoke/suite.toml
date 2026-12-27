@@ -9583,3 +9583,19 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.shell-scripts-root-punctuation-pii-scrub-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_shell_scripts_root_punctuation_pii_scrub_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.firewall-and-stub-vendored-crate-root-punct-pii-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/firewall/tests/test_firewall_and_stub_vendored_crate_root_punct_pii_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
