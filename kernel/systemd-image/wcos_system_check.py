@@ -340,6 +340,79 @@ def _read_small_text(path: Path, max_bytes: int = 65536) -> str:
             os.close(fd)
 
 
+def _inspect_usb_interface_drivers(usb_dir: Path) -> dict[str, Any]:
+    """Record informational USB interface bindings without reading device strings."""
+    interfaces: list[dict[str, Any]] = []
+    available = True
+    try:
+        if usb_dir.is_symlink() or not usb_dir.is_dir():
+            return {"available": False, "informational": True, "interfaces": [], "unbound_interfaces": []}
+        entries = {p.name: p for p in usb_dir.iterdir()}
+    except OSError:
+        return {"available": False, "informational": True, "interfaces": [], "unbound_interfaces": []}
+
+    for name, dev in sorted(entries.items()):
+        if ":" in name or re.fullmatch(r"usb[0-9]+", name):
+            continue
+        vendor = _read_small_text(dev / "idVendor").lower()
+        product = _read_small_text(dev / "idProduct").lower()
+        if not vendor or not product or vendor == "1d6b":
+            continue
+        prefix = name + ":"
+        children = {n: p for n, p in entries.items() if n.startswith(prefix)}
+        try:
+            for child in dev.iterdir():
+                if child.name.startswith(prefix):
+                    children[child.name] = child
+        except OSError:
+            available = False
+        for child_name, child in sorted(children.items()):
+            try:
+                if not child.is_dir():
+                    continue
+                link = child / "driver"
+                driver = None
+                try:
+                    mode = os.lstat(link).st_mode
+                except FileNotFoundError:
+                    mode = None
+                if mode is not None:
+                    if stat.S_ISLNK(mode):
+                        driver = Path(os.readlink(link)).name or None
+                        if driver is None:
+                            available = False
+                            continue
+                    elif stat.S_ISDIR(mode):
+                        driver = link.name
+                    else:
+                        available = False
+                        continue
+                suffix = child_name[len(prefix):]
+                interface = suffix if re.fullmatch(r"[0-9]+\.[0-9]+", suffix) else "unknown"
+                raw_class = _read_small_text(child / "bInterfaceClass").lower()
+                interface_class = raw_class if re.fullmatch(r"[0-9a-f]{1,2}", raw_class) else "unknown"
+                interfaces.append({
+                    "vendor": vendor if re.fullmatch(r"[0-9a-f]{4}", vendor) else "unknown",
+                    "product": product if re.fullmatch(r"[0-9a-f]{4}", product) else "unknown",
+                    "interface": interface,
+                    "interface_class": interface_class,
+                    "driver": driver,
+                    "bound": driver is not None,
+                })
+            except OSError:
+                available = False
+    interfaces.sort(key=lambda item: (
+        item["vendor"], item["product"], item["interface"],
+        item["interface_class"], item["driver"] or "",
+    ))
+    return {
+        "available": available,
+        "informational": True,
+        "interfaces": interfaces,
+        "unbound_interfaces": [dict(item) for item in interfaces if not item["bound"]],
+    }
+
+
 def inspect_modules_and_firmware(
     *,
     sysfs_root: Path,
@@ -457,6 +530,7 @@ def inspect_modules_and_firmware(
         "usb_device_count": len(usb_devices),
         "external_usb_device_count": sum(1 for d in usb_devices if not d.get("is_root_hub")),
         "usb_devices": usb_devices[:32],
+        "usb_interface_drivers": _inspect_usb_interface_drivers(usb_dir),
         "firmware_root": fw_root_used,
         "firmware_file_count": fw_file_count,
     }

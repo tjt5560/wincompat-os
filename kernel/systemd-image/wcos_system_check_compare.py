@@ -109,6 +109,26 @@ def _validate_devices(devices, label, kind):
                 raise CompareError(f"{label} entry has inconsistent driver information")
 
 
+def _validate_usb_interface_drivers(data, label):
+    _obj(data, label)
+    if not isinstance(data.get("available"), bool):
+        raise CompareError(f"{label} needs an available flag")
+    if data.get("informational") is not True:
+        raise CompareError(f"{label} must be informational")
+    for key in ("interfaces", "unbound_interfaces"):
+        for item in _list(data.get(key), f"{label} {key}"):
+            _obj(item, f"{label} {key}")
+            for field in ("vendor", "product", "interface", "interface_class"):
+                if not isinstance(item.get(field), str):
+                    raise CompareError(f"{label} entry needs a text {field}")
+            if "driver" not in item or not (item["driver"] is None or isinstance(item["driver"], str)):
+                raise CompareError(f"{label} entry has an invalid driver")
+            if item["driver"] == "" or not isinstance(item.get("bound"), bool):
+                raise CompareError(f"{label} entry has invalid driver information")
+            if item["bound"] != (item["driver"] is not None):
+                raise CompareError(f"{label} entry has inconsistent driver information")
+
+
 def validate(report, label):
     _obj(report, label)
     if report.get("schema") != SCHEMA:
@@ -154,6 +174,8 @@ def validate(report, label):
             _validate_devices(mod[key], f"{label} {key}", "pci")
     if "usb_devices" in mod:
         _validate_devices(mod["usb_devices"], f"{label} usb_devices", "usb")
+    if "usb_interface_drivers" in mod:
+        _validate_usb_interface_drivers(mod["usb_interface_drivers"], f"{label} usb_interface_drivers")
     if "firmware_root" in mod and not (mod["firmware_root"] is None or isinstance(mod["firmware_root"], str)):
         raise CompareError(f"{label} firmware_root must be text or null")
 
@@ -328,6 +350,9 @@ def _devices(before, after, kind):
             if kind == "pci":
                 ident = {k: dev[k] for k in ("subsystem", "vendor", "device")}
                 value = {"driver": dev["driver"], "bound": dev["bound"]}
+            elif kind == "usb_interface":
+                ident = {k: dev[k] for k in ("vendor", "product", "interface", "interface_class")}
+                value = {"driver": dev["driver"], "bound": dev["bound"]}
             else:
                 ident = {k: dev[k] for k in ("vendor", "product")}
                 value = {k: v for k, v in dev.items() if k not in ident}
@@ -358,6 +383,11 @@ def _devices(before, after, kind):
                     entry["change"] = "resolved"
                 elif x["bound"] and not y["bound"]:
                     entry["change"] = "regression"
+            if kind == "usb_interface":
+                if x is MISSING:
+                    entry = {"device": ident, "change": "added", "before": None, "after": y}
+                elif y is MISSING:
+                    entry = {"device": ident, "change": "removed", "before": x, "after": None}
             changes.append(entry)
     return {"change": _aggregate(changes), "devices": changes}
 
@@ -447,6 +477,19 @@ def compare(before, after):
     pci = _devices(*both("modules_and_firmware", "pci_devices"), "pci")
     usb = _devices(*both("modules_and_firmware", "usb_devices"), "usb")
 
+    def usb_bindings(report):
+        data = detail(report, "modules_and_firmware", "usb_interface_drivers")
+        if data is MISSING or not data["available"]:
+            return MISSING
+        return data["interfaces"]
+
+    usb_before, usb_after = usb_bindings(a), usb_bindings(b)
+    usb_compared = _devices(usb_before, usb_after, "usb_interface")
+    usb_interfaces = {"change": usb_compared["change"], "interfaces": usb_compared["devices"]}
+    if usb_before is MISSING or usb_after is MISSING:
+        usb_interfaces["before"] = "unknown" if usb_before is MISSING else "available"
+        usb_interfaces["after"] = "unknown" if usb_after is MISSING else "available"
+
     driver_keys = ("status", "loaded_module_count", "loaded_modules_sample", "unbound_pci_devices",
                    "usb_device_count", "external_usb_device_count")
     driver_fields = _fields({k: both("modules_and_firmware", k) for k in driver_keys})
@@ -457,11 +500,17 @@ def compare(before, after):
     drivers = {
         "pci_devices": pci,
         "usb_devices": usb,
+        "usb_interface_drivers": usb_interfaces,
         "modules": driver_fields,
         "ab_driver_readiness": ab_fields,
         "note": "Loaded modules and USB devices are recorded as limited samples in saved reports.",
     }
-    drivers["change"] = _aggregate([pci, usb, *driver_fields.values(), *ab_fields.values()])
+    driver_changes = [pci, usb, *driver_fields.values(), *ab_fields.values()]
+    # USB interface diagnostics are informational. Missing data is reported as
+    # unknown in its own section; actual binding changes affect the aggregate.
+    if usb_interfaces["change"] == "changed":
+        driver_changes.append(usb_interfaces)
+    drivers["change"] = _aggregate(driver_changes)
 
     firmware = _fields({
         "firmware_file_count": both("modules_and_firmware", "firmware_file_count"),
@@ -510,6 +559,8 @@ def _scrub_result(result, scrubber):
     drivers = result["drivers"]
     for key in ("pci_devices", "usb_devices"):
         drivers[key]["devices"] = [clean_diff(e) for e in drivers[key]["devices"]]
+    usb_interfaces = drivers["usb_interface_drivers"]
+    usb_interfaces["interfaces"] = [clean_diff(e) for e in usb_interfaces["interfaces"]]
     for group in (drivers["modules"], drivers["ab_driver_readiness"], result["firmware"]["fields"]):
         for key, entry in group.items():
             group[key] = clean_diff(entry)
