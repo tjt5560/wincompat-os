@@ -878,6 +878,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.all-29-python-scrubbers-period-root-pii-negative-contract",
         "compat.shell-scripts-root-punctuation-pii-scrub-negative-contract",
         "security.firewall-and-stub-vendored-crate-root-punct-pii-contract",
+        "testing.suite-lint-and-testing-root-bang-question-pii-negative-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
