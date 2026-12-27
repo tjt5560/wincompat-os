@@ -299,6 +299,8 @@ put 0644 "$HERE/wcos-app-display.tmpfiles.conf" /usr/lib/tmpfiles.d/wcos-app-dis
 put 0644 "$HERE/wcos-desktop.service" /etc/systemd/system/wcos-desktop.service
 put 0644 "$HERE/wcos-desktop.pam" /etc/pam.d/wcos-desktop
 put 0644 "$HERE/launcher.conf" /etc/wcos/launcher.conf
+# Archive inspection and scan-before-extraction for the file manager.
+sudo python3 -B "$HERE/stage_archive_hook.py" --root-owner "$DIR" || die "archive scan hook could not be installed"
 sudo chroot "$DIR" systemctl mask getty@tty1.service
 sudo chroot "$DIR" systemctl enable wcos-desktop.service
 sudo chroot "$DIR" systemctl set-default graphical.target
