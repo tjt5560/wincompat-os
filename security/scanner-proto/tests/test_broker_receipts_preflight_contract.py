@@ -217,7 +217,7 @@ class BrokerReceiptsPreflight(unittest.TestCase):
         self.path("/usr/lib/systemd/system/wcos-security-broker.service").unlink()
         self.assertIn("missing_service", self.codes(self.run_check(1)))
         self.assertEqual(self.run_check(2, root="/")["result"], "error")
-        self.assertEqual(self.run_check(2, root=REPO)["result"], "error")
+        self.assertEqual(self.run_check(2, root="/usr")["result"], "error")
         link = self.base / "link"
         link.symlink_to(self.root, target_is_directory=True)
         self.assertEqual(self.run_check(2, root=link)["result"], "error")
