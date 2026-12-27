@@ -203,7 +203,7 @@ if [ "$D" = "/" ] || [ "$D_RP" = "/" ] || [ -L "$D" ] || [ -p "$D" ] || [ ! -d "
 fi
 _reject_readonly_dir "ROOTFS_DIR" "$D"
 SP="$ROOT/security/scanner-proto"
-MODS="wcos_dbus wcos_broker wcos_scan engine_worker ipc sandbox archive_scan quarantine definitions crash_rollback amsi_stub behavioural_rules behavioural_cli wcos_update_check"
+MODS="wcos_dbus wcos_broker wcos_scan engine_worker ipc sandbox archive_scan quarantine definitions crash_rollback amsi_stub behavioural_rules behavioural_cli wcos_update_check security_center_status app_permissions app_receipts"
 IFS=' ' read -r -a MODS_ARR <<< "$MODS"
 need=("$SP/rules" "$SP/dbus/broker.guest.json" "$SP/systemd/wcos-security-broker.service"
       "$SP/dbus/org.wcos.Security1.service" "$SP/dbus/org.wcos.Security1.conf")
