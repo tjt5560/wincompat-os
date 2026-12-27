@@ -389,7 +389,7 @@ class TestCompatCliDemoSmokePlanAndWcosD3dFailClosedContract(unittest.TestCase):
                 r_scrub = _run_py(DEMO_SMOKE_PLAN_PY, "--compat-center", fake_home, "--json")
                 self.assertEqual(r_scrub.returncode, 2)
                 self.assertNotIn("erica", r_scrub.stderr)
-                self.assertIn("<user-path>", r_scrub.stderr)
+                self.assertIn("/<user-dir>", r_scrub.stderr)
             finally:
                 for p, m in ((unreadable, 0o600), (ro_dir, 0o700)):
                     try:

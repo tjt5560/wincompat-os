@@ -205,7 +205,7 @@ def _scrub_pct_tokens(text: str, scrub_fn) -> str:
     return re.sub(r"(?:&#?[A-Za-z0-9]+;|[^\s\"'()\[\]{}<>,;=])+", _dec, text)
 
 def _scrub_user_path_raw(text: object) -> str:
-    return _USER_PATH_RE.sub("/<user-dir><user-path>", str(text))
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
 
 
 def _scrub_user_path(text: object) -> str:
