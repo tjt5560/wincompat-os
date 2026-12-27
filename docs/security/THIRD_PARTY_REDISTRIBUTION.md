@@ -82,4 +82,24 @@ The generator reads the Linux release-packaging default from `kernel/preview/pac
 
 Wine and GTK 4 versions are recorded inventory values, not locks in the image build. A maintainer must compare all versions with the final release image, collect the sources, and complete the distributor contact in the written offer. The manifest remains a draft with `"public_release_human_review_still_required": true`; generating it does not package sources or create signing keys.
 
+#### Offline source-bundle layout check
+
+First record the hashes of all three local source archives by generating a manifest with `--source-archive` for `linux-kernel`, `wine`, and `gtk4`. The repository records component versions; it does not contain independently published upstream archive hashes. The maintainer must compare the recorded hashes with the official upstream or distribution checksums.
+
+```bash
+python3 -B security/scanner-proto/source_bundle_manifest.py \
+  --check-layout /tmp/wcos-source-bundle-manifest.json \
+  --source-archive linux-kernel=/tmp/sources/linux-source.tar.xz \
+  --source-archive wine=/tmp/sources/wine.orig.tar.xz \
+  --source-archive gtk4=/tmp/sources/gtk4.orig.tar.xz \
+  --distribution-dsc wine=/tmp/sources/wine.dsc \
+  --distribution-dsc gtk4=/tmp/sources/gtk4.dsc \
+  --layout-out /tmp/wcos-source-bundle-layout.json \
+  --offer-out /tmp/wcos-written-offer.txt
+```
+
+The check compares each archive with the saved manifest, reads the version and licence files inside the tar archives without extracting them, and lists the planned bundle contents. Linux, Wine, and GTK 4 versions come from `Makefile`, `VERSION`, and `meson.build`, respectively. Wine and GTK 4 must also contain the exact distribution version in `debian/changelog`. For split Debian source packages, `--distribution-dsc` reads the local `.dsc` and checks every file it lists in the same directory. The `.dsc` signature is not verified, and the maintainer must also authenticate that file against the distribution's published checksums.
+
+Without `--offer-contact`, the written offer remains a draft. Pass `--offer-contact` with the distributor's contact details to produce the completed offer text for review. Output files must be new files outside the repository and are created with mode `0600`. A failed check writes no output. The check uses no network or signing keys, does not package the bundle, and always keeps `"public_release_human_review_still_required": true`.
+
 **Remaining human legal gate (honest status):** Automated verification confirms clean vendored-crate licensing and in-tree documentation, and explicitly sets `"public_release_human_review_still_required": true`. Before broad public binary ISO redistribution, a human maintainer must package the GPL-2.0-only (Linux) and LGPL-2.1-or-later (Wine, GTK 4) corresponding-source or written-offer bundle and verify dynamic-linking compliance on the final release image.
