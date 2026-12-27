@@ -1706,7 +1706,8 @@ MimeType=text/plain;application/json;
         );
         assert!(!root_scrubbed.contains("/ROOT"));
         assert!(!root_scrubbed.contains("(/root)"));
-        assert!(root_scrubbed.contains("<user-path>/app.desktop"));
+        assert!(!root_scrubbed.contains("app.desktop"));
+        assert!(root_scrubbed.contains("Failed <user-path>"));
         assert!(root_scrubbed.contains("(<user-path>)"));
         assert!(root_scrubbed.contains("/rootfs/etc/os-release"));
 
@@ -1723,6 +1724,15 @@ MimeType=text/plain;application/json;
             "leaked: {scrubbed}"
         );
         assert!(!scrubbed.contains("/root\\"), "leaked /root: {scrubbed}");
+        assert!(
+            !scrubbed.to_lowercase().contains("secret.txt"),
+            "leaked trailing filename: {scrubbed}"
+        );
+        let file_uri = scrub_start_error_for_ui(r"file:///root\secret.txt");
+        assert!(
+            !file_uri.to_lowercase().contains("secret.txt"),
+            "leaked file URI filename: {file_uri}"
+        );
         assert!(scrubbed.contains("<user-path>"));
         assert!(scrubbed.contains("/rootfs"));
         assert!(scrubbed.contains("/root-cert.pem"));

@@ -708,10 +708,7 @@ mod tests {
 
     #[test]
     fn scrub_user_path_redacts_root_and_preserves_rootfs() {
-        assert_eq!(
-            scrub_user_path("/ROOT/export/m.json"),
-            "/<user-dir>/export/m.json"
-        );
+        assert_eq!(scrub_user_path("/ROOT/export/m.json"), "/<user-dir>");
         assert_eq!(scrub_user_path("at /root."), "at /<user-dir>.");
         assert_eq!(
             scrub_user_path("/rootfs/etc/os-release /root-cert.pem"),
@@ -729,10 +726,12 @@ mod tests {
         assert_eq!(scrub_user_path(r"\home\alice\x"), r"/<user-dir>\x");
         assert_eq!(scrub_user_path(r"/Users\alice\x"), r"/<user-dir>\x");
         assert_eq!(scrub_user_path(r"\Users\alice\x"), r"/<user-dir>\x");
-        assert_eq!(
-            scrub_user_path(r"/root\secret.txt"),
-            r"/<user-dir>\secret.txt"
-        );
+        let root_bsl = scrub_user_path(r"/root\secret.txt");
+        assert_eq!(root_bsl, "/<user-dir>");
+        assert!(!root_bsl.to_lowercase().contains("secret.txt"));
+        let root_file = scrub_user_path(r"file:///root\secret.txt");
+        assert_eq!(root_file, "file:///<user-dir>");
+        assert!(!root_file.to_lowercase().contains("secret.txt"));
         assert_eq!(
             scrub_user_path(r"/rootfs /root-cert.pem /rootfs\etc"),
             r"/rootfs /root-cert.pem /rootfs\etc"

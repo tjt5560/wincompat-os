@@ -119,6 +119,21 @@ pub fn scrub_root_path(raw: &str, replacement: &str) -> String {
         if is_root {
             let after = i.saturating_add(5);
             let next_ch = raw.get(after..).and_then(|s| s.chars().next());
+            if matches!(next_ch, Some('/') | Some('\\')) {
+                let end = raw
+                    .get(after..)
+                    .and_then(|tail| {
+                        tail.find(|c: char| {
+                            c.is_whitespace()
+                                || matches!(c, '\'' | '"' | ')' | ']' | '}' | ',' | ';')
+                        })
+                    })
+                    .map(|off| after.saturating_add(off))
+                    .unwrap_or(raw.len());
+                out.push_str(replacement);
+                i = end;
+                continue;
+            }
             if is_root_path_boundary(next_ch) {
                 out.push_str(replacement);
                 i = after;
@@ -271,6 +286,21 @@ fn scrub_user_path_percent_aware(raw: &str, replacement: &str) -> String {
         if is_root {
             let after = i.saturating_add(5);
             let next_ch = decoded.get(after..).and_then(|s| s.chars().next());
+            if matches!(next_ch, Some('/') | Some('\\')) {
+                let end = decoded
+                    .get(after..)
+                    .and_then(|tail| {
+                        tail.find(|c: char| {
+                            c.is_whitespace()
+                                || matches!(c, '\'' | '"' | ')' | ']' | '}' | ',' | ';')
+                        })
+                    })
+                    .map(|off| after.saturating_add(off))
+                    .unwrap_or(decoded.len());
+                spans.push((i, end));
+                i = end;
+                continue;
+            }
             if is_root_path_boundary(next_ch) {
                 spans.push((i, after));
                 i = after;
@@ -429,11 +459,11 @@ mod tests {
         assert_eq!(scrub_user_path("/ROOT"), "/<user-dir>");
         assert_eq!(
             scrub_user_path("open /root/.config/wcos/shell.conf failed"),
-            "open /<user-dir>/.config/wcos/shell.conf failed"
+            "open /<user-dir> failed"
         );
         assert_eq!(
             scrub_user_path("open /Root/secret.txt failed"),
-            "open /<user-dir>/secret.txt failed"
+            "open /<user-dir> failed"
         );
         assert_eq!(
             scrub_user_path("paths: /root, (/ROOT), [/root], /root., /root!, /ROOT?"),
@@ -449,11 +479,11 @@ mod tests {
         );
         assert_eq!(
             scrub_user_path("non-ascii /root\u{00e9} and /root/\u{00e9}"),
-            "non-ascii /<user-dir>\u{00e9} and /<user-dir>/\u{00e9}"
+            "non-ascii /<user-dir>\u{00e9} and /<user-dir>"
         );
         assert_eq!(
             scrub_user_path("file://localhost/root/secret.txt"),
-            "file://localhost/<user-dir>/secret.txt"
+            "file://localhost/<user-dir>"
         );
         assert_eq!(
             scrub_user_path("file://localhost/home/alice/secret.txt"),
@@ -472,7 +502,7 @@ mod tests {
         assert_eq!(scrub_user_path("%2Fhome%2Falice/x"), "/<user-dir>/x");
         assert_eq!(
             scrub_user_path("file:///%72oot/secret.txt"),
-            "file:///<user-dir>/secret.txt"
+            "file:///<user-dir>"
         );
         assert_eq!(
             scrub_user_path("file:///%72ootfs/etc/os-release"),
@@ -483,7 +513,7 @@ mod tests {
         assert_eq!(scrub_user_path("%252Fhome%252Falice/x"), "/<user-dir>/x");
         assert_eq!(
             scrub_user_path("file:///%2572oot/secret.txt"),
-            "file:///<user-dir>/secret.txt"
+            "file:///<user-dir>"
         );
         assert_eq!(
             scrub_user_path("file:///%2572ootfs/etc/os-release"),
@@ -500,7 +530,7 @@ mod tests {
         assert_eq!(scrub_user_path("%5Chome%5Calice%5Cx"), "/<user-dir>%5Cx");
         assert_eq!(
             scrub_user_path("file:///%5Croot%5Csecret.txt"),
-            "file:////<user-dir>%5Csecret.txt"
+            "file:////<user-dir>"
         );
         assert_eq!(scrub_user_path("/home%255Calice/x"), "/<user-dir>/x");
         assert_eq!(scrub_user_path("C:%5CUsers%5Calice%5Cx"), "/<user-dir>%5Cx");
@@ -523,14 +553,15 @@ mod tests {
         assert_eq!(scrub_user_path(r"\home\alice\x"), r"/<user-dir>\x");
         assert_eq!(scrub_user_path(r"/Users\alice\x"), r"/<user-dir>\x");
         assert_eq!(scrub_user_path(r"\Users\alice\x"), r"/<user-dir>\x");
-        assert_eq!(
-            scrub_user_path(r"/root\secret.txt"),
-            r"/<user-dir>\secret.txt"
-        );
-        assert_eq!(
-            scrub_user_path(r"\root\secret.txt"),
-            r"/<user-dir>\secret.txt"
-        );
+        let root_bsl = scrub_user_path(r"/root\secret.txt");
+        assert_eq!(root_bsl, "/<user-dir>");
+        assert!(!root_bsl.to_lowercase().contains("secret.txt"));
+        let root_file = scrub_user_path(r"file:///root\secret.txt");
+        assert_eq!(root_file, "file:///<user-dir>");
+        assert!(!root_file.to_lowercase().contains("secret.txt"));
+        let root_lead = scrub_user_path(r"\root\secret.txt");
+        assert_eq!(root_lead, "/<user-dir>");
+        assert!(!root_lead.to_lowercase().contains("secret.txt"));
         assert_eq!(scrub_user_path("/rootfs"), "/rootfs");
         assert_eq!(scrub_user_path("/root-cert.pem"), "/root-cert.pem");
         assert_eq!(scrub_user_path(r"/rootfs\etc"), r"/rootfs\etc");

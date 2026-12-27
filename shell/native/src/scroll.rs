@@ -134,6 +134,21 @@ fn scrub_surface_user_path_percent_aware(raw: &str) -> String {
         if is_root {
             let after = i.saturating_add(5);
             let next_ch = decoded.get(after..).and_then(|s| s.chars().next());
+            if matches!(next_ch, Some('/') | Some('\\')) {
+                let end = decoded
+                    .get(after..)
+                    .and_then(|tail| {
+                        tail.find(|c: char| {
+                            c.is_whitespace()
+                                || matches!(c, '\'' | '"' | ')' | ']' | '}' | ',' | ';')
+                        })
+                    })
+                    .map(|off| after.saturating_add(off))
+                    .unwrap_or(decoded.len());
+                spans.push((i, end));
+                i = end;
+                continue;
+            }
             let is_boundary = match next_ch {
                 None => true,
                 Some(c) => !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')),
@@ -206,6 +221,21 @@ fn scrub_surface_user_path(raw: &str) -> String {
         if is_root {
             let after = i.saturating_add(5);
             let next_ch = out.get(after..).and_then(|s| s.chars().next());
+            if matches!(next_ch, Some('/') | Some('\\')) {
+                let end = out
+                    .get(after..)
+                    .and_then(|tail| {
+                        tail.find(|c: char| {
+                            c.is_whitespace()
+                                || matches!(c, '\'' | '"' | ')' | ']' | '}' | ',' | ';')
+                        })
+                    })
+                    .map(|off| after.saturating_add(off))
+                    .unwrap_or(out.len());
+                final_out.push_str("user");
+                i = end;
+                continue;
+            }
             let is_boundary = match next_ch {
                 None => true,
                 Some(c) => !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')),
@@ -479,7 +509,16 @@ mod tests {
         }
         let root_out = scrub_surface_user_path(r"/root\secret.txt");
         assert!(!root_out.contains("/root"), "leaked /root: {root_out}");
+        assert!(
+            !root_out.to_lowercase().contains("secret.txt"),
+            "leaked trailing filename: {root_out}"
+        );
         assert!(root_out.contains("user"), "missing redaction: {root_out}");
+        let root_file_out = scrub_surface_user_path(r"file:///root\secret.txt");
+        assert!(
+            !root_file_out.to_lowercase().contains("secret.txt"),
+            "leaked trailing filename in file URI: {root_file_out}"
+        );
         assert_eq!(scrub_surface_user_path("/rootfs"), "/rootfs");
         assert_eq!(scrub_surface_user_path("/root-cert.pem"), "/root-cert.pem");
         assert_eq!(scrub_surface_user_path(r"/rootfs\etc"), r"/rootfs\etc");

@@ -1354,7 +1354,7 @@ mod tests {
             bsl_out.contains("/rootfs%5Cetc"),
             "/rootfs%5Cetc mangled: {bsl_out}"
         );
-        let lit = r"lit /home\alice/x and /home\alice\Documents\notes.txt and \home\alice\x and /Users\alice\x and \Users\alice\x and /root\secret.txt; keep /rootfs and /root-cert.pem and /rootfs\etc";
+        let lit = r"lit /home\alice/x and /home\alice\Documents\notes.txt and \home\alice\x and /Users\alice\x and \Users\alice\x and /root\secret.txt and file:///root\secret.txt; keep /rootfs and /root-cert.pem and /rootfs\etc";
         let lit_out = redact_comment(lit);
         assert!(
             !lit_out.to_lowercase().contains("alice"),

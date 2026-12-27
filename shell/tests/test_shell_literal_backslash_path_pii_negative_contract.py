@@ -43,6 +43,7 @@ REDACT_HOME_CASES = (
 
 REDACT_ROOT_CASES = (
     r"/root\secret.txt",
+    r"file:///root\secret.txt",
     r"\root\secret.txt",
     r"file:///\root\secret.txt",
     r"file://localhost/\root\secret.txt",
@@ -159,7 +160,7 @@ class ShellLiteralBackslashPathPiiNegativeContractTest(unittest.TestCase):
         payload = (
             r"A=/home\alice/x B=/home\alice\Documents\notes.txt "
             r"C=\home\alice\x D=/Users\alice\x E=\Users\alice\x "
-            r"F=/root\secret.txt G=/rootfs H=/root-cert.pem I=/rootfs\etc"
+            r"F=/root\secret.txt F2=file:///root\secret.txt G=/rootfs H=/root-cert.pem I=/rootfs\etc"
         )
         cmd = (
             f"eval \"$(sed -n '/^scrub_user_path()/,/^}}/p' {str(script)!r})\"; "
@@ -195,6 +196,8 @@ class ShellLiteralBackslashPathPiiNegativeContractTest(unittest.TestCase):
                     r"/Users\alice\x",
                     r"\Users\alice\x",
                     r"/root\secret.txt",
+                    r"file:///root\secret.txt",
+                    "contains(\"secret.txt\")",
                     r"/rootfs\etc",
                 ),
             ),
@@ -208,6 +211,8 @@ class ShellLiteralBackslashPathPiiNegativeContractTest(unittest.TestCase):
                     r"/Users\alice\x",
                     r"\Users\alice\x",
                     r"/root\secret.txt",
+                    r"file:///root\secret.txt",
+                    "contains(\"secret.txt\")",
                     r"/rootfs\etc",
                 ),
             ),
@@ -220,6 +225,8 @@ class ShellLiteralBackslashPathPiiNegativeContractTest(unittest.TestCase):
                     r"/Users\alice\x",
                     r"\Users\alice\x",
                     r"/root\secret.txt",
+                    r"file:///root\secret.txt",
+                    "contains(\"secret.txt\")",
                     r"/rootfs\etc",
                 ),
             ),
@@ -229,6 +236,8 @@ class ShellLiteralBackslashPathPiiNegativeContractTest(unittest.TestCase):
                     "crate::text::scrub_user_path(",
                     "fn scrub_notice_redacts_literal_backslash_paths_and_preserves_rootfs(",
                     r"/home\alice/x",
+                    r"file:///root\secret.txt",
+                    "contains(\"secret.txt\")",
                     r"/rootfs\etc",
                 ),
             ),
@@ -238,6 +247,8 @@ class ShellLiteralBackslashPathPiiNegativeContractTest(unittest.TestCase):
                     "crate::text::scrub_user_path(raw)",
                     "fn scrub_user_path_redacts_literal_backslash_paths_and_preserves_rootfs(",
                     r"/home\alice/x",
+                    r"file:///root\secret.txt",
+                    "contains(\"secret.txt\")",
                     r"/rootfs\etc",
                 ),
             ),
@@ -247,6 +258,8 @@ class ShellLiteralBackslashPathPiiNegativeContractTest(unittest.TestCase):
                     "crate::text::scrub_user_path(",
                     "fn scrub_start_error_redacts_literal_backslash_paths_and_preserves_rootfs(",
                     r"/home\alice/x",
+                    r"file:///root\secret.txt",
+                    "contains(\"secret.txt\")",
                     r"/rootfs\etc",
                 ),
             ),

@@ -376,7 +376,8 @@ mod tests {
         );
         assert!(!scrubbed.contains("/ROOT"));
         assert!(!scrubbed.contains("/root."));
-        assert!(scrubbed.contains("<user-path>/app.exe"));
+        assert!(!scrubbed.contains("app.exe"));
+        assert!(scrubbed.contains("Blocked <user-path>"));
         assert!(scrubbed.contains("bare <user-path>."));
         assert!(scrubbed.contains("/rootfs/etc/os-release"));
         assert!(scrubbed.contains("/root-cert.pem"));
@@ -392,6 +393,15 @@ mod tests {
             "leaked: {scrubbed}"
         );
         assert!(!scrubbed.contains("/root\\"), "leaked /root: {scrubbed}");
+        assert!(
+            !scrubbed.to_lowercase().contains("secret.txt"),
+            "leaked trailing filename: {scrubbed}"
+        );
+        let file_uri = scrub_notice_user_path(r"file:///root\secret.txt");
+        assert!(
+            !file_uri.to_lowercase().contains("secret.txt"),
+            "leaked file URI filename: {file_uri}"
+        );
         assert!(scrubbed.contains("<user-path>"));
         assert!(scrubbed.contains("/rootfs"));
         assert!(scrubbed.contains("/root-cert.pem"));
