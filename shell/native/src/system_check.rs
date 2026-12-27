@@ -611,6 +611,347 @@ impl SystemCheckLayoutMetrics {
     }
 }
 
+pub const PRE_EXPORT_TRUST_NOTICE_TITLE: &str = "Before You Export This Report";
+pub const PRE_EXPORT_TRUST_POINTS: [&str; 3] = [
+    "Private data (IPs, MAC addresses, serial numbers, hostnames, and usernames) is scrubbed locally on this PC.",
+    "The report is stored locally on your USB partition or Desktop — nothing is uploaded or sent over the network.",
+    "Sharing is manual only: review the preview below and send the saved file yourself if you choose to.",
+];
+
+/// Fixed bare-metal hardware subsystems shown in the pre-export System Check preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HardwareSubsystem {
+    Gpu,
+    Network,
+    Audio,
+    Storage,
+    Input,
+    Acpi,
+}
+
+impl HardwareSubsystem {
+    pub const ALL: [Self; 6] = [
+        Self::Gpu,
+        Self::Network,
+        Self::Audio,
+        Self::Storage,
+        Self::Input,
+        Self::Acpi,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Gpu => "GPU",
+            Self::Network => "Wi-Fi/Ethernet",
+            Self::Audio => "Audio",
+            Self::Storage => "Storage",
+            Self::Input => "Input",
+            Self::Acpi => "ACPI",
+        }
+    }
+
+    fn classify_field(lower: &str) -> Option<Self> {
+        if lower.is_empty() {
+            return None;
+        }
+        const GPU_KEYS: &[&str] = &[
+            "gpu", "graphics", "drm", "vulkan", "wayland", "display", "mesa", "radeon", "amdgpu",
+            "nvidia", "i915", "xe",
+        ];
+        const NET_KEYS: &[&str] = &[
+            "wifi", "wi-fi", "wlan", "ethernet", "network", "nic", "eth0", "enp", "wlp",
+        ];
+        const AUDIO_KEYS: &[&str] = &[
+            "audio",
+            "sound",
+            "pipewire",
+            "alsa",
+            "hda",
+            "sof",
+            "speaker",
+            "microphone",
+        ];
+        const STORAGE_KEYS: &[&str] = &[
+            "storage",
+            "nvme",
+            "sata",
+            "disk",
+            "block",
+            "persist",
+            "usb-reports",
+            "filesystem",
+        ];
+        const INPUT_KEYS: &[&str] = &[
+            "input", "keyboard", "mouse", "touchpad", "hid", "evdev", "libinput",
+        ];
+        const ACPI_KEYS: &[&str] = &[
+            "acpi", "power", "battery", "suspend", "thermal", "uefi", "efi", "bios",
+        ];
+
+        if GPU_KEYS.iter().any(|k| lower.contains(k)) {
+            Some(Self::Gpu)
+        } else if NET_KEYS.iter().any(|k| lower.contains(k)) {
+            Some(Self::Network)
+        } else if AUDIO_KEYS.iter().any(|k| lower.contains(k)) {
+            Some(Self::Audio)
+        } else if STORAGE_KEYS.iter().any(|k| lower.contains(k)) {
+            Some(Self::Storage)
+        } else if INPUT_KEYS.iter().any(|k| lower.contains(k)) {
+            Some(Self::Input)
+        } else if ACPI_KEYS.iter().any(|k| lower.contains(k)) {
+            Some(Self::Acpi)
+        } else {
+            None
+        }
+    }
+
+    /// Deterministically map a System Check item to one of the six hardware subsystems.
+    pub fn classify_item(item: &SystemCheckItem) -> Option<Self> {
+        let id = item.id.to_ascii_lowercase();
+        if let Some(sub) = Self::classify_field(&id) {
+            return Some(sub);
+        }
+        let cat = item.category.to_ascii_lowercase();
+        if let Some(sub) = Self::classify_field(&cat) {
+            return Some(sub);
+        }
+        let title = item.title.to_ascii_lowercase();
+        Self::classify_field(&title)
+    }
+}
+
+/// Aggregated pass/warn/fail badge for a single hardware subsystem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubsystemBadge {
+    pub subsystem: HardwareSubsystem,
+    pub label: &'static str,
+    pub verdict: CheckVerdict,
+    pub badge_label: &'static str,
+    pub item_count: usize,
+    pub pass_count: usize,
+    pub warn_count: usize,
+    pub fail_count: usize,
+    pub summary_note: String,
+}
+
+/// Explicit pre-export trust-notice acknowledgement state (fail-closed by default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportTrustAckState {
+    #[default]
+    Unacknowledged,
+    Acknowledged,
+    Declined,
+}
+
+/// Structured pre-export preview model for the one-click "WCOS System Check" flow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreExportPreview {
+    pub overall: CheckVerdict,
+    pub pii_scrubbed: bool,
+    pub destination: ReportDestination,
+    pub report_path: String,
+    pub subsystem_badges: Vec<SubsystemBadge>,
+    pub trust_notice_title: String,
+    pub trust_notice_points: Vec<String>,
+    pub trust_ack: ExportTrustAckState,
+    pub total_items: usize,
+    pub pass_count: usize,
+    pub warn_count: usize,
+    pub fail_count: usize,
+}
+
+impl PreExportPreview {
+    /// Build a fail-closed pre-export preview from a parsed System Check summary.
+    /// Refuses reports that are not marked PII-scrubbed, and starts with the
+    /// trust-notice acknowledgement set to `Unacknowledged`.
+    pub fn from_summary(summary: &SystemCheckSummary) -> Result<Self, String> {
+        if !summary.pii_scrubbed {
+            return Err("refusing pre-export preview for unscrubbed report".to_string());
+        }
+        let scrubbed_path = text::clean(&text::scrub_user_path(&summary.report_path), 240);
+        let mut subsystem_badges = Vec::with_capacity(HardwareSubsystem::ALL.len());
+
+        for subsystem in HardwareSubsystem::ALL {
+            let mut item_count = 0usize;
+            let mut pass_count = 0usize;
+            let mut warn_count = 0usize;
+            let mut fail_count = 0usize;
+            let mut first_fail_note: Option<String> = None;
+            let mut first_warn_note: Option<String> = None;
+            let mut first_pass_note: Option<String> = None;
+
+            for item in &summary.items {
+                if HardwareSubsystem::classify_item(item) != Some(subsystem) {
+                    continue;
+                }
+                item_count = item_count.saturating_add(1);
+                let note_src = if item.detail.trim().is_empty() {
+                    item.title.as_str()
+                } else {
+                    item.detail.as_str()
+                };
+                let cleaned_note = text::clean(&text::scrub_user_path(note_src), 120);
+                match item.verdict {
+                    CheckVerdict::Pass => {
+                        pass_count = pass_count.saturating_add(1);
+                        if first_pass_note.is_none() && !cleaned_note.is_empty() {
+                            first_pass_note = Some(cleaned_note);
+                        }
+                    }
+                    CheckVerdict::Warn => {
+                        warn_count = warn_count.saturating_add(1);
+                        if first_warn_note.is_none() && !cleaned_note.is_empty() {
+                            first_warn_note = Some(cleaned_note);
+                        }
+                    }
+                    CheckVerdict::Fail => {
+                        fail_count = fail_count.saturating_add(1);
+                        if first_fail_note.is_none() && !cleaned_note.is_empty() {
+                            first_fail_note = Some(cleaned_note);
+                        }
+                    }
+                }
+            }
+
+            let (verdict, summary_note) = if item_count == 0 {
+                (
+                    CheckVerdict::Warn,
+                    "No checks reported for this subsystem.".to_string(),
+                )
+            } else if fail_count > 0 {
+                (
+                    CheckVerdict::Fail,
+                    first_fail_note.unwrap_or_else(|| "Subsystem check failed.".to_string()),
+                )
+            } else if warn_count > 0 {
+                (
+                    CheckVerdict::Warn,
+                    first_warn_note
+                        .unwrap_or_else(|| "Subsystem check reported a warning.".to_string()),
+                )
+            } else if item_count == 1 {
+                (
+                    CheckVerdict::Pass,
+                    first_pass_note.unwrap_or_else(|| "1 check passed.".to_string()),
+                )
+            } else {
+                (
+                    CheckVerdict::Pass,
+                    format!("All {item_count} checks passed."),
+                )
+            };
+
+            subsystem_badges.push(SubsystemBadge {
+                subsystem,
+                label: subsystem.label(),
+                verdict,
+                badge_label: verdict.as_badge_label(),
+                item_count,
+                pass_count,
+                warn_count,
+                fail_count,
+                summary_note,
+            });
+        }
+
+        Ok(Self {
+            overall: summary.overall,
+            pii_scrubbed: summary.pii_scrubbed,
+            destination: summary.destination,
+            report_path: scrubbed_path,
+            subsystem_badges,
+            trust_notice_title: text::clean(PRE_EXPORT_TRUST_NOTICE_TITLE, 96),
+            trust_notice_points: PRE_EXPORT_TRUST_POINTS
+                .iter()
+                .map(|p| text::clean(p, 200))
+                .collect(),
+            trust_ack: ExportTrustAckState::Unacknowledged,
+            total_items: summary.items.len(),
+            pass_count: summary.pass_count,
+            warn_count: summary.warn_count,
+            fail_count: summary.fail_count,
+        })
+    }
+
+    pub fn acknowledge_trust_notice(&mut self) {
+        self.trust_ack = ExportTrustAckState::Acknowledged;
+    }
+
+    pub fn decline_trust_notice(&mut self) {
+        self.trust_ack = ExportTrustAckState::Declined;
+    }
+
+    pub fn reset_trust_notice(&mut self) {
+        self.trust_ack = ExportTrustAckState::Unacknowledged;
+    }
+
+    pub fn can_export(&self) -> bool {
+        self.pii_scrubbed && self.trust_ack == ExportTrustAckState::Acknowledged
+    }
+
+    pub fn badge_for(&self, subsystem: HardwareSubsystem) -> Option<&SubsystemBadge> {
+        self.subsystem_badges
+            .iter()
+            .find(|badge| badge.subsystem == subsystem)
+    }
+
+    /// Render a deterministic plain-language export summary.
+    /// Fail-closed: refuses to render until the user explicitly acknowledges
+    /// the local privacy and manual-share trust notice.
+    pub fn render_plain_language_export_summary(&self) -> Result<String, String> {
+        if !self.pii_scrubbed {
+            return Err("refusing export summary for unscrubbed report".to_string());
+        }
+        if self.trust_ack != ExportTrustAckState::Acknowledged {
+            return Err(
+                "acknowledge the local privacy and manual-share notice before exporting"
+                    .to_string(),
+            );
+        }
+
+        let mut lines = Vec::with_capacity(5 + self.subsystem_badges.len());
+        lines.push("WCOS System Check — Pre-Export Summary".to_string());
+        lines.push(format!(
+            "Overall: {} ({} passed, {} warnings, {} failed)",
+            self.overall.as_badge_label(),
+            self.pass_count,
+            self.warn_count,
+            self.fail_count
+        ));
+        lines.push(format!(
+            "Storage: {} ({})",
+            self.destination.plain_english_label(),
+            self.report_path
+        ));
+        lines.push(
+            "Privacy: Private data scrubbed locally; stored locally; manual share only (100% offline)."
+                .to_string(),
+        );
+        lines.push("Subsystem Status:".to_string());
+        for badge in &self.subsystem_badges {
+            lines.push(format!(
+                "- {}: [{}] {}",
+                badge.label, badge.badge_label, badge.summary_note
+            ));
+        }
+        Ok(lines.join("\n"))
+    }
+}
+
+impl SystemCheckUiState {
+    /// Build a pre-export preview from the confirmed UI state (fail-closed if
+    /// pre-run consent was not confirmed or no report has been loaded yet).
+    pub fn build_pre_export_preview(&self) -> Result<PreExportPreview, String> {
+        if self.consent != SystemCheckConsentStage::Confirmed {
+            return Err("confirm Privacy & Trust and run System Check first".to_string());
+        }
+        let Some(ref summary) = self.summary else {
+            return Err("no System Check report available to preview".to_string());
+        };
+        PreExportPreview::from_summary(summary)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -839,5 +1180,160 @@ mod tests {
         let trav = Path::new("/tmp/foo\\..\\bar/report.json");
         assert!(load_report_from_path(trav).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    const SAMPLE_SIX_SUBSYSTEM_REPORT: &str = r#"{
+        "schema": "wcos-system-check-v1",
+        "pii_scrubbed": true,
+        "telemetry_enabled": false,
+        "report_path": "/home/tester/Desktop/wcos-system-check-20261227T032000Z",
+        "checks": [
+            {"id": "gpu-drm", "category": "Hardware", "title": "AMD Radeon Vulkan", "status": "pass", "detail": "Vulkan + Wayland active"},
+            {"id": "wifi-fw", "category": "Network", "title": "Wi-Fi adapter", "status": "warn", "detail": "Optional firmware pending"},
+            {"id": "eth-link", "category": "Network", "title": "Ethernet link", "status": "pass", "detail": "1 Gbps carrier up"},
+            {"id": "audio-pipewire", "category": "Audio", "title": "PipeWire HDA", "status": "pass", "detail": "Playback sink ready"},
+            {"id": "storage-nvme", "category": "Storage", "title": "NVMe controller", "status": "pass", "detail": "SMART healthy"},
+            {"id": "input-hid", "category": "Input", "title": "Keyboard and touchpad", "status": "pass", "detail": "libinput devices active"},
+            {"id": "acpi-suspend", "category": "ACPI", "title": "ACPI sleep state", "status": "fail", "detail": "S3 resume timeout on /home/tester/acpi.log"}
+        ]
+    }"#;
+
+    #[test]
+    fn pre_export_preview_aggregates_six_subsystem_badges_and_scrubs_paths() {
+        let summary = parse_system_check_report_json(SAMPLE_SIX_SUBSYSTEM_REPORT)
+            .expect("valid six-subsystem report");
+        let preview = PreExportPreview::from_summary(&summary).expect("preview builds");
+
+        assert_eq!(preview.subsystem_badges.len(), 6);
+        let labels: Vec<&str> = preview.subsystem_badges.iter().map(|b| b.label).collect();
+        assert_eq!(
+            labels,
+            vec!["GPU", "Wi-Fi/Ethernet", "Audio", "Storage", "Input", "ACPI"]
+        );
+
+        assert_eq!(
+            preview.badge_for(HardwareSubsystem::Gpu).map(|b| b.verdict),
+            Some(CheckVerdict::Pass)
+        );
+        assert_eq!(
+            preview.badge_for(HardwareSubsystem::Network).map(|b| (
+                b.verdict,
+                b.item_count,
+                b.pass_count,
+                b.warn_count
+            )),
+            Some((CheckVerdict::Warn, 2, 1, 1))
+        );
+        assert_eq!(
+            preview
+                .badge_for(HardwareSubsystem::Audio)
+                .map(|b| b.verdict),
+            Some(CheckVerdict::Pass)
+        );
+        assert_eq!(
+            preview
+                .badge_for(HardwareSubsystem::Storage)
+                .map(|b| b.verdict),
+            Some(CheckVerdict::Pass)
+        );
+        assert_eq!(
+            preview
+                .badge_for(HardwareSubsystem::Input)
+                .map(|b| b.verdict),
+            Some(CheckVerdict::Pass)
+        );
+        let acpi = preview
+            .badge_for(HardwareSubsystem::Acpi)
+            .expect("ACPI badge present");
+        assert_eq!(acpi.verdict, CheckVerdict::Fail);
+        assert_eq!(acpi.badge_label, "FAIL");
+        assert!(!acpi.summary_note.contains("tester"));
+        assert!(!preview.report_path.contains("tester"));
+    }
+
+    #[test]
+    fn pre_export_trust_notice_is_fail_closed_and_renders_deterministic_summary() {
+        let summary = parse_system_check_report_json(SAMPLE_SIX_SUBSYSTEM_REPORT)
+            .expect("valid six-subsystem report");
+        let mut preview = PreExportPreview::from_summary(&summary).expect("preview builds");
+
+        assert_eq!(preview.trust_ack, ExportTrustAckState::Unacknowledged);
+        assert!(!preview.can_export());
+        assert_eq!(preview.trust_notice_points.len(), 3);
+        assert!(preview.trust_notice_points[0].contains("scrubbed locally"));
+        assert!(preview.trust_notice_points[1].contains("stored locally"));
+        assert!(preview.trust_notice_points[2].contains("manual only"));
+        assert!(preview.render_plain_language_export_summary().is_err());
+
+        preview.decline_trust_notice();
+        assert_eq!(preview.trust_ack, ExportTrustAckState::Declined);
+        assert!(!preview.can_export());
+        assert!(preview.render_plain_language_export_summary().is_err());
+
+        preview.acknowledge_trust_notice();
+        assert_eq!(preview.trust_ack, ExportTrustAckState::Acknowledged);
+        assert!(preview.can_export());
+
+        let first = preview
+            .render_plain_language_export_summary()
+            .expect("summary renders once acknowledged");
+        let second = preview
+            .render_plain_language_export_summary()
+            .expect("summary is deterministic");
+        assert_eq!(first, second);
+        assert!(first.contains("WCOS System Check — Pre-Export Summary"));
+        assert!(first.contains("Overall: FAIL (5 passed, 1 warnings, 1 failed)"));
+        assert!(first.contains("Private data scrubbed locally; stored locally; manual share only"));
+        assert!(first.contains("- GPU: [PASS] Vulkan + Wayland active"));
+        assert!(first.contains("- Wi-Fi/Ethernet: [WARN] Optional firmware pending"));
+        assert!(first.contains("- Audio: [PASS] Playback sink ready"));
+        assert!(first.contains("- Storage: [PASS] SMART healthy"));
+        assert!(first.contains("- Input: [PASS] libinput devices active"));
+        assert!(first.contains("- ACPI: [FAIL]"));
+        assert!(!first.contains("tester"));
+
+        preview.reset_trust_notice();
+        assert_eq!(preview.trust_ack, ExportTrustAckState::Unacknowledged);
+        assert!(preview.render_plain_language_export_summary().is_err());
+    }
+
+    #[test]
+    fn pre_export_preview_warns_fail_closed_for_missing_subsystems_and_blocks_unconfirmed_ui() {
+        let mut ui = SystemCheckUiState::default();
+        assert!(ui.build_pre_export_preview().is_err());
+
+        assert!(ui.handle_key(SystemCheckNavKey::Confirm));
+        assert!(ui.build_pre_export_preview().is_err());
+
+        ui.apply_result(parse_system_check_report_json(SAMPLE_USB_REPORT));
+        let preview = ui
+            .build_pre_export_preview()
+            .expect("confirmed UI with report builds preview");
+        assert_eq!(
+            preview.badge_for(HardwareSubsystem::Gpu).map(|b| b.verdict),
+            Some(CheckVerdict::Pass)
+        );
+        assert_eq!(
+            preview
+                .badge_for(HardwareSubsystem::Network)
+                .map(|b| b.verdict),
+            Some(CheckVerdict::Warn)
+        );
+        for missing in [
+            HardwareSubsystem::Audio,
+            HardwareSubsystem::Storage,
+            HardwareSubsystem::Input,
+            HardwareSubsystem::Acpi,
+        ] {
+            let badge = preview.badge_for(missing).expect("missing subsystem badge");
+            assert_eq!(badge.item_count, 0);
+            assert_eq!(badge.verdict, CheckVerdict::Warn);
+            assert_eq!(badge.badge_label, "WARN");
+            assert!(badge.summary_note.contains("No checks reported"));
+        }
+
+        let mut unscrubbed = parse_system_check_report_json(SAMPLE_USB_REPORT).unwrap();
+        unscrubbed.pii_scrubbed = false;
+        assert!(PreExportPreview::from_summary(&unscrubbed).is_err());
     }
 }
