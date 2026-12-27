@@ -57,6 +57,8 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 - 5:02 AM ET · Kernel — Added a read-only A/B driver-readiness section to System Check, reporting whether the inactive slot has a verified matching NVIDIA driver and how to recover if it doesn't (`b454ab01`). Verified with synthetic host fixtures; no guest boot or image rebuild was performed.
 
+- 5:03 AM ET · Compat — Fixed four hygiene test failures by ignoring comments and literals in C brace checks and generating an SPDX header for the PE coverage report (`968c02fb`). Added seven clean-room `SHLWAPI.dll` path helpers, raising delay-import matches from 1/231 to 8/231; the new C tests passed 131 checks normally and under ASan/UBSan on the host.
+
 ## 2026-12-26 (Saturday)
 - 11:52 PM ET · Compat — Completed the 23:50 EST host-only double-encoded path PII-scrubbing wave (`370e633a`, zero QEMU, zero network): upgraded token-level percent-decode-on-match wrappers to bounded 3-pass printable-ASCII decoding across all 3 Compat C scrubbers (`compat/peloader/src/win32.c`, `compat/peloader/src/main.c`, `compat/apps/helpers/wcos-wintext.c`) and all 35 Compat Python scrubbers (including `compat/apps/compat_report.py` `redact_text` and `compat/apps/crash_explainer.py` `scrub_pii`), redacting double-encoded user paths and `file:///%2572oot/...` URIs while preserving `/rootfs`, `/root-cert.pem`, their double-encoded forms, and `100%2525 ok` unchanged, backed by standalone contract `compat/peloader/tests/test_compat_double_encoded_path_pii_negative_contract.py`.
 
