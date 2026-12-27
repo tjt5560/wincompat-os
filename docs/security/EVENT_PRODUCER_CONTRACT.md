@@ -127,7 +127,31 @@ writes no receipts and accepts the same records as before.
 
 This integration is host-only and opt-in. It does not change the guest status files.
 
-## 6. Reference Implementation & Verification
+## 6. Host-Only Command Line
+
+```sh
+python3 -B security/scanner-proto/event_consumer.py events.jsonl
+python3 -B security/scanner-proto/event_consumer.py - --receipts-store receipts/receipts.jsonl --alerts-out alerts.jsonl
+```
+
+The input is a regular JSONL file or `-` for standard input (the default). The command prints
+the stream summary as JSON. Without `--receipts-store`, it uses the default consumer and writes
+no receipts. `--events-out` and `--alerts-out` optionally write normalized events and alerts.
+Input, event output, alert output, and receipts must use distinct files.
+
+Before writing anything, the command reads the input into a private temporary file and checks
+the total limits: `--max-lines` (default 100,000, including blank lines) and `--max-input-bytes`
+(default and maximum 64 MiB). Exceeding either limit exits with an error and writes no output.
+A line longer than `--max-line-bytes` (default 16 KiB, maximum 1 MiB) is counted as malformed.
+Input files and event or alert output files must not be symlinks.
+
+Exit codes: `0` for success without alerts, `1` when behavioural alerts were emitted, `2` for
+an input, usage, or output error, and `3` when one or more receipt writes failed. With `--strict`,
+malformed lines also cause exit code `2`. Receipt write failures take precedence over the other
+summary-based exit codes; the summary and any requested alert output are still written.
+This command is not installed in or enabled for the guest.
+
+## 7. Reference Implementation & Verification
 
 - Consumer & Wine process-map enricher: `security/scanner-proto/event_consumer.py`
 - Mock producer, 10,000-exec attribution workload, and CLI integration tests:
@@ -135,3 +159,5 @@ This integration is host-only and opt-in. It does not change the guest status fi
   `security/scanner-proto/tests/smoke.sh`).
 - Optional receipts contract with synthetic events:
   `security/scanner-proto/tests/test_event_consumer_app_receipts_contract.py`.
+- Host-only command-line contract with synthetic events:
+  `security/scanner-proto/tests/test_event_consumer_cli_contract.py`.

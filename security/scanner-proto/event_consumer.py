@@ -11,7 +11,9 @@ Implements docs/security/EVENT_PRODUCER_CONTRACT.md:
 """
 from __future__ import annotations
 
+import argparse
 import collections
+import contextlib
 import dataclasses
 import importlib.util
 import ipaddress
@@ -23,6 +25,7 @@ import posixpath
 import re
 import stat
 import sys
+import tempfile
 from pathlib import Path
 from typing import BinaryIO
 
@@ -567,3 +570,109 @@ class EventConsumer:
             summary["receipt_write_failures"] = self.stats["receipt_write_failures"]
             summary["last_receipt_error"] = self.last_receipt_error
         return summary
+
+
+CLI_MAX_INPUT_BYTES = 64 * 1024 * 1024
+
+
+def _cli_same_file(a: str, b: str) -> bool:
+    if os.path.abspath(a) == os.path.abspath(b) or os.path.realpath(a) == os.path.realpath(b):
+        return True
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Consume a bounded JSONL event stream on the host and print a JSON summary."""
+    p = argparse.ArgumentParser(
+        description="WCOS host-only security event consumer",
+        allow_abbrev=False,
+    )
+    p.add_argument("input", nargs="?", default="-", help="Path to events JSONL file, or '-' for stdin (default)")
+    p.add_argument("--receipts-store", help="Optional path to append redacted app activity receipts")
+    p.add_argument("--events-out", help="Optional path to write normalized events as JSONL")
+    p.add_argument("--alerts-out", help="Optional path to write behavioural alerts as JSONL")
+    p.add_argument("--max-lines", type=int, default=bcli.MAX_LINES_DEFAULT, help="Maximum input lines")
+    p.add_argument("--max-line-bytes", type=int, default=bcli.MAX_LINE_BYTES, help="Maximum bytes per line")
+    p.add_argument("--max-input-bytes", type=int, default=CLI_MAX_INPUT_BYTES, help="Maximum total input bytes")
+    p.add_argument("--strict", action="store_true", help="Exit 2 if any malformed line is encountered")
+    args = p.parse_args(argv)
+
+    try:
+        if not 1 <= args.max_lines <= 10_000_000:
+            raise ValueError("--max-lines must be between 1 and 10000000")
+        if not 1 <= args.max_line_bytes <= 1_048_576:
+            raise ValueError("--max-line-bytes must be between 1 and 1048576")
+        if not 1 <= args.max_input_bytes <= CLI_MAX_INPUT_BYTES:
+            raise ValueError(f"--max-input-bytes must be between 1 and {CLI_MAX_INPUT_BYTES}")
+
+        consumer = EventConsumer() if args.receipts_store is None else EventConsumer(receipts_store=args.receipts_store)
+        outputs = []
+        for label, value in (
+            ("events output", args.events_out),
+            ("alerts output", args.alerts_out),
+            ("receipts store", args.receipts_store),
+        ):
+            if value is None:
+                continue
+            if label != "receipts store":
+                bcli._assert_safe_path(value, label=label)
+            if args.input != "-":
+                if _cli_same_file(args.input, value):
+                    raise ValueError(f"{label} must be different from input")
+            for other_label, other in outputs:
+                if _cli_same_file(other, value):
+                    raise ValueError(f"{label} must be different from {other_label}")
+            outputs.append((label, value))
+
+        with contextlib.ExitStack() as stack:
+            if args.input == "-":
+                source = sys.stdin.buffer
+            else:
+                source = stack.enter_context(bcli._open_input_nosymlink(args.input))
+            # Check total limits before writing any output. The anonymous file is private
+            # and is removed when closed.
+            buffered = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+            total = 0
+            lines = 0
+            last = b""
+            while True:
+                chunk = source.read(min(65536, args.max_input_bytes - total + 1))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > args.max_input_bytes:
+                    raise ValueError(f"input exceeds maximum of {args.max_input_bytes} bytes")
+                lines += chunk.count(b"\n")
+                last = chunk[-1:]
+                if lines + (1 if last != b"\n" else 0) > args.max_lines:
+                    raise ValueError(f"input exceeds maximum of {args.max_lines} lines")
+                buffered.write(chunk)
+            buffered.seek(0)
+            previous_umask = os.umask(0o077)
+            try:
+                summary = consumer.consume_jsonl_stream(
+                    buffered,
+                    events_out_path=args.events_out,
+                    alerts_out_path=args.alerts_out,
+                    max_line_bytes=args.max_line_bytes,
+                    max_lines=args.max_lines,
+                )
+            finally:
+                os.umask(previous_umask)
+    except (OSError, ValueError, RecursionError) as exc:
+        print(f"error: {_scrub_user_path(exc)}", file=sys.stderr)
+        return 2
+
+    print(json.dumps(summary, sort_keys=True, allow_nan=False))
+    if summary.get("receipt_write_failures", 0):
+        return 3
+    if args.strict and summary["malformed_lines"]:
+        return 2
+    return 1 if summary["alerts_emitted"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
