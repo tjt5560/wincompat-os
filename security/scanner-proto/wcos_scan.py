@@ -462,7 +462,37 @@ def scan_data(res: dict, data: bytes, t0: float, rules, hashes: dict, limits=Non
     return res
 
 
+def _prepare_cli_receipts(a) -> bool:
+    receipts = getattr(a, "receipts_store", None)
+    if receipts is None:
+        return True
+    try:
+        if a.cmd == "scan" and not a.quarantine:
+            raise RuleError("--receipts-store requires scan --quarantine")
+        if a.cmd == "quarantine" and a.action not in ("restore", "delete"):
+            raise RuleError("--receipts-store is only supported for quarantine restore or delete")
+        protected = [("--store", a.store), ("scanner files", HERE),
+                     ("scanner files", os.path.realpath(HERE)),
+                     ("scanner files", DEFAULT_RULES), ("scanner files", DEFAULT_HASHES)]
+        if a.cmd == "scan":
+            protected.extend(("--rules", rp) for rp in (a.rules or ()))
+            for label in ("hashes", "definitions", "keys"):
+                protected.append(("--" + label, getattr(a, label, None)))
+            protected.extend(("scan input", fp) for fp in a.paths)
+        elif a.action == "restore":
+            protected.append(("--to", a.to))
+        _check_safe_path(a.store, "--store")
+        a.receipts_store = qmod.check_cli_receipts_store(receipts, a.store, protected)
+    except (RuleError, qmod.QuarantineError, OSError, ValueError) as e:
+        print(f"wcos-scan: {_scrub_user_path(e)}", file=sys.stderr)
+        return False
+    return True
+
+
 def cmd_scan(a) -> int:
+    if not _prepare_cli_receipts(a):
+        return 2
+    receipts = getattr(a, "receipts_store", None)
     if getattr(a, "definitions", None):          # signed definition set: re-verified on every use
         import definitions as defs
         if a.rules or a.hashes:
@@ -521,7 +551,11 @@ def cmd_scan(a) -> int:
             detected += 1
             if a.quarantine:
                 try:
-                    meta = qmod.quarantine_file(fp, a.store, r["detections"], expect_sha256=r["sha256"])
+                    if receipts is None:
+                        meta = qmod.quarantine_file(fp, a.store, r["detections"], expect_sha256=r["sha256"])
+                    else:
+                        meta = qmod.quarantine_file(fp, a.store, r["detections"], expect_sha256=r["sha256"],
+                                                    receipts_store=receipts)
                     r["quarantined_as"] = meta["id"]
                 except qmod.QuarantineError as e:
                     r["quarantine_error"] = str(e)
@@ -564,6 +598,9 @@ def exit_code(results) -> int:
 
 
 def cmd_quarantine(a) -> int:
+    if not _prepare_cli_receipts(a):
+        return 2
+    receipts = getattr(a, "receipts_store", None)
     try:
         if a.action == "list":
             items = qmod.list_quarantine(a.store)
@@ -579,12 +616,19 @@ def cmd_quarantine(a) -> int:
             if not a.id:
                 print("restore needs an ID", file=sys.stderr)
                 return 2
-            print("restored", qmod.restore_file(a.store, a.id, a.to, a.overwrite))
+            if receipts is None:
+                restored = qmod.restore_file(a.store, a.id, a.to, a.overwrite)
+            else:
+                restored = qmod.restore_file(a.store, a.id, a.to, a.overwrite, receipts_store=receipts)
+            print("restored", restored)
         elif a.action == "delete":
             if not a.id:
                 print("delete needs an ID", file=sys.stderr)
                 return 2
-            qmod.delete_file(a.store, a.id)
+            if receipts is None:
+                qmod.delete_file(a.store, a.id)
+            else:
+                qmod.delete_file(a.store, a.id, receipts_store=receipts)
             print("deleted", a.id)
     except (qmod.QuarantineError, OSError, ValueError, RecursionError) as e:
         print(f"quarantine: {_scrub_user_path(e)}", file=sys.stderr)
@@ -618,6 +662,10 @@ def main(argv=None) -> int:
     q.add_argument("--to", help="restore to this path instead of the original")
     q.add_argument("--overwrite", action="store_true")
     q.add_argument("--json", action="store_true")
+    for parser in (s, q):
+        parser.add_argument("--receipts-store", metavar="PATH", default=None,
+                            help="write optional redacted receipts to this absolute path "
+                                 "(scan --quarantine, quarantine restore or delete; disabled by default)")
     os.umask(0o077)
     a = ap.parse_args(argv)
     return cmd_scan(a) if a.cmd == "scan" else cmd_quarantine(a)

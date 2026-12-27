@@ -737,3 +737,102 @@ def delete_file(store: str, qid: str, *, receipts_store=None) -> None:
 quarantine_file.__doc__ = _quarantine_file.__doc__
 restore_file.__doc__ = _restore_file.__doc__
 delete_file.__doc__ = _delete_file.__doc__
+
+
+def _is_cli_receipts_readonly_dir(path: str) -> bool:
+    try:
+        st = os.lstat(path)
+        if stat.S_ISDIR(st.st_mode) and (st.st_mode & 0o222) == 0:
+            return True
+    except OSError:
+        pass
+    try:
+        st_vfs = os.statvfs(path)
+        if st_vfs.f_flag & getattr(os, "ST_RDONLY", 0):
+            return True
+    except OSError:
+        pass
+    return not os.access(path, os.W_OK | os.X_OK)
+
+
+def _assert_cli_receipts_writable(path: str, label: str) -> None:
+    cur = os.path.abspath(path)
+    while True:
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if not parent or parent == cur:
+                return
+            cur = parent
+            continue
+        except OSError as e:
+            raise QuarantineError(f"cannot inspect {label} {_scrub_user_path(cur)}: {_scrub_user_path(e)}") from None
+        if stat.S_ISLNK(st.st_mode):
+            raise QuarantineError(f"{label} ancestor must not be a symlink: {_scrub_user_path(cur)}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise QuarantineError(f"{label} ancestor is not a directory: {_scrub_user_path(cur)}")
+        if _is_cli_receipts_readonly_dir(cur):
+            raise QuarantineError(f"{label} is read-only: {_scrub_user_path(cur)}")
+        return
+
+
+def check_cli_receipts_store(raw, store, protected, *, error=QuarantineError,
+                             check_path=None, check_writable=None) -> str:
+    """Validate an explicitly requested receipt store without creating or changing files."""
+    check_path = check_path or _check_safe_path
+    check_writable = check_writable or _assert_cli_receipts_writable
+
+    if not isinstance(raw, str) or not raw.startswith("/"):
+        raise error("--receipts-store must be an absolute path")
+    check_path(raw, "--receipts-store", check_final_symlink=True)
+    if raw.endswith("/") or os.path.basename(raw) in ("", ".", "..") or "\\" in raw:
+        raise error("--receipts-store must name a file")
+    target = "/" + os.path.normpath(raw).lstrip("/")
+
+    def inside(child, parent):
+        return child == parent or child.startswith(parent.rstrip("/") + "/")
+
+    def overlaps(other):
+        if other is None:
+            return False
+        for candidate in {os.path.abspath(other), os.path.realpath(other)}:
+            if inside(target, candidate) or inside(candidate, target):
+                return True
+            if os.path.lexists(target) and os.path.lexists(candidate):
+                if os.path.samefile(target, candidate):
+                    return True
+        return False
+
+    if os.path.isdir(store):
+        for item in list_quarantine(store):
+            original = item.get("original_path")
+            if isinstance(original, str) and os.path.isabs(original):
+                protected.append(("quarantined file", original))
+
+    for label, other in protected:
+        if overlaps(other):
+            raise error(f"--receipts-store overlaps {label}")
+
+    check_writable(os.path.dirname(target), "--receipts-store directory")
+    try:
+        st = os.lstat(target)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if not stat.S_ISREG(st.st_mode):
+            raise error("--receipts-store must be a regular file")
+        if st.st_nlink != 1:
+            raise error("--receipts-store must not be a hard link")
+        if not (st.st_mode & 0o222) or not os.access(target, os.R_OK | os.W_OK):
+            raise error("--receipts-store is not readable and writable")
+
+    from pathlib import Path
+    try:
+        ar = _load_quarantine_receipts()
+        for line in ar._read_lines_no_follow(Path(target), max_bytes=ar.DEFAULT_MAX_BYTES):
+            if ar.validate_receipt(ar._strict_json_loads(line.decode("utf-8"))):
+                raise ValueError("invalid receipt")
+    except Exception as e:
+        raise error(f"--receipts-store cannot be used: {_scrub_user_path(e)}") from None
+    return target

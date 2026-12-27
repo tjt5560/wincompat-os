@@ -724,22 +724,6 @@ def _check_cli_receipts_store(a) -> str:
     _check_safe_path(raw, "--receipts-store", check_final_symlink=True)
     if raw.endswith("/") or os.path.basename(raw) in ("", ".", "..") or "\\" in raw:
         raise BrokerError("--receipts-store must name a file")
-    target = "/" + os.path.normpath(raw).lstrip("/")
-
-    def inside(child, parent):
-        return child == parent or child.startswith(parent.rstrip("/") + "/")
-
-    def overlaps(other):
-        if other is None:
-            return False
-        for candidate in {os.path.abspath(other), os.path.realpath(other)}:
-            if inside(target, candidate) or inside(candidate, target):
-                return True
-            if os.path.lexists(target) and os.path.lexists(candidate):
-                if os.path.samefile(target, candidate):
-                    return True
-        return False
-
     protected = [("--store", a.store), ("--hashes", a.hashes),
                  ("broker files", HERE), ("broker files", os.path.realpath(HERE)),
                  ("broker files", WORKER)]
@@ -748,38 +732,12 @@ def _check_cli_receipts_store(a) -> str:
         protected.append(("--socket", a.socket))
     if a.cmd == "scan":
         protected.extend(("scan input", fp) for fp in a.paths)
-    if os.path.isdir(a.store):
-        for item in qmod.list_quarantine(a.store):
-            original = item.get("original_path")
-            if isinstance(original, str) and os.path.isabs(original):
-                protected.append(("quarantined file", original))
-
-    for label, other in protected:
-        if overlaps(other):
-            raise BrokerError(f"--receipts-store overlaps {label}")
-
-    _assert_writable_dir(os.path.dirname(target), "--receipts-store directory")
     try:
-        st = os.lstat(target)
-    except FileNotFoundError:
-        st = None
-    if st is not None:
-        if not stat.S_ISREG(st.st_mode):
-            raise BrokerError("--receipts-store must be a regular file")
-        if st.st_nlink != 1:
-            raise BrokerError("--receipts-store must not be a hard link")
-        if not (st.st_mode & 0o222) or not os.access(target, os.R_OK | os.W_OK):
-            raise BrokerError("--receipts-store is not readable and writable")
-
-    from pathlib import Path
-    try:
-        ar = qmod._load_quarantine_receipts()
-        for line in ar._read_lines_no_follow(Path(target), max_bytes=ar.DEFAULT_MAX_BYTES):
-            if ar.validate_receipt(ar._strict_json_loads(line.decode("utf-8"))):
-                raise ValueError("invalid receipt")
-    except Exception as e:
-        raise BrokerError(f"--receipts-store cannot be used: {_scrub_user_path(e)}") from None
-    return target
+        return qmod.check_cli_receipts_store(
+            raw, a.store, protected, error=BrokerError,
+            check_path=_check_safe_path, check_writable=_assert_writable_dir)
+    except qmod.QuarantineError as e:
+        raise BrokerError(str(e)) from None
 
 
 def main(argv=None) -> int:

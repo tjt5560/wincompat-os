@@ -228,6 +228,10 @@ class QuarantineReceiptsContract(unittest.TestCase):
                             for value in values:
                                 self.assertEqual(ast.dump(value), ast.dump(ast.parse(
                                     "self.receipts_store", mode="eval").body))
+                        elif name == "wcos_scan.py":
+                            for value in values:
+                                self.assertEqual(ast.dump(value), ast.dump(ast.parse(
+                                    "receipts", mode="eval").body))
                         else:
                             self.assertEqual(values, [], name)
             if name == "wcos_broker.py":
