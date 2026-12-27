@@ -11268,3 +11268,30 @@ timeout_sec = 120
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.peloader-uxtheme-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_peloader_uxtheme_contract.py"
+timeout = 180
+timeout_sec = 180
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.privacy-indicators-proc-root-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_privacy_indicators_proc_root_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.system-check-compare-audio-safety-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_system_check_compare_audio_safety_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
