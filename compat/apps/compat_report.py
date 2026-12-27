@@ -81,7 +81,7 @@ REDACTION_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED-EMAIL]"),
     ("win_user_path", re.compile(r"(?i)[A-Z]:[\\/]+Users[\\/]+[^\s\x22\x27<>|]+"), "[REDACTED-PATH]"),
     ("unc_path", re.compile(r"\\\\[A-Za-z0-9._-]+\\[^\s\x22\x27<>|]+"), "[REDACTED-PATH]"),
-    ("unix_personal_path", re.compile(r"(?i)(?:^|(?<=[\s(\[\x22\x27=,:]))(?:/home/[^\s\x22\x27)>,;]+|/Users/[^\s\x22\x27)>,;]+|/root(?:/[^\s\x22\x27)>,;]*)?(?=$|[/\s\x22\x27)>,;:\]\.])|/workspace/[^\s\x22\x27)>,;]+|/run/media/[^\s\x22\x27)>,;]+|/media/[^\s\x22\x27)>,;]+|/mnt/[^\s\x22\x27)>,;]+|~[A-Za-z0-9._-]*/[^\s\x22\x27)>,;]+)"), "[REDACTED-PATH]"),
+    ("unix_personal_path", re.compile(r"(?i)(?:^|(?<=[\s(\[\x22\x27=,:]))(?:/home/[^\s\x22\x27)>,;]+|/Users/[^\s\x22\x27)>,;]+|/root(?:/[^\s\x22\x27)>,;]*)?(?![A-Za-z0-9_-])|/workspace/[^\s\x22\x27)>,;]+|/run/media/[^\s\x22\x27)>,;]+|/media/[^\s\x22\x27)>,;]+|/mnt/[^\s\x22\x27)>,;]+|~[A-Za-z0-9._-]*/[^\s\x22\x27)>,;]+)"), "[REDACTED-PATH]"),
     ("serial_kv", re.compile(r"(?i)\b(?:(?:board|chassis|product|disk|nvme|system|bios|motherboard|baseboard)_serial|serial(?:[_\s-]*number)?|s/n)\s*[:=]\s*(?!<redacted>|\[REDACTED)[^\s\x22\x27},;]+"), "[REDACTED-ID]"),
     ("ipv4", re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b"), "[REDACTED-IP]"),
     ("mac_addr", re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b"), "[REDACTED-MAC]"),
@@ -251,7 +251,7 @@ def format_preview_json(payload: dict[str, Any]) -> str:
 
 
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?:/[^/\s:\x27\x22\)\]]*)?(?=$|[/\s:\x27\x22\)\]\.,;])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?:/[^/\s:\x27\x22\)\]]*)?(?![A-Za-z0-9_-])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 

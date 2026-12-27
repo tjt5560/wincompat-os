@@ -26,7 +26,7 @@ CACHE="${WCOS_APPS_CACHE:-$ROOT/kernel/boot/work/app-cache}"
 scrub_path() {
   local _sed
   _sed="$(command -v sed 2>/dev/null || { [ -x /usr/bin/sed ] && echo /usr/bin/sed || echo /bin/sed; })"
-  printf '%s' "$1" | "$_sed" -E 's#[A-Za-z]:[/\\]+Users[/\\]+[^]/\\[:space:]"'\''):]+#/<user-dir>#gI; s#/(home|Users|run/media|media|mnt)/[^]/[:space:]"'\''):]+#/<user-dir>#gI; s#/root/[^]/[:space:]"'\''):]+#/<user-dir>#gI; s#/root(/|$|[][:space:]"'\''):.,;])#/<user-dir>\1#gI'
+  printf '%s' "$1" | "$_sed" -E 's#[A-Za-z]:[/\\]+Users[/\\]+[^]/\\[:space:]"'\''):]+#/<user-dir>#gI; s#/(home|Users|run/media|media|mnt)/[^]/[:space:]"'\''):]+#/<user-dir>#gI; s#/root/[^]/[:space:]"'\''):]+#/<user-dir>#gI; s#/root(/|$|[^A-Za-z0-9_-])#/<user-dir>\1#gI'
 }
 
 check_safe_dir() {
@@ -81,7 +81,7 @@ import errno, hashlib, io, os, pathlib, re, shutil, stat, subprocess, sys, tarfi
 _FORBIDDEN_SYS = ("/dev", "/proc", "/sys")
 _MAX_META_BYTES = 4 * 1024 * 1024
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?:/[^/\s:\x27\x22\)\]]*)?(?=$|[/\s:\x27\x22\)\]\.,;])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?:/[^/\s:\x27\x22\)\]]*)?(?![A-Za-z0-9_-])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 

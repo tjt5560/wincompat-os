@@ -29,13 +29,13 @@ MAX_EXCERPT_CHARS = 512
 
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
-UNIX_HOME_RE = re.compile(r"(?:/(?:home|Users)/[^/\s:\"'\)\]]+|/root(?:/[^/\s:\"'\)\]]*)?(?=$|[/\s:\"'\)\]\.,;]))", re.IGNORECASE)
+UNIX_HOME_RE = re.compile(r"(?:/(?:home|Users)/[^/\s:\"'\)\]]+|/root(?:/[^/\s:\"'\)\]]*)?(?![A-Za-z0-9_-]))", re.IGNORECASE)
 RUN_MEDIA_USER_RE = re.compile(r"/run/media/[^/\s:\"']+", re.IGNORECASE)
 MEDIA_USER_RE = re.compile(r"/media/[^/\s:\"']+", re.IGNORECASE)
 MNT_USER_RE = re.compile(r"/(?:mnt|root)/[^/\s:\"']+", re.IGNORECASE)
 WIN_USER_RE = re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\"']+", re.IGNORECASE)
 _USER_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?:/[^/\s:\x27\x22\)\]]*)?(?=$|[/\s:\x27\x22\)\]\.,;])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s:\x27\x22\)\]]+|/root(?:/[^/\s:\x27\x22\)\]]*)?(?![A-Za-z0-9_-])|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\x27\x22\)\]]+)",
     re.IGNORECASE,
 )
 

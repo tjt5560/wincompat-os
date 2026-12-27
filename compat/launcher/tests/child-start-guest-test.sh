@@ -34,7 +34,7 @@ _reject_unsafe_path() {
 
 _scrub_path() {
   local s="${1:-}"
-  s="$(printf '%s' "$s" | sed -E 's#[A-Za-z]:[/\\]+Users[/\\]+[^]/\\[:space:]"'\''):]+#/<user-dir>#gI; s#/(home|Users|run/media|media|mnt)/[^]/[:space:]"'\''):]+#/<user-dir>#gI; s#/root/[^]/[:space:]"'\''):]+#/<user-dir>#gI; s#/root(/|$|[][:space:]"'\''):.,;])#/<user-dir>\1#gI')"
+  s="$(printf '%s' "$s" | sed -E 's#[A-Za-z]:[/\\]+Users[/\\]+[^]/\\[:space:]"'\''):]+#/<user-dir>#gI; s#/(home|Users|run/media|media|mnt)/[^]/[:space:]"'\''):]+#/<user-dir>#gI; s#/root/[^]/[:space:]"'\''):]+#/<user-dir>#gI; s#/root(/|$|[^A-Za-z0-9_-])#/<user-dir>\1#gI')"
   printf '%s' "$s"
 }
 
