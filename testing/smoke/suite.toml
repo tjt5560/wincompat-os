@@ -9559,3 +9559,27 @@ timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.scrub-user-path-root-pii-and-rootfs-preservation-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_scrub_user_path_root_pii_and_rootfs_preservation_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.native-tests-root-pii-and-rootfs-preservation-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_native_tests_root_pii_and_rootfs_preservation_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.all-29-python-scrubbers-period-root-pii-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_testing_all_29_python_scrubbers_period_root_pii_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
