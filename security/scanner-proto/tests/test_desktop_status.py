@@ -252,6 +252,11 @@ class EngineState(Base):
         eng.mode = "ok"
         v = h.scan_bytes(b"hello")
         self.assertEqual(v["verdict"], "clean")
+        # The worker queues its state change on the service loop. Wait until the
+        # loop has processed that change before reading the published state.
+        async def drain_status_updates():
+            await asyncio.sleep(0)
+        h.run(drain_status_updates())
         self.assertEqual(h.svc.state, "ok")
         self.assertEqual(h.status()["engine"], "ready")
 
