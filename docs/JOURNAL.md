@@ -2947,7 +2947,7 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
 
 - **Commit:** `669eb68f` (local only, DCO `-s`).
 - **Changes:**
-  - Added unit test assertions in `shell/native/src/text.rs` locking `file://localhost/root/secret.txt` (`file://localhost/<user-dir>/secret.txt`), `file://localhost/home/alice/secret.txt` (`file://localhost/<user-dir>/secret.txt`), `file://localhost/rootfs/etc/os-release` (unchanged), and `file://localhost/root-cert.pem` (unchanged).
+  - Added unit test assertions in `shell/native/src/text.rs` locking `file://localhost/root/secret.txt` (`file://localhost/<user-dir>/secret.txt`), `file://localhost/home/<user>/secret.txt` (`file://localhost/<user-dir>/secret.txt`), `file://localhost/rootfs/etc/os-release` (unchanged), and `file://localhost/root-cert.pem` (unchanged).
   - Added standalone negative contract `shell/tests/test_shell_file_localhost_root_and_home_pii_negative_contract.py` (`0755`, `MPL-2.0`, zero `PYTHONPATH`, `HOME=/nonexistent`) locking `file://localhost/root`, `file://localhost/root/<path>`, `file://localhost/home/<user>`, `file://localhost/Users/<user>`, and `file:///` variants while preserving `file://localhost/rootfs/...` and `file://localhost/root-cert.pem` across all 7 Shell Python scrubbers and `text.rs`. Kept Python `<user-path>` replacement unchanged so existing registered contracts expecting `<user-path>` without a leading slash remain green.
 - **Verification (offline, zero QEMU, zero network):**
   - `cargo fmt --all --check` OK; `cargo clippy --lib --locked --offline -j2 -- -D warnings` OK.
