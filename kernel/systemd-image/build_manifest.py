@@ -480,6 +480,193 @@ def _check_desktop_security_link(rootfs: pathlib.Path) -> None:
         raise ManifestError(f"missing or unexpected security status service link ({DESKTOP_SECURITY_LINK})")
 
 
+FIRMWARE_RECORDS_VERSION = 1
+FIRMWARE_ROOT = "/usr/lib/firmware"
+FIRMWARE_DOCS_ROOT = "/usr/share/licenses/wcos-firmware"
+FIRMWARE_LIST = FIRMWARE_DOCS_ROOT + "/FIRMWARE_MANIFEST.json"
+
+
+def _firmware_relpath(value: Any) -> str:
+    if (not isinstance(value, str) or not value.strip() or "\\" in value
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+            or value.startswith("/") or re.match(r"^[A-Za-z]:", value)
+            or any(part in ("", ".", "..") for part in value.split("/"))):
+        raise ManifestError(f"unsafe firmware path: {value!r}")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ManifestError("firmware path is not valid UTF-8") from exc
+    return value
+
+
+def _read_firmware_file(rootfs: pathlib.Path, guest_path: str, *, capture: bool = False) -> tuple[dict[str, Any], bytes]:
+    """Hash a firmware file, refusing symlinks in every component below rootfs."""
+    parts = _firmware_relpath(guest_path[1:] if guest_path.startswith("/") else "").split("/")
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = -1
+    try:
+        fd = os.open(rootfs, dir_flags)
+        for idx, part in enumerate(parts):
+            last = idx == len(parts) - 1
+            st = os.stat(part, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISLNK(st.st_mode):
+                raise ManifestError(f"firmware {guest_path}: symlink is not allowed")
+            if not last and not stat.S_ISDIR(st.st_mode):
+                raise ManifestError(f"firmware {guest_path}: parent is not a directory")
+            if last and not stat.S_ISREG(st.st_mode):
+                raise ManifestError(f"firmware {guest_path}: not a regular file")
+            flags = dir_flags if not last else (
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
+            )
+            nxt = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise ManifestError(f"firmware {guest_path}: not a regular file")
+        if (stat.S_IMODE(before.st_mode) & 0o444) == 0:
+            raise ManifestError(f"firmware {guest_path}: unreadable file refused")
+        digest = hashlib.sha256()
+        total = 0
+        chunks: list[bytes] = []
+        while True:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if capture:
+                if total > MAX_JSON_BYTES:
+                    raise ManifestError(f"firmware {guest_path}: exceeds size limit")
+                chunks.append(chunk)
+            digest.update(chunk)
+        after = os.fstat(fd)
+        if (total != before.st_size or after.st_size != before.st_size
+                or after.st_mtime_ns != before.st_mtime_ns or after.st_ctime_ns != before.st_ctime_ns):
+            raise ManifestError(f"firmware {guest_path}: changed while reading")
+        return {"sha256": digest.hexdigest(), "size_bytes": total}, b"".join(chunks)
+    except FileNotFoundError as exc:
+        raise ManifestError(f"firmware {guest_path}: missing in rootfs") from exc
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ManifestError(f"firmware {guest_path}: symlink is not allowed") from exc
+        raise ManifestError(f"firmware {guest_path}: cannot read ({exc.strerror})") from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _declared_firmware(rootfs: pathlib.Path) -> tuple[dict[str, str | None], dict[str, Any]]:
+    """Return the files declared by the staged firmware list and that list's record."""
+    record, raw = _read_firmware_file(rootfs, FIRMWARE_LIST, capture=True)
+    try:
+        doc = _strict_json_loads(raw.decode("utf-8"), FIRMWARE_LIST)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise ManifestError(f"invalid firmware manifest: {FIRMWARE_LIST}") from exc
+    if not isinstance(doc, dict) or doc.get("schema") != "wcos-firmware-bundle-v1":
+        raise ManifestError(f"unsupported firmware manifest: {FIRMWARE_LIST}")
+    categories = doc.get("categories")
+    required = {"gpu", "wifi", "bluetooth", "sof_audio"}
+    if (not isinstance(categories, dict) or not required.issubset(categories)
+            or set(categories) - required - {"ethernet"}):
+        raise ManifestError("invalid firmware manifest categories")
+
+    declared: dict[str, str | None] = {FIRMWARE_LIST: None}
+
+    def add_doc(value: Any) -> str:
+        rel = _firmware_relpath(value)
+        path = FIRMWARE_DOCS_ROOT + "/" + rel
+        if path in declared:
+            raise ManifestError(f"duplicate firmware documentation path: {path}")
+        declared[path] = None
+        return path
+
+    add_doc(doc.get("whence_file"))
+    licenses: set[str] = set()
+    for category in sorted(categories):
+        entries = categories[category]
+        if not isinstance(entries, list) or not entries:
+            raise ManifestError(f"invalid firmware category: {category}")
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ManifestError(f"invalid firmware entry in category: {category}")
+            path = FIRMWARE_ROOT + "/" + _firmware_relpath(entry.get("path"))
+            sha = entry.get("sha256")
+            if not isinstance(sha, str) or not SHA256_RE.fullmatch(sha):
+                raise ManifestError(f"invalid firmware sha256: {path}")
+            if path in declared:
+                raise ManifestError(f"duplicate firmware path: {path}")
+            declared[path] = sha
+            license_path = FIRMWARE_DOCS_ROOT + "/" + _firmware_relpath(entry.get("license_file"))
+            if license_path not in licenses:
+                add_doc(entry.get("license_file"))
+                licenses.add(license_path)
+    return declared, record
+
+
+def _collect_firmware(rootfs: pathlib.Path) -> dict[str, Any]:
+    declared, list_record = _declared_firmware(rootfs)
+    files: dict[str, Any] = {}
+    for path in sorted(declared):
+        if path == FIRMWARE_LIST:
+            files[path] = list_record
+            continue
+        record, _ = _read_firmware_file(rootfs, path)
+        expected = declared[path]
+        if expected is not None and record["sha256"] != expected:
+            raise ManifestError(f"firmware {path}: sha256 does not match FIRMWARE_MANIFEST.json")
+        files[path] = record
+    current, _ = _read_firmware_file(rootfs, FIRMWARE_LIST)
+    if current != list_record:
+        raise ManifestError(f"firmware {FIRMWARE_LIST}: changed while reading")
+    return {"version": FIRMWARE_RECORDS_VERSION, "files": files}
+
+
+def _verify_firmware_records(rootfs: pathlib.Path, section: Any) -> list[str]:
+    if not isinstance(section, dict) or set(section) != {"version", "files"}:
+        return ["invalid 'firmware' object"]
+    version = section.get("version")
+    if type(version) is not int or version != FIRMWARE_RECORDS_VERSION:
+        return [f"unsupported firmware records version: {version!r}"]
+    files = section.get("files")
+    if not isinstance(files, dict) or FIRMWARE_LIST not in files:
+        return ["firmware records must include FIRMWARE_MANIFEST.json"]
+
+    errors: list[str] = []
+    for path in sorted(files):
+        rec = files[path]
+        try:
+            if not isinstance(path, str):
+                raise ManifestError("unsafe firmware path")
+            prefix = next((p for p in (FIRMWARE_ROOT, FIRMWARE_DOCS_ROOT) if path.startswith(p + "/")), None)
+            if prefix is None:
+                raise ManifestError(f"unexpected firmware path: {path!r}")
+            _firmware_relpath(path[len(prefix) + 1:])
+            if (not isinstance(rec, dict) or set(rec) != {"sha256", "size_bytes"}
+                    or not isinstance(rec.get("sha256"), str) or not SHA256_RE.fullmatch(rec["sha256"])
+                    or type(rec.get("size_bytes")) is not int or rec["size_bytes"] < 0):
+                raise ManifestError(f"firmware {path}: invalid record")
+            actual, _ = _read_firmware_file(rootfs, path)
+        except ManifestError as exc:
+            errors.append(str(exc))
+            continue
+        if actual["sha256"] != rec["sha256"]:
+            errors.append(f"firmware {path}: sha256 mismatch ({actual['sha256']} != {rec['sha256']})")
+        if actual["size_bytes"] != rec["size_bytes"]:
+            errors.append(f"firmware {path}: size mismatch ({actual['size_bytes']} != {rec['size_bytes']})")
+
+    try:
+        declared, _ = _declared_firmware(rootfs)
+    except ManifestError as exc:
+        if str(exc) not in errors:
+            errors.append(str(exc))
+    else:
+        for path in sorted(set(declared) - set(files)):
+            errors.append(f"firmware {path}: missing record")
+        for path in sorted(set(files) - set(declared)):
+            errors.append(f"firmware {path}: not declared by FIRMWARE_MANIFEST.json")
+    return errors
+
+
 def build_manifest(
     rootfs: pathlib.Path,
     *,
@@ -492,6 +679,7 @@ def build_manifest(
     root_label: str = "WCOS-TEST-ONLY",
     shell_source: str = "",
     explorer_source: str = "",
+    include_firmware: bool = False,
 ) -> dict[str, Any]:
     _assert_safe_host_path(rootfs, "rootfs")
     if not rootfs.is_dir():
@@ -571,6 +759,9 @@ def build_manifest(
 
     if wcos_desktop:
         manifest["desktop_security_version"] = DESKTOP_SECURITY_VERSION
+
+    if include_firmware:
+        manifest["firmware"] = _collect_firmware(rootfs)
 
     if image is not None:
         if image.is_symlink():
@@ -779,6 +970,9 @@ def verify_manifest(
             except (ManifestError, OSError) as exc:
                 errors.append(str(exc))
 
+    if "firmware" in recorded:
+        errors.extend(_verify_firmware_records(rootfs, recorded["firmware"]))
+
     if image is not None:
         rec_img = recorded.get("image")
         if not isinstance(rec_img, dict):
@@ -832,6 +1026,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--root-label", default="WCOS-TEST-ONLY", help="Root filesystem label")
     p.add_argument("--shell-source", default="", help="Basename of staged wcos-shell source binary")
     p.add_argument("--explorer-source", default="", help="Basename of staged wcos-explorer source binary")
+    p.add_argument("--include-firmware", action="store_true", help="Record staged firmware, licenses, WHENCE, and FIRMWARE_MANIFEST.json when creating a manifest")
     return p
 
 
@@ -855,6 +1050,10 @@ def main(argv: list[str] | None = None) -> int:
     modes = sum(bool(x) for x in (args.output, args.verify, args.check_inputs, args.check_manifest_pins))
     if modes != 1:
         print("build-manifest: specify exactly one of --output, --verify, --check-inputs, or --check-manifest-pins", file=sys.stderr)
+        return 2
+
+    if args.include_firmware and not args.output:
+        print("build-manifest: --include-firmware is only valid with --output; --verify automatically checks recorded firmware", file=sys.stderr)
         return 2
 
     try:
@@ -915,6 +1114,7 @@ def main(argv: list[str] | None = None) -> int:
             root_label=args.root_label,
             shell_source=args.shell_source,
             explorer_source=args.explorer_source,
+            **({"include_firmware": True} if args.include_firmware else {}),
         )
         write_manifest_atomic(args.output, manifest)
         print(f"build-manifest: wrote {args.output}")
