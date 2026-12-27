@@ -2938,3 +2938,4 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
   - `cargo test --offline -j2`: `--lib` **309/309**, `--bin wcos-shell` **376/376**, `--bin wcos-explorer` **22/22**.
   - `py_compile -W error::SyntaxWarning`: **9/9 OK**; 7 Shell contract suites (`-W error::ResourceWarning`): **18/18 OK (`1.092s`)**.
   - `shell_quiet.py --scan-only`: **PASS (`8045` strings)**; `testing/docs/`: **26/26 OK (`1.998s`)**; `check_phase7_exits.py --dry-run --strict-spdx`: **5/5 PASS (`spdx=1399/1399, missing=0`)**; `json.rs` parity: **IDENTICAL**.
+- 9:05 PM ET · Testing — Registered and smoke-verified Kernel's 21:03 EST `open_hook.c` bare `/root` boundary negative contract (`kernel.open-hook-c-bare-root-boundary-pii-scrub-negative-contract`, `0.43s`, `suite.toml` at 1,033 entries) and refreshed `docs/roadmap/PHASE7_SIGNOFF.md` (`5/5` PASS, `spdx=1399/1399`).
