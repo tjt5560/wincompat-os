@@ -97,11 +97,17 @@ def _is_sensitive_key(key: str) -> bool:
 
 
 def _decode_pct_ascii(text: str) -> str:
-    return re.sub(
-        r"%([0-9A-Fa-f]{2})",
-        lambda m: chr(int(m.group(1), 16)) if 0x20 <= int(m.group(1), 16) <= 0x7E else m.group(0),
-        text,
-    )
+    cur = text
+    for _ in range(4):
+        nxt = re.sub(
+            r"%([0-9A-Fa-f]{2})",
+            lambda m: chr(int(m.group(1), 16)) if 0x20 <= int(m.group(1), 16) <= 0x7E else m.group(0),
+            cur,
+        )
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur
 
 
 def scrub_text(text: str, *, extra_tokens: tuple[str, ...] = ()) -> str:

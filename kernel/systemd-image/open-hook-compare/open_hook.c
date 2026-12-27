@@ -165,9 +165,24 @@ static void scrub_user_path(const char *in, char *out, size_t outsz)
     char dec[1024];
     char dec_out[1024];
     size_t cap = outsz < sizeof(dec) ? outsz : sizeof(dec);
-    if (decode_pct_ascii(out, dec, cap)) {
-        scrub_user_path_once(dec, dec_out, cap);
-        if (strcmp(dec_out, dec) != 0) {
+    char cur[1024];
+    size_t cur_len = strlen(out);
+    if (cur_len >= cap) cur_len = cap - 1;
+    memcpy(cur, out, cur_len);
+    cur[cur_len] = '\0';
+    int any_decoded = 0;
+    for (int pass = 0; pass < 4; pass++) {
+        if (!decode_pct_ascii(cur, dec, cap)) break;
+        any_decoded = 1;
+        size_t dlen = strlen(dec);
+        if (dlen >= cap) dlen = cap - 1;
+        memcpy(cur, dec, dlen);
+        cur[dlen] = '\0';
+        if (!strchr(cur, '%')) break;
+    }
+    if (any_decoded) {
+        scrub_user_path_once(cur, dec_out, cap);
+        if (strcmp(dec_out, cur) != 0) {
             size_t len = strlen(dec_out);
             if (len >= outsz) len = outsz - 1;
             memcpy(out, dec_out, len);
