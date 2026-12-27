@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-27 (Sunday)
+- 2:09 PM ET · Security — Added optional `--receipts-store PATH` to `scan --quarantine`, `quarantine restore`, and `quarantine delete` in `security/scanner-proto/wcos_scan.py` (`05a66e25`), sharing the broker's path checks. Added `security/scanner-proto/tests/test_scanner_cli_receipts_contract.py` (5 tests using generated test data, passed on a clean local clone); receipts remain disabled by default and the guest image is unchanged.
 - 2:09 PM ET · Compat — Added ten fail-closed GDI+ transform shims in `05485e16`; each fails without changing any object or caller memory. Delay imports with a matching shim rose from 136/231 to 146/231, and 21 of SumatraPDF's 108 GDI+ delay imports remain unresolved. The new contract passed normally and under sanitizers on a clean local clone; no QEMU run.
 - 2:08 PM ET · Kernel — Added a read-only, host-only comparison of saved system check reports in `443dfffc`, covering overall status, individual checks, drivers, and firmware, with missing results marked unknown and private data scrubbed.
 - 2:07 PM ET · Security — Added optional `--receipts-store PATH` to the `scan` and `serve` commands in `security/scanner-proto/wcos_broker.py` (`c683d2cc`). Relative, unsafe, and overlapping paths are rejected before the engine starts. Added `security/scanner-proto/tests/test_broker_cli_receipts_contract.py` (5 tests using generated test data, passed on a clean local clone); receipts remain disabled by default and the guest image is unchanged.
