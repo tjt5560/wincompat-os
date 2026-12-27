@@ -62,6 +62,7 @@ static const char *g_cmdline = "";
 #define WIN32_HMOD_MPR ((HANDLE)0x3c)
 #define WIN32_HMOD_URLMON ((HANDLE)0x3d)
 #define WIN32_HMOD_UIAUTOMATIONCORE ((HANDLE)0x3e)
+#define WIN32_HMOD_GDIPLUS ((HANDLE)0x3f)
 #define WIN32_HMOD_SELF ((HANDLE)0x40)
 
 typedef struct {
@@ -314,6 +315,7 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
     if (strcasecmp(name, "mpr.dll") == 0 || strcasecmp(name, "mpr") == 0) return WIN32_HMOD_MPR;
     if (strcasecmp(name, "urlmon.dll") == 0 || strcasecmp(name, "urlmon") == 0) return WIN32_HMOD_URLMON;
     if (strcasecmp(name, "uiautomationcore.dll") == 0 || strcasecmp(name, "uiautomationcore") == 0) return WIN32_HMOD_UIAUTOMATIONCORE;
+    if (strcasecmp(name, "gdiplus.dll") == 0 || strcasecmp(name, "gdiplus") == 0) return WIN32_HMOD_GDIPLUS;
     g_last_error = ERROR_MOD_NOT_FOUND;
     return NULL;
 }
@@ -357,6 +359,7 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
     else if (hModule == WIN32_HMOD_MPR) dll = "mpr.dll";
     else if (hModule == WIN32_HMOD_URLMON) dll = "urlmon.dll";
     else if (hModule == WIN32_HMOD_UIAUTOMATIONCORE) dll = "uiautomationcore.dll";
+    else if (hModule == WIN32_HMOD_GDIPLUS) dll = "gdiplus.dll";
     else {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -3679,6 +3682,117 @@ static WINAPI int32_t fc_UiaHostProviderFromHwnd(HANDLE hwnd, void **out)
     return FC_E_NOTIMPL;
 }
 
+/* Unavailable GDI+ lifecycle and cleanup. Status 6 is GDI+ NotImplemented. */
+#define FC_GDIP_NOT_IMPLEMENTED 6
+
+static WINAPI int32_t fc_GdiplusStartup(uintptr_t *token, const void *input, void **output)
+{
+    (void)input;
+    if (token) *token = 0;
+    if (output) {
+        output[0] = NULL; /* notification hook */
+        output[1] = NULL; /* notification unhook */
+    }
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI void fc_GdiplusShutdown(uintptr_t token)
+{
+    (void)token;
+    g_last_error = 50U;
+}
+
+static WINAPI void *fc_GdipAlloc(size_t size)
+{
+    (void)size;
+    g_last_error = 50U;
+    return NULL;
+}
+
+static WINAPI void fc_GdipFree(void *ptr)
+{
+    (void)ptr;
+    g_last_error = 50U;
+}
+
+static WINAPI int32_t fc_GdipDeleteBrush(void *object)
+{
+    (void)object;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDeleteFont(void *object)
+{
+    (void)object;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDeleteFontFamily(void *object)
+{
+    (void)object;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDeleteGraphics(void *object)
+{
+    (void)object;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDeleteMatrix(void *object)
+{
+    (void)object;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDeletePath(void *object)
+{
+    (void)object;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDeletePen(void *object)
+{
+    (void)object;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDeleteRegion(void *object)
+{
+    (void)object;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDeleteStringFormat(void *object)
+{
+    (void)object;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDisposeImage(void *object)
+{
+    (void)object;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDisposeImageAttributes(void *object)
+{
+    (void)object;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -3792,6 +3906,21 @@ static const export_entry exports[] = {
     {"uiautomationcore.dll", "UiaRaiseAutomationEvent", (void *)fc_UiaRaiseAutomationEvent},
     {"uiautomationcore.dll", "UiaReturnRawElementProvider", (void *)fc_UiaReturnRawElementProvider},
     {"uiautomationcore.dll", "UiaHostProviderFromHwnd", (void *)fc_UiaHostProviderFromHwnd},
+    {"gdiplus.dll", "GdiplusStartup", (void *)fc_GdiplusStartup},
+    {"gdiplus.dll", "GdiplusShutdown", (void *)fc_GdiplusShutdown},
+    {"gdiplus.dll", "GdipAlloc", (void *)fc_GdipAlloc},
+    {"gdiplus.dll", "GdipFree", (void *)fc_GdipFree},
+    {"gdiplus.dll", "GdipDeleteBrush", (void *)fc_GdipDeleteBrush},
+    {"gdiplus.dll", "GdipDeleteFont", (void *)fc_GdipDeleteFont},
+    {"gdiplus.dll", "GdipDeleteFontFamily", (void *)fc_GdipDeleteFontFamily},
+    {"gdiplus.dll", "GdipDeleteGraphics", (void *)fc_GdipDeleteGraphics},
+    {"gdiplus.dll", "GdipDeleteMatrix", (void *)fc_GdipDeleteMatrix},
+    {"gdiplus.dll", "GdipDeletePath", (void *)fc_GdipDeletePath},
+    {"gdiplus.dll", "GdipDeletePen", (void *)fc_GdipDeletePen},
+    {"gdiplus.dll", "GdipDeleteRegion", (void *)fc_GdipDeleteRegion},
+    {"gdiplus.dll", "GdipDeleteStringFormat", (void *)fc_GdipDeleteStringFormat},
+    {"gdiplus.dll", "GdipDisposeImage", (void *)fc_GdipDisposeImage},
+    {"gdiplus.dll", "GdipDisposeImageAttributes", (void *)fc_GdipDisposeImageAttributes},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

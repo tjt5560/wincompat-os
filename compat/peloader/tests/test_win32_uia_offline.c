@@ -291,8 +291,8 @@ int main(void)
     CHECK(win32_resolve("shlwapi.dll", "qisearch", 0, 0) == NULL);
     CHECK(win32_resolve("urlmon.dll", "URLDownloadToFileW", 0, 0) == NULL);
     CHECK(win32_resolve("uiautomationcore.dll", "UiaClientsAreListening", 0, 0) == NULL);
-    CHECK(win32_resolve("gdiplus.dll", "GdiplusStartup", 0, 0) == NULL);
-    CHECK(GetModule("gdiplus.dll") == NULL);
+    CHECK(win32_resolve("gdiplus.dll", "GdipDrawLine", 0, 0) == NULL);
+    CHECK(GetModule("wcos-unknown.dll") == NULL);
 
     test_calls();
     test_delay();

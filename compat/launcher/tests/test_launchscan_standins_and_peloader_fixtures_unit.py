@@ -205,7 +205,7 @@ class TestLaunchScanStandinsAndPeloaderFixtures(unittest.TestCase):
         self.assertIn("__attribute__((ms_abi))", impl)
         self.assertIn("g_exit_code = 3;", impl)
         exports = re.findall(r'\{"([^"]+\.dll)",\s*"([^"]+)",', impl)
-        self.assertEqual(len(exports), 103, f"unexpected export count: {exports}")
+        self.assertEqual(len(exports), 118, f"unexpected export count: {exports}")
         self.assertEqual(len(set(exports)), len(exports), f"duplicate export entries: {exports}")
         export_pairs = set(exports)
         for needed in (
@@ -270,6 +270,21 @@ class TestLaunchScanStandinsAndPeloaderFixtures(unittest.TestCase):
             ("uiautomationcore.dll", "UiaRaiseAutomationEvent"),
             ("uiautomationcore.dll", "UiaReturnRawElementProvider"),
             ("uiautomationcore.dll", "UiaHostProviderFromHwnd"),
+            ("gdiplus.dll", "GdiplusStartup"),
+            ("gdiplus.dll", "GdiplusShutdown"),
+            ("gdiplus.dll", "GdipAlloc"),
+            ("gdiplus.dll", "GdipFree"),
+            ("gdiplus.dll", "GdipDeleteBrush"),
+            ("gdiplus.dll", "GdipDeleteFont"),
+            ("gdiplus.dll", "GdipDeleteFontFamily"),
+            ("gdiplus.dll", "GdipDeleteGraphics"),
+            ("gdiplus.dll", "GdipDeleteMatrix"),
+            ("gdiplus.dll", "GdipDeletePath"),
+            ("gdiplus.dll", "GdipDeletePen"),
+            ("gdiplus.dll", "GdipDeleteRegion"),
+            ("gdiplus.dll", "GdipDeleteStringFormat"),
+            ("gdiplus.dll", "GdipDisposeImage"),
+            ("gdiplus.dll", "GdipDisposeImageAttributes"),
         ):
             self.assertIn(needed, export_pairs)
         # `Beep` is deliberately absent so unimpl.c exercises the trap stub.
