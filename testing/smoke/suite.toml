@@ -9815,3 +9815,11 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.literal-backslash-path-pii-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_literal_backslash_path_pii_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
