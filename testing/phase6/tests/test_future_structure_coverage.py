@@ -908,6 +908,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.literal-backslash-path-pii-contract",
         "compat.literal-backslash-path-pii-negative-contract",
         "kernel.literal-backslash-user-path-pii-scrub-negative-contract",
+        "shell.literal-backslash-path-pii-negative-contract",
+        "testing.all-36-python-scrubbers-literal-backslash-pii-negative-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
