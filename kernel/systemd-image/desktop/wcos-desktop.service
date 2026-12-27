@@ -5,6 +5,8 @@ Description=WCOS desktop (testing only)
 Documentation=file:///usr/share/wcos/labwc/rc.xml
 After=systemd-user-sessions.service systemd-logind.service dbus.service getty@tty1.service plymouth-quit.service
 Wants=systemd-logind.service dbus.service
+Wants=wcos-security-status.service
+After=wcos-security-status.service
 Conflicts=getty@tty1.service
 StartLimitIntervalSec=60
 StartLimitBurst=5
@@ -21,6 +23,7 @@ StandardOutput=journal+console
 StandardError=journal
 Environment=XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user XDG_SEAT=seat0 XDG_VTNR=1
 Environment=LIBSEAT_BACKEND=logind WLR_RENDERER=pixman GSK_RENDERER=cairo
+Environment=WCOS_SECURITY_STATUS_FILE=/run/wcos/security-status/status.json
 ExecStart=/usr/bin/labwc -C /usr/share/wcos/labwc -S /usr/libexec/wcos/wcos-desktop-session
 # labwc exits 0 when its -S command ends, so on-failure wouldn't bring the desktop back.
 Restart=always
