@@ -8,6 +8,7 @@ candidate desktop root again. It never arms a slot or changes boot entries.
 Optionally, --manifest, --esp-dir, --state-file, and --active-slot together
 also rerun the read-only check of the current boot and driver state. Without
 them, boot and driver state still need to be checked separately.
+The result goes to standard output unless --output names a new file.
 
 Exit codes: 0 = recheck passed, 1 = recheck failed, 2 = invalid input.
 """
@@ -21,6 +22,7 @@ import os
 import pathlib
 import re
 import sys
+import tempfile
 
 sys.dont_write_bytecode = True
 HERE = pathlib.Path(__file__).resolve().parent
@@ -226,6 +228,80 @@ def recheck_boot(plan_path: pathlib.Path, build_path: pathlib.Path, candidate: p
     return result
 
 
+def _inside(path: pathlib.Path, directory: pathlib.Path) -> bool:
+    path = pathlib.Path(os.path.abspath(path))
+    directory = pathlib.Path(os.path.abspath(directory))
+    resolved_path = path.resolve(strict=False)
+    resolved_dir = directory.resolve(strict=False)
+    for a, b in ((path, directory), (resolved_path, resolved_dir)):
+        if a == b or b in a.parents:
+            return True
+    # Also detect directories reached through another mount.
+    try:
+        target = directory.stat()
+    except FileNotFoundError:
+        return False
+    for ancestor in (resolved_path, *resolved_path.parents):
+        try:
+            current = ancestor.stat()
+        except FileNotFoundError:
+            continue
+        if (current.st_dev, current.st_ino) == (target.st_dev, target.st_ino):
+            return True
+    return False
+
+
+def _output_path(raw: str, plan: pathlib.Path, build: pathlib.Path, candidate: pathlib.Path,
+                 args: argparse.Namespace) -> pathlib.Path:
+    output = _path(raw, "recheck output")
+    if output.name in ("", ".", "..") or raw.endswith("/"):
+        raise ValueError("recheck output must name a new file")
+    protected = [plan, build, candidate, pathlib.Path("/efi"), pathlib.Path("/boot"),
+                 pathlib.Path("/usr/lib/systemd")]
+    for value in (args.manifest, args.esp_dir, args.state_file):
+        if value is not None and value.strip():
+            protected.append(pathlib.Path(value))
+    if args.esp_dir is not None and args.esp_dir.strip():
+        protected.append(pathlib.Path(args.esp_dir) / "wcos-gpu")
+    if args.manifest is not None and args.manifest.strip():
+        planner = _load_planner()
+        try:
+            manifest_path = planner._path(args.manifest, "update manifest")
+            update, _ = planner._read_manifest(manifest_path)
+            drivers = [planner._path(update[key], key, manifest_path.parent)
+                       for key in planner.PATH_FIELDS if key in update]
+        except (ValueError, OSError, RuntimeError):
+            # The recheck itself reports invalid update manifests. Nothing is
+            # written unless that recheck succeeds.
+            drivers = []
+        protected.extend(drivers)
+    for item in protected:
+        if _inside(output, item):
+            raise ValueError("recheck output must be outside the candidate root, boot, driver, and input paths")
+    if os.path.lexists(output):
+        raise ValueError("recheck output already exists; refusing to overwrite it")
+    if not output.parent.is_dir():
+        raise ValueError("recheck output directory does not exist")
+    return output
+
+
+def _write_output(output: pathlib.Path, content: str) -> None:
+    V._assert_safe_host_path(output, "recheck output")
+    fd, name = tempfile.mkstemp(prefix=".wcos-update-recheck-", dir=output.parent)
+    tmp = pathlib.Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            os.fchmod(fh.fileno(), 0o600)
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        V._assert_safe_host_path(output, "recheck output")
+        # Linking fails if anything already exists at the destination.
+        os.link(tmp, output, follow_symlinks=False)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _clean(value: str) -> str:
     value = re.sub(r"[\x00-\x1f\x7f]", "?", value)
     return V._redact_user_path(value).encode("utf-8", "backslashreplace").decode("utf-8")
@@ -244,25 +320,35 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--esp-dir", default=None, help="Current local copy of the EFI system partition")
     ap.add_argument("--state-file", default=None, help="Current rollback state file (may be absent)")
     ap.add_argument("--active-slot", default=None, choices=("a", "b"), help="Current active slot")
+    ap.add_argument("--output", default=None, help="New file for the JSON result; existing files are never overwritten")
     args = ap.parse_args(argv)
     try:
         plan = _path(args.plan, "saved plan")
         build = _path(args.build_manifest, "build manifest")
         candidate = _path(args.candidate_root, "candidate root")
         boot = (args.manifest, args.esp_dir, args.state_file, args.active_slot)
+        if args.output is not None and any(value is None for value in boot) and any(value is not None for value in boot):
+            raise ValueError("--manifest, --esp-dir, --state-file, and --active-slot must be supplied together")
+        if args.output is not None:
+            _output_path(args.output, plan, build, candidate, args)
         if all(value is None for value in boot):
             result = recheck(plan, build, candidate)
         elif any(value is None for value in boot):
             raise ValueError("--manifest, --esp-dir, --state-file, and --active-slot must be supplied together")
         else:
             result = recheck_boot(plan, build, candidate, *boot)
+        content = json.dumps(result, indent=2, allow_nan=False)
+        if args.output is not None:
+            output = _output_path(args.output, plan, build, candidate, args)
+            _write_output(output, content + "\n")
     except RecheckError as exc:
         print(f"AB-UPDATE-RECHECK: FAIL - {_clean(str(exc))}", file=sys.stderr)
         return 1
     except (ValueError, OSError, RuntimeError, RecursionError) as exc:
         print(f"AB-UPDATE-RECHECK: ERROR - {_clean(str(exc))}", file=sys.stderr)
         return 2
-    print(json.dumps(result, indent=2, allow_nan=False))
+    if args.output is None:
+        print(content)
     return 0
 
 
