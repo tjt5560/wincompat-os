@@ -103,6 +103,14 @@ class TestFirewallGuestExamplesAndRustVerifierToolsParityContract(unittest.TestC
                     py_compile.compile(str(path), cfile=str(out_pyc), doraise=True)
                 elif rel.endswith(".sh") or text.startswith("#!/bin/sh") or text.startswith("#!/usr/bin/env bash"):
                     shell_bin = "bash" if "bash" in text.splitlines()[0] else "sh"
+                    if rel == "security/firewall/guest/common.sh":
+                        # This sourced library is used only by the Bash firewall scripts.
+                        self.assertIn("# shellcheck shell=bash", text.splitlines())
+                        shell_bin = "bash"
+                        for caller in sorted((FW_ROOT / "guest").glob("*.sh")):
+                            caller_text = caller.read_text(encoding="utf-8")
+                            if caller != path and re.search(r"(?m)^\s*(?:\.|source)\s+.*common\.sh", caller_text):
+                                self.assertEqual(caller_text.splitlines()[0], "#!/usr/bin/env bash", str(caller))
                     proc = subprocess.run([shell_bin, "-n", str(path)], capture_output=True, text=True, check=False)
                     self.assertEqual(proc.returncode, 0, f"{shell_bin} -n failed on {rel}: {proc.stderr}")
                 elif rel.endswith(".md"):

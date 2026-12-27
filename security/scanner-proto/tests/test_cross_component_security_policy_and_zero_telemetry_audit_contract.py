@@ -71,6 +71,15 @@ UPSTREAM_LINUX_PATHS_ALLOWED = frozenset(
 )
 
 
+# Exact generated outputs documented as defaults or historical inspection inputs.
+GENERATED_KERNEL_BUILD_OUTPUTS = frozenset(
+    {
+        "kernel/boot/work/bzImage-wcos",
+        "kernel/boot/work/linux-7.3.9/.config",
+    }
+)
+
+
 def _load_module(name: str, path: pathlib.Path) -> types.ModuleType:
     spec = importlib.util.spec_from_file_location(name, str(path))
     assert spec is not None and spec.loader is not None, f"cannot load {path}"
@@ -248,6 +257,20 @@ class CrossComponentSecurityPolicyAndZeroTelemetryAuditTest(unittest.TestCase):
                 if "*" in ref or "<" in ref or "..." in ref or ref.endswith("/"):
                     continue
                 if ref in UPSTREAM_LINUX_PATHS_ALLOWED:
+                    continue
+                if ref in GENERATED_KERNEL_BUILD_OUTPUTS:
+                    # Build outputs are absent from a clean checkout. Require that they
+                    # remain ignored and that their tracked parent directory exists.
+                    ignored = subprocess.run(
+                        ["git", "check-ignore", "-q", "--no-index", "--", ref],
+                        cwd=str(REPO_ROOT),
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                        check=False,
+                    )
+                    self.assertEqual(ignored.returncode, 0, f"generated build output is not ignored: {ref}")
+                    self.assertTrue((REPO_ROOT / "kernel" / "boot").is_dir())
                     continue
                 if not (REPO_ROOT / ref).exists():
                     missing_refs.append((md.name, ref))

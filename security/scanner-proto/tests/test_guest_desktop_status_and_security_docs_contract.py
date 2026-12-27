@@ -147,11 +147,31 @@ class GuestDesktopStatusAndSecurityDocsContractTests(unittest.TestCase):
             DOC_PRECOMPILED,
             DOC_CHECKLIST,
         )
+        # These exact regular-expression fragments recognize local file URIs so that
+        # private paths are redacted. Every other URL remains forbidden.
+        scrubber_patterns = {
+            HOST_HARNESS: ('_PII_PATH_RE', '    r"|(?:(?<=file://localhost)|(?<![A-Za-z0-9_.-]))/root(?:[/\\\\][^/\\s\'\\"`:;,\\)\\]]*)?(?![A-Za-z0-9_-])",\n'),
+            GUEST_RUNNER: ('_ROOT_PATH_RE', '    r"(^|[^A-Za-z0-9_.-]|file://localhost)(/root)(?:[/\\\\][^/\\s\'\\"`:;,)]*)?(?![A-Za-z0-9_-])",\n'),
+        }
         for p in all_files:
             txt = p.read_text(encoding="utf-8")
             self.assertEqual(sla.scan_text_for_secrets(p.name, txt), [], f"secret hit in {p}")
+            url_txt = txt
+            if p in scrubber_patterns:
+                name, allowed_line = scrubber_patterns[p]
+                self.assertEqual(txt.count(allowed_line), 1, f"scrubber pattern changed in {p}")
+                assignments = [
+                    node for node in ast.parse(txt).body
+                    if isinstance(node, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
+                ]
+                self.assertEqual(len(assignments), 1)
+                line_no = txt[:txt.index(allowed_line)].count("\n") + 1
+                self.assertLessEqual(assignments[0].lineno, line_no)
+                self.assertLessEqual(line_no, assignments[0].end_lineno)
+                url_txt = txt.replace(allowed_line, "", 1)
             for scheme in ("http://", "https://", "ftp://", "file://"):
-                self.assertNotIn(scheme, txt.lower(), f"URL scheme {scheme} in {p}")
+                self.assertNotIn(scheme, url_txt.lower(), f"URL scheme {scheme} in {p}")
 
     def test_spdx_headers_and_python_ast_zero_network(self) -> None:
         self_path = Path(__file__).resolve()

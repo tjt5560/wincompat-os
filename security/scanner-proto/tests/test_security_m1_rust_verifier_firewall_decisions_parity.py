@@ -47,6 +47,66 @@ FORBIDDEN_NET_MODULES = frozenset(
 MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 
 
+def _rust_production_source(text: str) -> str:
+    """Exclude only top-level #[cfg(test)] modules; keep all production code."""
+    pattern = re.compile(r"(?m)^#\[cfg\(test\)\]\nmod [A-Za-z_][A-Za-z0-9_]* \{")
+    out = []
+    pos = 0
+    while True:
+        m = pattern.search(text, pos)
+        if not m:
+            out.append(text[pos:])
+            return "".join(out)
+        out.append(text[pos:m.start()])
+        i = m.end()
+        depth = 1
+        while i < len(text) and depth:
+            if text.startswith("//", i):
+                end = text.find("\n", i)
+                i = len(text) if end < 0 else end + 1
+                continue
+            if text.startswith("/*", i):
+                nesting = 1
+                i += 2
+                while i < len(text) and nesting:
+                    if text.startswith("/*", i):
+                        nesting += 1
+                        i += 2
+                    elif text.startswith("*/", i):
+                        nesting -= 1
+                        i += 2
+                    else:
+                        i += 1
+                continue
+            raw = re.match(r'(?:b|c)?r(#*)"', text[i:]) if text[i] in "bcr" else None
+            if raw and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+                terminator = '"' + raw.group(1)
+                end = text.find(terminator, i + raw.end())
+                if end < 0:
+                    raise AssertionError("unterminated raw string in Rust test module")
+                i = end + len(terminator)
+                continue
+            if text[i] == '"':
+                i += 1
+                while i < len(text) and text[i] != '"':
+                    i += 2 if text[i] == "\\" else 1
+                i += 1
+                continue
+            if text[i] == "'":
+                char = re.match(r"'(?:\\(?:u\{[0-9A-Fa-f]+\}|x[0-9A-Fa-f]{2}|.)|[^\\'\n])'", text[i:])
+                if char:
+                    i += char.end()
+                    continue
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+            i += 1
+        if depth:
+            raise AssertionError("unterminated Rust test module")
+        pos = i
+
+
 class SecurityM1RustVerifierFirewallDecisionsParityTests(unittest.TestCase):
     def test_security_m1_spec_and_deliverables_parity(self) -> None:
         doc = M1_SPEC.read_text(encoding="utf-8")
@@ -199,8 +259,18 @@ class SecurityM1RustVerifierFirewallDecisionsParityTests(unittest.TestCase):
                     )
 
         # D-0032: verifier returns verdicts only (no filesystem writes in src/*.rs); broker keeps A/B store.
+        # Unit-test modules create temporary fixtures and are excluded from production builds.
+        sample = (
+            "fn before() {}\n#[cfg(test)]\nmod tests {\n"
+            + 'let a = "}"; /* } */ fs::write(a, b);\n'
+            + "}\nfn after() { fs::write(a, b); }\n"
+        )
+        filtered = _rust_production_source(sample)
+        self.assertEqual(filtered.count("fs::write"), 1)
+        self.assertIn("fn before()", filtered)
+        self.assertIn("fn after()", filtered)
         for rs_file in sorted((RUST_DIR / "src").glob("*.rs")):
-            rs_text = rs_file.read_text(encoding="utf-8")
+            rs_text = _rust_production_source(rs_file.read_text(encoding="utf-8"))
             for forbidden_write in ("fs::write", "create_dir", "remove_file", "remove_dir"):
                 self.assertNotIn(forbidden_write, rs_text, f"Write API {forbidden_write} in {rs_file.name}")
         self.assertTrue(hasattr(definitions, "DefinitionStore"))

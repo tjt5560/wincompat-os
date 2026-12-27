@@ -231,6 +231,14 @@ class RustVerifierGuestAndFirewallExamplesOfflineParityContractTests(unittest.Te
             if path.suffix == ".sh" or txt.startswith("#!/"):
                 first = txt.splitlines()[0] if txt.splitlines() else ""
                 sh = "bash" if "bash" in first else "sh"
+                if path == fw_guest / "common.sh":
+                    # This sourced library is used only by the Bash firewall scripts.
+                    self.assertIn("# shellcheck shell=bash", txt.splitlines())
+                    sh = "bash"
+                    for caller in sorted(fw_guest.glob("*.sh")):
+                        caller_text = caller.read_text(encoding="utf-8")
+                        if caller != path and re.search(r"(?m)^\s*(?:\.|source)\s+.*common\.sh", caller_text):
+                            self.assertEqual(caller_text.splitlines()[0], "#!/usr/bin/env bash", str(caller))
                 cp = subprocess.run([sh, "-n", str(path)], capture_output=True, text=True, check=False)
                 self.assertEqual(cp.returncode, 0, f"{sh} -n failed on {path.name}: {cp.stderr}")
             elif path.suffix == ".service":

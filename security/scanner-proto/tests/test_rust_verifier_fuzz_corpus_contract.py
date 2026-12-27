@@ -140,7 +140,10 @@ class RustVerifierFuzzCorpusContractTests(unittest.TestCase):
                 "ed25519 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n",
                 encoding="utf-8",
             )
-            keys = defs.load_keys(keys_dir)
+            with self.assertRaises(defs.DefinitionsError):
+                defs.load_keys(keys_dir)  # The loader accepts string paths only.
+            keys = defs.load_keys(str(keys_dir))
+            self.assertEqual(set(keys), {pub_id})
 
             for name in TARGET_SEEDS:
                 bdir = tdir / f"bundle_{name}"

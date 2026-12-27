@@ -37,6 +37,7 @@ import configparser
 import os
 import shutil
 import subprocess
+import tempfile
 import sys
 import unittest
 from unittest import mock
@@ -150,17 +151,31 @@ class KernelHalf(unittest.TestCase):
         self.assertEqual(int(c["CapEff"], 16), int(c["CapBnd"], 16) & ~bit7)
 
     def test_b_control_without_no_new_privs_regains_it(self):
+        with open("/proc/self/status", encoding="utf-8") as f:
+            status = dict(line.split(":", 1) for line in f if ":" in line)
+        inherited = status["NoNewPrivs"].strip()
+        self.assertIn(inherited, ("0", "1"))
         c = self.run_dropped("plain")
-        self.assertTrue(int(c["CapPrm"], 16) & (1 << 7), c)
+        if inherited == "1":
+            # An outer sandbox can already enforce no_new_privs; it cannot be cleared.
+            # The dropped capability must then remain unavailable across exec.
+            self.assertFalse(int(c["CapPrm"], 16) & (1 << 7), c)
+            self.assertFalse(int(c["CapEff"], 16) & (1 << 7), c)
+        else:
+            self.assertTrue(int(c["CapPrm"], 16) & (1 << 7), c)
 
     def test_c_broker_without_cap_setuid_fails_closed(self):
         """A faithful stub of the systemd start: drop the bit, set no_new_privs, exec the real broker 'status'.
         Inside the user namespace the worker's id drop fails (setgroups is denied there) whatever the cause;
         what is asserted is the contract: engine does not start, no status JSON, exit 2, and the broker's own
         CAPS line and WARNING say that CAP_SETUID is missing and permanently so."""
-        r = subprocess.run(["unshare", "-Ur", sys.executable, "-B", "-c", DROP_AND_EXEC, "nnp",
-                            os.path.join(PROTO, "wcos_broker.py"), "status"],
-                           capture_output=True, text=True, timeout=120, env={"PATH": "/usr/bin:/bin"})
+        # The namespace maps this user to root, whose default home may be inaccessible.
+        # Give the broker an isolated store so the test reaches the sandbox check.
+        with tempfile.TemporaryDirectory(prefix="wcos-broker-caps-") as td:
+            r = subprocess.run(["unshare", "-Ur", sys.executable, "-B", "-c", DROP_AND_EXEC, "nnp",
+                                os.path.join(PROTO, "wcos_broker.py"), "status",
+                                "--store", os.path.join(td, "quarantine")],
+                               capture_output=True, text=True, timeout=120, env={"PATH": "/usr/bin:/bin"})
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertNotIn('"sandbox"', r.stdout)
         self.assertIn("engine start failed", r.stderr)

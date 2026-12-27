@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import re
+import stat
 import shutil
 import subprocess
 import sys
@@ -263,6 +265,76 @@ class SecurityStrictParityInventoryContractTest(unittest.TestCase):
                         f"{rel} {argv}: expected exit 2, got {cp.returncode}\nstdout={cp.stdout}\nstderr={cp.stderr}",
                     )
 
+
+    def test_source_distribution_manifest_and_audit_parity(self) -> None:
+        proto = REPO / "security" / "scanner-proto"
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        env["HOME"] = "/nonexistent"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+        with tempfile.TemporaryDirectory(prefix="wcos-source-parity-") as td:
+            tmp = Path(td)
+
+            def run(name: str, *args: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [sys.executable, "-B", "-W", "error::ResourceWarning", str(proto / name), *args],
+                    cwd=td, env=env, capture_output=True, text=True, timeout=30, check=False,
+                )
+
+            manifest = tmp / "manifest.json"
+            audit = tmp / "audit.json"
+            checklist = tmp / "checklist.json"
+            root = ("--repo-root", str(REPO))
+            p = run("source_bundle_manifest.py", *root, "--out", str(manifest))
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            p = run("source_offer_audit.py", *root, "--json", "--out", str(audit), "--checklist-out", str(checklist))
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+            m = json.loads(manifest.read_text(encoding="utf-8"))
+            a = json.loads(audit.read_text(encoding="utf-8"))
+            c = json.loads(checklist.read_text(encoding="utf-8"))
+            expected = {
+                "linux-kernel": "GPL-2.0-only",
+                "wine": "LGPL-2.1-or-later",
+                "gtk4": "LGPL-2.1-or-later",
+            }
+            self.assertEqual(set(m["components"]), set(expected))
+            self.assertEqual(set(a["components"]), set(expected))
+            for comp, licence in expected.items():
+                with self.subTest(component=comp):
+                    self.assertEqual(m["components"][comp]["spdx"], licence)
+                    self.assertEqual(a["components"][comp]["spdx"], licence)
+                    self.assertEqual(m["components"][comp]["linkage"], a["components"][comp]["linkage"])
+                    self.assertIs(a["components"][comp]["passed"], True)
+            self.assertEqual(
+                m["components"]["linux-kernel"]["config_sha256"],
+                a["components"]["linux-kernel"]["config_sha256"],
+            )
+            for report in (m, a, c):
+                self.assertIs(report["public_release_human_review_still_required"], True)
+            for report in (m, a):
+                self.assertIs(report["source_offer_bundle_packaged"], False)
+            self.assertIs(m["signed"], False)
+            for path in (manifest, audit, checklist):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+            p = run("source_bundle_manifest.py", *root, "--verify", str(manifest))
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            m["components"]["wine"]["version"] = "0.0-tampered"
+            manifest.write_text(json.dumps(m), encoding="utf-8")
+            p = run("source_bundle_manifest.py", *root, "--verify", str(manifest))
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+
+            bad = tmp / "bad.json"
+            bad.write_text("{}", encoding="utf-8")
+            p = run("source_offer_audit.py", *root, "--source-offer-manifest", str(bad), "--json")
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+
+            for name in ("source_bundle_manifest.py", "source_offer_audit.py"):
+                out = tmp / (name + ".missing.json")
+                p = run(name, "--repo-root", str(tmp / "missing"), "--out", str(out))
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertFalse(out.exists())
 
 if __name__ == "__main__":
     unittest.main()

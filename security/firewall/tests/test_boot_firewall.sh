@@ -102,7 +102,24 @@ s = open(sys.argv[1]).read()
 b = re.findall(r"<<'PY'\n(.*?)\nPY\n", s, re.S)
 open(sys.argv[2] + "/listen.py", "w").write(b[0]); open(sys.argv[2] + "/out.py", "w").write(b[1])
 PY
-check "outbound probe reports tcp=, icmp= and dns=" "timeout 30 python3 -B $T/out.py | grep -q 'tcp=banner=error:no-port icmp=.*dns='"
+# Run the extracted guest probe without contacting the guest virtual network.
+cat > "$T/out-offline.py" <<'PY'
+import os, runpy, socket, sys
+
+def unavailable(*args, **kwargs):
+    raise PermissionError("offline test")
+
+def refused(address, timeout=None):
+    assert address == ("10.0.2.2", 9), address
+    raise ConnectionRefusedError("offline test")
+
+socket.socket = unavailable
+socket.create_connection = refused
+probe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out.py")
+sys.argv = [probe] + sys.argv[1:]
+runpy.run_path(probe, run_name="__main__")
+PY
+check "outbound probe reports tcp=, icmp= and dns=" "timeout 30 python3 -B $T/out-offline.py | grep -q 'tcp=banner=error:no-port icmp=.*dns='"
 # host listener logic, run locally: extract it from the host script, connect, compare the banner
 python3 - $HOST "$T" <<'PY'
 import re, sys
@@ -122,7 +139,7 @@ assert d==b\"wcos-phase1-fw-tcp\\n\", d' $T/tcpport"
 check "host TCP listener logs the served connection" "sleep 0.3; grep -q '^served 127.0.0.1:' $T/tcplog"
 # guest outbound probe against a local banner server on 127.0.0.1 is not possible (it targets 10.0.2.2),
 # but a wrong/closed port must be reported as a banner error, never as banner=ok
-check "guest outbound probe reports a banner error for a closed port" "timeout 30 python3 -B $T/out.py 9 wcos-phase1-fw-tcp | grep -q 'tcp=banner=error:' && ! timeout 30 python3 -B $T/out.py 9 x | grep -q 'banner=ok'"
+check "guest outbound probe reports a banner error for a closed port" "timeout 30 python3 -B $T/out-offline.py 9 wcos-phase1-fw-tcp | grep -q 'tcp=banner=error:' && ! timeout 30 python3 -B $T/out-offline.py 9 x | grep -q 'banner=ok'"
 pkill -f "tcplisten.py $T/tcpport" 2>/dev/null || true
 # listener: answers on loopback and records the peer
 (timeout 8 python3 -B "$T/listen.py" 18099 "$T/acc.txt" >/dev/null 2>&1 &) 
@@ -180,9 +197,16 @@ check "inbound FAIL when the guest does not say PASS (drop counter / loopback / 
 check "inbound FAIL with no probes, or with the no-ready marker" "! printf '' | inb \"\$GP\" | grep -q '^PHASE1-FIREWALL: inbound dropped PASS' && ! printf '%s\n' no-ready-marker | inb \"\$GP\" | grep -q '^PHASE1-FIREWALL: inbound dropped PASS'"
 rm -rf "$T2"
 
-# missing image -> SKIP exit 77, no boot (only if the image is absent; otherwise not exercised)
-if [ ! -e "$ROOT/kernel/systemd-image/work/wcos-systemd.img" ]; then
-  check "missing image gives SKIP exit 77" "cd $ROOT && $HOST | grep -q 'PHASE1-FIREWALL: SKIP'; [ \$? -eq 0 ]"
-fi
+# missing image -> SKIP exit 77, no boot, independently of locally built images
+T2=$(mktemp -d)
+mkdir -p "$T2/security/firewall/tests"
+cp "$HOST" "$T2/security/firewall/tests/boot-firewall-test.sh"
+check "missing image gives SKIP exit 77" '
+  rc=0
+  out=$(bash "$T2/security/firewall/tests/boot-firewall-test.sh" 2>&1) || rc=$?
+  [ "$rc" -eq 77 ] && [[ "$out" == *"PHASE1-FIREWALL: SKIP kernel/systemd-image/work/wcos-systemd.img missing"* ]]
+'
+rm -rf "$T2"
+T2=""
 echo "test_boot_firewall: $P passed, $F failed"
 [ "$F" -eq 0 ]

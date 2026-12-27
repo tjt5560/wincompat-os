@@ -50,52 +50,52 @@ _reject_unsafe_path() {
 if [ "${TMPDIR+x}" = "x" ]; then _reject_unsafe_path "$TMPDIR" "TMPDIR"; fi
 cd "$(dirname "$0")/.."
 # One unique marker per sub-suite, printed only if that sub-suite exited 0 (set -e).
-python3 tests/test_scanner.py && echo "scanner_unit OK"
-python3 tests/test_fault_injection.py && echo "fault_injection OK"
-python3 tests/test_quarantine_hardening.py && echo "quarantine_hardening OK"
-python3 tests/test_archive.py && echo "archive_scan OK"
-python3 tests/test_broker.py && python3 tests/test_engine_load.py && python3 tests/test_not_inspected.py && echo "broker_engine OK"
-python3 tests/test_sandbox_drop.py && echo "sandbox_drop OK"
-python3 tests/test_seccomp_filter.py && echo "seccomp_filter OK"
-python3 tests/test_guest_payload.py && echo "guest_payload OK"
-python3 tests/test_broker_caps.py && echo "broker_caps OK"
+python3 tests/test_scanner.py && echo "scanner_unit OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_fault_injection.py && echo "fault_injection OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_quarantine_hardening.py && echo "quarantine_hardening OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_archive.py && echo "archive_scan OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_broker.py && python3 tests/test_engine_load.py && python3 tests/test_not_inspected.py && echo "broker_engine OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_sandbox_drop.py && echo "sandbox_drop OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_seccomp_filter.py && echo "seccomp_filter OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_guest_payload.py && echo "guest_payload OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_broker_caps.py && echo "broker_caps OK" || { rc=$?; exit "$rc"; }
 # D-Bus front on a private dbus-daemon; skips (and still prints the marker) without dbus-daemon/python3-dbus-next.
-python3 tests/test_dbus_broker.py && python3 tests/test_desktop_status.py && echo "dbus_broker OK"
-python3 tests/test_verdict_cache_and_exclusions.py && echo "verdict_cache_exclusions OK"
-python3 tests/test_behavioural_rules.py && echo "behavioural_rules OK"
-python3 tests/test_behavioural_cli.py && echo "behavioural_cli OK"
-python3 tests/test_event_consumer.py && echo "event_consumer OK"
-python3 tests/test_amsi_stub.py && echo "amsi_stub OK"
-python3 tests/test_dbus_amsi.py && echo "dbus_amsi OK"
-python3 tests/test_security_center_status.py && echo "security_center_status OK"
-python3 tests/test_offline_bundle.py && echo "offline_bundle OK"
-python3 tests/test_offline_e2e_status.py && echo "offline_e2e_status OK"
-python3 tests/test_crash_rollback.py && echo "crash_rollback OK"
-python3 tests/test_crash_rollback_integration.py && echo "crash_rollback_integration OK"
-python3 tests/test_behavioural_dbus_integration.py && echo "behavioural_dbus_integration OK"
-python3 tests/test_config_reload.py && echo "config_reload OK"
-python3 tests/test_app_id.py && echo "app_id_lookup OK"
+python3 tests/test_dbus_broker.py && python3 tests/test_desktop_status.py && echo "dbus_broker OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_verdict_cache_and_exclusions.py && echo "verdict_cache_exclusions OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_behavioural_rules.py && echo "behavioural_rules OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_behavioural_cli.py && echo "behavioural_cli OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_event_consumer.py && echo "event_consumer OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_amsi_stub.py && echo "amsi_stub OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_dbus_amsi.py && echo "dbus_amsi OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_security_center_status.py && echo "security_center_status OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_offline_bundle.py && echo "offline_bundle OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_offline_e2e_status.py && echo "offline_e2e_status OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_crash_rollback.py && echo "crash_rollback OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_crash_rollback_integration.py && echo "crash_rollback_integration OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_behavioural_dbus_integration.py && echo "behavioural_dbus_integration OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_config_reload.py && echo "config_reload OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_app_id.py && echo "app_id_lookup OK" || { rc=$?; exit "$rc"; }
 # Bus name claimed first, engine loaded in the background: NotReady (never a verdict) while it loads.
-python3 tests/test_not_ready.py && echo "not_ready OK"
-python3 tests/test_fake_broker.py && echo "dbus_fake_broker OK"
+python3 tests/test_not_ready.py && echo "not_ready OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_fake_broker.py && echo "dbus_fake_broker OK" || { rc=$?; exit "$rc"; }
 # Broker systemd unit and bus activation file; skips cleanly without systemd-analyze/dbus-daemon/python3-dbus-next.
-python3 tests/test_broker_unit.py && echo "broker_unit OK"
-python3 tests/fuzz_rules.py && echo "fuzz_rules OK"
-python3 tests/fuzz_archive.py && echo "fuzz_archive OK"
-python3 tests/fuzz_ipc.py && echo "fuzz_ipc OK"
-python3 tests/fuzz_broker_config.py && echo "fuzz_broker_config OK"
-python3 tests/test_definitions.py && echo "definitions_update OK"
+python3 tests/test_broker_unit.py && echo "broker_unit OK" || { rc=$?; exit "$rc"; }
+python3 tests/fuzz_rules.py && echo "fuzz_rules OK" || { rc=$?; exit "$rc"; }
+python3 tests/fuzz_archive.py && echo "fuzz_archive OK" || { rc=$?; exit "$rc"; }
+python3 tests/fuzz_ipc.py && echo "fuzz_ipc OK" || { rc=$?; exit "$rc"; }
+python3 tests/fuzz_broker_config.py && echo "fuzz_broker_config OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_definitions.py && echo "definitions_update OK" || { rc=$?; exit "$rc"; }
 # Anonymous update check against a stand-in HTTPS server on 127.0.0.1; contacts no other host.
-python3 tests/test_update_check.py && echo "update_check OK"
-python3 tests/test_update_install.py && echo "update_install OK"
-WCOS_VERIFY_NO_BUILD=1 python3 tests/test_rust_verifier_backend.py && echo "rust_verifier_backend OK"
-python3 tests/fuzz_manifest.py && echo "fuzz_manifest OK"
-python3 tests/fuzz_event_consumer.py && echo "fuzz_event_consumer OK"
-python3 tests/fuzz_amsi_stub.py && echo "fuzz_amsi_stub OK"
-python3 tests/fuzz_offline_bundle.py && echo "fuzz_offline_bundle OK"
-python3 ../firewall/tests/test_firewall.py && echo "firewall_unit OK"
-python3 ../firewall/tests/fuzz_fw_policy.py && echo "fuzz_fw_policy OK"
-bash ../firewall/tests/test_boot_firewall.sh && echo "boot_firewall_offline OK"
+python3 tests/test_update_check.py && echo "update_check OK" || { rc=$?; exit "$rc"; }
+python3 tests/test_update_install.py && echo "update_install OK" || { rc=$?; exit "$rc"; }
+WCOS_VERIFY_NO_BUILD=1 python3 tests/test_rust_verifier_backend.py && echo "rust_verifier_backend OK" || { rc=$?; exit "$rc"; }
+python3 tests/fuzz_manifest.py && echo "fuzz_manifest OK" || { rc=$?; exit "$rc"; }
+python3 tests/fuzz_event_consumer.py && echo "fuzz_event_consumer OK" || { rc=$?; exit "$rc"; }
+python3 tests/fuzz_amsi_stub.py && echo "fuzz_amsi_stub OK" || { rc=$?; exit "$rc"; }
+python3 tests/fuzz_offline_bundle.py && echo "fuzz_offline_bundle OK" || { rc=$?; exit "$rc"; }
+python3 ../firewall/tests/test_firewall.py && echo "firewall_unit OK" || { rc=$?; exit "$rc"; }
+python3 ../firewall/tests/fuzz_fw_policy.py && echo "fuzz_fw_policy OK" || { rc=$?; exit "$rc"; }
+bash ../firewall/tests/test_boot_firewall.sh && echo "boot_firewall_offline OK" || { rc=$?; exit "$rc"; }
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/wcos-sec-smoke.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/scan"

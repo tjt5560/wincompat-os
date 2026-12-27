@@ -73,7 +73,9 @@ class FirewallPoliciesSec3AndStubVerifierContractTests(unittest.TestCase):
             self.assertTrue(path.is_file(), f"missing {path}")
             raw = tomllib.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(raw.get("version"), 1, f"bad version in {path.name}")
-            pol = fw_policy.load_policy(path)
+            with self.assertRaises(fw_policy.PolicyError):
+                fw_policy.load_policy(path)  # The loader accepts string paths only.
+            pol = fw_policy.load_policy(str(path))
             parsed_raw[path.name] = raw
             parsed_pol[path.name] = pol
 
