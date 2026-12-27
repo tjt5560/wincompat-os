@@ -9999,3 +9999,11 @@ timeout_sec = 120
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.source-bundle-manifest-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_source_bundle_manifest.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
