@@ -462,14 +462,153 @@ def probe_portal_sessions(portal_dir: Path | None) -> ProbeResult:
     return ProbeResult(sessions=sessions, status="ok")
 
 
+def _proc_camera_label(pid_fd: int, pid: int) -> str:
+    """Read only the process name; never read command lines or open devices."""
+    fallback = f"process {pid}"
+    try:
+        fd = os.open(
+            "comm",
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+            dir_fd=pid_fd,
+        )
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return fallback
+            data = os.read(fd, 256)
+        finally:
+            os.close(fd)
+    except OSError:
+        return fallback
+    return sanitize_app_label(data.decode("utf-8", errors="replace"), fallback=fallback)
+
+
+def probe_proc_cameras(proc_root: Path) -> ProbeResult:
+    """Find processes holding /dev/video* by reading descriptor links only."""
+    sessions: list[ActiveSession] = []
+    reasons: list[str] = []
+
+    def degrade(reason: str) -> None:
+        if reason not in reasons and len(reasons) < 4:
+            reasons.append(reason)
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    raw = os.fspath(proc_root)
+    if ".." in raw.split("/"):
+        return ProbeResult(status="degraded", reason="proc-root contains parent traversal")
+    try:
+        root_fd = os.open(raw, flags)
+    except OSError as exc:
+        return ProbeResult(status="degraded", reason=f"proc-root unreadable: {exc.strerror or 'error'}")
+
+    def gone(name: str) -> bool:
+        try:
+            os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+        except OSError as exc:
+            return exc.errno in (errno.ENOENT, errno.ESRCH)
+        return False
+
+    try:
+        try:
+            names = os.listdir(root_fd)
+        except OSError as exc:
+            return ProbeResult(status="degraded", reason=f"proc-root unreadable: {exc.strerror or 'error'}")
+
+        pids: list[str] = []
+        for name in names:
+            if re.fullmatch(r"[0-9]+", name):
+                if len(name) > 10:
+                    degrade("proc-root contains an invalid process identifier")
+                elif int(name) > 0:
+                    pids.append(name)
+        pids.sort(key=int)
+
+        for name in pids:
+            pid = int(name)
+            pid_fd = None
+            fd_dir = None
+            found = False
+            try:
+                try:
+                    pid_fd = os.open(name, flags, dir_fd=root_fd)
+                    fd_dir = os.open("fd", flags, dir_fd=pid_fd)
+                    descriptors = os.listdir(fd_dir)
+                except OSError as exc:
+                    if not gone(name):
+                        degrade(f"process {pid} descriptors unreadable: {exc.strerror or 'error'}")
+                    continue
+
+                for desc in descriptors:
+                    if not re.fullmatch(r"[0-9]+", desc):
+                        continue
+                    try:
+                        target = os.readlink(desc, dir_fd=fd_dir)
+                    except OSError as exc:
+                        if gone(name):
+                            found = False
+                            break
+                        if exc.errno in (errno.ENOENT, errno.ESRCH):
+                            # The descriptor was closed while the process remained alive.
+                            continue
+                        degrade(f"process {pid} descriptor unreadable: {exc.strerror or 'error'}")
+                        continue
+                    if target.startswith("/dev/video") and "/" not in target[len("/dev/video"):]:
+                        found = True
+
+                if found and not gone(name):
+                    label = _proc_camera_label(pid_fd, pid)
+                    if not gone(name):
+                        if len(sessions) >= MAX_ACTIVE_SESSIONS:
+                            degrade("proc-root camera sessions exceeded session cap")
+                            break
+                        sessions.append(
+                            ActiveSession(
+                                channel="camera",
+                                app_name=label,
+                                binary=label,
+                                pid=pid,
+                                source="proc",
+                            )
+                        )
+            finally:
+                if fd_dir is not None:
+                    os.close(fd_dir)
+                if pid_fd is not None:
+                    os.close(pid_fd)
+
+        try:
+            current = os.stat(raw, follow_symlinks=False)
+            opened = os.fstat(root_fd)
+            if (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino):
+                degrade("proc-root changed during scan")
+        except OSError as exc:
+            degrade(f"proc-root unreadable: {exc.strerror or 'error'}")
+    finally:
+        os.close(root_fd)
+
+    return ProbeResult(
+        sessions=sessions,
+        status="degraded" if reasons else "ok",
+        reason="; ".join(reasons),
+    )
+
+
 def build_snapshot(
     pw_result: ProbeResult,
     portal_result: ProbeResult,
     timestamp_unix: int | None = None,
+    proc_result: ProbeResult | None = None,
 ) -> dict[str, Any]:
     """Combine probe results into the canonical wcos-privacy-indicators-v1 snapshot."""
     ts = int(time.time()) if timestamp_unix is None else int(timestamp_unix)
-    all_sessions = (pw_result.sessions + portal_result.sessions)[:MAX_ACTIVE_SESSIONS]
+    combined = pw_result.sessions + portal_result.sessions
+    proc_status = proc_result.status if proc_result is not None else "ok"
+    proc_reason = proc_result.reason if proc_result is not None else ""
+    if proc_result is not None:
+        combined = combined + proc_result.sessions
+        if len(combined) > MAX_ACTIVE_SESSIONS:
+            proc_status = "degraded"
+            proc_reason = "; ".join(r for r in (proc_reason, "snapshot exceeded session cap") if r)
+    all_sessions = combined[:MAX_ACTIVE_SESSIONS]
 
     # Deduplicate by (channel, app_name, pid, source)
     seen: set[tuple[str, str, int | None, str]] = set()
@@ -484,7 +623,7 @@ def build_snapshot(
     for s in unique:
         by_channel[s.channel].append(s.to_dict())
 
-    degraded = pw_result.status != "ok" or portal_result.status != "ok"
+    degraded = pw_result.status != "ok" or portal_result.status != "ok" or proc_status != "ok"
     any_active = any(bool(by_channel[ch]) for ch in CHANNELS)
     if any_active:
         overall_status = "active"
@@ -493,7 +632,7 @@ def build_snapshot(
     else:
         overall_status = "idle"
 
-    return {
+    snapshot = {
         "schema": SCHEMA_ID,
         "schema_version": SCHEMA_VERSION,
         "timestamp_unix": ts,
@@ -512,6 +651,9 @@ def build_snapshot(
             "portal": {"status": portal_result.status, "reason": portal_result.reason},
         },
     }
+    if proc_result is not None:
+        snapshot["probes"]["proc"] = {"status": proc_status, "reason": proc_reason}
+    return snapshot
 
 
 def validate_snapshot(obj: Any) -> list[str]:
@@ -629,6 +771,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_snap.add_argument("--portal-dir", type=str, default=None, help="Directory of portal session JSON files.")
     p_snap.add_argument("--out", type=str, default=None, help="Write snapshot atomically to this path.")
 
+    p_snap.add_argument("--proc-root", type=str, default=None, help="Optional process directory to inspect for directly opened /dev/video* devices.")
+
     p_val = sub.add_parser("validate", help="Validate a wcos-privacy-indicators-v1 JSON file.")
     p_val.add_argument("path", type=str, help="Path to snapshot JSON file.")
 
@@ -639,7 +783,27 @@ def _build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--max-requests", type=int, default=1, help="Number of client reads before exiting.")
     p_srv.add_argument("--timeout", type=float, default=5.0, help="Accept timeout in seconds.")
 
+    p_srv.add_argument("--proc-root", type=str, default=None, help="Optional process directory to inspect for directly opened /dev/video* devices.")
+
     return parser
+
+
+def _cli_snapshot(
+    args: argparse.Namespace,
+    pw: ProbeResult,
+    portal: ProbeResult,
+    output: Path | None,
+) -> dict[str, Any]:
+    if args.proc_root is None:
+        return build_snapshot(pw, portal)
+    proc_root = _parse_cli_path(args.proc_root, "proc-root path")
+    assert proc_root is not None
+    if output is not None:
+        root = os.path.realpath(proc_root)
+        dest = os.path.realpath(output)
+        if dest == root or dest.startswith(root.rstrip("/") + "/"):
+            raise ValueError("refusing to write privacy indicator output inside proc-root")
+    return build_snapshot(pw, portal, proc_result=probe_proc_cameras(proc_root))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -654,7 +818,7 @@ def main(argv: list[str] | None = None) -> int:
             out_path = _parse_cli_path(args.out, "snapshot path")
             pw = probe_pipewire(pw_dump)
             portal = probe_portal_sessions(portal_dir)
-            snap = build_snapshot(pw, portal)
+            snap = _cli_snapshot(args, pw, portal, out_path)
             if out_path is not None:
                 write_snapshot_atomic(out_path, snap)
             else:
@@ -689,7 +853,7 @@ def main(argv: list[str] | None = None) -> int:
             portal_dir = _parse_cli_path(args.portal_dir, "portal-dir path")
             pw = probe_pipewire(pw_dump)
             portal = probe_portal_sessions(portal_dir)
-            snap = build_snapshot(pw, portal)
+            snap = _cli_snapshot(args, pw, portal, sock_path)
             serve_unix_snapshot(
                 sock_path,
                 snap,
