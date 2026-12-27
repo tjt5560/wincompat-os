@@ -4333,6 +4333,83 @@ static WINAPI int32_t fc_GdipRotateMatrix(void * a0, float a1, int32_t a2)
     return FC_GDIP_NOT_IMPLEMENTED;
 }
 
+/* Unavailable GDI+ image and text calls. Clear only dedicated output buffers. */
+static WINAPI int32_t fc_GdipGetImageGraphicsContext(void * a0, void ** a1)
+{
+    (void)a0;
+    if (a1) memset(a1, 0, 8);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipMeasureString(void * a0, const void * a1, int32_t a2, const void * a3, const void * a4, const void * a5, float * a6, int32_t * a7, int32_t * a8)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    if (a6) memset(a6, 0, 16);
+    if (a7) memset(a7, 0, 4);
+    if (a8) memset(a8, 0, 4);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipWindingModeOutline(void * a0, void * a1, float a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipAddPathRectangleI(void * a0, int32_t a1, int32_t a2, int32_t a3, int32_t a4)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetDC(void * a0, void ** a1)
+{
+    (void)a0;
+    if (a1) memset(a1, 0, 8);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipReleaseDC(void * a0, void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateHBITMAPFromBitmap(void * a0, void ** a1, uint32_t a2)
+{
+    (void)a0; (void)a2;
+    if (a1) memset(a1, 0, 8);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSaveImageToFile(void * a0, const void * a1, const void * a2, const void * a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipMeasureCharacterRanges(void * a0, const void * a1, int32_t a2, const void * a3, const void * a4, const void * a5, int32_t a6, void ** a7)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipImageRotateFlip(void * a0, int32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -4533,6 +4610,16 @@ static const export_entry exports[] = {
     {"gdiplus.dll", "GdipTransformMatrixPoints", (void *)fc_GdipTransformMatrixPoints},
     {"gdiplus.dll", "GdipScaleMatrix", (void *)fc_GdipScaleMatrix},
     {"gdiplus.dll", "GdipRotateMatrix", (void *)fc_GdipRotateMatrix},
+    {"gdiplus.dll", "GdipGetImageGraphicsContext", (void *)fc_GdipGetImageGraphicsContext},
+    {"gdiplus.dll", "GdipMeasureString", (void *)fc_GdipMeasureString},
+    {"gdiplus.dll", "GdipWindingModeOutline", (void *)fc_GdipWindingModeOutline},
+    {"gdiplus.dll", "GdipAddPathRectangleI", (void *)fc_GdipAddPathRectangleI},
+    {"gdiplus.dll", "GdipGetDC", (void *)fc_GdipGetDC},
+    {"gdiplus.dll", "GdipReleaseDC", (void *)fc_GdipReleaseDC},
+    {"gdiplus.dll", "GdipCreateHBITMAPFromBitmap", (void *)fc_GdipCreateHBITMAPFromBitmap},
+    {"gdiplus.dll", "GdipSaveImageToFile", (void *)fc_GdipSaveImageToFile},
+    {"gdiplus.dll", "GdipMeasureCharacterRanges", (void *)fc_GdipMeasureCharacterRanges},
+    {"gdiplus.dll", "GdipImageRotateFlip", (void *)fc_GdipImageRotateFlip},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

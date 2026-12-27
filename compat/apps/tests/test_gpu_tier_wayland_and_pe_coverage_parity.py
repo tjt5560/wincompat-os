@@ -304,7 +304,7 @@ class GpuTierWaylandAndPeCoverageParityTests(unittest.TestCase):
         self.assertEqual(Path(cov.DEFAULT_CORPUS).resolve(), CORPUS_TOML.resolve())
         self.assertIn("compat/peloader/tools/corpus_coverage.py", doc)
         self.assertIn("wcos-peload/corpus-coverage-v1", doc)
-        self.assertIn("190-function M0 shim", doc)
+        self.assertIn("200-function M0 shim", doc)
 
         expected_ids = (
             [e["id"] for e in corpus.get("app", [])]
