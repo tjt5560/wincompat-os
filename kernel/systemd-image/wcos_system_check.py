@@ -544,6 +544,63 @@ def _numeric_suffix_key(name: str, prefix: str) -> tuple[int, str]:
     return (10**9, name)
 
 
+def _inspect_webcams(sysfs_root: Path) -> dict[str, Any]:
+    """Read video device driver links without opening cameras or reading device attributes."""
+    def result(status: str, devices: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        return {"status": status, "informational": True, "devices": devices or []}
+
+    root = sysfs_root / "class" / "video4linux"
+    try:
+        mode = os.lstat(root).st_mode
+    except FileNotFoundError:
+        return result("unavailable")
+    except OSError:
+        return result("unreadable")
+    if not stat.S_ISDIR(mode):
+        return result("unavailable")
+    try:
+        names = [name for name in os.listdir(root) if re.fullmatch(r"video[0-9]+", name)]
+    except FileNotFoundError:
+        return result("unavailable")
+    except OSError:
+        return result("unreadable")
+
+    devices: list[dict[str, Any]] = []
+    try:
+        for name in sorted(names, key=lambda n: (len(n), n)):
+            node = root / name
+            if not stat.S_ISDIR(os.stat(node).st_mode):
+                return result("unreadable")
+            links: list[Path] = []
+            parent = node / "device"
+            try:
+                parent_mode = os.stat(parent).st_mode
+            except FileNotFoundError:
+                if os.path.lexists(parent):
+                    return result("unreadable")
+            else:
+                if not stat.S_ISDIR(parent_mode):
+                    return result("unreadable")
+                links.append(parent / "driver")
+            links.append(node / "driver")
+            driver = None
+            for link in links:
+                try:
+                    link_mode = os.lstat(link).st_mode
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISLNK(link_mode):
+                    return result("unreadable")
+                driver = Path(os.readlink(link)).name
+                if not driver:
+                    return result("unreadable")
+                break
+            devices.append({"video": name, "driver": driver, "bound": driver is not None})
+    except OSError:
+        return result("unreadable")
+    return result("detected" if devices else "none_detected", devices)
+
+
 def inspect_peripherals(*, sysfs_root: Path, dev_root: Path) -> dict[str, Any]:
     """Inspect bare-metal audio, rfkill radios, thermal zones, and power supplies safely.
 
@@ -711,6 +768,7 @@ def inspect_peripherals(*, sysfs_root: Path, dev_root: Path) -> dict[str, Any]:
         "rfkill": rfkill_info,
         "thermal": thermal_info,
         "power_supply": power_supply_info,
+        "webcams": _inspect_webcams(sysfs_root),
     }
 
 def inspect_dmesg_errors(
