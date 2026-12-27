@@ -241,7 +241,7 @@ pub(crate) fn decode_pct_ascii(token: &str) -> String {
 }
 
 pub(crate) fn scrub_percent_encoded_tokens(text: &str, scrub: impl Fn(&str) -> String) -> String {
-    if !text.contains('%') {
+    if !text.contains('%') && !text.contains('\\') {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len());
@@ -274,7 +274,7 @@ pub(crate) fn scrub_percent_encoded_tokens(text: &str, scrub: impl Fn(&str) -> S
                 end = end.saturating_add(ch.len_utf8());
             }
             if let Some(tok) = rest.get(..end) {
-                if tok.contains('%') {
+                if tok.contains('%') || tok.contains('\\') {
                     let mut dec = decode_pct_ascii(tok);
                     for _ in 0..2 {
                         let nxt = decode_pct_ascii(&dec);
@@ -519,5 +519,11 @@ mod boundary_tests {
         assert!(bsl.contains("/%5Crootfs"));
         assert!(bsl.contains("/rootfs%5Cetc"));
         assert!(bsl.contains("/root-cert.pem"));
+        let lit = scrub_user_path("/home\\alice/x /home\\alice\\Documents\\notes.txt \\home\\alice\\x /Users\\alice\\x \\Users\\alice\\x /root\\secret.txt /rootfs /root-cert.pem /rootfs\\etc");
+        assert!(!lit.to_ascii_lowercase().contains("alice"));
+        assert!(!lit.contains("/root\\"));
+        assert!(lit.contains("/rootfs "));
+        assert!(lit.contains("/root-cert.pem"));
+        assert!(lit.contains("/rootfs\\etc"));
     }
 }

@@ -339,5 +339,11 @@ mod tests {
         assert!(bsl.contains("/%5Crootfs"));
         assert!(bsl.contains("/rootfs%5Cetc"));
         assert!(bsl.contains("/root-cert.pem"));
+        let lit = scrub_user_paths("/home\\alice/x /home\\alice\\Documents\\notes.txt \\home\\alice\\x /Users\\alice\\x \\Users\\alice\\x /root\\secret.txt /rootfs /root-cert.pem /rootfs\\etc");
+        assert!(!lit.to_ascii_lowercase().contains("alice"));
+        assert!(!lit.contains("/root\\"));
+        assert!(lit.contains("/rootfs "));
+        assert!(lit.contains("/root-cert.pem"));
+        assert!(lit.contains("/rootfs\\etc"));
     }
 }

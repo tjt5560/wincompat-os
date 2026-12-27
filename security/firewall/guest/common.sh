@@ -28,7 +28,7 @@ _fw_scrub_path() {
   fi
   local sed_expr='s#[A-Za-z]:(\\{1,2}|/)Users(\\{1,2}|/)[^]\\/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(/home|/Users|/run/media|/media|/mnt)/[^]/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(^|[^A-Za-z0-9_.-]|file://localhost)/root(/[^]/[:space:]'\''"`:;,)]*)?($|[^A-Za-z0-9_-])#\1/<user-dir>\3#gI; s#[[:cntrl:]]# #g'
   out=$(printf '%s' "$s" | "$sed_bin" -E "$sed_expr")
-  if [[ "$out" == *%* ]]; then
+  if [[ "$out" == *%* || "$out" == *\\* ]]; then
     local rest="$out" res="" tok dec sub hex val ch t
     while [ -n "$rest" ]; do
       if [[ "$rest" =~ ^([[:space:]]+)(.*)$ ]]; then
@@ -37,7 +37,7 @@ _fw_scrub_path() {
       elif [[ "$rest" =~ ^([^[:space:]]+)(.*)$ ]]; then
         tok="${BASH_REMATCH[1]}"
         rest="${BASH_REMATCH[2]}"
-        if [[ "$tok" == *%* ]]; then
+        if [[ "$tok" == *%* || "$tok" == *\\* ]]; then
           dec="$tok"
           local _pass nxt
           for _pass in 1 2 3; do

@@ -84,10 +84,10 @@ def _scrub_user_path(text: object) -> str:
     def _core(text: object) -> str:
         return _USER_PATH_RE.sub("/<user-dir>", str(text))
     out = _core(text)
-    if "%" in out:
+    if "%" in out or "\\" in out:
         def _pct_tok(m: re.Match[str]) -> str:
             tok = m.group(0)
-            if "%" not in tok:
+            if "%" not in tok and "\\" not in tok:
                 return tok
             dec = tok
             for _ in range(3):
@@ -618,10 +618,10 @@ def redact_explanation_text(text: str) -> str:
         out = _HOST_SERIAL_KV_PATTERN.sub(r"\1\2<redacted-id>", out)
         return out
     out = _core(text)
-    if "%" in out:
+    if "%" in out or "\\" in out:
         def _pct_tok(m: re.Match[str]) -> str:
             tok = m.group(0)
-            if "%" not in tok:
+            if "%" not in tok and "\\" not in tok:
                 return tok
             dec = tok
             for _ in range(3):

@@ -68,10 +68,10 @@ def scrub_text(raw: Any, max_len: int = MAX_SUMMARY_LEN) -> str:
     cleaned = "".join(ch if ch >= " " and ch != "\x7f" else " " for ch in raw).strip()
     cleaned = _EMAIL_RE.sub("<redacted-email>", cleaned)
     cleaned = _HOME_PATH_RE.sub("<redacted-path>", cleaned)
-    if "%" in cleaned:
+    if "%" in cleaned or "\\" in cleaned:
         def _pct_tok(m: re.Match[str]) -> str:
             tok = m.group(0)
-            if "%" not in tok:
+            if "%" not in tok and "\\" not in tok:
                 return tok
             dec = tok
             for _ in range(3):
@@ -214,10 +214,10 @@ def _scrub_user_path(text: object) -> str:
         out = _USER_PATH_RE.sub("/<user-dir>", str(text))
         return _WIN_USER_PATH_RE.sub("/<user-dir>", out)
     out = _core(text)
-    if "%" in out:
+    if "%" in out or "\\" in out:
         def _pct_tok(m: re.Match[str]) -> str:
             tok = m.group(0)
-            if "%" not in tok:
+            if "%" not in tok and "\\" not in tok:
                 return tok
             dec = tok
             for _ in range(3):

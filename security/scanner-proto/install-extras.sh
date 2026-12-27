@@ -56,7 +56,7 @@ _scrub_path() {
     return 0
   fi
   out="$(_scrub_path_sed "$s" "$sed_bin")"
-  if [[ "$out" == *%* ]]; then
+  if [[ "$out" == *%* || "$out" == *\\* ]]; then
     local rest="$out" res="" tok dec sub hex val ch t
     while [ -n "$rest" ]; do
       if [[ "$rest" =~ ^([[:space:]]+)(.*)$ ]]; then
@@ -65,7 +65,7 @@ _scrub_path() {
       elif [[ "$rest" =~ ^([^[:space:]]+)(.*)$ ]]; then
         tok="${BASH_REMATCH[1]}"
         rest="${BASH_REMATCH[2]}"
-        if [[ "$tok" == *%* ]]; then
+        if [[ "$tok" == *%* || "$tok" == *\\* ]]; then
           dec="$tok"
           local _pass nxt
           for _pass in 1 2 3; do

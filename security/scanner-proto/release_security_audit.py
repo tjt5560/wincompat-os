@@ -103,10 +103,10 @@ def _scrub_user_path(text: object) -> str:
     def _core(text: object) -> str:
         return _USER_PATH_RE.sub("/<user-dir>", str(text))
     out = _core(text)
-    if "%" in out:
+    if "%" in out or "\\" in out:
         def _pct_tok(m: re.Match[str]) -> str:
             tok = m.group(0)
-            if "%" not in tok:
+            if "%" not in tok and "\\" not in tok:
                 return tok
             dec = tok
             for _ in range(3):
