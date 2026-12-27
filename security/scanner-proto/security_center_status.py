@@ -601,6 +601,146 @@ def summarize_app_permissions(permissions_store_path: str | os.PathLike[str]) ->
         }
 
 
+def _load_app_receipts():
+    import importlib.util
+
+    path = os.path.join(PROTO_DIR, "app_receipts.py")
+    spec = importlib.util.spec_from_file_location("wcos_security_center_app_receipts", path)
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load app receipts module")
+    mod = importlib.util.module_from_spec(spec)
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = previous
+    return mod
+
+
+def summarize_app_receipts(
+    receipts_store_path: str | os.PathLike[str],
+    recent_limit: int = DEFAULT_RECENT_LIMIT,
+) -> dict[str, Any]:
+    """Read an explicitly supplied receipts store without creating or changing it."""
+    reason = "app_receipts_invalid"
+    try:
+        from pathlib import Path
+
+        ar = _load_app_receipts()
+        if isinstance(recent_limit, bool) or not isinstance(recent_limit, int):
+            raise ValueError("invalid receipts limit")
+        limit = min(max(recent_limit, 1), MAX_RECENT_LIMIT)
+        raw_path = os.fspath(receipts_store_path)
+        if not isinstance(raw_path, str):
+            raise ValueError("invalid receipts path")
+        _check_safe_path(raw_path, "receipts_store_path", check_final_symlink=True)
+        path = Path(raw_path)
+        ar._reject_system_path(path)
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOCTTY", 0)
+        )
+        try:
+            fd = os.open(str(path), flags)
+        except FileNotFoundError:
+            reason = "app_receipts_missing"
+            raise
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError("receipts store is not a regular file")
+            if (st.st_mode & 0o444) == 0:
+                raise PermissionError("receipts store is unreadable")
+            cap = ar.DEFAULT_MAX_BYTES
+            if st.st_size > cap:
+                raise ValueError("receipts store exceeds size limit")
+            chunks: list[bytes] = []
+            total_bytes = 0
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > cap:
+                    raise ValueError("receipts store exceeds size limit")
+                chunks.append(chunk)
+        finally:
+            os.close(fd)
+
+        # query_receipts() skips invalid lines and treats a missing store as empty.
+        # Validate the whole snapshot and give the query those same lines.
+        lines = [ln for ln in b"".join(chunks).splitlines() if ln.strip()]
+        by_event: dict[str, int] = {}
+        by_outcome: dict[str, int] = {}
+        for ln in lines:
+            rec = ar._strict_json_loads(ln.decode("utf-8"))
+            if ar.validate_receipt(rec):
+                raise ValueError("invalid receipt")
+            if type(rec.get("schema_version")) is not int:
+                raise ValueError("invalid receipt schema version")
+            if ar.normalize_app_id(rec["app_id"]) != rec["app_id"]:
+                raise ValueError("invalid receipt application identifier")
+            by_event[rec["event_type"]] = by_event.get(rec["event_type"], 0) + 1
+            by_outcome[rec["outcome"]] = by_outcome.get(rec["outcome"], 0) + 1
+
+        original_read = ar._read_lines_no_follow
+        ar._read_lines_no_follow = lambda _path, max_bytes=ar.DEFAULT_MAX_BYTES: list(lines)
+        try:
+            rows = ar.query_receipts(path, limit=limit)
+        finally:
+            ar._read_lines_no_follow = original_read
+        if len(rows) != min(limit, len(lines)):
+            raise ValueError("inconsistent receipts query")
+
+        receipts = []
+        for rec in rows:
+            if ar.validate_receipt(rec):
+                raise ValueError("invalid receipt")
+            item = dict(rec)
+            for field, max_len in (
+                ("app_name", ar.MAX_LABEL_LEN),
+                ("resource", 64),
+                ("summary", ar.MAX_SUMMARY_LEN),
+            ):
+                if field in item:
+                    item[field] = ar.scrub_text(item[field], max_len=max_len)
+            receipts.append(item)
+
+        result = {
+            "status": "ok",
+            "read_only": True,
+            "fail_closed": False,
+            "reason": "",
+            "schema": ar.SCHEMA_ID,
+            "total_count": len(lines),
+            "returned_count": len(receipts),
+            "truncated": len(receipts) < len(lines),
+            "by_event_type": dict(sorted(by_event.items())),
+            "by_outcome": dict(sorted(by_outcome.items())),
+            "receipts": receipts,
+        }
+        json.dumps(result, allow_nan=False, ensure_ascii=False).encode("utf-8")
+        return result
+    except Exception:
+        return {
+            "status": "degraded",
+            "read_only": True,
+            "fail_closed": True,
+            "reason": reason,
+            "schema": "wcos-app-receipt-v1",
+            "total_count": 0,
+            "returned_count": 0,
+            "truncated": False,
+            "by_event_type": {},
+            "by_outcome": {},
+            "receipts": [],
+        }
+
+
 def build_status(
     *,
     broker_status: dict[str, Any] | None = None,
@@ -615,6 +755,7 @@ def build_status(
     now_fn: Callable[[], float] = time.time,
     defs_backend: str | None = None,
     permissions_store_path: str | os.PathLike[str] | None = None,
+    receipts_store_path: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     """Assemble the complete offline Security Center UI v1 local status document."""
     prot = summarize_protection(broker_status=broker_status, broker_status_path=broker_status_path)
@@ -646,6 +787,12 @@ def build_status(
         if permissions["status"] != "ok":
             degraded_reasons.append(permissions["reason"])
 
+    receipts = None
+    if receipts_store_path is not None:
+        receipts = summarize_app_receipts(receipts_store_path, recent_limit=recent_limit)
+        if receipts["status"] != "ok":
+            degraded_reasons.append(receipts["reason"])
+
     if degraded_reasons:
         overall = "degraded"
     elif attention_reasons:
@@ -671,6 +818,8 @@ def build_status(
     }
     if permissions is not None:
         result["app_permissions"] = permissions
+    if receipts is not None:
+        result["app_receipts"] = receipts
     return result
 
 
@@ -984,6 +1133,8 @@ def build_progressive_views(
 
     if "app_permissions" in status:
         advanced_view["app_permissions"] = _redact_nested(status["app_permissions"])
+    if "app_receipts" in status:
+        advanced_view["app_receipts"] = _redact_nested(status["app_receipts"])
 
     return {
         "schema": "wcos-security-progressive-views-v1",
@@ -1077,6 +1228,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--alerts-log", help="Path to local behavioural alerts JSONL file")
     p.add_argument("--exclusions-file", help="Path to local JSON file containing exclusions config")
     p.add_argument("--permissions-store", help="Path to local per-app permissions store (read-only)")
+    p.add_argument("--receipts-store", help="Path to local app activity receipts JSONL store (read-only)")
     p.add_argument("--recent-limit", type=int, default=DEFAULT_RECENT_LIMIT, help="Max recent items per list")
     p.add_argument("--pretty", action="store_true", help="Pretty-print JSON output")
     return p.parse_args(argv)
@@ -1113,6 +1265,7 @@ def main(argv: list[str] | None = None) -> int:
             exclusions_path=args.exclusions_file,
             recent_limit=args.recent_limit,
             permissions_store_path=args.permissions_store,
+            receipts_store_path=args.receipts_store,
         )
     except (ValueError, OSError) as exc:
         msg = _scrub_user_path(exc)
