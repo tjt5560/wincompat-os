@@ -10665,3 +10665,12 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.event-receipts-status-check-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_event_receipts_status_check_contract.py"
+timeout = 60
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]

@@ -949,6 +949,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.event-consumer-cli-contract",
         "testing.scanner-split-contract",
         "compat.peloader-wininet-contract",
+        "security.event-receipts-status-check-contract",
         "kernel.desktop-security-status-staging-contract",
         "kernel.desktop-archive-hook-staging-contract",
         "security.security-center-install-check-contract",
