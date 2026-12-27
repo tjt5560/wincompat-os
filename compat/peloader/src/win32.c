@@ -37,6 +37,31 @@ static const char *g_cmdline = "";
 #define WIN32_MAX_WRITE_BYTES (64U * 1024U * 1024U)
 #define WIN32_MAX_SLEEP_MS 60000U
 #define ERROR_WRITE_FAULT 29
+#define ERROR_INSUFFICIENT_BUFFER 122
+#define ERROR_MOD_NOT_FOUND 126
+#define ERROR_PROC_NOT_FOUND 127
+#define ERROR_NO_UNICODE_TRANSLATION 1113
+#define WIN32_INVALID_HANDLE ((HANDLE)(intptr_t)-1)
+#define WIN32_CURRENT_PROCESS ((HANDLE)(intptr_t)-1)
+#define WIN32_HMOD_KERNEL32 ((HANDLE)0x30)
+#define WIN32_HMOD_USER32 ((HANDLE)0x31)
+#define WIN32_HMOD_SELF ((HANDLE)0x40)
+
+typedef struct {
+    DWORD dwLowDateTime;
+    DWORD dwHighDateTime;
+} WCOS_FILETIME;
+
+typedef struct {
+    void *DebugInfo;
+    int32_t LockCount;
+    int32_t RecursionCount;
+    HANDLE OwningThread;
+    HANDLE LockSemaphore;
+    uintptr_t SpinCount;
+} WCOS_CRITICAL_SECTION;
+
+static void *g_unhandled_exc_filter;
 /* Pseudo handles for the standard streams: fd + 0x10 (never NULL / INVALID_HANDLE_VALUE). */
 static int handle_to_fd(HANDLE h)
 {
@@ -110,6 +135,344 @@ static WINAPI void k32_Sleep(DWORD ms)
     req.tv_sec = (time_t)(ms / 1000u);
     req.tv_nsec = (long)((ms % 1000u) * 1000000u);
     nanosleep(&req, NULL);
+}
+
+static WINAPI HANDLE k32_GetCurrentProcess(void) { return WIN32_CURRENT_PROCESS; }
+static WINAPI DWORD k32_GetCurrentProcessId(void) { return (DWORD)getpid(); }
+static WINAPI DWORD k32_GetCurrentThreadId(void) { return (DWORD)gettid(); }
+
+static WINAPI BOOL k32_QueryPerformanceCounter(int64_t *out)
+{
+    if (!out) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    *out = (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+    return 1;
+}
+
+static WINAPI BOOL k32_QueryPerformanceFrequency(int64_t *out)
+{
+    if (!out) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    *out = 1000000000LL;
+    return 1;
+}
+
+static WINAPI void k32_GetSystemTimeAsFileTime(WCOS_FILETIME *ft)
+{
+    if (!ft) return;
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+        ft->dwLowDateTime = 0;
+        ft->dwHighDateTime = 0;
+        return;
+    }
+    /* Windows FILETIME epoch: 100-ns intervals since 1601-01-01 (11644473600 s before 1970-01-01). */
+    uint64_t ticks = ((uint64_t)ts.tv_sec + 11644473600ULL) * 10000000ULL + (uint64_t)(ts.tv_nsec / 100);
+    ft->dwLowDateTime = (DWORD)(ticks & 0xFFFFFFFFULL);
+    ft->dwHighDateTime = (DWORD)(ticks >> 32);
+}
+
+static WINAPI BOOL k32_CloseHandle(HANDLE h)
+{
+    if (!h || h == WIN32_INVALID_HANDLE) {
+        g_last_error = ERROR_INVALID_HANDLE;
+        return 0;
+    }
+    if (handle_to_fd(h) >= 0) return 1;
+    g_last_error = ERROR_INVALID_HANDLE;
+    return 0;
+}
+
+static WINAPI void k32_InitializeCriticalSection(WCOS_CRITICAL_SECTION *cs)
+{
+    if (!cs) return;
+    memset(cs, 0, sizeof(*cs));
+    cs->LockCount = -1;
+}
+
+static WINAPI void k32_EnterCriticalSection(WCOS_CRITICAL_SECTION *cs)
+{
+    if (!cs) return;
+    cs->LockCount++;
+    cs->RecursionCount++;
+    cs->OwningThread = (HANDLE)(uintptr_t)k32_GetCurrentThreadId();
+}
+
+static WINAPI void k32_LeaveCriticalSection(WCOS_CRITICAL_SECTION *cs)
+{
+    if (!cs) return;
+    if (cs->RecursionCount > 0) cs->RecursionCount--;
+    if (cs->LockCount > -1) cs->LockCount--;
+    if (cs->RecursionCount == 0) cs->OwningThread = NULL;
+}
+
+static WINAPI void k32_DeleteCriticalSection(WCOS_CRITICAL_SECTION *cs)
+{
+    if (!cs) return;
+    memset(cs, 0, sizeof(*cs));
+}
+
+static WINAPI BOOL k32_IsDebuggerPresent(void) { return 0; }
+
+static WINAPI BOOL k32_IsProcessorFeaturePresent(DWORD feature)
+{
+    switch (feature) {
+    case 2:  /* PF_COMPARE_EXCHANGE_DOUBLE */
+    case 3:  /* PF_MMX_INSTRUCTIONS_AVAILABLE */
+    case 6:  /* PF_XMMI_INSTRUCTIONS_AVAILABLE (SSE) */
+    case 8:  /* PF_RDTSC_INSTRUCTION_AVAILABLE */
+    case 10: /* PF_XMMI64_INSTRUCTIONS_AVAILABLE (SSE2) */
+    case 12: /* PF_NX_ENABLED */
+    case 13: /* PF_SSE3_INSTRUCTIONS_AVAILABLE */
+    case 23: /* PF_FASTFAIL_AVAILABLE */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static WINAPI BOOL k32_TerminateProcess(HANDLE hProcess, DWORD uExitCode)
+{
+    if (hProcess == WIN32_CURRENT_PROCESS) {
+        k32_ExitProcess(uExitCode);
+    }
+    g_last_error = ERROR_INVALID_HANDLE;
+    return 0;
+}
+
+static WINAPI HANDLE k32_LocalFree(HANDLE hMem)
+{
+    free(hMem);
+    return NULL;
+}
+
+static WINAPI void *k32_SetUnhandledExceptionFilter(void *filter)
+{
+    void *prev = g_unhandled_exc_filter;
+    g_unhandled_exc_filter = filter;
+    return prev;
+}
+
+static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
+{
+    if (!name) return WIN32_HMOD_SELF;
+    if (strcasecmp(name, "kernel32.dll") == 0 || strcasecmp(name, "kernel32") == 0) return WIN32_HMOD_KERNEL32;
+    if (strcasecmp(name, "user32.dll") == 0 || strcasecmp(name, "user32") == 0) return WIN32_HMOD_USER32;
+    g_last_error = ERROR_MOD_NOT_FOUND;
+    return NULL;
+}
+
+static WINAPI HANDLE k32_GetModuleHandleW(const uint16_t *wname)
+{
+    if (!wname) return WIN32_HMOD_SELF;
+    char buf[64];
+    size_t i = 0;
+    while (wname[i] != 0) {
+        if (i + 1 >= sizeof(buf) || wname[i] > 0x7Fu) {
+            g_last_error = ERROR_MOD_NOT_FOUND;
+            return NULL;
+        }
+        buf[i] = (char)wname[i];
+        i++;
+    }
+    buf[i] = '\0';
+    return k32_GetModuleHandleA(buf);
+}
+
+static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
+{
+    if (!procName || ((uintptr_t)procName >> 16) == 0) {
+        g_last_error = ERROR_PROC_NOT_FOUND;
+        return NULL;
+    }
+    const char *dll = NULL;
+    if (hModule == WIN32_HMOD_KERNEL32) dll = "kernel32.dll";
+    else if (hModule == WIN32_HMOD_USER32) dll = "user32.dll";
+    else {
+        g_last_error = ERROR_PROC_NOT_FOUND;
+        return NULL;
+    }
+    void *fn = win32_resolve(dll, procName, 0, 0);
+    if (!fn) g_last_error = ERROR_PROC_NOT_FOUND;
+    return fn;
+}
+
+static WINAPI int k32_MultiByteToWideChar(
+    DWORD codePage, DWORD flags, const char *src, int cbMultiByte, uint16_t *dst, int cchWideChar)
+{
+    (void)codePage;
+    if (!src || cbMultiByte == 0 || cchWideChar < 0 || (cchWideChar > 0 && !dst)) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    size_t slen = 0;
+    if (cbMultiByte < 0) {
+        size_t n = strnlen(src, WIN32_MAX_WRITE_BYTES);
+        if (n >= WIN32_MAX_WRITE_BYTES) {
+            g_last_error = ERROR_INVALID_PARAMETER;
+            return 0;
+        }
+        slen = n + 1;
+    } else {
+        if ((size_t)cbMultiByte > WIN32_MAX_WRITE_BYTES) {
+            g_last_error = ERROR_INVALID_PARAMETER;
+            return 0;
+        }
+        slen = (size_t)cbMultiByte;
+    }
+
+    int err_invalid = (flags & 0x08u) != 0; /* MB_ERR_INVALID_CHARS */
+    size_t out_n = 0;
+    size_t i = 0;
+    while (i < slen) {
+        unsigned char b0 = (unsigned char)src[i];
+        uint32_t cp = 0xFFFDu;
+        size_t adv = 1;
+        int valid = 1;
+        if (b0 < 0x80u) {
+            cp = b0;
+        } else if ((b0 & 0xE0u) == 0xC0u && i + 1 < slen &&
+                   ((unsigned char)src[i + 1] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(b0 & 0x1Fu) << 6) | ((uint32_t)((unsigned char)src[i + 1] & 0x3Fu));
+            if (cp < 0x80u) valid = 0;
+            else adv = 2;
+        } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < slen &&
+                   ((unsigned char)src[i + 1] & 0xC0u) == 0x80u &&
+                   ((unsigned char)src[i + 2] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(b0 & 0x0Fu) << 12) |
+                 ((uint32_t)((unsigned char)src[i + 1] & 0x3Fu) << 6) |
+                 ((uint32_t)((unsigned char)src[i + 2] & 0x3Fu));
+            if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) valid = 0;
+            else adv = 3;
+        } else if ((b0 & 0xF8u) == 0xF0u && i + 3 < slen &&
+                   ((unsigned char)src[i + 1] & 0xC0u) == 0x80u &&
+                   ((unsigned char)src[i + 2] & 0xC0u) == 0x80u &&
+                   ((unsigned char)src[i + 3] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(b0 & 0x07u) << 18) |
+                 ((uint32_t)((unsigned char)src[i + 1] & 0x3Fu) << 12) |
+                 ((uint32_t)((unsigned char)src[i + 2] & 0x3Fu) << 6) |
+                 ((uint32_t)((unsigned char)src[i + 3] & 0x3Fu));
+            if (cp < 0x10000u || cp > 0x10FFFFu) valid = 0;
+            else adv = 4;
+        } else {
+            valid = 0;
+        }
+        if (!valid) {
+            if (err_invalid) {
+                g_last_error = ERROR_NO_UNICODE_TRANSLATION;
+                return 0;
+            }
+            cp = 0xFFFDu;
+            adv = 1;
+        }
+        i += adv;
+        if (cp <= 0xFFFFu) {
+            if (cchWideChar > 0) {
+                if (out_n >= (size_t)cchWideChar) {
+                    g_last_error = ERROR_INSUFFICIENT_BUFFER;
+                    return 0;
+                }
+                dst[out_n] = (uint16_t)cp;
+            }
+            out_n++;
+        } else {
+            uint32_t v = cp - 0x10000u;
+            if (cchWideChar > 0) {
+                if (out_n + 2 > (size_t)cchWideChar) {
+                    g_last_error = ERROR_INSUFFICIENT_BUFFER;
+                    return 0;
+                }
+                dst[out_n] = (uint16_t)(0xD800u + (v >> 10));
+                dst[out_n + 1] = (uint16_t)(0xDC00u + (v & 0x3FFu));
+            }
+            out_n += 2;
+        }
+    }
+    return (int)out_n;
+}
+
+static WINAPI int k32_WideCharToMultiByte(
+    DWORD codePage, DWORD flags, const uint16_t *src, int cchWideChar,
+    char *dst, int cbMultiByte, const char *defaultChar, BOOL *usedDefaultChar)
+{
+    (void)codePage;
+    (void)flags;
+    (void)defaultChar;
+    if (usedDefaultChar) *usedDefaultChar = 0;
+    if (!src || cchWideChar == 0 || cbMultiByte < 0 || (cbMultiByte > 0 && !dst)) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    size_t slen = 0;
+    if (cchWideChar < 0) {
+        size_t max_u16 = WIN32_MAX_WRITE_BYTES / 2U;
+        while (slen < max_u16 && src[slen] != 0) slen++;
+        if (slen >= max_u16) {
+            g_last_error = ERROR_INVALID_PARAMETER;
+            return 0;
+        }
+        slen++; /* include NUL */
+    } else {
+        if ((size_t)cchWideChar > WIN32_MAX_WRITE_BYTES / 2U) {
+            g_last_error = ERROR_INVALID_PARAMETER;
+            return 0;
+        }
+        slen = (size_t)cchWideChar;
+    }
+
+    size_t out_n = 0;
+    for (size_t i = 0; i < slen; i++) {
+        uint32_t cp = src[i];
+        if (cp >= 0xD800u && cp <= 0xDBFFu) {
+            if (i + 1 < slen && src[i + 1] >= 0xDC00u && src[i + 1] <= 0xDFFFu) {
+                cp = 0x10000u + (((cp - 0xD800u) << 10) | ((uint32_t)src[i + 1] - 0xDC00u));
+                i++;
+            } else {
+                cp = 0xFFFDu;
+            }
+        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+            cp = 0xFFFDu;
+        }
+        char buf[4];
+        size_t nbytes = 0;
+        if (cp < 0x80u) {
+            buf[0] = (char)cp;
+            nbytes = 1;
+        } else if (cp < 0x800u) {
+            buf[0] = (char)(0xC0u | (cp >> 6));
+            buf[1] = (char)(0x80u | (cp & 0x3Fu));
+            nbytes = 2;
+        } else if (cp < 0x10000u) {
+            buf[0] = (char)(0xE0u | (cp >> 12));
+            buf[1] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+            buf[2] = (char)(0x80u | (cp & 0x3Fu));
+            nbytes = 3;
+        } else {
+            buf[0] = (char)(0xF0u | (cp >> 18));
+            buf[1] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+            buf[2] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+            buf[3] = (char)(0x80u | (cp & 0x3Fu));
+            nbytes = 4;
+        }
+        if (cbMultiByte > 0) {
+            if (out_n + nbytes > (size_t)cbMultiByte) {
+                g_last_error = ERROR_INSUFFICIENT_BUFFER;
+                return 0;
+            }
+            memcpy(dst + out_n, buf, nbytes);
+        }
+        out_n += nbytes;
+    }
+    return (int)out_n;
 }
 
 static int win32_is_path_delim(unsigned char c)
@@ -442,6 +805,27 @@ static const export_entry exports[] = {
     {"kernel32.dll", "HeapFree", (void *)k32_HeapFree},
     {"kernel32.dll", "GetTickCount", (void *)k32_GetTickCount},
     {"kernel32.dll", "Sleep", (void *)k32_Sleep},
+    {"kernel32.dll", "GetCurrentProcess", (void *)k32_GetCurrentProcess},
+    {"kernel32.dll", "GetCurrentProcessId", (void *)k32_GetCurrentProcessId},
+    {"kernel32.dll", "GetCurrentThreadId", (void *)k32_GetCurrentThreadId},
+    {"kernel32.dll", "QueryPerformanceCounter", (void *)k32_QueryPerformanceCounter},
+    {"kernel32.dll", "QueryPerformanceFrequency", (void *)k32_QueryPerformanceFrequency},
+    {"kernel32.dll", "GetSystemTimeAsFileTime", (void *)k32_GetSystemTimeAsFileTime},
+    {"kernel32.dll", "CloseHandle", (void *)k32_CloseHandle},
+    {"kernel32.dll", "InitializeCriticalSection", (void *)k32_InitializeCriticalSection},
+    {"kernel32.dll", "EnterCriticalSection", (void *)k32_EnterCriticalSection},
+    {"kernel32.dll", "LeaveCriticalSection", (void *)k32_LeaveCriticalSection},
+    {"kernel32.dll", "DeleteCriticalSection", (void *)k32_DeleteCriticalSection},
+    {"kernel32.dll", "IsDebuggerPresent", (void *)k32_IsDebuggerPresent},
+    {"kernel32.dll", "IsProcessorFeaturePresent", (void *)k32_IsProcessorFeaturePresent},
+    {"kernel32.dll", "TerminateProcess", (void *)k32_TerminateProcess},
+    {"kernel32.dll", "LocalFree", (void *)k32_LocalFree},
+    {"kernel32.dll", "SetUnhandledExceptionFilter", (void *)k32_SetUnhandledExceptionFilter},
+    {"kernel32.dll", "GetModuleHandleA", (void *)k32_GetModuleHandleA},
+    {"kernel32.dll", "GetModuleHandleW", (void *)k32_GetModuleHandleW},
+    {"kernel32.dll", "GetProcAddress", (void *)k32_GetProcAddress},
+    {"kernel32.dll", "MultiByteToWideChar", (void *)k32_MultiByteToWideChar},
+    {"kernel32.dll", "WideCharToMultiByte", (void *)k32_WideCharToMultiByte},
     {"user32.dll", "MessageBoxA", (void *)u32_MessageBoxA},
 };
 
@@ -472,6 +856,7 @@ int win32_run_exe(void *entry, const char *cmdline)
     if (!entry) return -1;
     g_exit_code = 0;
     g_last_error = 0;
+    g_unhandled_exc_filter = NULL;
     g_cmdline = cmdline ? cmdline : "";
     fflush(NULL);
     g_in_run = 1;
