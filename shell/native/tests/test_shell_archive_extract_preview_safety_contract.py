@@ -277,10 +277,11 @@ class ArchiveExtractPreviewContractTest(unittest.TestCase):
         menu = menu.split("fn start(self: &Rc<Self>", 1)[0]
         self.assertIn('("Preview archive extraction", 14)', menu)
         self.assertIn("14 => me.archive_preview_selection()", menu)
-        self.assertIn("ARCHIVE_PREVIEW_ENV", menu)
+        self.assertNotIn("ARCHIVE_PREVIEW_ENV", menu)
+        self.assertIn("if !trash {", menu)
         ui = explorer.split("fn archive_preview_selection(self: &Rc<Self>)", 1)[1]
         ui = ui.split("fn properties_selection(self: &Rc<Self>)", 1)[0]
-        self.assertIn("ArchiveExtractPreview::load", ui)
+        self.assertIn("ArchiveExtractPreview::for_selection", ui)
         self.assertIn("preview.select(", ui)
         self.assertIn("set_use_markup(false)", ui)
         model = (SRC / "files_tabs_archive.rs").read_text(encoding="utf-8")

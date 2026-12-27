@@ -547,9 +547,32 @@ impl ArchiveExtractPlan {
         selected_member: &str,
         staging_root: &Path,
     ) -> Result<Self, String> {
+        Self::build(
+            hook_script,
+            archive_path,
+            listing,
+            selected_member,
+            staging_root,
+            false,
+        )
+    }
+
+    fn build(
+        hook_script: &Path,
+        archive_path: &Path,
+        listing: &ArchiveListing,
+        selected_member: &str,
+        staging_root: &Path,
+        allow_missing_hook: bool,
+    ) -> Result<Self, String> {
         let hook_s = validate_safe_absolute_file_path(hook_script)?;
         let arc_s = validate_safe_absolute_file_path(archive_path)?;
-        require_regular_file(hook_script)?;
+        let missing_hook = allow_missing_hook
+            && matches!(std::fs::symlink_metadata(hook_script),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        if !missing_hook {
+            require_regular_file(hook_script)?;
+        }
         require_regular_file(archive_path)?;
         if !is_supported_archive(archive_path)
             || !matches!(listing.format.as_str(), "zip" | "tar")
@@ -729,7 +752,7 @@ impl FilesTab {
     }
 }
 
-/// Optional local fixture enabling the host-only archive extraction preview in Files.
+/// Optional local fixture supplying recorded results to the archive extraction preview.
 pub const ARCHIVE_PREVIEW_ENV: &str = "WCOS_ARCHIVE_PREVIEW_FILE";
 
 /// Read-only archive view backed by a previously recorded listing and scan results.
@@ -740,6 +763,7 @@ pub struct ArchiveExtractPreview {
     staging_root: PathBuf,
     listing: ArchiveListing,
     results: Vec<RecordedArchiveResult>,
+    direct: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -857,16 +881,10 @@ fn preview_quote(arg: &str) -> String {
     }
 }
 
-fn read_preview_file(path: &Path) -> Result<String, String> {
-    use std::io::Read;
+fn open_preview_file(path: &Path) -> Result<std::fs::File, String> {
     use std::os::unix::fs::OpenOptionsExt;
     let _ = validate_safe_absolute_file_path(path)?;
-    let meta = require_regular_file(path)?;
-    let limit = u64::try_from(MAX_ARCHIVE_HOOK_JSON_BYTES)
-        .map_err(|_| "archive preview limit is invalid".to_string())?;
-    if meta.len() > limit {
-        return Err("archive preview file is too large".into());
-    }
+    let _ = require_regular_file(path)?;
     const O_NOFOLLOW: i32 = 0x20000;
     const O_NONBLOCK: i32 = 0x800;
     const O_CLOEXEC: i32 = 0x80000;
@@ -882,6 +900,19 @@ fn read_preview_file(path: &Path) -> Result<String, String> {
     {
         return Err("archive preview file is not a regular file".into());
     }
+    Ok(file)
+}
+
+fn read_preview_file(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let _ = validate_safe_absolute_file_path(path)?;
+    let meta = require_regular_file(path)?;
+    let limit = u64::try_from(MAX_ARCHIVE_HOOK_JSON_BYTES)
+        .map_err(|_| "archive preview limit is invalid".to_string())?;
+    if meta.len() > limit {
+        return Err("archive preview file is too large".into());
+    }
+    let file = open_preview_file(path)?;
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -1004,6 +1035,51 @@ impl ArchiveExtractPreview {
             staging_root,
             listing,
             results,
+            direct: false,
+        })
+    }
+
+    /// Use recorded preview data only when explicitly supplied; otherwise read the archive.
+    pub fn for_selection(
+        selected_archive: &Path,
+        home: &Path,
+        recorded: Option<&Path>,
+    ) -> Result<Self, String> {
+        match recorded {
+            Some(path) => Self::load(path, selected_archive),
+            None => Self::from_archive(selected_archive, home),
+        }
+    }
+
+    /// Read the selected archive's metadata without running a scan or extracting files.
+    pub fn from_archive(selected_archive: &Path, home: &Path) -> Result<Self, String> {
+        Self::from_archive_with_hook(selected_archive, home, Path::new(ARCHIVE_HOOK_SCRIPT))
+    }
+
+    /// Read the selected archive and plan a command for the specified scan hook.
+    pub fn from_archive_with_hook(
+        selected_archive: &Path,
+        home: &Path,
+        hook: &Path,
+    ) -> Result<Self, String> {
+        let mut tab = FilesTab::folder(
+            1,
+            selected_archive
+                .parent()
+                .unwrap_or_else(|| Path::new("/"))
+                .to_path_buf(),
+        );
+        tab.enter_archive(selected_archive.to_path_buf())?;
+        let listing = direct_archive_listing(selected_archive)?;
+        let staging_root = home.join(".cache").join("wcos").join("archive-staging");
+        let _ = staging_entries(&staging_root)?;
+        Ok(Self {
+            tab,
+            hook: hook.to_path_buf(),
+            staging_root,
+            listing,
+            results: Vec::new(),
+            direct: true,
         })
     }
 
@@ -1027,12 +1103,27 @@ impl ArchiveExtractPreview {
         let Some(entry) = self.listing.entries.get(index) else {
             return blocked(None, "no archive member is selected");
         };
-        let mut plan = match self.tab.plan_archive_extract(
-            &self.hook,
-            &self.listing,
-            &entry.name,
-            &self.staging_root,
-        ) {
+        let planned = if self.direct {
+            match self.tab.archive_path.as_deref() {
+                Some(archive) => ArchiveExtractPlan::build(
+                    &self.hook,
+                    archive,
+                    &self.listing,
+                    &entry.name,
+                    &self.staging_root,
+                    true,
+                ),
+                None => Err("this tab is not browsing an archive".into()),
+            }
+        } else {
+            self.tab.plan_archive_extract(
+                &self.hook,
+                &self.listing,
+                &entry.name,
+                &self.staging_root,
+            )
+        };
+        let mut plan = match planned {
             Ok(plan) => plan,
             Err(reason) => return blocked(None, &reason),
         };
@@ -1042,6 +1133,14 @@ impl ArchiveExtractPreview {
             .map(|arg| preview_quote(arg))
             .collect::<Vec<_>>()
             .join(" ");
+        if self.direct {
+            let reason = if require_regular_file(&self.hook).is_err() {
+                "this member has not been scanned, and the archive scan hook is not installed"
+            } else {
+                "this member has not been scanned"
+            };
+            return blocked(Some(command), reason);
+        }
         let Some(result) = self.results.iter().find(|r| r.member == entry.name) else {
             return blocked(Some(command), "no recorded scan result for this member");
         };
@@ -1057,6 +1156,453 @@ impl ArchiveExtractPreview {
             ArchiveExtractGate::Blocked { reason } => blocked(Some(command), &reason),
         }
     }
+}
+
+// Default preview: read archive metadata directly, without running the scan hook.
+struct DirectArchive {
+    file: std::fs::File,
+    len: u64,
+}
+
+fn direct_bad() -> String {
+    "archive metadata is invalid or truncated".into()
+}
+
+fn direct_slice(bytes: &[u8], start: usize, len: usize) -> Result<&[u8], String> {
+    let end = start.checked_add(len).ok_or_else(direct_bad)?;
+    bytes.get(start..end).ok_or_else(direct_bad)
+}
+
+fn direct_num(bytes: &[u8], start: usize, len: usize) -> Result<u64, String> {
+    let mut value = 0u64;
+    for (i, byte) in direct_slice(bytes, start, len)?.iter().enumerate() {
+        let shift = u32::try_from(i)
+            .ok()
+            .and_then(|n| n.checked_mul(8))
+            .filter(|n| *n < 64)
+            .ok_or_else(direct_bad)?;
+        value |= u64::from(*byte) << shift;
+    }
+    Ok(value)
+}
+
+fn direct_usize(n: u64) -> Result<usize, String> {
+    usize::try_from(n).map_err(|_| direct_bad())
+}
+
+impl DirectArchive {
+    fn read_at(&mut self, offset: u64, len: u64) -> Result<Vec<u8>, String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let end = offset.checked_add(len).ok_or_else(direct_bad)?;
+        if end > self.len || len > 8 * 1024 * 1024 {
+            return Err(direct_bad());
+        }
+        self.file
+            .seek(SeekFrom::Start(offset))
+            .map_err(|_| "archive could not be read".to_string())?;
+        let mut bytes = vec![0; direct_usize(len)?];
+        self.file
+            .read_exact(&mut bytes)
+            .map_err(|_| "archive could not be read".to_string())?;
+        Ok(bytes)
+    }
+}
+
+#[derive(Default)]
+struct DirectListing {
+    entries: Vec<ArchiveEntry>,
+    total: u64,
+}
+
+impl DirectListing {
+    fn add(&mut self, name: &str, size: u64, compressed_size: u64) -> Result<(), String> {
+        let name = validate_archive_member(name)?;
+        if size > 128 * 1024 * 1024 {
+            return Err("archive member exceeds size cap".into());
+        }
+        self.total = self.total.checked_add(size).ok_or_else(direct_bad)?;
+        if self.total > 512 * 1024 * 1024 {
+            return Err("archive total uncompressed size exceeds cap".into());
+        }
+        self.entries.push(ArchiveEntry {
+            name,
+            size,
+            compressed_size,
+        });
+        Ok(())
+    }
+
+    fn finish(self, format: &str) -> ArchiveListing {
+        ArchiveListing {
+            format: format.into(),
+            entry_count: self.entries.len(),
+            total_uncompressed_bytes: self.total,
+            entries: self.entries,
+        }
+    }
+}
+
+fn direct_directory(name: &str) -> Result<(), String> {
+    if matches!(name, "." | "./") {
+        return Ok(());
+    }
+    validate_archive_member(name).map(|_| ())
+}
+
+fn direct_zip(archive: &mut DirectArchive) -> Result<ArchiveListing, String> {
+    let tail_len = archive.len.min(22 + 65535);
+    let tail_start = archive.len.checked_sub(tail_len).ok_or_else(direct_bad)?;
+    let tail = archive.read_at(tail_start, tail_len)?;
+    let mut end = None;
+    for i in (0..tail.len()).rev() {
+        if direct_slice(&tail, i, 4).ok() == Some(b"PK\x05\x06".as_slice()) {
+            let comment = direct_num(&tail, i.saturating_add(20), 2)?;
+            let record_end = u64::try_from(i)
+                .map_err(|_| direct_bad())?
+                .saturating_add(22)
+                .saturating_add(comment);
+            if record_end == tail_len {
+                end = Some(i);
+                break;
+            }
+        }
+    }
+    let i = end.ok_or_else(|| {
+        "preview supports ZIP and uncompressed TAR archives only, or the archive is damaged"
+            .to_string()
+    })?;
+    let eocd = direct_slice(&tail, i, 22)?;
+    let eocd_offset = tail_start
+        .checked_add(u64::try_from(i).map_err(|_| direct_bad())?)
+        .ok_or_else(direct_bad)?;
+    let disk = direct_num(eocd, 4, 2)?;
+    let cd_disk = direct_num(eocd, 6, 2)?;
+    let on_disk = direct_num(eocd, 8, 2)?;
+    let count = direct_num(eocd, 10, 2)?;
+    let cd_size = direct_num(eocd, 12, 4)?;
+    let cd_offset = direct_num(eocd, 16, 4)?;
+    if disk != 0 || cd_disk != 0 || on_disk != count {
+        return Err("split ZIP archives are not supported".into());
+    }
+    if count == 0xffff || cd_size == 0xffff_ffff || cd_offset == 0xffff_ffff {
+        return Err("ZIP64 archives are not supported by this preview".into());
+    }
+    if count > 4096 {
+        return Err("archive entry count exceeds cap".into());
+    }
+    if cd_offset.checked_add(cd_size) != Some(eocd_offset) {
+        return Err(direct_bad());
+    }
+    let central = archive.read_at(cd_offset, cd_size)?;
+    let mut pos = 0usize;
+    let mut listing = DirectListing::default();
+    for _ in 0..count {
+        let h = direct_slice(&central, pos, 46)?;
+        if direct_slice(h, 0, 4)? != b"PK\x01\x02" {
+            return Err(direct_bad());
+        }
+        let flags = direct_num(h, 8, 2)?;
+        let compressed = direct_num(h, 20, 4)?;
+        let size = direct_num(h, 24, 4)?;
+        let name_len = direct_usize(direct_num(h, 28, 2)?)?;
+        let extra_len = direct_usize(direct_num(h, 30, 2)?)?;
+        let comment_len = direct_usize(direct_num(h, 32, 2)?)?;
+        let entry_disk = direct_num(h, 34, 2)?;
+        let external = direct_num(h, 38, 4)?;
+        let local_offset = direct_num(h, 42, 4)?;
+        if compressed == 0xffff_ffff
+            || size == 0xffff_ffff
+            || local_offset == 0xffff_ffff
+            || entry_disk != 0
+        {
+            return Err("ZIP64 or split ZIP archives are not supported by this preview".into());
+        }
+        let name_start = pos.checked_add(46).ok_or_else(direct_bad)?;
+        let name_bytes = direct_slice(&central, name_start, name_len)?;
+        let extra_start = name_start.checked_add(name_len).ok_or_else(direct_bad)?;
+        let extra = direct_slice(&central, extra_start, extra_len)?;
+        pos = extra_start
+            .checked_add(extra_len)
+            .and_then(|n| n.checked_add(comment_len))
+            .ok_or_else(direct_bad)?;
+        if pos > central.len() {
+            return Err(direct_bad());
+        }
+        if flags & 0x800 == 0 && !name_bytes.is_ascii() {
+            return Err("archive member name uses an unsupported encoding".into());
+        }
+        let name = std::str::from_utf8(name_bytes)
+            .map_err(|_| "archive member name is not valid UTF-8".to_string())?;
+
+        let mut ep = 0usize;
+        while ep < extra.len() {
+            let kind = direct_num(extra, ep, 2)?;
+            let len = direct_usize(direct_num(extra, ep.saturating_add(2), 2)?)?;
+            let data_start = ep.checked_add(4).ok_or_else(direct_bad)?;
+            let data = direct_slice(extra, data_start, len)?;
+            if kind == 0x7075 {
+                let alternate = data.get(5..).ok_or_else(direct_bad)?;
+                if alternate != name_bytes {
+                    return Err("archive member has conflicting names".into());
+                }
+            }
+            ep = data_start.checked_add(len).ok_or_else(direct_bad)?;
+        }
+
+        let local = archive.read_at(local_offset, 30)?;
+        if direct_slice(&local, 0, 4)? != b"PK\x03\x04" {
+            return Err(direct_bad());
+        }
+        let local_name_len = direct_num(&local, 26, 2)?;
+        let local_extra_len = direct_num(&local, 28, 2)?;
+        let local_name_start = local_offset.checked_add(30).ok_or_else(direct_bad)?;
+        if archive.read_at(local_name_start, local_name_len)? != name_bytes {
+            return Err("archive member has conflicting names".into());
+        }
+        let data_end = local_name_start
+            .checked_add(local_name_len)
+            .and_then(|n| n.checked_add(local_extra_len))
+            .and_then(|n| n.checked_add(compressed))
+            .ok_or_else(direct_bad)?;
+        if data_end > cd_offset {
+            return Err(direct_bad());
+        }
+        let mode = (external >> 16) & 0o170000;
+        if mode == 0o120000 {
+            return Err("symlink member rejected".into());
+        }
+        if name.ends_with('/') {
+            direct_directory(name)?;
+            continue;
+        }
+        if flags & 1 != 0 {
+            return Err("encrypted archive members are not supported".into());
+        }
+        if compressed > 0 && size > compressed.saturating_mul(100) {
+            return Err("archive compression ratio exceeds cap".into());
+        }
+        listing.add(name, size, compressed)?;
+    }
+    if pos != central.len() {
+        return Err(direct_bad());
+    }
+    Ok(listing.finish("zip"))
+}
+
+fn direct_tar_octal(bytes: &[u8]) -> Result<u64, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| direct_bad())?;
+    let text = text.trim_matches(|c| c == '\0' || c == ' ');
+    if text.is_empty() {
+        return Ok(0);
+    }
+    if !text.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        return Err(direct_bad());
+    }
+    u64::from_str_radix(text, 8).map_err(|_| direct_bad())
+}
+
+fn direct_tar_checksum(header: &[u8]) -> bool {
+    let Ok(expected) = direct_slice(header, 148, 8).and_then(direct_tar_octal) else {
+        return false;
+    };
+    let mut unsigned = 0i64;
+    let mut signed = 0i64;
+    for (i, byte) in header.iter().enumerate() {
+        let b = if (148..156).contains(&i) { b' ' } else { *byte };
+        unsigned += i64::from(b);
+        signed += if b < 128 {
+            i64::from(b)
+        } else {
+            i64::from(b) - 256
+        };
+    }
+    let expected = i64::try_from(expected).unwrap_or(-1);
+    expected == unsigned || expected == signed
+}
+
+fn direct_tar_text(bytes: &[u8]) -> Result<String, String> {
+    let value: Vec<u8> = bytes.iter().copied().take_while(|b| *b != 0).collect();
+    String::from_utf8(value).map_err(|_| "archive member name is not valid UTF-8".into())
+}
+
+#[derive(Clone, Default)]
+struct DirectTarMeta {
+    path: Option<String>,
+    size: Option<u64>,
+}
+
+fn direct_pax(data: &[u8], meta: &mut DirectTarMeta) -> Result<(), String> {
+    let mut rest = data;
+    while !rest.is_empty() {
+        let space = rest
+            .iter()
+            .position(|b| *b == b' ')
+            .ok_or_else(direct_bad)?;
+        let digits =
+            std::str::from_utf8(direct_slice(rest, 0, space)?).map_err(|_| direct_bad())?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(direct_bad());
+        }
+        let len: usize = digits.parse().map_err(|_| direct_bad())?;
+        if len <= space.saturating_add(1) {
+            return Err(direct_bad());
+        }
+        let record = direct_slice(rest, 0, len)?;
+        if record.last() != Some(&b'\n') {
+            return Err(direct_bad());
+        }
+        let body = record
+            .get(space.saturating_add(1)..len.saturating_sub(1))
+            .ok_or_else(direct_bad)?;
+        let body = std::str::from_utf8(body)
+            .map_err(|_| "archive extended metadata is not valid UTF-8".to_string())?;
+        let (key, value) = body.split_once('=').ok_or_else(direct_bad)?;
+        match key {
+            "path" => {
+                if value.is_empty() {
+                    return Err(direct_bad());
+                }
+                meta.path = Some(value.to_string());
+            }
+            "size" => {
+                if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(direct_bad());
+                }
+                meta.size = Some(value.parse().map_err(|_| direct_bad())?);
+            }
+            k if k.starts_with("GNU.sparse") => {
+                return Err("sparse TAR members are not supported by this preview".into());
+            }
+            _ => {}
+        }
+        rest = rest.get(len..).ok_or_else(direct_bad)?;
+    }
+    Ok(())
+}
+
+fn direct_tar(archive: &mut DirectArchive) -> Result<ArchiveListing, String> {
+    let mut offset = 0u64;
+    let mut count = 0usize;
+    let mut headers = 0usize;
+    let mut global = DirectTarMeta::default();
+    let mut local = DirectTarMeta::default();
+    let mut pending = false;
+    let mut listing = DirectListing::default();
+
+    while offset < archive.len {
+        let header = archive.read_at(offset, 512)?;
+        offset = offset.checked_add(512).ok_or_else(direct_bad)?;
+        if header.iter().all(|b| *b == 0) {
+            return if pending {
+                Err(direct_bad())
+            } else {
+                Ok(listing.finish("tar"))
+            };
+        }
+        headers = headers.saturating_add(1);
+        if headers > MAX_ARCHIVE_ENTRIES * 3 {
+            return Err("archive entry count exceeds cap".into());
+        }
+        if !direct_tar_checksum(&header) {
+            return Err("TAR header checksum is invalid".into());
+        }
+        let kind = *header.get(156).ok_or_else(direct_bad)?;
+        let header_size = direct_tar_octal(direct_slice(&header, 124, 12)?)?;
+        let extension = matches!(kind, b'x' | b'X' | b'g' | b'L' | b'K');
+        let size = if extension {
+            header_size
+        } else {
+            local.size.or(global.size).unwrap_or(header_size)
+        };
+        let remainder = size % 512;
+        let padding = if remainder == 0 { 0 } else { 512 - remainder };
+        let data_end = offset.checked_add(size).ok_or_else(direct_bad)?;
+        let next = data_end.checked_add(padding).ok_or_else(direct_bad)?;
+        if data_end > archive.len {
+            return Err(direct_bad());
+        }
+        if extension {
+            if size > 65536 {
+                return Err("TAR extended metadata is too large".into());
+            }
+            let data = archive.read_at(offset, size)?;
+            match kind {
+                b'g' => direct_pax(&data, &mut global)?,
+                b'x' | b'X' => {
+                    direct_pax(&data, &mut local)?;
+                    pending = true;
+                }
+                b'L' => {
+                    local.path = Some(direct_tar_text(&data)?);
+                    pending = true;
+                }
+                b'K' => pending = true,
+                _ => return Err(direct_bad()),
+            }
+        } else {
+            count = count.saturating_add(1);
+            if count > MAX_ARCHIVE_ENTRIES {
+                return Err("archive entry count exceeds cap".into());
+            }
+            let mut name = direct_tar_text(direct_slice(&header, 0, 100)?)?;
+            if direct_slice(&header, 257, 6)? == b"ustar\0" {
+                let prefix = direct_tar_text(direct_slice(&header, 345, 155)?)?;
+                if !prefix.is_empty() {
+                    name = format!("{prefix}/{name}");
+                }
+            }
+            if let Some(path) = local.path.take().or_else(|| global.path.clone()) {
+                name = path;
+            }
+            match kind {
+                b'5' => direct_directory(&name)?,
+                0 | b'0' | b'7' if name.ends_with('/') => direct_directory(&name)?,
+                0 | b'0' | b'7' => listing.add(&name, size, size)?,
+                _ => return Err("special or symlink archive member rejected".into()),
+            }
+            local = DirectTarMeta::default();
+            pending = false;
+        }
+        offset = next.min(archive.len);
+    }
+    if pending {
+        Err(direct_bad())
+    } else {
+        Ok(listing.finish("tar"))
+    }
+}
+
+fn direct_archive_listing(path: &Path) -> Result<ArchiveListing, String> {
+    let _ = validate_safe_absolute_file_path(path)?;
+    let _ = require_regular_file(path)?;
+    let lower = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !is_supported_archive(path) || lower.ends_with(".7z") {
+        return Err("preview supports ZIP and uncompressed TAR archives only".into());
+    }
+    let file = open_preview_file(path)?;
+    let len = file
+        .metadata()
+        .map_err(|_| "archive could not be read".to_string())?
+        .len();
+    if len > 512 * 1024 * 1024 {
+        return Err("archive file exceeds size cap".into());
+    }
+    let mut archive = DirectArchive { file, len };
+    if len >= 512 {
+        let first = archive.read_at(0, 512)?;
+        if first.iter().all(|b| *b == 0) {
+            if lower.ends_with(".tar") {
+                return direct_tar(&mut archive);
+            }
+        } else if direct_tar_checksum(&first) {
+            return direct_tar(&mut archive);
+        }
+    }
+    direct_zip(&mut archive)
 }
 
 #[cfg(test)]

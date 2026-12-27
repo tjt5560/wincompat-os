@@ -134,6 +134,8 @@ pub struct Explorer {
     /// Paths whose move to the Recycle Bin failed because the disk is full.
     trash_full: RefCell<Vec<PathBuf>>,
     show_hidden: Cell<bool>,
+    menu_point: Cell<Option<(i32, i32)>>,
+    name_items: RefCell<Vec<glib::object::WeakRef<gtk::ListItem>>>,
 }
 
 fn load_shell_settings() -> settings::Settings {
@@ -458,6 +460,8 @@ impl Explorer {
             asking: RefCell::new(None),
             trash_full: RefCell::new(Vec::new()),
             show_hidden: Cell::new(false),
+            menu_point: Cell::new(None),
+            name_items: RefCell::new(Vec::new()),
         });
         {
             let me = Rc::downgrade(&this);
@@ -605,6 +609,11 @@ impl Explorer {
             });
             label.add_controller(drop_target);
 
+            {
+                let mut items = me_setup.name_items.borrow_mut();
+                items.retain(|w| w.upgrade().is_some());
+                items.push(item.downgrade());
+            }
             item.set_child(Some(&label));
         });
         factory.connect_bind(move |_, item| {
@@ -1367,9 +1376,7 @@ impl Explorer {
             self.say("Select one archive to preview extraction.");
             return;
         }
-        let Some(input) = std::env::var_os(ARCHIVE_PREVIEW_ENV) else {
-            return;
-        };
+        let input = std::env::var_os(ARCHIVE_PREVIEW_ENV);
 
         fn label(text: &str) -> gtk::Label {
             let l = gtk::Label::new(Some(text));
@@ -1398,7 +1405,11 @@ impl Explorer {
             "Preview only. This window runs no commands and extracts no files.",
         ));
 
-        match ArchiveExtractPreview::load(Path::new(&input), &row.path) {
+        match ArchiveExtractPreview::for_selection(
+            &row.path,
+            &self.home,
+            input.as_deref().map(Path::new),
+        ) {
             Err(reason) => {
                 root.append(&label(&format!(
                     "Blocked: {}",
@@ -1869,6 +1880,57 @@ impl Explorer {
         }
     }
 
+    /// Right-clicking an archive targets that archive unless it is already selected.
+    fn select_archive_at(&self, x: f64, y: f64) {
+        if self.in_trash() {
+            return;
+        }
+        let view: &gtk::Widget = self.view.upcast_ref();
+        for weak in self.name_items.borrow().iter() {
+            let Some(item) = weak.upgrade() else {
+                continue;
+            };
+            let Some(child) = item.child() else {
+                continue;
+            };
+            if !child.is_mapped() {
+                continue;
+            }
+            let mut row_widget = child;
+            while row_widget.css_name() != "row" {
+                match row_widget.parent() {
+                    Some(parent) if &parent != view => row_widget = parent,
+                    _ => break,
+                }
+            }
+            if row_widget.css_name() != "row" {
+                continue;
+            }
+            let Some(bounds) = row_widget.compute_bounds(&self.view) else {
+                continue;
+            };
+            let left = f64::from(bounds.x());
+            let top = f64::from(bounds.y());
+            if x < left
+                || y < top
+                || x >= left + f64::from(bounds.width())
+                || y >= top + f64::from(bounds.height())
+            {
+                continue;
+            }
+            let pos = item.position();
+            if let Some(row) = self.row_at(pos) {
+                if !row.is_dir
+                    && wcos_shell::files_tabs_archive::is_supported_archive(&row.path)
+                    && !self.selection.is_selected(pos)
+                {
+                    self.selection.select_item(pos, true);
+                }
+            }
+            return;
+        }
+    }
+
     fn show_menu(self: &Rc<Self>) {
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let pop = gtk::Popover::new();
@@ -1895,8 +1957,7 @@ impl Explorer {
                 ("Properties", 13),
             ]);
         }
-        if !trash && std::env::var_os(wcos_shell::files_tabs_archive::ARCHIVE_PREVIEW_ENV).is_some()
-        {
+        if !trash {
             let sel = self.selected();
             if let [row] = sel.as_slice() {
                 if !row.is_dir && wcos_shell::files_tabs_archive::is_supported_archive(&row.path) {
@@ -1935,6 +1996,24 @@ impl Explorer {
             menu.append(&b);
         }
         pop.set_child(Some(&menu));
+        let (x, y) = self.menu_point.take().unwrap_or_else(|| {
+            gtk::prelude::RootExt::focus(&self.win)
+                .filter(|w| w.is_ancestor(&self.view))
+                .and_then(|w| w.compute_bounds(&self.view))
+                .map(|bounds| {
+                    (
+                        wcos_shell::geometry::trunc_f64_to_i32(f64::from(bounds.x())),
+                        wcos_shell::geometry::trunc_f64_to_i32(f64::from(
+                            bounds.y() + bounds.height(),
+                        )),
+                    )
+                })
+                .unwrap_or((20, 20))
+        });
+        let x = x.clamp(0, self.view.width().saturating_sub(1).max(0));
+        let y = y.clamp(0, self.view.height().saturating_sub(1).max(0));
+        pop.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
+        pop.set_position(gtk::PositionType::Bottom);
         pop.set_parent(&self.view);
         pop.connect_closed(|p| p.unparent());
         pop.popup();
@@ -2218,7 +2297,14 @@ impl Explorer {
         let me = self.clone();
         let right = gtk::GestureClick::new();
         right.set_button(gdk::BUTTON_SECONDARY);
-        right.connect_pressed(move |_, _, _, _| me.show_menu());
+        right.connect_pressed(move |_, _, x, y| {
+            me.select_archive_at(x, y);
+            me.menu_point.set(Some((
+                wcos_shell::geometry::trunc_f64_to_i32(x),
+                wcos_shell::geometry::trunc_f64_to_i32(y),
+            )));
+            me.show_menu();
+        });
         self.view.add_controller(right);
 
         let keys = gtk::EventControllerKey::new();
