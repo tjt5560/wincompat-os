@@ -49,7 +49,18 @@ fn scrub_surface_user_path(raw: &str) -> String {
                         || c.is_whitespace()
                         || matches!(
                             c,
-                            '\'' | '"' | '`' | ':' | ';' | ',' | '.' | ')' | ']' | '>' | '|'
+                            '\'' | '"'
+                                | '`'
+                                | ':'
+                                | ';'
+                                | ','
+                                | '.'
+                                | ')'
+                                | ']'
+                                | '>'
+                                | '|'
+                                | '!'
+                                | '?'
                         )
                 }
             };
@@ -258,6 +269,8 @@ mod tests {
         assert!(root_cleaned.starts_with("user"));
         let bare_root = sanitize_surface_name("/root");
         assert_eq!(bare_root, "user");
+        assert_eq!(sanitize_surface_name("/root!"), "user!");
+        assert_eq!(sanitize_surface_name("/ROOT?"), "user?");
         let rootfs_cleaned = sanitize_surface_name("/rootfs/etc/os-release");
         assert!(rootfs_cleaned.contains("rootfs"));
     }

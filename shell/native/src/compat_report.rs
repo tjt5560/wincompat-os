@@ -174,7 +174,9 @@ fn redact_unix_paths(s: &str) -> String {
                 continue;
             }
             if next_ch.is_none()
-                || next_ch.is_some_and(|c| is_path_stop(c) || matches!(c, '.' | ']' | ':' | '`'))
+                || next_ch.is_some_and(|c| {
+                    is_path_stop(c) || matches!(c, '.' | ']' | ':' | '`' | '!' | '?')
+                })
             {
                 out.push_str("[REDACTED-PATH]");
                 i = after;
@@ -1072,9 +1074,11 @@ mod tests {
 
     #[test]
     fn redact_comment_redacts_bare_and_subpath_root_case_insensitively_and_preserves_rootfs() {
-        let raw = "bare /root and (/ROOT) and [/root] and /root. and /Root/secret/a.txt; keep /rootfs/etc/os-release and /root-cert.pem";
+        let raw = "bare /root and (/ROOT) and [/root] and /root. and /root! and /ROOT? and /Root/secret/a.txt; keep /rootfs/etc/os-release and /root-cert.pem";
         let out = redact_comment(raw);
         assert!(!out.contains("/root "), "bare /root leaked: {out}");
+        assert!(!out.contains("/root!"), "exclamation /root leaked: {out}");
+        assert!(!out.contains("/ROOT?"), "question /ROOT leaked: {out}");
         assert!(!out.contains("/ROOT"), "bare /ROOT leaked: {out}");
         assert!(!out.contains("[/root]"), "bracketed /root leaked: {out}");
         assert!(!out.contains("/root."), "period /root leaked: {out}");

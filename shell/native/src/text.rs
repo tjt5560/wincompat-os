@@ -108,7 +108,7 @@ fn is_root_path_boundary(next: Option<char>) -> bool {
                 || c.is_whitespace()
                 || matches!(
                     c,
-                    '\'' | '"' | '`' | ':' | ';' | ',' | '.' | ')' | ']' | '>' | '|'
+                    '\'' | '"' | '`' | ':' | ';' | ',' | '.' | ')' | ']' | '>' | '|' | '!' | '?'
                 )
         }
     }
@@ -272,8 +272,8 @@ mod tests {
             "open /<user-dir>/secret.txt failed"
         );
         assert_eq!(
-            scrub_user_path("paths: /root, (/ROOT), [/root], /root."),
-            "paths: /<user-dir>, (/<user-dir>), [/<user-dir>], /<user-dir>."
+            scrub_user_path("paths: /root, (/ROOT), [/root], /root., /root!, /ROOT?"),
+            "paths: /<user-dir>, (/<user-dir>), [/<user-dir>], /<user-dir>., /<user-dir>!, /<user-dir>?"
         );
         assert_eq!(
             scrub_user_path("mounted /rootfs and /rootfs/etc/os-release and /root-cert.pem"),

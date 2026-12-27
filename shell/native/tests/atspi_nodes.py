@@ -14,7 +14,7 @@ MAX_DEPTH = 14
 MAX_NODES = 4096
 MAX_ARG_BYTES = 256
 _USER_PATH_RE = re.compile(
-    r"(?:/root(?:/[^\s'\":,;)\]]*|(?=$|[/\\\s'\"`:;,.)\]>|]))|/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)",
+    r"(?:/root(?:/[^\s'\":,;)\]]*|(?=$|[/\\\s'\"`:;,.)\]>|!?]))|/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)",
     re.IGNORECASE,
 )
 
