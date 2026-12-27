@@ -423,14 +423,39 @@ def _load_manifest(path: Path) -> dict[str, Any]:
     return data
 
 
+def _add_firmware(doc: dict[str, Any], firmware_root: str | Path) -> None:
+    """Add staged firmware licence documents using the source-offer audit checks."""
+    firmware = audit._collect_firmware_licenses(firmware_root)
+    for item in firmware["files"]:
+        item["bundle_path"] = "licenses/firmware/" + item["path"][len("usr/share/licenses/wcos-firmware/"):]
+    doc["firmware"] = firmware
+    doc["legal_review"]["items"].append(
+        "Review the staged firmware licences and WHENCE before redistributing firmware."
+    )
+    doc.pop("manifest_sha256", None)
+    doc["manifest_sha256"] = _sha(_canonical(doc))
+
+
+def _protect_firmware_output(output: Path, firmware_root: str | Path) -> None:
+    target = Path(os.path.abspath(os.fspath(output)))
+    staged = Path(os.path.abspath(os.fspath(firmware_root)))
+    if _inside(target, staged) or _inside(target.resolve(), staged.resolve()):
+        _fail("output must not be written inside the firmware root")
+
+
 def generate_manifest(
     repo_root: Path,
     *,
     out_path: Path | None = None,
     archives: dict[str, Path] | None = None,
+    firmware_root: str | Path | None = None,
 ) -> dict[str, Any]:
     root = _root(repo_root)
     doc = _build(root, _archive_records(archives))
+    if firmware_root is not None:
+        _add_firmware(doc, firmware_root)
+        if out_path is not None:
+            _protect_firmware_output(out_path, firmware_root)
     with tempfile.TemporaryDirectory(prefix="wcos-source-manifest-") as td:
         temp = Path(td).resolve() / "manifest.json"
         audit._atomic_write_0600_json(temp, doc)
@@ -458,6 +483,7 @@ def verify_manifest(
     manifest_path: Path,
     *,
     archives: dict[str, Path] | None = None,
+    firmware_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Verify a saved manifest against the current repository and the existing audit.
 
@@ -487,6 +513,10 @@ def verify_manifest(
             }
     recorded.update(_archive_records(archives))
     expected = _build(root, recorded)
+    if firmware_root is not None:
+        _add_firmware(expected, firmware_root)
+    elif "firmware" in doc:
+        _fail("manifest contains firmware licence documents; supply --firmware-root to verify it")
     if _canonical(doc) != _canonical(expected):
         _fail("manifest was modified or is out of date with the repository or supplied archives")
     _audit_file(root, manifest_path, doc)
@@ -773,6 +803,7 @@ def check_bundle_layout(
     *,
     distribution_dsc: dict[str, Path] | None = None,
     offer_contact: str | None = None,
+    firmware_root: str | Path | None = None,
 ) -> dict[str, Any]:
     root = _root(repo_root)
     distribution_dsc = distribution_dsc or {}
@@ -806,7 +837,10 @@ def check_bundle_layout(
             )
 
     # Check the saved manifest against the current repository and existing audit.
-    manifest = verify_manifest(root, manifest_path)
+    if firmware_root is not None:
+        manifest = verify_manifest(root, manifest_path, firmware_root=firmware_root)
+    else:
+        manifest = verify_manifest(root, manifest_path)
     components = manifest["components"]
 
     layout: list[dict[str, Any]] = []
@@ -941,6 +975,16 @@ def check_bundle_layout(
             "sha256": item["sha256"],
         })
 
+    if firmware_root is not None:
+        for item in manifest["firmware"]["files"]:
+            layout.append({
+                "bundle_path": item["bundle_path"],
+                "component": "firmware",
+                "kind": "licence" if item["kind"] == "license" else "whence",
+                "sha256": item["sha256"],
+                "size_bytes": item["size_bytes"],
+            })
+
     offer_text = manifest["written_offer"]["text"]
     if contact is not None:
         draft_header = "DRAFT WRITTEN OFFER - not valid for distribution until completed and reviewed.\n\n"
@@ -978,6 +1022,8 @@ def check_bundle_layout(
         },
         "legal_review": manifest["legal_review"],
     }
+    if firmware_root is not None:
+        report["firmware"] = manifest["firmware"]
     report["layout_sha256"] = _sha(_canonical(report))
     return report
 
@@ -1049,6 +1095,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="Distributor contact to put in the written offer (layout check only)")
     ap.add_argument("--layout-out", default=None, help="Write the layout check report as new 0600 JSON")
     ap.add_argument("--offer-out", default=None, help="Write the written offer as a new 0600 text file")
+    ap.add_argument("--firmware-root", default=None,
+                    help="Optional staged root whose firmware licences and WHENCE are included for pending human review")
     args = ap.parse_args(argv)
     os.umask(0o077)
     try:
@@ -1060,6 +1108,7 @@ def main(argv: list[str] | None = None) -> int:
             report = check_bundle_layout(
                 root, manifest_path, archives,
                 distribution_dsc=dsc, offer_contact=args.offer_contact,
+                **({"firmware_root": args.firmware_root} if args.firmware_root is not None else {}),
             )
             protected = [manifest_path, *archives.values(), *dsc.values()]
             resolved = _root(root)
@@ -1069,6 +1118,8 @@ def main(argv: list[str] | None = None) -> int:
                     outputs[label] = _check_layout_output(
                         resolved, audit._parse_cli_path(raw, label), protected + list(outputs.values())
                     )
+                    if args.firmware_root is not None:
+                        _protect_firmware_output(outputs[label], args.firmware_root)
             if "offer" in outputs:
                 _write_new_text(outputs["offer"], report["written_offer"]["text"])
             if "layout" in outputs:
@@ -1087,11 +1138,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.distribution_dsc or args.offer_contact is not None or args.layout_out is not None or args.offer_out is not None:
             _fail("--distribution-dsc, --offer-contact, --layout-out, and --offer-out require --check-layout")
+        extra = {"firmware_root": args.firmware_root} if args.firmware_root is not None else {}
         if args.verify is not None:
-            doc = verify_manifest(root, audit._parse_cli_path(args.verify, "verify"), archives=archives)
+            doc = verify_manifest(root, audit._parse_cli_path(args.verify, "verify"), archives=archives, **extra)
         else:
             out = audit._parse_cli_path(args.out, "out_path") if args.out is not None else None
-            doc = generate_manifest(root, out_path=out, archives=archives)
+            doc = generate_manifest(root, out_path=out, archives=archives, **extra)
     except Exception as exc:
         print(f"SOURCE-BUNDLE-MANIFEST: FAIL ({audit._scrub_user_path(exc)})", file=sys.stderr)
         return 2
