@@ -276,7 +276,7 @@ static int wt_is_pct_tok_delim(unsigned char c)
 static void scrub_user_path_utf8(const char *src, char *dst, size_t dst_cap)
 {
     if (!dst || dst_cap == 0) return;
-    if (!src || (!strchr(src, '%') && !strchr(src, '\\'))) {
+    if (!src || (!strchr(src, '%') && !strchr(src, '\\') && !strchr(src, '&'))) {
         scrub_user_path_utf8_raw(src, dst, dst_cap);
         return;
     }
@@ -292,8 +292,22 @@ static void scrub_user_path_utf8(const char *src, char *dst, size_t dst_cap)
         }
         const char *tok_start = p;
         int has_special = 0;
-        while (*p && !wt_is_pct_tok_delim((unsigned char)*p)) {
-            if (*p == '%' || *p == '\\') has_special = 1;
+        int in_amp = 0;
+        while (*p) {
+            unsigned char uc = (unsigned char)*p;
+            if (uc == ';' && in_amp) {
+                in_amp = 0;
+                p++;
+                continue;
+            }
+            if (wt_is_pct_tok_delim(uc)) break;
+            if (uc == '%' || uc == '\\' || uc == '&') has_special = 1;
+            if (uc == '&') {
+                in_amp = 1;
+            } else if (in_amp && !(uc == '#' || (uc >= '0' && uc <= '9') ||
+                                   (uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z'))) {
+                in_amp = 0;
+            }
             p++;
         }
         size_t tok_len = (size_t)(p - tok_start);
@@ -311,14 +325,79 @@ static void scrub_user_path_utf8(const char *src, char *dst, size_t dst_cap)
                 size_t di = 0;
                 int pass_changed = 0;
                 for (size_t k = 0; k < cur_len && di + 1 < sizeof(next_dec); ) {
-                    if (dec[k] == '%' && k + 2 < cur_len) {
-                        int hi = wt_hex_val((unsigned char)dec[k + 1]);
-                        int lo = wt_hex_val((unsigned char)dec[k + 2]);
-                        if (hi >= 0 && lo >= 0) {
-                            int val = (hi << 4) | lo;
-                            if (val >= 0x20 && val <= 0x7E) {
+                    if (dec[k] == '%') {
+                        if (k + 5 < cur_len &&
+                            (dec[k + 1] == 'u' || dec[k + 1] == 'U') &&
+                            dec[k + 2] == '0' && dec[k + 3] == '0') {
+                            int hi = wt_hex_val((unsigned char)dec[k + 4]);
+                            int lo = wt_hex_val((unsigned char)dec[k + 5]);
+                            if (hi >= 0 && lo >= 0) {
+                                int val = (hi << 4) | lo;
+                                if (val >= 0x20 && val <= 0x7E) {
+                                    next_dec[di++] = (char)val;
+                                    k += 6;
+                                    pass_changed = 1;
+                                    continue;
+                                }
+                            }
+                        }
+                        if (k + 2 < cur_len) {
+                            int hi = wt_hex_val((unsigned char)dec[k + 1]);
+                            int lo = wt_hex_val((unsigned char)dec[k + 2]);
+                            if (hi >= 0 && lo >= 0) {
+                                int val = (hi << 4) | lo;
+                                if (val >= 0x20 && val <= 0x7E) {
+                                    next_dec[di++] = (char)val;
+                                    k += 3;
+                                    pass_changed = 1;
+                                    continue;
+                                }
+                            }
+                        }
+                    } else if (dec[k] == '&') {
+                        if (k + 5 < cur_len &&
+                            (dec[k + 1] == 'b' || dec[k + 1] == 'B') &&
+                            (dec[k + 2] == 's' || dec[k + 2] == 'S') &&
+                            (dec[k + 3] == 'o' || dec[k + 3] == 'O') &&
+                            (dec[k + 4] == 'l' || dec[k + 4] == 'L') &&
+                            dec[k + 5] == ';') {
+                            next_dec[di++] = '\\';
+                            k += 6;
+                            pass_changed = 1;
+                            continue;
+                        }
+                        if (k + 4 < cur_len &&
+                            (dec[k + 1] == 's' || dec[k + 1] == 'S') &&
+                            (dec[k + 2] == 'o' || dec[k + 2] == 'O') &&
+                            (dec[k + 3] == 'l' || dec[k + 3] == 'L') &&
+                            dec[k + 4] == ';') {
+                            next_dec[di++] = '/';
+                            k += 5;
+                            pass_changed = 1;
+                            continue;
+                        }
+                        if (k + 3 < cur_len && dec[k + 1] == '#') {
+                            size_t q = k + 2;
+                            int is_hex = 0;
+                            if (dec[q] == 'x' || dec[q] == 'X') {
+                                is_hex = 1;
+                                q++;
+                            }
+                            size_t dstart = q;
+                            unsigned int val = 0;
+                            int overflow = 0;
+                            while (q < cur_len && dec[q] != ';') {
+                                int dv = is_hex ? wt_hex_val((unsigned char)dec[q])
+                                                : ((dec[q] >= '0' && dec[q] <= '9') ? (dec[q] - '0') : -1);
+                                if (dv < 0) { overflow = 1; break; }
+                                if (val > 0x10000U) { overflow = 1; }
+                                else { val = val * (is_hex ? 16U : 10U) + (unsigned int)dv; }
+                                q++;
+                            }
+                            if (!overflow && q > dstart && q < cur_len && dec[q] == ';' &&
+                                val >= 0x20U && val <= 0x7EU) {
                                 next_dec[di++] = (char)val;
-                                k += 3;
+                                k = q + 1;
                                 pass_changed = 1;
                                 continue;
                             }

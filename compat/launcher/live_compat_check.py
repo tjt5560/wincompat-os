@@ -45,21 +45,40 @@ _USER_PATH_PII_RE = _USER_PATH_RE
 
 
 def _scrub_pct_tokens(text: str, scrub_fn) -> str:
-    if "%" not in text and "\\" not in text:
+    if "%" not in text and "\\" not in text and "&" not in text:
         return text
 
     def _dec(m):
         tok = m.group(0)
-        if "%" not in tok and "\\" not in tok:
+        if "%" not in tok and "\\" not in tok and "&" not in tok:
             return tok
         decoded = tok
-        if "%" in tok:
+        if "%" in tok or "&" in tok:
             for _ in range(3):
-                next_dec = re.sub(
-                    r"%([0-9A-Fa-f]{2})",
-                    lambda h: chr(int(h.group(1), 16)) if 0x20 <= int(h.group(1), 16) <= 0x7E else h.group(0),
-                    decoded,
-                )
+                next_dec = decoded
+                if "%" in next_dec:
+                    next_dec = re.sub(
+                        r"%[uU]00([0-9A-Fa-f]{2})",
+                        lambda h: chr(int(h.group(1), 16)) if 0x20 <= int(h.group(1), 16) <= 0x7E else h.group(0),
+                        next_dec,
+                    )
+                    next_dec = re.sub(
+                        r"%([0-9A-Fa-f]{2})",
+                        lambda h: chr(int(h.group(1), 16)) if 0x20 <= int(h.group(1), 16) <= 0x7E else h.group(0),
+                        next_dec,
+                    )
+                if "&" in next_dec:
+                    next_dec = re.sub(
+                        r"&#(?:(\d{1,7})|[xX]([0-9A-Fa-f]{1,6}));",
+                        lambda h: (
+                            chr(int(h.group(1), 10) if h.group(1) else int(h.group(2), 16))
+                            if 0x20 <= (int(h.group(1), 10) if h.group(1) else int(h.group(2), 16)) <= 0x7E
+                            else h.group(0)
+                        ),
+                        next_dec,
+                    )
+                    next_dec = re.sub(r"&bsol;", lambda _h: "\\", next_dec, flags=re.IGNORECASE)
+                    next_dec = re.sub(r"&sol;", "/", next_dec, flags=re.IGNORECASE)
                 if next_dec == decoded:
                     break
                 decoded = next_dec
@@ -74,7 +93,7 @@ def _scrub_pct_tokens(text: str, scrub_fn) -> str:
                 return scrubbed_norm
         return tok
 
-    return re.sub(r"[^\s\"'()\[\]{}<>,;=]+", _dec, text)
+    return re.sub(r"(?:&#?[A-Za-z0-9]+;|[^\s\"'()\[\]{}<>,;=])+", _dec, text)
 
 def _scrub_user_paths_raw(text: object) -> str:
     return _USER_PATH_RE.sub("/<user-dir>", str(text))

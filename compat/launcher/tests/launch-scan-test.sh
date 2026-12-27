@@ -52,8 +52,12 @@ _scrub_path() {
   local s="${1:-}" _sed _expr
   _sed="$(command -v sed 2>/dev/null || { [ -x /usr/bin/sed ] && echo /usr/bin/sed || echo /bin/sed; })"
   _expr='s#[A-Za-z]:[/\\]+Users[/\\]+[^]/\\[:space:]"'\''):]+#/<user-dir>#gI; s#[/\\](home|Users|run[/\\]media|media|mnt)[/\\][^]/\\[:space:]"'\''):]+#/<user-dir>#gI; s#[/\\]root[/\\][^]/\\[:space:]"'\''):]+#/<user-dir>#gI; s#[/\\]root($|[^A-Za-z0-9_-])#/<user-dir>\1#gI'
-  if [[ "$s" == *%* ]]; then
-    local out="" rest="$s" tok dec prev pass hex val ch scrubbed tmp i len
+  if [[ "$s" == *%* || "$s" == *"&"* ]]; then
+    local out="" rest="$s" tok dec prev pass hex val ch scrubbed tmp i len tail
+    local _re_u='^[uU]00([0-9A-Fa-f]{2})$'
+    local _re_named='^&([Bb][Ss][Oo][Ll]|[Ss][Oo][Ll]);'
+    local _re_dec='^&#([0-9]{1,7});'
+    local _re_hex='^&#[xX]([0-9A-Fa-f]{1,6});'
     while [ -n "$rest" ]; do
       if [[ "$rest" =~ ^([[:space:]]+) ]]; then
         out+="${BASH_REMATCH[1]}"
@@ -66,7 +70,7 @@ _scrub_path() {
       else
         break
       fi
-      if [[ "$tok" == *%* ]]; then
+      if [[ "$tok" == *%* || "$tok" == *"&"* ]]; then
         dec="$tok"
         for pass in 1 2 3; do
           prev="$dec"
@@ -74,14 +78,54 @@ _scrub_path() {
           i=0
           len=${#dec}
           while [ "$i" -lt "$len" ]; do
-            if [ "${dec:i:1}" = "%" ] && [ $((i + 2)) -lt "$len" ] && [[ "${dec:i+1:2}" =~ ^[0-9A-Fa-f]{2}$ ]]; then
-              hex="${dec:i+1:2}"
-              val=$((16#$hex))
-              if [ "$val" -ge 32 ] && [ "$val" -le 126 ]; then
-                printf -v ch "\x$hex"
-                tmp+="$ch"
-                i=$((i + 3))
+            if [ "${dec:i:1}" = "%" ]; then
+              if [ $((i + 5)) -lt "$len" ] && [[ "${dec:i+1:5}" =~ $_re_u ]]; then
+                hex="${BASH_REMATCH[1]}"
+                val=$((16#$hex))
+                if [ "$val" -ge 32 ] && [ "$val" -le 126 ]; then
+                  printf -v ch "\x$hex"
+                  tmp+="$ch"
+                  i=$((i + 6))
+                  continue
+                fi
+              elif [ $((i + 2)) -lt "$len" ] && [[ "${dec:i+1:2}" =~ ^[0-9A-Fa-f]{2}$ ]]; then
+                hex="${dec:i+1:2}"
+                val=$((16#$hex))
+                if [ "$val" -ge 32 ] && [ "$val" -le 126 ]; then
+                  printf -v ch "\x$hex"
+                  tmp+="$ch"
+                  i=$((i + 3))
+                  continue
+                fi
+              fi
+            elif [ "${dec:i:1}" = "&" ]; then
+              tail="${dec:i}"
+              if [[ "$tail" =~ $_re_named ]]; then
+                if [[ "${BASH_REMATCH[1]}" == [Bb]* ]]; then
+                  tmp+='\'
+                else
+                  tmp+='/'
+                fi
+                i=$((i + ${#BASH_REMATCH[0]}))
                 continue
+              elif [[ "$tail" =~ $_re_dec ]]; then
+                val=$((10#${BASH_REMATCH[1]}))
+                if [ "$val" -ge 32 ] && [ "$val" -le 126 ]; then
+                  printf -v hex '%02x' "$val"
+                  printf -v ch "\x$hex"
+                  tmp+="$ch"
+                  i=$((i + ${#BASH_REMATCH[0]}))
+                  continue
+                fi
+              elif [[ "$tail" =~ $_re_hex ]]; then
+                val=$((16#${BASH_REMATCH[1]}))
+                if [ "$val" -ge 32 ] && [ "$val" -le 126 ]; then
+                  printf -v hex '%02x' "$val"
+                  printf -v ch "\x$hex"
+                  tmp+="$ch"
+                  i=$((i + ${#BASH_REMATCH[0]}))
+                  continue
+                fi
               fi
             fi
             tmp+="${dec:i:1}"
