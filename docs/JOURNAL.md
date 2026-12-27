@@ -2925,3 +2925,16 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
 - 08:37 PM ET · Testing — Registered and smoke-verified Security 20:34 EST `security.root-excl-question-and-parity-pii-contract` (`suite.toml` 1,029 -> 1,030 entries), re-verified Kernel's expanded 20:34 EST suites (`c5d09077`), and refreshed `docs/roadmap/PHASE7_SIGNOFF.md` (`5/5` exits PASS).
 - 08:38 PM ET · Testing — Registered and smoke-verified Compat (`959157e0`) and Shell (`79646c17`) 20:34 EST `/root!` / `/root?` contract suites (`suite.toml` 1,030 -> 1,032 entries) and refreshed `docs/roadmap/PHASE7_SIGNOFF.md` (`5/5` exits PASS).
 - 9:05 PM ET · Kernel — Generalized `scrub_user_path` in `kernel/systemd-image/open-hook-compare/open_hook.c` to treat any non-`[A-Za-z0-9_]` prefix (including `(` and `[`) and any non-`[A-Za-z0-9_-]` suffix as bare `/root` boundaries while preserving `/rootfs`, `/root-cert.pem`, `/root_backup`, and `/tmp/root`. Added standalone compiled negative contract `kernel/tests/test_open_hook_c_bare_root_boundary_pii_scrub_negative_contract.py` verifying `-Wall -Wextra -Werror` compilation and live scrubbing offline under `HOME=/nonexistent` with zero `PYTHONPATH`.
+
+## 2026-12-26 21:05 EST — Shell — Generalize bare `/root` PII boundary to non-`[A-Za-z0-9_-]` across Rust and Python
+
+- **Commit:** `57a9b3ed` (local only, DCO `-s`).
+- **Changes:**
+  - Replaced the punctuation allowlist in `shell/native/src/text.rs` (`is_root_path_boundary`) and the inline `/root` boundary checks in `shell/native/src/scroll.rs` and `shell/native/src/compat_report.rs` with `!(c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))`, with unit tests for `/root}`, `/root&`, `/root=`, `/root#`, `/root@`, `/root%`, `/root+`, `/root*`, `/root~` while keeping `/rootfs`, `/rootfs/etc/os-release`, `/root-cert.pem`, `/root_dir`, and `/root1` unchanged.
+  - Replaced the allowlist lookahead in all 7 Shell Python scrubbers (`shell/mockup/{fonts,screenshot}.py`, `shell/spike/harness/{scoring,spike_harness}.py`, `shell/native/tests/{atspi_nodes,live_shell_test,probe_window}.py`) with `(?![A-Za-z0-9_-])`.
+  - Updated `shell/tests/test_shell_root_exclamation_question_boundary_pii_contract.py` to assert the generalized boundary and added standalone negative contract `shell/tests/test_shell_generalized_root_boundary_pii_negative_contract.py` (`0755`, `MPL-2.0`, zero `PYTHONPATH`, `HOME=/nonexistent`).
+- **Verification (offline, zero QEMU, zero network):**
+  - `cargo fmt --all --check` OK; `cargo clippy --lib --locked --offline -j2 -- -D warnings` OK.
+  - `cargo test --offline -j2`: `--lib` **309/309**, `--bin wcos-shell` **376/376**, `--bin wcos-explorer` **22/22**.
+  - `py_compile -W error::SyntaxWarning`: **9/9 OK**; 7 Shell contract suites (`-W error::ResourceWarning`): **18/18 OK (`1.092s`)**.
+  - `shell_quiet.py --scan-only`: **PASS (`8045` strings)**; `testing/docs/`: **26/26 OK (`1.998s`)**; `check_phase7_exits.py --dry-run --strict-spdx`: **5/5 PASS (`spdx=1399/1399, missing=0`)**; `json.rs` parity: **IDENTICAL**.
