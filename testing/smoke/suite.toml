@@ -9727,3 +9727,11 @@ timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.percent-encoded-path-pii-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_percent_encoded_path_pii_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]

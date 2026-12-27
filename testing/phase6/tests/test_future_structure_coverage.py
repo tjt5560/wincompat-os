@@ -894,6 +894,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.percent-encoded-user-path-pii-scrub-negative-contract",
         "security.percent-encoded-path-pii-contract",
         "compat.percent-encoded-path-pii-negative-contract",
+        "shell.percent-encoded-path-pii-negative-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
