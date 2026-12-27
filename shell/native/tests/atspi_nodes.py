@@ -20,7 +20,43 @@ _USER_PATH_RE = re.compile(
 
 
 def _scrub_pii(text: str) -> str:
-    return _USER_PATH_RE.sub("<user-path>", str(text))
+    raw = str(text)
+    if "%" not in raw:
+        return _USER_PATH_RE.sub("<user-path>", raw)
+    decoded_chars = []
+    orig_starts = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        if i + 2 < n and raw[i] == "%":
+            hex_pair = raw[i + 1 : i + 3]
+            if all(ch in "0123456789abcdefABCDEF" for ch in hex_pair):
+                byte_val = int(hex_pair, 16)
+                if 0x20 <= byte_val < 0x7F:
+                    decoded_chars.append(chr(byte_val))
+                    orig_starts.append(i)
+                    i += 3
+                    continue
+        decoded_chars.append(raw[i])
+        orig_starts.append(i)
+        i += 1
+    orig_starts.append(n)
+    decoded = "".join(decoded_chars)
+    matches = list(_USER_PATH_RE.finditer(decoded))
+    if not matches:
+        return raw
+    out = []
+    cursor = 0
+    for m in matches:
+        o_start = orig_starts[m.start()]
+        o_end = orig_starts[m.end()]
+        if o_start < cursor:
+            continue
+        out.append(raw[cursor:o_start])
+        out.append("<user-path>")
+        cursor = o_end
+    out.append(raw[cursor:])
+    return "".join(out)
 
 
 def _validate_arg(value: str, label: str) -> str:

@@ -138,7 +138,145 @@ fn redact_emails(s: &str) -> String {
     out
 }
 
+fn report_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b.saturating_sub(b'0')),
+        b'a'..=b'f' => Some(b.saturating_sub(b'a').saturating_add(10)),
+        b'A'..=b'F' => Some(b.saturating_sub(b'A').saturating_add(10)),
+        _ => None,
+    }
+}
+
+fn report_decode_percent_with_spans(raw: &str) -> (String, Vec<usize>) {
+    let bytes = raw.as_bytes();
+    let mut decoded = String::with_capacity(raw.len());
+    let mut orig_starts = Vec::with_capacity(raw.len().saturating_add(1));
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'%') {
+            if let (Some(&hi_b), Some(&lo_b)) = (
+                bytes.get(i.saturating_add(1)),
+                bytes.get(i.saturating_add(2)),
+            ) {
+                if let (Some(hi), Some(lo)) = (report_hex_nibble(hi_b), report_hex_nibble(lo_b)) {
+                    let val = (hi << 4) | lo;
+                    if (0x20..0x7F).contains(&val) {
+                        decoded.push(char::from(val));
+                        orig_starts.push(i);
+                        i = i.saturating_add(3);
+                        continue;
+                    }
+                }
+            }
+        }
+        let Some(ch) = raw.get(i..).and_then(|s| s.chars().next()) else {
+            break;
+        };
+        decoded.push(ch);
+        for off in 0..ch.len_utf8() {
+            orig_starts.push(i.saturating_add(off));
+        }
+        i = i.saturating_add(ch.len_utf8());
+    }
+    orig_starts.push(raw.len());
+    (decoded, orig_starts)
+}
+
+fn redact_unix_paths_percent_aware(s: &str) -> String {
+    const PREFIXES: &[&str] = &[
+        "/home/",
+        "/Users/",
+        "/root/",
+        "/workspace/",
+        "/run/media/",
+        "/media/",
+    ];
+    let (decoded, orig_starts) = report_decode_percent_with_spans(s);
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let dec_bytes = decoded.as_bytes();
+    let mut i = 0usize;
+    while i < decoded.len() {
+        let Some(rest) = decoded.get(i..) else {
+            break;
+        };
+        let is_root = dec_bytes
+            .get(i..i.saturating_add(5))
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"/root"));
+        if is_root {
+            let after = i.saturating_add(5);
+            let next_ch = decoded.get(after..).and_then(|tail| tail.chars().next());
+            if matches!(next_ch, Some('/') | Some('\\')) {
+                let mut end = after;
+                while end < decoded.len() {
+                    let Some(ch) = decoded.get(end..).and_then(|tail| tail.chars().next()) else {
+                        break;
+                    };
+                    if is_path_stop(ch) || matches!(ch, ']' | '`') {
+                        break;
+                    }
+                    end = end.saturating_add(ch.len_utf8());
+                }
+                spans.push((i, end));
+                i = end;
+                continue;
+            }
+            if next_ch.is_none()
+                || next_ch.is_some_and(|c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+            {
+                spans.push((i, after));
+                i = after;
+                continue;
+            }
+        }
+        if let Some(prefix) = PREFIXES.iter().find(|p| rest.starts_with(*p)) {
+            let mut end = i.saturating_add(prefix.len());
+            while end < decoded.len() {
+                let Some(ch) = decoded.get(end..).and_then(|tail| tail.chars().next()) else {
+                    break;
+                };
+                if is_path_stop(ch) {
+                    break;
+                }
+                end = end.saturating_add(ch.len_utf8());
+            }
+            if end > i.saturating_add(prefix.len()) {
+                spans.push((i, end));
+                i = end;
+                continue;
+            }
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        i = i.saturating_add(ch.len_utf8());
+    }
+    if spans.is_empty() {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut cursor = 0usize;
+    for (d_start, d_end) in spans {
+        let o_start = orig_starts.get(d_start).copied().unwrap_or(s.len());
+        let o_end = orig_starts.get(d_end).copied().unwrap_or(s.len());
+        if o_start < cursor || o_end < o_start {
+            continue;
+        }
+        if let Some(chunk) = s.get(cursor..o_start) {
+            out.push_str(chunk);
+        }
+        out.push_str("[REDACTED-PATH]");
+        cursor = o_end;
+    }
+    if let Some(tail) = s.get(cursor..) {
+        out.push_str(tail);
+    }
+    out
+}
+
 fn redact_unix_paths(s: &str) -> String {
+    if s.contains('%') {
+        return redact_unix_paths_percent_aware(s);
+    }
     const PREFIXES: &[&str] = &[
         "/home/",
         "/Users/",
@@ -1086,5 +1224,27 @@ mod tests {
             "rootfs mangled: {out}"
         );
         assert!(out.contains("/root-cert.pem"), "root-cert mangled: {out}");
+        let enc = "encoded /home%2Falice/x and /home%2falice/x and %2Fhome%2Falice/x and file:///%72oot/secret.txt; keep file:///%72ootfs/etc/os-release and %2Frootfs/etc/os-release and %2Froot-cert.pem";
+        let enc_out = redact_comment(enc);
+        assert!(
+            !enc_out.contains("alice"),
+            "percent-encoded home leaked: {enc_out}"
+        );
+        assert!(
+            !enc_out.contains("%72oot/"),
+            "percent-encoded root leaked: {enc_out}"
+        );
+        assert!(
+            enc_out.contains("file:///%72ootfs/etc/os-release"),
+            "encoded rootfs mangled: {enc_out}"
+        );
+        assert!(
+            enc_out.contains("%2Frootfs/etc/os-release"),
+            "encoded /rootfs mangled: {enc_out}"
+        );
+        assert!(
+            enc_out.contains("%2Froot-cert.pem"),
+            "encoded /root-cert.pem mangled: {enc_out}"
+        );
     }
 }

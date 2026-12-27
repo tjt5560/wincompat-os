@@ -10,8 +10,130 @@ pub const IDLE_FLUSH_TICKS: u32 = 12;
 /// Maximum byte length of a sanitized scroll timing surface label.
 pub const MAX_SURFACE_LABEL_BYTES: usize = 64;
 
+fn scroll_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b.saturating_sub(b'0')),
+        b'a'..=b'f' => Some(b.saturating_sub(b'a').saturating_add(10)),
+        b'A'..=b'F' => Some(b.saturating_sub(b'A').saturating_add(10)),
+        _ => None,
+    }
+}
+
+fn scroll_decode_percent_with_spans(raw: &str) -> (String, Vec<usize>) {
+    let bytes = raw.as_bytes();
+    let mut decoded = String::with_capacity(raw.len());
+    let mut orig_starts = Vec::with_capacity(raw.len().saturating_add(1));
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'%') {
+            if let (Some(&hi_b), Some(&lo_b)) = (
+                bytes.get(i.saturating_add(1)),
+                bytes.get(i.saturating_add(2)),
+            ) {
+                if let (Some(hi), Some(lo)) = (scroll_hex_nibble(hi_b), scroll_hex_nibble(lo_b)) {
+                    let val = (hi << 4) | lo;
+                    if (0x20..0x7F).contains(&val) {
+                        decoded.push(char::from(val));
+                        orig_starts.push(i);
+                        i = i.saturating_add(3);
+                        continue;
+                    }
+                }
+            }
+        }
+        let Some(ch) = raw.get(i..).and_then(|s| s.chars().next()) else {
+            break;
+        };
+        decoded.push(ch);
+        for off in 0..ch.len_utf8() {
+            orig_starts.push(i.saturating_add(off));
+        }
+        i = i.saturating_add(ch.len_utf8());
+    }
+    orig_starts.push(raw.len());
+    (decoded, orig_starts)
+}
+
+fn scrub_surface_user_path_percent_aware(raw: &str) -> String {
+    let (decoded, orig_starts) = scroll_decode_percent_with_spans(raw);
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let dec_bytes = decoded.as_bytes();
+    let mut i = 0usize;
+    while i < dec_bytes.len() {
+        let Some(rest) = decoded.get(i..) else {
+            break;
+        };
+        if let Some(prefix) = [
+            "/home/",
+            "/Users/",
+            "/run/media/",
+            "/media/",
+            "C:\\Users\\",
+            "c:\\Users\\",
+        ]
+        .iter()
+        .find(|p| rest.starts_with(*p))
+        {
+            let after = i.saturating_add(prefix.len());
+            let sep = if prefix.contains('\\') { '\\' } else { '/' };
+            let end = decoded
+                .get(after..)
+                .and_then(|s| s.find(|c: char| c == sep || c == '/' || c.is_whitespace()))
+                .map(|off| after.saturating_add(off))
+                .unwrap_or(decoded.len());
+            spans.push((i, end));
+            i = end;
+            continue;
+        }
+        let is_root = dec_bytes
+            .get(i..i.saturating_add(5))
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"/root"));
+        if is_root {
+            let after = i.saturating_add(5);
+            let next_ch = decoded.get(after..).and_then(|s| s.chars().next());
+            let is_boundary = match next_ch {
+                None => true,
+                Some(c) => !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')),
+            };
+            if is_boundary {
+                spans.push((i, after));
+                i = after;
+                continue;
+            }
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        i = i.saturating_add(ch.len_utf8());
+    }
+    if spans.is_empty() {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut cursor = 0usize;
+    for (d_start, d_end) in spans {
+        let o_start = orig_starts.get(d_start).copied().unwrap_or(raw.len());
+        let o_end = orig_starts.get(d_end).copied().unwrap_or(raw.len());
+        if o_start < cursor || o_end < o_start {
+            continue;
+        }
+        if let Some(chunk) = raw.get(cursor..o_start) {
+            out.push_str(chunk);
+        }
+        out.push_str("user");
+        cursor = o_end;
+    }
+    if let Some(tail) = raw.get(cursor..) {
+        out.push_str(tail);
+    }
+    out
+}
+
 /// Strip control, whitespace, and BiDi override characters from a surface label.
 fn scrub_surface_user_path(raw: &str) -> String {
+    if raw.contains('%') {
+        return scrub_surface_user_path_percent_aware(raw);
+    }
     let mut out = raw.to_string();
     for prefix in [
         "/home/",
@@ -258,6 +380,14 @@ mod tests {
             assert_eq!(sanitize_surface_name(&sample), expected);
         }
         assert!(sanitize_surface_name("/root-cert.pem").contains("root-cert.pem"));
+        assert!(!sanitize_surface_name("/home%2Falice/x").contains("alice"));
+        assert!(!sanitize_surface_name("/home%2falice/x").contains("alice"));
+        assert!(!sanitize_surface_name("%2Fhome%2Falice/x").contains("alice"));
+        assert!(!sanitize_surface_name("file:///%72oot/secret.txt")
+            .to_ascii_lowercase()
+            .contains("root"));
+        assert!(sanitize_surface_name("file:///%72ootfs/etc/os-release").contains("%72ootfs"));
+        assert!(sanitize_surface_name("%2Froot-cert.pem").contains("%2Froot-cert.pem"));
         let rootfs_cleaned = sanitize_surface_name("/rootfs/etc/os-release");
         assert!(rootfs_cleaned.contains("rootfs"));
     }

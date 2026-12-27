@@ -136,7 +136,137 @@ pub fn scrub_root_path(raw: &str, replacement: &str) -> String {
 
 /// Scrub local POSIX and Windows user-directory path segments so error messages
 /// and logs never expose usernames or personal paths.
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b.saturating_sub(b'0')),
+        b'a'..=b'f' => Some(b.saturating_sub(b'a').saturating_add(10)),
+        b'A'..=b'F' => Some(b.saturating_sub(b'A').saturating_add(10)),
+        _ => None,
+    }
+}
+
+fn decode_percent_with_spans(raw: &str) -> (String, Vec<usize>) {
+    let bytes = raw.as_bytes();
+    let mut decoded = String::with_capacity(raw.len());
+    let mut orig_starts = Vec::with_capacity(raw.len().saturating_add(1));
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'%') {
+            if let (Some(&hi_b), Some(&lo_b)) = (
+                bytes.get(i.saturating_add(1)),
+                bytes.get(i.saturating_add(2)),
+            ) {
+                if let (Some(hi), Some(lo)) = (hex_nibble(hi_b), hex_nibble(lo_b)) {
+                    let val = (hi << 4) | lo;
+                    if (0x20..0x7F).contains(&val) {
+                        decoded.push(char::from(val));
+                        orig_starts.push(i);
+                        i = i.saturating_add(3);
+                        continue;
+                    }
+                }
+            }
+        }
+        let Some(ch) = raw.get(i..).and_then(|s| s.chars().next()) else {
+            break;
+        };
+        decoded.push(ch);
+        for off in 0..ch.len_utf8() {
+            orig_starts.push(i.saturating_add(off));
+        }
+        i = i.saturating_add(ch.len_utf8());
+    }
+    orig_starts.push(raw.len());
+    (decoded, orig_starts)
+}
+
+fn scrub_user_path_percent_aware(raw: &str, replacement: &str) -> String {
+    let (decoded, orig_starts) = decode_percent_with_spans(raw);
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let dec_bytes = decoded.as_bytes();
+    let mut i = 0usize;
+    while i < dec_bytes.len() {
+        let Some(rest) = decoded.get(i..) else {
+            break;
+        };
+        if let Some(prefix) = ["/home/", "/Users/", "/run/media/", "/media/", "/mnt/"]
+            .iter()
+            .find(|p| rest.starts_with(*p))
+        {
+            let after = i.saturating_add(prefix.len());
+            let end = decoded
+                .get(after..)
+                .and_then(|s| {
+                    s.find(|c: char| c == '/' || c.is_whitespace() || c == '\'' || c == '\x22')
+                })
+                .map(|off| after.saturating_add(off))
+                .unwrap_or(decoded.len());
+            spans.push((i, end));
+            i = end;
+            continue;
+        }
+        if let Some(prefix) = ["C:\\Users\\", "c:\\Users\\"]
+            .iter()
+            .find(|p| rest.starts_with(*p))
+        {
+            let after = i.saturating_add(prefix.len());
+            let end = decoded
+                .get(after..)
+                .and_then(|s| {
+                    s.find(|c: char| {
+                        c == '\\' || c == '/' || c.is_whitespace() || c == '\'' || c == '\x22'
+                    })
+                })
+                .map(|off| after.saturating_add(off))
+                .unwrap_or(decoded.len());
+            spans.push((i, end));
+            i = end;
+            continue;
+        }
+        let is_root = dec_bytes
+            .get(i..i.saturating_add(5))
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"/root"));
+        if is_root {
+            let after = i.saturating_add(5);
+            let next_ch = decoded.get(after..).and_then(|s| s.chars().next());
+            if is_root_path_boundary(next_ch) {
+                spans.push((i, after));
+                i = after;
+                continue;
+            }
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        i = i.saturating_add(ch.len_utf8());
+    }
+    if spans.is_empty() {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut cursor = 0usize;
+    for (d_start, d_end) in spans {
+        let o_start = orig_starts.get(d_start).copied().unwrap_or(raw.len());
+        let o_end = orig_starts.get(d_end).copied().unwrap_or(raw.len());
+        if o_start < cursor || o_end < o_start {
+            continue;
+        }
+        if let Some(chunk) = raw.get(cursor..o_start) {
+            out.push_str(chunk);
+        }
+        out.push_str(replacement);
+        cursor = o_end;
+    }
+    if let Some(tail) = raw.get(cursor..) {
+        out.push_str(tail);
+    }
+    out
+}
+
 pub fn scrub_user_path(raw: &str) -> String {
+    if raw.contains('%') {
+        return scrub_user_path_percent_aware(raw, "/<user-dir>");
+    }
     let mut out = raw.to_string();
     for prefix in ["/home/", "/Users/", "/run/media/", "/media/", "/mnt/"] {
         while let Some(idx) = out.find(prefix) {
@@ -295,5 +425,21 @@ mod tests {
             scrub_user_path("file://localhost/root-cert.pem"),
             "file://localhost/root-cert.pem"
         );
+        assert_eq!(scrub_user_path("/home%2Falice/x"), "/<user-dir>/x");
+        assert_eq!(scrub_user_path("/home%2falice/x"), "/<user-dir>/x");
+        assert_eq!(scrub_user_path("%2Fhome%2Falice/x"), "/<user-dir>/x");
+        assert_eq!(
+            scrub_user_path("file:///%72oot/secret.txt"),
+            "file:///<user-dir>/secret.txt"
+        );
+        assert_eq!(
+            scrub_user_path("file:///%72ootfs/etc/os-release"),
+            "file:///%72ootfs/etc/os-release"
+        );
+        assert_eq!(
+            scrub_user_path("%2Frootfs/etc/os-release"),
+            "%2Frootfs/etc/os-release"
+        );
+        assert_eq!(scrub_user_path("%2Froot-cert.pem"), "%2Froot-cert.pem");
     }
 }
