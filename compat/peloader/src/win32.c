@@ -4725,6 +4725,77 @@ static WINAPI void * fc_OpenThemeDataForDpi(void * a0, const void * a1, uint32_t
     return NULL;
 }
 
+/* Unavailable DPI and gesture calls. No caller memory is read, changed, or freed. */
+static WINAPI int fc_AdjustWindowRectExForDpi(void * a0, uint32_t a1, int a2, uint32_t a3, uint32_t a4)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_AreDpiAwarenessContextsEqual(void * a0, void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_CloseGestureInfoHandle(void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI uint32_t fc_GetDpiForWindow(void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_GetGestureInfo(void * a0, void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int32_t fc_GetSystemMetricsForDpi(int32_t a0, uint32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI void * fc_GetWindowDpiAwarenessContext(void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return NULL;
+}
+
+static WINAPI int fc_PhysicalToLogicalPoint(void * a0, void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_SetGestureConfig(void * a0, uint32_t a1, uint32_t a2, void * a3, uint32_t a4)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_SystemParametersInfoForDpi(uint32_t a0, uint32_t a1, void * a2, uint32_t a3, uint32_t a4)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
+    g_last_error = 50U;
+    return 0;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -4978,6 +5049,16 @@ static const export_entry exports[] = {
     {"uxtheme.dll", "EndBufferedAnimation", (void *)fc_EndBufferedAnimation},
     {"uxtheme.dll", "EndBufferedPaint", (void *)fc_EndBufferedPaint},
     {"uxtheme.dll", "OpenThemeDataForDpi", (void *)fc_OpenThemeDataForDpi},
+    {"user32.dll", "AdjustWindowRectExForDpi", (void *)fc_AdjustWindowRectExForDpi},
+    {"user32.dll", "AreDpiAwarenessContextsEqual", (void *)fc_AreDpiAwarenessContextsEqual},
+    {"user32.dll", "CloseGestureInfoHandle", (void *)fc_CloseGestureInfoHandle},
+    {"user32.dll", "GetDpiForWindow", (void *)fc_GetDpiForWindow},
+    {"user32.dll", "GetGestureInfo", (void *)fc_GetGestureInfo},
+    {"user32.dll", "GetSystemMetricsForDpi", (void *)fc_GetSystemMetricsForDpi},
+    {"user32.dll", "GetWindowDpiAwarenessContext", (void *)fc_GetWindowDpiAwarenessContext},
+    {"user32.dll", "PhysicalToLogicalPoint", (void *)fc_PhysicalToLogicalPoint},
+    {"user32.dll", "SetGestureConfig", (void *)fc_SetGestureConfig},
+    {"user32.dll", "SystemParametersInfoForDpi", (void *)fc_SystemParametersInfoForDpi},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

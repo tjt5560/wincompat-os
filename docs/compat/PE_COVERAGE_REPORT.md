@@ -9,7 +9,7 @@ make -C compat/peloader && python3 compat/peloader/tools/corpus_coverage.py --wr
 ```
 
 This is a static report of what each binary asks of the platform. "implemented" counts imports
-that the 243-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
+that the 253-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
 The apps themselves are verified by the Wine guest checks (`kernel/boot/guest/wcos-wine-tests.sh`
 and `docs/compat/COMPATIBILITY_STATUS.md`).
 The ten `wininet.dll` shims are fail-closed: every call returns failure with error 12163 (disconnected).
@@ -25,14 +25,15 @@ The eleven `gdiplus.dll` drawing shims are also fail-closed: every call fails an
 The ten WinSCP delay-import shims (`kernel32.dll`, `advapi32.dll`, `rpcrt4.dll`) are also fail-closed: every call fails and changes no caller memory.
 The eleven WinSCP `crypt32.dll` shims are also fail-closed: every call fails, returns no certificate or store, and changes no caller memory.
 The eleven WinSCP `uxtheme.dll` shims are also fail-closed: every call fails, draws nothing, returns no theme or paint object, and changes no caller memory.
+The ten WinSCP `user32.dll` DPI and gesture shims are also fail-closed: every call fails and changes no caller memory.
 
 ## Summary
 
 - Entries parsed: 25/25 (skipped: 0, parse errors: 0)
 - Total ordinary imports: 15176 (846 resolved by M0 shim); total delay imports: 231
-- Delay imports with a matching M0 shim: 199/231 (static match; the loader binds delay imports at load time for x86-64 images and rejects unresolved ones unless --lenient is used)
+- Delay imports with a matching M0 shim: 209/231 (static match; the loader binds delay imports at load time for x86-64 images and rejects unresolved ones unless --lenient is used)
 - Unique imported DLLs: 113
-- Unique imported Win32 APIs: 10721 (244 resolved by M0 shim)
+- Unique imported Win32 APIs: 10721 (254 resolved by M0 shim)
 
 ## Per-binary import and directory summary
 

@@ -205,7 +205,7 @@ class TestLaunchScanStandinsAndPeloaderFixtures(unittest.TestCase):
         self.assertIn("__attribute__((ms_abi))", impl)
         self.assertIn("g_exit_code = 3;", impl)
         exports = re.findall(r'\{"([^"]+\.dll)",\s*"([^"]+)",', impl)
-        self.assertEqual(len(exports), 243, f"unexpected export count: {exports}")
+        self.assertEqual(len(exports), 253, f"unexpected export count: {exports}")
         self.assertEqual(len(set(exports)), len(exports), f"duplicate export entries: {exports}")
         export_pairs = set(exports)
         for needed in (
@@ -410,6 +410,16 @@ class TestLaunchScanStandinsAndPeloaderFixtures(unittest.TestCase):
             ("uxtheme.dll", "EndBufferedAnimation"),
             ("uxtheme.dll", "EndBufferedPaint"),
             ("uxtheme.dll", "OpenThemeDataForDpi"),
+            ("user32.dll", "AdjustWindowRectExForDpi"),
+            ("user32.dll", "AreDpiAwarenessContextsEqual"),
+            ("user32.dll", "CloseGestureInfoHandle"),
+            ("user32.dll", "GetDpiForWindow"),
+            ("user32.dll", "GetGestureInfo"),
+            ("user32.dll", "GetSystemMetricsForDpi"),
+            ("user32.dll", "GetWindowDpiAwarenessContext"),
+            ("user32.dll", "PhysicalToLogicalPoint"),
+            ("user32.dll", "SetGestureConfig"),
+            ("user32.dll", "SystemParametersInfoForDpi"),
         ):
             self.assertIn(needed, export_pairs)
         # `Beep` is deliberately absent so unimpl.c exercises the trap stub.
