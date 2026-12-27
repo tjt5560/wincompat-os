@@ -78,6 +78,7 @@ pub struct SystemCheckViewModel {
     comparison: Option<SystemCheckComparison>,
     comparison_message: String,
     comparison_filter: ComparisonFilter,
+    comparison_search: String,
     report_revision: u64,
     selected: HardwareSubsystem,
     exported_summary: Option<String>,
@@ -94,6 +95,7 @@ impl Default for SystemCheckViewModel {
             comparison: None,
             comparison_message: String::new(),
             comparison_filter: ComparisonFilter::All,
+            comparison_search: String::new(),
             report_revision: 0,
             selected: HardwareSubsystem::Gpu,
             exported_summary: None,
@@ -135,6 +137,7 @@ impl SystemCheckViewModel {
         self.comparison = None;
         self.comparison_message.clear();
         self.comparison_filter = ComparisonFilter::All;
+        self.comparison_search.clear();
         self.report_revision = self.report_revision.wrapping_add(1);
         self.selected = HardwareSubsystem::Gpu;
         self.exported_summary = None;
@@ -587,12 +590,14 @@ impl SystemCheckViewModel {
                 };
                 self.comparison = Some(compare_summaries(&saved, current));
                 self.comparison_filter = ComparisonFilter::All;
+                self.comparison_search.clear();
                 self.comparison_message.clear();
                 Ok(())
             }
             Err(_) => {
                 self.comparison = None;
                 self.comparison_filter = ComparisonFilter::All;
+                self.comparison_search.clear();
                 let message = "The chosen file could not be read as a System Check report. The current report is unchanged.".to_string();
                 self.comparison_message = message.clone();
                 Err(message)
@@ -604,6 +609,7 @@ impl SystemCheckViewModel {
         self.comparison = None;
         self.comparison_message.clear();
         self.comparison_filter = ComparisonFilter::All;
+        self.comparison_search.clear();
     }
 
     pub fn comparison_filter(&self) -> ComparisonFilter {
@@ -625,16 +631,56 @@ impl SystemCheckViewModel {
     }
 
     pub fn visible_comparison_checks(&self) -> Vec<&ComparisonRow> {
+        let query = self.comparison_search.to_lowercase();
+        let terms: Vec<&str> = query.split_whitespace().collect();
         self.comparison
             .as_ref()
             .map(|comparison| {
                 comparison
                     .checks
                     .iter()
-                    .filter(|row| self.comparison_filter.matches(row))
+                    .filter(|row| {
+                        if !self.comparison_filter.matches(row) {
+                            return false;
+                        }
+                        let label = row.label.to_lowercase();
+                        terms.iter().all(|term| label.contains(term))
+                    })
                     .collect()
             })
             .unwrap_or_default()
+    }
+}
+
+impl SystemCheckViewModel {
+    pub fn comparison_search(&self) -> &str {
+        &self.comparison_search
+    }
+
+    /// Search only the displayed check names and identifiers.
+    pub fn set_comparison_search(
+        &mut self,
+        consent: SystemCheckConsentStage,
+        query: &str,
+    ) -> Result<(), String> {
+        require_consent(consent)?;
+        if !self.can_compare(consent) || self.comparison.is_none() {
+            return Err("No System Check comparison is available to search.".to_string());
+        }
+        self.comparison_search = query.chars().take(256).collect();
+        Ok(())
+    }
+
+    pub fn comparison_empty_message(&self) -> &'static str {
+        if self.comparison_search.trim().is_empty() {
+            self.comparison_filter.empty_message()
+        } else {
+            match self.comparison_filter {
+                ComparisonFilter::All => "No checks match this search.",
+                ComparisonFilter::Changed => "No changed checks match this search.",
+                ComparisonFilter::Unknown => "No unknown checks match this search.",
+            }
+        }
     }
 }
 

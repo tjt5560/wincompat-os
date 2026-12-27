@@ -194,6 +194,9 @@ struct Widgets {
     hide_comparison: gtk::Button,
     comparison_filter_bar: gtk::Box,
     comparison_filters: Vec<(ComparisonFilter, gtk::ToggleButton)>,
+    comparison_search_bar: gtk::Box,
+    comparison_search: gtk::Entry,
+    clear_comparison_search: gtk::Button,
     chooser: RefCell<Option<Rc<CompareChooser>>>,
     state: RefCell<State>,
 }
@@ -349,6 +352,16 @@ impl Widgets {
             .iter()
             .find(|(_, b)| b.has_focus())
             .map(|(_, b)| b.clone());
+        let focused_search = GtkWindowExt::focus(&self.window).is_some_and(|focus| {
+            focus == *self.comparison_search.upcast_ref::<gtk::Widget>()
+                || focus.is_ancestor(&self.comparison_search)
+        });
+        let search_cursor = self.comparison_search.position();
+        let search_bounds = self.comparison_search.selection_bounds();
+        let query = state.view.comparison_search();
+        if self.comparison_search.text().as_str() != query {
+            self.comparison_search.set_text(query);
+        }
         clear(&self.comparison);
         self.comparison.set_visible(false);
         if confirmed && state.view.can_compare(state.consent) {
@@ -367,6 +380,10 @@ impl Widgets {
                     control.set_sensitive(!state.running);
                 }
                 self.comparison.append(&self.comparison_filter_bar);
+                self.comparison_search.set_sensitive(!state.running);
+                self.clear_comparison_search
+                    .set_sensitive(!state.running && !query.is_empty());
+                self.comparison.append(&self.comparison_search_bar);
                 let grid = gtk::Grid::new();
                 grid.set_column_spacing(16);
                 grid.set_row_spacing(6);
@@ -399,7 +416,7 @@ impl Widgets {
                 self.comparison.append(&grid);
                 if visible_checks.is_empty() {
                     self.comparison
-                        .append(&label(selected_filter.empty_message()));
+                        .append(&label(state.view.comparison_empty_message()));
                 }
                 self.comparison.append(&label(
                     "Unknown means a check is missing, was skipped, or could not be compared.",
@@ -408,6 +425,14 @@ impl Widgets {
                 self.comparison.set_visible(true);
                 if let Some(control) = focused_filter {
                     control.grab_focus();
+                }
+                if focused_search {
+                    self.comparison_search.grab_focus_without_selecting();
+                    if let Some((start, end)) = search_bounds {
+                        self.comparison_search.select_region(start, end);
+                    } else {
+                        self.comparison_search.set_position(search_cursor);
+                    }
                 }
             } else if !state.view.comparison_message().is_empty() {
                 self.comparison
@@ -1049,6 +1074,30 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
         comparison_filter_bar.append(&control);
         comparison_filters.push((filter, control));
     }
+    let comparison_search_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let comparison_search_label = gtk::Label::new(Some("Search checks (Ctrl+F):"));
+    let comparison_search = gtk::Entry::new();
+    comparison_search.set_placeholder_text(Some("Check name or identifier"));
+    comparison_search.set_tooltip_text(Some(
+        "Search comparison checks. Press Escape to clear the search.",
+    ));
+    comparison_search.set_focusable(true);
+    comparison_search.set_can_focus(true);
+    comparison_search.set_hexpand(true);
+    comparison_search.set_max_length(256);
+    comparison_search.update_property(&[
+        gtk::accessible::Property::Label("Search comparison checks"),
+        gtk::accessible::Property::Description(
+            "Search by check name or identifier within the selected filter. Press Escape to clear.",
+        ),
+    ]);
+    comparison_search_label.set_mnemonic_widget(Some(&comparison_search));
+    let clear_comparison_search = button("Clear search");
+    clear_comparison_search.set_focusable(true);
+    clear_comparison_search.set_can_focus(true);
+    comparison_search_bar.append(&comparison_search_label);
+    comparison_search_bar.append(&comparison_search);
+    comparison_search_bar.append(&clear_comparison_search);
     let comparison = vertical(8);
     comparison.add_css_class("wcos-tray-card");
     comparison.set_visible(false);
@@ -1141,6 +1190,9 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
         hide_comparison: hide_comparison.clone(),
         comparison_filter_bar,
         comparison_filters: comparison_filters.clone(),
+        comparison_search_bar,
+        comparison_search: comparison_search.clone(),
+        clear_comparison_search: clear_comparison_search.clone(),
         chooser: RefCell::new(None),
         state: RefCell::new(State {
             view,
@@ -1246,6 +1298,120 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
             glib::Propagation::Stop
         });
         control.add_controller(keys);
+    }
+    {
+        let weak = Rc::downgrade(&ui);
+        comparison_search.connect_changed(move |entry| {
+            let Some(me) = weak.upgrade() else {
+                return;
+            };
+            {
+                // Rendering synchronizes the search while holding the state.
+                let Ok(mut state) = me.state.try_borrow_mut() else {
+                    return;
+                };
+                let query = entry.text();
+                if state.running || state.view.comparison_search() == query.as_str() {
+                    return;
+                }
+                let consent = state.consent;
+                if state
+                    .view
+                    .set_comparison_search(consent, query.as_str())
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            me.render();
+        });
+    }
+    {
+        let weak = Rc::downgrade(&ui);
+        clear_comparison_search.connect_clicked(move |_| {
+            if let Some(me) = weak.upgrade() {
+                me.comparison_search.grab_focus_without_selecting();
+                me.comparison_search.set_text("");
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(&ui);
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let Some(me) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let modifiers = modifiers
+                & (gtk::gdk::ModifierType::CONTROL_MASK
+                    | gtk::gdk::ModifierType::ALT_MASK
+                    | gtk::gdk::ModifierType::SHIFT_MASK
+                    | gtk::gdk::ModifierType::SUPER_MASK);
+            if modifiers == gtk::gdk::ModifierType::CONTROL_MASK
+                && (key == gtk::gdk::Key::f || key == gtk::gdk::Key::F)
+                && me.comparison.is_visible()
+                && me.comparison_search_bar.parent().is_some()
+                && me.comparison_search.is_sensitive()
+            {
+                me.comparison_search.grab_focus();
+                me.comparison_search.select_region(0, -1);
+                return glib::Propagation::Stop;
+            }
+            if key == gtk::gdk::Key::Escape
+                && modifiers.is_empty()
+                && me.comparison.is_visible()
+                && me.comparison_search_bar.parent().is_some()
+                && me.comparison_search.is_sensitive()
+                && !me.comparison_search.text().is_empty()
+            {
+                let in_search = GtkWindowExt::focus(&me.window).is_some_and(|focus| {
+                    focus == *me.comparison_search.upcast_ref::<gtk::Widget>()
+                        || focus.is_ancestor(&me.comparison_search)
+                });
+                if in_search {
+                    me.comparison_search.set_text("");
+                    return glib::Propagation::Stop;
+                }
+            }
+            if (key == gtk::gdk::Key::Tab || key == gtk::gdk::Key::ISO_Left_Tab)
+                && me.comparison.is_visible()
+                && me.comparison_search_bar.parent().is_some()
+            {
+                let focus = GtkWindowExt::focus(&me.window);
+                let in_search = focus.as_ref().is_some_and(|focus| {
+                    focus == me.comparison_search.upcast_ref::<gtk::Widget>()
+                        || focus.is_ancestor(&me.comparison_search)
+                });
+                if in_search && modifiers.is_empty() && key == gtk::gdk::Key::Tab {
+                    if me.clear_comparison_search.is_sensitive() {
+                        me.clear_comparison_search.grab_focus();
+                    } else {
+                        me.hide_comparison.grab_focus();
+                    }
+                    return glib::Propagation::Stop;
+                }
+                if in_search && modifiers == gtk::gdk::ModifierType::SHIFT_MASK {
+                    if let Some((_, control)) = me
+                        .comparison_filters
+                        .iter()
+                        .find(|(_, control)| control.is_active())
+                    {
+                        control.grab_focus();
+                        return glib::Propagation::Stop;
+                    }
+                }
+                if focus.as_ref().is_some_and(|focus| {
+                    focus == me.clear_comparison_search.upcast_ref::<gtk::Widget>()
+                }) && modifiers == gtk::gdk::ModifierType::SHIFT_MASK
+                {
+                    me.comparison_search.grab_focus_without_selecting();
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(keys);
     }
     {
         let weak = Rc::downgrade(&ui);

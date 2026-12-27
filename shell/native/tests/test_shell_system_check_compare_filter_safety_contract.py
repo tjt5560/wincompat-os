@@ -275,7 +275,8 @@ class SystemCheckCompareFilterSafetyContractTest(unittest.TestCase):
         self.assertIn("gtk::gdk::Key::Right", window)
         self.assertIn("std::iter::once(&comparison.overall)", window)
         self.assertIn(".chain(visible_checks.iter().copied())", window)
-        self.assertIn("label(selected_filter.empty_message())", window)
+        self.assertIn("label(state.view.comparison_empty_message())", window)
+        self.assertIn("self.comparison_filter.empty_message()", view)
         start = view.index("pub fn set_comparison_filter(")
         end = view.index("#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]\npub enum ComparisonFilter", start)
         section = view[start:end]
