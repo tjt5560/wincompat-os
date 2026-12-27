@@ -701,6 +701,7 @@ def compare(before, after):
         "webcams": _compare_webcams(a, b),
         "input_devices": _compare_class_devices(a, b, "input_devices", "input", "input"),
         "display_connectors": _compare_display_connectors(a, b),
+        "bluetooth": _compare_class_devices(a, b, "bluetooth", "hci", "bluetooth"),
         "modules": driver_fields,
         "ab_driver_readiness": ab_fields,
         "note": "Loaded modules and USB devices are recorded as limited samples in saved reports.",
@@ -769,6 +770,8 @@ def _scrub_result(result, scrubber):
     input_devices["devices"] = [clean_diff(e) for e in input_devices["devices"]]
     display_connectors = drivers["display_connectors"]
     display_connectors["devices"] = [clean_diff(e) for e in display_connectors["devices"]]
+    bluetooth = drivers["bluetooth"]
+    bluetooth["devices"] = [clean_diff(e) for e in bluetooth["devices"]]
     for group in (drivers["modules"], drivers["ab_driver_readiness"], result["firmware"]["fields"]):
         for key, entry in group.items():
             group[key] = clean_diff(entry)

@@ -544,7 +544,8 @@ def _numeric_suffix_key(name: str, prefix: str) -> tuple[int, str]:
     return (10**9, name)
 
 
-def _inspect_class_drivers(sysfs_root: Path, class_name: str, prefix: str) -> dict[str, Any]:
+def _inspect_class_drivers(sysfs_root: Path, class_name: str, prefix: str,
+                           *, prefer_direct: bool = False) -> dict[str, Any]:
     """Read device driver links without opening devices or reading device attributes."""
     def result(status: str, devices: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         return {"status": status, "informational": True, "devices": devices or []}
@@ -572,17 +573,26 @@ def _inspect_class_drivers(sysfs_root: Path, class_name: str, prefix: str) -> di
             if not stat.S_ISDIR(os.stat(node).st_mode):
                 return result("unreadable")
             links: list[Path] = []
-            parent = node / "device"
-            try:
-                parent_mode = os.stat(parent).st_mode
-            except FileNotFoundError:
-                if os.path.lexists(parent):
-                    return result("unreadable")
-            else:
-                if not stat.S_ISDIR(parent_mode):
-                    return result("unreadable")
-                links.append(parent / "driver")
-            links.append(node / "driver")
+            if prefer_direct:
+                links.append(node / "driver")
+                try:
+                    os.lstat(node / "driver")
+                except FileNotFoundError:
+                    links.clear()
+
+            if not links:
+                parent = node / "device"
+                try:
+                    parent_mode = os.stat(parent).st_mode
+                except FileNotFoundError:
+                    if os.path.lexists(parent):
+                        return result("unreadable")
+                else:
+                    if not stat.S_ISDIR(parent_mode):
+                        return result("unreadable")
+                    links.append(parent / "driver")
+                if not prefer_direct:
+                    links.append(node / "driver")
             driver = None
             for link in links:
                 try:
@@ -816,6 +826,7 @@ def inspect_peripherals(*, sysfs_root: Path, dev_root: Path) -> dict[str, Any]:
         "webcams": _inspect_webcams(sysfs_root),
         "input_devices": _inspect_class_drivers(sysfs_root, "input", "input"),
         "display_connectors": _inspect_display_connectors(sysfs_root),
+        "bluetooth": _inspect_class_drivers(sysfs_root, "bluetooth", "hci", prefer_direct=True),
     }
 
 def inspect_dmesg_errors(
