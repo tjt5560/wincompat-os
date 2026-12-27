@@ -458,6 +458,277 @@ pub fn evaluate_pre_extract_verdict(
     }
 }
 
+/// Read-only plan for extracting one selected member through Security's archive hook.
+/// Neither building this plan nor evaluating a result runs a command or writes files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchiveExtractPlan {
+    argv: Vec<String>,
+    member: String,
+    size: u64,
+    staging_root: PathBuf,
+    previous_entries: Vec<PathBuf>,
+}
+
+fn require_regular_file(p: &Path) -> Result<std::fs::Metadata, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::symlink_metadata(p)
+        .map_err(|_| "required file is missing or inaccessible".to_string())?;
+    if !meta.file_type().is_file() || (meta.permissions().mode() & 0o444) == 0 {
+        return Err("required file is not a readable regular file".into());
+    }
+    Ok(meta)
+}
+
+fn staging_entries(p: &Path) -> Result<Vec<PathBuf>, String> {
+    let s = p
+        .to_str()
+        .ok_or_else(|| "staging path must be valid UTF-8".to_string())?;
+    if !p.is_absolute()
+        || s.len() > MAX_ARCHIVE_PATH_BYTES
+        || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
+    {
+        return Err("invalid staging path or path traversal rejected".into());
+    }
+    let vfs = format!("/{}", s.trim_start_matches('/'));
+    for prefix in ["/dev", "/proc", "/sys"] {
+        if vfs == prefix || vfs.starts_with(&format!("{prefix}/")) {
+            return Err("system path rejected".into());
+        }
+    }
+    let mut cur = PathBuf::new();
+    let mut found = false;
+    for comp in p.components() {
+        match comp {
+            Component::RootDir => {
+                cur.push(comp);
+                continue;
+            }
+            Component::Normal(_) => cur.push(comp),
+            _ => return Err("invalid staging path component".into()),
+        }
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err("staging path is a symlink or not a directory".into());
+                }
+                found = true;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => found = false,
+            Err(_) => return Err("staging path is inaccessible".into()),
+        }
+    }
+    if cur == Path::new("/") {
+        return Err("staging path must not be the filesystem root".into());
+    }
+    if !found {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    let dir = std::fs::read_dir(p).map_err(|_| "staging directory is unreadable".to_string())?;
+    for entry in dir {
+        let entry = entry.map_err(|_| "staging directory is unreadable".to_string())?;
+        entries.push(entry.path());
+    }
+    Ok(entries)
+}
+
+fn normalized_staging_root(p: &Path) -> PathBuf {
+    p.components().collect()
+}
+
+impl ArchiveExtractPlan {
+    /// Plan extraction of exactly one member from a previously parsed archive listing.
+    pub fn new(
+        hook_script: &Path,
+        archive_path: &Path,
+        listing: &ArchiveListing,
+        selected_member: &str,
+        staging_root: &Path,
+    ) -> Result<Self, String> {
+        let hook_s = validate_safe_absolute_file_path(hook_script)?;
+        let arc_s = validate_safe_absolute_file_path(archive_path)?;
+        require_regular_file(hook_script)?;
+        require_regular_file(archive_path)?;
+        if !is_supported_archive(archive_path)
+            || !matches!(listing.format.as_str(), "zip" | "tar")
+            || arc_s.to_ascii_lowercase().ends_with(".7z")
+        {
+            return Err("unsupported archive format for extraction".into());
+        }
+        if listing.entries.len() > MAX_ARCHIVE_ENTRIES {
+            return Err("archive entry count exceeds cap".into());
+        }
+        let member = validate_archive_member(selected_member)?;
+        let mut matches = listing.entries.iter().filter(|e| e.name == member);
+        let entry = matches
+            .next()
+            .ok_or_else(|| "selected member is not in the archive listing".to_string())?;
+        if matches.next().is_some() {
+            return Err("selected member is ambiguous".into());
+        }
+        if entry.size > 128 * 1024 * 1024 {
+            return Err("selected member exceeds size cap".into());
+        }
+        let staging = normalized_staging_root(staging_root);
+        let previous_entries = staging_entries(staging_root)?;
+        let staging_s = staging
+            .to_str()
+            .ok_or_else(|| "staging path must be valid UTF-8".to_string())?
+            .to_string();
+        Ok(Self {
+            argv: vec![
+                "python3".into(),
+                "-B".into(),
+                hook_s,
+                "extract".into(),
+                "--staging-root".into(),
+                staging_s,
+                "--".into(),
+                arc_s,
+                member.clone(),
+            ],
+            member,
+            size: entry.size,
+            staging_root: staging,
+            previous_entries,
+        })
+    }
+
+    /// Argument list to pass directly to a process launcher, without a shell.
+    pub fn argv(&self) -> &[String] {
+        &self.argv
+    }
+
+    /// Evaluate the completed command. A missing exit code means the process was terminated.
+    pub fn evaluate(&self, exit_code: Option<i32>, stdout: &[u8]) -> ArchiveExtractGate {
+        match self.check_result(exit_code, stdout) {
+            Ok(gate) => gate,
+            Err(reason) => ArchiveExtractGate::Blocked { reason },
+        }
+    }
+
+    fn check_result(
+        &self,
+        exit_code: Option<i32>,
+        stdout: &[u8],
+    ) -> Result<ArchiveExtractGate, String> {
+        match exit_code {
+            Some(0) => {}
+            Some(1) => return Err("blocked by scanner verdict: malicious".into()),
+            Some(3) => return Err("archive member could not be fully scanned".into()),
+            Some(code) => return Err(format!("archive extraction failed with exit status {code}")),
+            None => return Err("archive extraction did not complete".into()),
+        }
+        if stdout.len() > MAX_ARCHIVE_HOOK_JSON_BYTES || stdout.contains(&0) {
+            return Err("archive extraction result oversized or contains NUL".into());
+        }
+        let raw = std::str::from_utf8(stdout)
+            .map_err(|_| "archive extraction result is not valid UTF-8".to_string())?;
+        let val =
+            json::parse(raw).map_err(|e| format!("invalid archive extraction result: {e}"))?;
+        let Value::Obj(ref root) = val else {
+            return Err("archive extraction result must be a JSON object".into());
+        };
+        let fields = [
+            "byte_size",
+            "extracted_path",
+            "member",
+            "schema",
+            "sha256",
+            "telemetry_enabled",
+            "verdict",
+        ];
+        if root.len() != fields.len() || fields.iter().any(|key| obj_get(root, key).is_none()) {
+            return Err("archive extraction result has missing or unexpected fields".into());
+        }
+        let string = |key: &str| -> Result<&str, String> {
+            match obj_get(root, key) {
+                Some(Value::Str(s)) => Ok(s.as_str()),
+                _ => Err(format!("archive extraction result has invalid {key}")),
+            }
+        };
+        if string("schema")? != ARCHIVE_HOOK_SCHEMA {
+            return Err("unexpected archive hook schema".into());
+        }
+        if !matches!(obj_get(root, "telemetry_enabled"), Some(Value::Bool(false))) {
+            return Err("archive hook telemetry_enabled must be false".into());
+        }
+        let verdict = string("verdict")?;
+        if verdict != "clean" {
+            let safe_verdict = clean_title(verdict);
+            return Err(format!("blocked by scanner verdict: {safe_verdict}"));
+        }
+        if string("member")? != self.member {
+            return Err("archive extraction result is for a different member".into());
+        }
+        let size = match obj_get(root, "byte_size") {
+            Some(Value::Int(Some(n))) => {
+                u64::try_from(*n).map_err(|_| "invalid extracted member size".to_string())?
+            }
+            _ => return Err("invalid extracted member size".into()),
+        };
+        if size != self.size {
+            return Err("extracted member size does not match the archive listing".into());
+        }
+        let extracted = string("extracted_path")?;
+        if extracted.is_empty() {
+            return Err("staged file is missing".into());
+        }
+        let path = Path::new(extracted);
+        let _ = validate_safe_absolute_file_path(path)?;
+        let sha256 = string("sha256")?;
+        let gate = evaluate_pre_extract_verdict(verdict, path, sha256);
+        if matches!(gate, ArchiveExtractGate::Blocked { .. }) {
+            return Ok(gate);
+        }
+
+        let _ = staging_entries(&self.staging_root)?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| "staged file has no parent directory".to_string())?;
+        let private_name = parent.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let suffix = private_name.strip_prefix("wcos-arc-").unwrap_or("");
+        let expected_name = self.member.rsplit('/').next().unwrap_or("");
+        if parent.parent() != Some(self.staging_root.as_path())
+            || suffix.is_empty()
+            || path.file_name().and_then(|n| n.to_str()) != Some(expected_name)
+        {
+            return Err("staged file is outside the expected staging location".into());
+        }
+        let rebuilt = self.staging_root.join(private_name).join(expected_name);
+        if rebuilt.to_str() != Some(extracted) {
+            return Err("staged file path is not canonical".into());
+        }
+        if self.previous_entries.iter().any(|p| p == parent) {
+            return Err("staged file is not in a new staging directory".into());
+        }
+        let meta = require_regular_file(path)?;
+        if meta.len() != size {
+            return Err("staged file size does not match the extraction result".into());
+        }
+        Ok(gate)
+    }
+}
+
+impl FilesTab {
+    /// Plan extraction of one member from the archive currently open in this tab.
+    pub fn plan_archive_extract(
+        &self,
+        hook_script: &Path,
+        listing: &ArchiveListing,
+        selected_member: &str,
+        staging_root: &Path,
+    ) -> Result<ArchiveExtractPlan, String> {
+        let archive = self
+            .archive_path
+            .as_deref()
+            .ok_or_else(|| "this tab is not browsing an archive".to_string())?;
+        ArchiveExtractPlan::new(hook_script, archive, listing, selected_member, staging_root)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
