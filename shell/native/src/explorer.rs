@@ -272,12 +272,324 @@ struct ArchiveScanUi {
     explorer: std::rc::Weak<Explorer>,
     reveal: gtk::Button,
     revealed: RefCell<Option<RevealedArchive>>,
+    dialog: glib::object::WeakRef<gtk::Window>,
+    save: gtk::Button,
+    save_status: gtk::Label,
+    save_dialog: RefCell<Option<gtk::Window>>,
+    saving: RefCell<Option<wcos_shell::files_tabs_archive::archive_extract::ArchiveSaveCopy>>,
     rendered: RefCell<Option<wcos_shell::files_tabs_archive::archive_extract::ArchiveScanState>>,
 }
 
 struct RevealedArchive {
     root: PathBuf,
     previous: Place,
+}
+
+struct ArchiveSaveBrowser {
+    folder: gtk::Entry,
+    folders: gtk::Box,
+    message: gtk::Label,
+}
+
+impl ArchiveSaveBrowser {
+    fn load(self: &Rc<Self>, path: &Path) {
+        self.folder.set_text(&path.to_string_lossy());
+        while let Some(child) = self.folders.first_child() {
+            self.folders.remove(&child);
+        }
+        self.message.set_text("");
+        let entries = match fs::read_dir(path) {
+            Ok(entries) if path.is_absolute() => entries,
+            _ => {
+                self.message.set_text(
+                    "This folder cannot be shown. Enter an existing absolute folder path.",
+                );
+                return;
+            }
+        };
+        let mut dirs = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !kind.is_dir() || kind.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            dirs.push((name.to_string(), entry.path()));
+        }
+        dirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        for (name, dir) in dirs.into_iter().take(500) {
+            let button = gtk::Button::with_label(&clean(&name, 255));
+            button.set_has_frame(false);
+            if let Some(label) = button.child().and_downcast::<gtk::Label>() {
+                label.set_xalign(0.0);
+            }
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                if let Some(browser) = weak.upgrade() {
+                    browser.load(&dir);
+                }
+            });
+            self.folders.append(&button);
+        }
+    }
+}
+
+fn archive_save_label(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.set_use_markup(false);
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label
+}
+
+impl ArchiveScanUi {
+    fn dismiss_save_dialog(&self) {
+        let dialog = self.save_dialog.borrow_mut().take();
+        if let Some(dialog) = dialog {
+            dialog.destroy();
+        }
+    }
+
+    fn set_save_status(&self, text: &str) {
+        self.save_status.set_text(text);
+        self.save_status.set_visible(!text.is_empty());
+    }
+
+    fn poll_save(&self) {
+        let result = {
+            let saving = self.saving.borrow();
+            match saving.as_ref() {
+                Some(save) => save.poll(),
+                None => return,
+            }
+        };
+        let Some(result) = result else {
+            return;
+        };
+        *self.saving.borrow_mut() = None;
+        match result {
+            Ok(path) => {
+                self.set_save_status(&format!(
+                    "Saved a verified copy to {}. It has not been opened.",
+                    wcos_shell::files_tabs_archive::archive_extract::display_path(&path)
+                ));
+                if let Some(explorer) = self.explorer.upgrade() {
+                    let current = explorer.current_folder();
+                    if current.as_deref().is_some() && current.as_deref() == path.parent() {
+                        let selected: Vec<PathBuf> =
+                            explorer.selected().into_iter().map(|r| r.path).collect();
+                        explorer.reload();
+                        for pos in 0..explorer.selection.n_items() {
+                            if explorer
+                                .row_at(pos)
+                                .is_some_and(|r| selected.contains(&r.path))
+                            {
+                                explorer.selection.select_item(pos, false);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(reason) => {
+                self.set_save_status(&format!(
+                    "Copy not saved: {}",
+                    clean(&wcos_shell::text::scrub_user_path(&reason), 500)
+                ));
+            }
+        }
+    }
+
+    fn choose_save_destination(self: &Rc<Self>) {
+        use wcos_shell::files_tabs_archive::archive_extract::{save_destination, ArchiveScanState};
+        if self.closed.get() || self.saving.borrow().is_some() {
+            return;
+        }
+        if let Some(existing) = self.save_dialog.borrow().as_ref() {
+            existing.present();
+            return;
+        }
+        let target = {
+            let job = self.job.borrow();
+            match job.as_ref() {
+                Some(job) => job.reveal_target(),
+                None => Err("only a clean staged file can be saved".into()),
+            }
+        };
+        let target = match target {
+            Ok(t) => t,
+            Err(reason) => {
+                self.refresh();
+                self.set_save_status(&format!(
+                    "Copy not saved: {}",
+                    clean(&wcos_shell::text::scrub_user_path(&reason), 500)
+                ));
+                return;
+            }
+        };
+        let Some(parent) = self.dialog.upgrade() else {
+            return;
+        };
+        let chooser = gtk::Window::builder()
+            .transient_for(&parent)
+            .destroy_with_parent(true)
+            .modal(false)
+            .title("Save a copy")
+            .default_width(560)
+            .default_height(480)
+            .build();
+        chooser.add_css_class("wcos-files");
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        root.set_margin_top(14);
+        root.set_margin_bottom(14);
+        root.set_margin_start(14);
+        root.set_margin_end(14);
+        root.append(&archive_save_label(
+            "Choose a folder and a new file name. Existing files are never replaced.",
+        ));
+        root.append(&archive_save_label("Destination folder"));
+        let folder = gtk::Entry::new();
+        folder.set_hexpand(true);
+        folder.update_property(&[gtk::accessible::Property::Label("Destination folder")]);
+        let up = gtk::Button::with_label("Up one folder");
+        let folder_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        folder_row.append(&folder);
+        folder_row.append(&up);
+        root.append(&folder_row);
+
+        let folders = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let scroll = gtk::ScrolledWindow::new();
+        scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+        scroll.set_vexpand(true);
+        scroll.set_child(Some(&folders));
+        root.append(&scroll);
+
+        root.append(&archive_save_label("File name"));
+        let name = gtk::Entry::new();
+        name.update_property(&[gtk::accessible::Property::Label("File name")]);
+        name.set_text(
+            &target
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        );
+        root.append(&name);
+        let message = archive_save_label("");
+        root.append(&message);
+
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk::Align::End);
+        let cancel = gtk::Button::with_label("Cancel");
+        let confirm = gtk::Button::with_label("Save copy");
+        confirm.add_css_class("wcos-action");
+        buttons.append(&cancel);
+        buttons.append(&confirm);
+        root.append(&buttons);
+        chooser.set_child(Some(&root));
+
+        let browser = Rc::new(ArchiveSaveBrowser {
+            folder: folder.clone(),
+            folders,
+            message: message.clone(),
+        });
+        let initial = self
+            .preview
+            .original_archive_folder()
+            .or_else(|| self.explorer.upgrade().map(|e| e.home.clone()))
+            .unwrap_or_default();
+        browser.load(&initial);
+
+        let b = browser.clone();
+        up.connect_clicked(move |_| {
+            let current = PathBuf::from(b.folder.text().as_str());
+            if let Some(parent) = current.parent() {
+                b.load(parent);
+            }
+        });
+        let b = browser.clone();
+        folder.connect_activate(move |entry| {
+            b.load(Path::new(entry.text().as_str()));
+        });
+
+        let weak = Rc::downgrade(self);
+        cancel.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.dismiss_save_dialog();
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        let source = target.path.clone();
+        confirm.connect_clicked(move |_| {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if ui.closed.get() || ui.saving.borrow().is_some() {
+                return;
+            }
+            let destination = match save_destination(
+                Path::new(folder.text().as_str()),
+                name.text().as_str(),
+            ) {
+                Ok(path) => path,
+                Err(reason) => {
+                    message.set_text(&clean(&reason, 500));
+                    return;
+                }
+            };
+            let started = {
+                let job = ui.job.borrow();
+                match job.as_ref() {
+                    Some(job)
+                        if matches!(job.state(), ArchiveScanState::Clean { ref path, .. } if path == &source) =>
+                    {
+                        job.start_save_copy(&destination)
+                    }
+                    _ => Err("only a clean staged file can be saved".into()),
+                }
+            };
+            match started {
+                Ok(save) => {
+                    *ui.saving.borrow_mut() = Some(save);
+                    ui.dismiss_save_dialog();
+                    ui.set_save_status("Saving and verifying the copy…");
+                    ui.refresh();
+                }
+                Err(reason) => {
+                    message.set_text(&format!(
+                        "Copy not saved: {}",
+                        clean(&wcos_shell::text::scrub_user_path(&reason), 500)
+                    ));
+                    ui.refresh();
+                }
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        chooser.connect_destroy(move |window| {
+            if let Some(ui) = weak.upgrade() {
+                let same = ui
+                    .save_dialog
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|d| d == window);
+                if same {
+                    *ui.save_dialog.borrow_mut() = None;
+                }
+            }
+        });
+        *self.save_dialog.borrow_mut() = Some(chooser.clone());
+        chooser.present();
+    }
 }
 
 impl ArchiveScanUi {
@@ -451,6 +763,7 @@ impl ArchiveScanUi {
         if self.closed.get() {
             return;
         }
+        self.poll_save();
         self.leave_removed_folder(false);
         let current = {
             let job = self.job.borrow();
@@ -459,6 +772,8 @@ impl ArchiveScanUi {
         };
         let Some((state, command, has_files)) = current else {
             self.reveal.set_sensitive(false);
+            self.save.set_sensitive(false);
+            self.dismiss_save_dialog();
             self.list.set_sensitive(true);
             self.scan.set_sensitive(self.selected().is_some());
             self.cancel.set_sensitive(false);
@@ -473,12 +788,17 @@ impl ArchiveScanUi {
             state,
             ArchiveScanState::Running | ArchiveScanState::Cancelling
         );
-        self.reveal
-            .set_sensitive(matches!(state, ArchiveScanState::Clean { .. }));
-        self.list.set_sensitive(!busy);
+        let saving = self.saving.borrow().is_some();
+        let clean_state = matches!(state, ArchiveScanState::Clean { .. });
+        self.reveal.set_sensitive(clean_state);
+        self.save.set_sensitive(clean_state && !saving);
+        if !clean_state {
+            self.dismiss_save_dialog();
+        }
+        self.list.set_sensitive(!busy && !saving);
         let replaceable = !has_files || matches!(state, ArchiveScanState::Clean { .. });
         self.scan
-            .set_sensitive(!busy && replaceable && self.selected().is_some());
+            .set_sensitive(!busy && !saving && replaceable && self.selected().is_some());
         self.cancel.set_sensitive(
             matches!(
                 state,
@@ -545,6 +865,8 @@ impl ArchiveScanUi {
         *job = None;
         *self.rendered.borrow_mut() = None;
         drop(job);
+        self.dismiss_save_dialog();
+        self.set_save_status("");
         self.leave_removed_folder(true);
         true
     }
@@ -587,6 +909,7 @@ impl ArchiveScanUi {
                 }
             }
         }
+        self.dismiss_save_dialog();
         self.leave_removed_folder(true);
         self.closed.set(true);
         self.staged.set_text("");
@@ -619,9 +942,15 @@ fn attach_archive_scan(
     let cancel = gtk::Button::with_label("Cancel extraction");
     let reveal = gtk::Button::with_label("Show in folder");
     reveal.set_sensitive(false);
+    let save = gtk::Button::with_label("Save a copy");
+    save.set_sensitive(false);
+    let save_status = archive_save_label("");
+    save_status.set_visible(false);
+    root.append(&save_status);
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     actions.append(&scan);
     actions.append(&reveal);
+    actions.append(&save);
     actions.append(&cancel);
     root.append(&actions);
 
@@ -638,6 +967,11 @@ fn attach_archive_scan(
         explorer: Rc::downgrade(explorer),
         reveal: reveal.clone(),
         revealed: RefCell::new(None),
+        dialog: dialog.downgrade(),
+        save: save.clone(),
+        save_status,
+        save_dialog: RefCell::new(None),
+        saving: RefCell::new(None),
         rendered: RefCell::new(None),
     });
 
@@ -673,6 +1007,13 @@ fn attach_archive_scan(
     reveal.connect_clicked(move |_| {
         if let Some(ui) = weak.upgrade() {
             ui.show_in_folder();
+        }
+    });
+
+    let weak = Rc::downgrade(&ui);
+    save.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.choose_save_destination();
         }
     });
 

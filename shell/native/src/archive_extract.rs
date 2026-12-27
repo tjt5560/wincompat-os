@@ -39,6 +39,9 @@ struct State {
     directory: Option<PathBuf>,
     result: ArchiveScanState,
     command: Option<String>,
+    scanned_sha256: Option<String>,
+    staging_base: PathBuf,
+    saving: bool,
 }
 
 struct Shared {
@@ -291,6 +294,9 @@ impl ArchiveExtractPreview {
                 directory: None,
                 result: ArchiveScanState::Running,
                 command: None,
+                scanned_sha256: None,
+                staging_base: request.base.clone(),
+                saving: false,
             }),
             changed: Condvar::new(),
         });
@@ -581,7 +587,10 @@ fn execute(request: &Request, shared: &Shared) -> Result<ArchiveScanState, Strin
         return Err("the scanner detected a threat. This member remains blocked.".into());
     }
     match plan.evaluate(status.code(), &out.bytes) {
-        ArchiveExtractGate::Allowed { extracted_path, .. } => {
+        ArchiveExtractGate::Allowed {
+            extracted_path,
+            sha256,
+        } => {
             let entries = staging_entries(&directory)?;
             let parent = extracted_path.parent();
             let single = entries.len() == 1 && entries.first().map(PathBuf::as_path) == parent;
@@ -595,6 +604,7 @@ fn execute(request: &Request, shared: &Shared) -> Result<ArchiveScanState, Strin
             if !single || !private {
                 return Err("the archive scan hook left unexpected staging files".into());
             }
+            shared.lock().scanned_sha256 = Some(sha256);
             Ok(ArchiveScanState::Clean {
                 path: extracted_path,
                 size: plan.size,
@@ -618,4 +628,606 @@ fn execute(request: &Request, shared: &Shared) -> Result<ArchiveScanState, Strin
 /// Display a staged path without exposing the user's home directory.
 pub fn display_path(path: &Path) -> String {
     preview_display(&path.to_string_lossy())
+}
+
+#[cfg(target_arch = "aarch64")]
+const SAVE_NOFOLLOW: i32 = 0o100000;
+#[cfg(not(target_arch = "aarch64"))]
+const SAVE_NOFOLLOW: i32 = 0o400000;
+#[cfg(target_arch = "aarch64")]
+const SAVE_DIRECTORY: i32 = 0o40000;
+#[cfg(not(target_arch = "aarch64"))]
+const SAVE_DIRECTORY: i32 = 0o200000;
+const SAVE_NONBLOCK: i32 = 0o4000;
+
+/// Build a destination from a folder and a single file name chosen by the user.
+pub fn save_destination(folder: &Path, name: &str) -> Result<PathBuf, String> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.chars().any(char::is_control)
+    {
+        return Err("enter a file name without folders or control characters".into());
+    }
+    let destination = folder.join(name);
+    let _ = validate_save_destination(&destination)?;
+    Ok(destination)
+}
+
+fn validate_save_destination(path: &Path) -> Result<(&Path, &std::ffi::OsStr), String> {
+    use std::path::Component;
+    let text = path
+        .to_str()
+        .ok_or_else(|| "the destination must be a valid UTF-8 path".to_string())?;
+    if !path.is_absolute()
+        || text.len() > 4096
+        || text.chars().any(char::is_control)
+        || text.ends_with('/')
+        || text.split('/').any(|part| part == "." || part == "..")
+        || path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return Err("choose an absolute destination without path traversal".into());
+    }
+    for prefix in ["/dev", "/proc", "/sys"] {
+        if path.starts_with(prefix) {
+            return Err("choose a destination outside system folders".into());
+        }
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| "the destination has no folder".to_string())?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| "the destination has no file name".to_string())?;
+    Ok((parent, name))
+}
+
+fn anchored(dir: &fs::File, name: &std::ffi::OsStr) -> PathBuf {
+    use std::os::fd::AsRawFd;
+    PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name)
+}
+
+fn identity(meta: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
+/// Open every directory component without following symbolic links.
+fn open_save_directory(path: &Path, forbidden: &[(u64, u64)]) -> Result<fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+    let open = |p: &Path| {
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(SAVE_NOFOLLOW | SAVE_DIRECTORY)
+            .open(p)
+            .map_err(|_| {
+                "the destination folder is missing, inaccessible, or a symbolic link".to_string()
+            })
+    };
+    if !path.is_absolute() {
+        return Err("the destination folder must be absolute".into());
+    }
+    let mut dir = open(Path::new("/"))?;
+    for component in path.components() {
+        match component {
+            Component::RootDir => {}
+            Component::Normal(name) => {
+                let next = anchored(&dir, name);
+                let meta = fs::symlink_metadata(&next)
+                    .map_err(|_| "the destination folder is missing or inaccessible".to_string())?;
+                if !meta.is_dir() || meta.file_type().is_symlink() {
+                    return Err("the destination folder is a symbolic link or not a folder".into());
+                }
+                let opened = open(&next)?;
+                let actual = opened
+                    .metadata()
+                    .map_err(|_| "could not check the destination folder".to_string())?;
+                if identity(&meta) != identity(&actual) {
+                    return Err("the destination folder changed".into());
+                }
+                dir = opened;
+            }
+            _ => return Err("path traversal in the destination was rejected".into()),
+        }
+        let meta = dir
+            .metadata()
+            .map_err(|_| "could not check the destination folder".to_string())?;
+        if forbidden.contains(&identity(&meta)) {
+            return Err("choose a destination outside the temporary staging folder".into());
+        }
+    }
+    Ok(dir)
+}
+
+fn open_save_read(path: &Path) -> Result<fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(SAVE_NOFOLLOW | SAVE_NONBLOCK)
+        .open(path)
+        .map_err(|_| "could not read the file without following a symbolic link".to_string())?;
+    let meta = file
+        .metadata()
+        .map_err(|_| "could not check the file".to_string())?;
+    if !meta.is_file() {
+        return Err("the file is not a regular file".into());
+    }
+    Ok(file)
+}
+
+struct Sha256 {
+    h: [u32; 8],
+    block: Vec<u8>,
+    bytes: u64,
+}
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+impl Sha256 {
+    fn new() -> Self {
+        Self {
+            h: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            block: Vec::with_capacity(64),
+            bytes: 0,
+        }
+    }
+
+    fn compress(&mut self) {
+        let mut w: Vec<u32> = Vec::with_capacity(64);
+        for chunk in self.block.chunks_exact(4) {
+            let mut word = [0u8; 4];
+            word.copy_from_slice(chunk);
+            w.push(u32::from_be_bytes(word));
+        }
+        for i in 16..64usize {
+            let get = |n: usize| w.get(n).copied().unwrap_or(0);
+            let x = get(i.saturating_sub(15));
+            let y = get(i.saturating_sub(2));
+            let s0 = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
+            let s1 = y.rotate_right(17) ^ y.rotate_right(19) ^ (y >> 10);
+            let next = get(i.saturating_sub(16))
+                .wrapping_add(s0)
+                .wrapping_add(get(i.saturating_sub(7)))
+                .wrapping_add(s1);
+            w.push(next);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.h;
+        for (k, word) in SHA256_K.iter().zip(w.iter()) {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(*k)
+                .wrapping_add(*word);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (state, value) in self.h.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *state = state.wrapping_add(value);
+        }
+        self.block.clear();
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        self.bytes = self.bytes.wrapping_add(data.len() as u64);
+        for byte in data {
+            self.block.push(*byte);
+            if self.block.len() == 64 {
+                self.compress();
+            }
+        }
+    }
+
+    fn finish(mut self) -> String {
+        let bits = self.bytes.wrapping_mul(8);
+        self.block.push(0x80);
+        if self.block.len() > 56 {
+            while self.block.len() < 64 {
+                self.block.push(0);
+            }
+            self.compress();
+        }
+        while self.block.len() < 56 {
+            self.block.push(0);
+        }
+        self.block.extend_from_slice(&bits.to_be_bytes());
+        self.compress();
+        let mut out = String::with_capacity(64);
+        for value in self.h {
+            out.push_str(&format!("{value:08x}"));
+        }
+        out
+    }
+}
+
+struct PendingCopy {
+    path: PathBuf,
+    id: (u64, u64),
+    active: bool,
+}
+
+impl PendingCopy {
+    fn rollback(&mut self) -> Result<(), String> {
+        if !self.active {
+            return Ok(());
+        }
+        match fs::symlink_metadata(&self.path) {
+            Ok(meta) if identity(&meta) == self.id => {
+                fs::remove_file(&self.path)
+                    .map_err(|_| "could not remove the incomplete saved copy".to_string())?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(
+                    "the destination changed and the incomplete copy could not be removed safely"
+                        .into(),
+                )
+            }
+            Err(_) => return Err("could not remove the incomplete saved copy".into()),
+        }
+        self.active = false;
+        Ok(())
+    }
+}
+
+impl Drop for PendingCopy {
+    fn drop(&mut self) {
+        let _ = self.rollback();
+    }
+}
+
+fn hash_saved_file(file: &mut fs::File, shared: &Shared, size: u64) -> Result<String, String> {
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        if shared.cancelled() {
+            return Err("saving the copy was cancelled".into());
+        }
+        let n = file
+            .read(&mut buf)
+            .map_err(|_| "could not read the file to verify its SHA-256".to_string())?;
+        if n == 0 {
+            break;
+        }
+        let chunk = buf
+            .get(..n)
+            .ok_or_else(|| "could not read the file".to_string())?;
+        total = total.saturating_add(n as u64);
+        if total > size {
+            return Err("the file size does not match the scanned file".into());
+        }
+        hash.update(chunk);
+    }
+    if total != size {
+        return Err("the file size does not match the scanned file".into());
+    }
+    Ok(hash.finish())
+}
+
+struct SaveRequest {
+    source: PathBuf,
+    root: PathBuf,
+    base: PathBuf,
+    destination: PathBuf,
+    size: u64,
+    sha256: String,
+}
+
+/// Background save. The result is the verified destination path.
+pub struct ArchiveSaveCopy {
+    receiver: Receiver<Result<PathBuf, String>>,
+}
+
+impl ArchiveSaveCopy {
+    pub fn poll(&self) -> Option<Result<PathBuf, String>> {
+        match self.receiver.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some(Err("saving the copy stopped unexpectedly".into()))
+            }
+        }
+    }
+
+    pub fn wait(self) -> Result<PathBuf, String> {
+        self.receiver
+            .recv()
+            .unwrap_or_else(|_| Err("saving the copy stopped unexpectedly".into()))
+    }
+}
+
+impl ArchiveScanJob {
+    /// Save a clean staged file to a new destination. Never replaces an existing file.
+    pub fn save_copy(&self, destination: &Path) -> Result<PathBuf, String> {
+        self.start_save_copy(destination)?.wait()
+    }
+
+    pub fn start_save_copy(&self, destination: &Path) -> Result<ArchiveSaveCopy, String> {
+        let _ = self.reveal_target()?;
+        let request = {
+            let mut s = self.shared.lock();
+            if s.cancelled {
+                return Err("only a clean staged file can be saved".into());
+            }
+            if s.saving {
+                return Err("a copy is already being saved".into());
+            }
+            let (source, size) = match &s.result {
+                ArchiveScanState::Clean { path, size } => (path.clone(), *size),
+                _ => return Err("only a clean staged file can be saved".into()),
+            };
+            let request = SaveRequest {
+                source,
+                root: s
+                    .directory
+                    .clone()
+                    .ok_or_else(|| "the staged file is missing".to_string())?,
+                base: s.staging_base.clone(),
+                destination: destination.to_path_buf(),
+                size,
+                sha256: s
+                    .scanned_sha256
+                    .clone()
+                    .ok_or_else(|| "the scanned file has no SHA-256".to_string())?,
+            };
+            s.saving = true;
+            s.worker_done = false;
+            request
+        };
+        let (sender, receiver) = mpsc::channel();
+        let shared = self.shared.clone();
+        let spawned = std::thread::Builder::new()
+            .name("wcos-archive-save".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    save_worker(&request, &shared)
+                }))
+                .unwrap_or_else(|_| Err("saving the copy stopped unexpectedly".into()));
+                // save_worker completes the shared state itself. If it panicked, finish here.
+                {
+                    let mut s = shared.lock();
+                    if s.saving {
+                        finish_save(&mut s);
+                        shared.changed.notify_all();
+                    }
+                }
+                let _ = sender.send(result);
+            });
+        if spawned.is_err() {
+            let mut s = self.shared.lock();
+            finish_save(&mut s);
+            self.shared.changed.notify_all();
+            return Err("the save worker could not start".into());
+        }
+        Ok(ArchiveSaveCopy { receiver })
+    }
+}
+
+fn finish_save(s: &mut State) {
+    s.saving = false;
+    s.worker_done = true;
+    if s.cancelled {
+        s.result = match cleanup(s) {
+            Ok(()) => ArchiveScanState::Cancelled,
+            Err(e) => ArchiveScanState::Blocked(e),
+        };
+    }
+}
+
+fn save_worker(request: &SaveRequest, shared: &Shared) -> Result<PathBuf, String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // Directory handles are declared first so they remain open while the pending copy is removed.
+    let mut destination_dir: Option<fs::File> = None;
+    let mut pending: Option<PendingCopy> = None;
+    let outcome = (|| -> Result<(), String> {
+        let (parent, name) = validate_save_destination(&request.destination)?;
+        let mut forbidden = Vec::new();
+        for p in [&request.base, &request.root] {
+            let meta =
+                fs::symlink_metadata(p).map_err(|_| "the staging folder is missing".to_string())?;
+            forbidden.push(identity(&meta));
+        }
+        if request.destination.starts_with(&request.base)
+            || request.destination.starts_with(&request.root)
+        {
+            return Err("choose a destination outside the temporary staging folder".into());
+        }
+        let dir = open_save_directory(parent, &forbidden)?;
+        let dir_id = identity(
+            &dir.metadata()
+                .map_err(|_| "could not check the destination folder".to_string())?,
+        );
+        let target = anchored(&dir, name);
+        destination_dir = Some(dir);
+
+        let source_parent = request
+            .source
+            .parent()
+            .ok_or_else(|| "the staged file has no folder".to_string())?;
+        let source_name = request
+            .source
+            .file_name()
+            .ok_or_else(|| "the staged file has no name".to_string())?;
+        let source_dir = open_save_directory(source_parent, &[])?;
+        let source = anchored(&source_dir, source_name);
+        let mut input = open_save_read(&source)?;
+        let input_meta = input
+            .metadata()
+            .map_err(|_| "could not check the staged file".to_string())?;
+        if input_meta.len() != request.size {
+            return Err("the staged file is missing or has changed".into());
+        }
+        if shared.cancelled() {
+            return Err("saving the copy was cancelled".into());
+        }
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(SAVE_NOFOLLOW)
+            .open(&target)
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    "the destination already exists. Choose another name.".to_string()
+                } else {
+                    "could not create the destination file".to_string()
+                }
+            })?;
+        let created = match output.metadata() {
+            Ok(meta) => meta,
+            Err(_) => {
+                let _ = fs::remove_file(&target);
+                return Err("could not check the destination file".into());
+            }
+        };
+        pending = Some(PendingCopy {
+            path: target.clone(),
+            id: identity(&created),
+            active: true,
+        });
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            if shared.cancelled() {
+                return Err("saving the copy was cancelled".into());
+            }
+            let n = input
+                .read(&mut buf)
+                .map_err(|_| "could not read the staged file".to_string())?;
+            if n == 0 {
+                break;
+            }
+            total = total.saturating_add(n as u64);
+            if total > request.size {
+                return Err("the staged file changed after it was scanned".into());
+            }
+            let chunk = buf
+                .get(..n)
+                .ok_or_else(|| "could not read the staged file".to_string())?;
+            output
+                .write_all(chunk)
+                .map_err(|_| "could not write the copy to the destination".to_string())?;
+        }
+        output
+            .sync_all()
+            .map_err(|_| "could not write the copy to the destination".to_string())?;
+        drop(output);
+
+        let mut saved = open_save_read(&target)?;
+        let saved_meta = saved
+            .metadata()
+            .map_err(|_| "could not check the saved copy".to_string())?;
+        if identity(&saved_meta) != identity(&created) {
+            return Err("the destination changed while saving".into());
+        }
+        let saved_hash = hash_saved_file(&mut saved, shared, request.size)?;
+        if saved_hash != request.sha256 {
+            return Err("the saved copy does not match the scanned file's SHA-256".into());
+        }
+        let mut original = open_save_read(&source)?;
+        let original_meta = original
+            .metadata()
+            .map_err(|_| "could not check the staged file".to_string())?;
+        if identity(&original_meta) != identity(&input_meta)
+            || hash_saved_file(&mut original, shared, request.size)? != request.sha256
+        {
+            return Err("the staged file changed after it was scanned".into());
+        }
+        let current_source = fs::symlink_metadata(&request.source)
+            .map_err(|_| "the staged file is missing or has changed".to_string())?;
+        if !current_source.is_file() || identity(&current_source) != identity(&input_meta) {
+            return Err("the staged file changed after it was scanned".into());
+        }
+        let checked_source_dir = open_save_directory(source_parent, &[])?;
+        let checked_source_meta = checked_source_dir
+            .metadata()
+            .map_err(|_| "could not check the staging folder".to_string())?;
+        let source_dir_meta = source_dir
+            .metadata()
+            .map_err(|_| "could not check the staging folder".to_string())?;
+        if identity(&checked_source_meta) != identity(&source_dir_meta) {
+            return Err("the staging folder changed while saving".into());
+        }
+        let current_dir = open_save_directory(parent, &forbidden)?;
+        let current_meta = current_dir
+            .metadata()
+            .map_err(|_| "could not check the destination folder".to_string())?;
+        let final_meta = fs::symlink_metadata(&target)
+            .map_err(|_| "the destination changed while saving".to_string())?;
+        if identity(&current_meta) != dir_id
+            || !final_meta.is_file()
+            || identity(&final_meta) != identity(&created)
+        {
+            return Err("the destination changed while saving".into());
+        }
+        Ok(())
+    })();
+
+    let mut s = shared.lock();
+    let mut result = outcome;
+    if s.cancelled {
+        result = Err("saving the copy was cancelled".into());
+    }
+    match result {
+        Ok(()) => {
+            if let Some(copy) = pending.as_mut() {
+                copy.active = false;
+            }
+            finish_save(&mut s);
+            shared.changed.notify_all();
+            Ok(request.destination.clone())
+        }
+        Err(mut reason) => {
+            if let Some(copy) = pending.as_mut() {
+                if let Err(e) = copy.rollback() {
+                    reason = format!("{reason}; {e}");
+                }
+            }
+            drop(pending);
+            drop(destination_dir);
+            finish_save(&mut s);
+            shared.changed.notify_all();
+            Err(reason)
+        }
+    }
+}
+
+impl ArchiveExtractPreview {
+    pub fn original_archive_folder(&self) -> Option<PathBuf> {
+        self.tab
+            .archive_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(Path::to_path_buf)
+    }
 }
