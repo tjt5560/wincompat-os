@@ -947,6 +947,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.peloader-uia-offline-contract",
         "security.broker-receipts-preflight-contract",
         "shell.archive-save-copy-safety-contract",
+        "shell.system-check-compare-safety-contract",
+        "compat.peloader-gdiplus-image-text-contract",
         "security.scanner-receipts-preflight-contract",
         "kernel.stage-firmware-verify-staged-contract",
         "testing.scanner-cli-receipts-integration-contract",
