@@ -141,6 +141,12 @@ static int wt_is_path_delim(unsigned char c)
            c == '\'' || c == '"' || c == ')';
 }
 
+static int wt_is_root_boundary(unsigned char c)
+{
+    return !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+             (c >= '0' && c <= '9') || c == '_' || c == '-');
+}
+
 static void scrub_user_path_utf8(const char *src, char *out, size_t outsz)
 {
     if (!out || outsz == 0) return;
@@ -151,7 +157,7 @@ static void scrub_user_path_utf8(const char *src, char *out, size_t outsz)
     size_t pos = 0;
     while (*s && pos + 1 < outsz) {
         int matched = 0;
-        if (s == src || wt_is_path_delim((unsigned char)s[-1]) || s[-1] == '(' || s[-1] == '[' || s[-1] == ':') {
+        if (s == src || wt_is_path_delim((unsigned char)s[-1]) || s[-1] == '(' || s[-1] == '[' || s[-1] == '{' || s[-1] == ':') {
             unsigned char d0 = (unsigned char)s[0];
             if (((d0 >= 'A' && d0 <= 'Z') || (d0 >= 'a' && d0 <= 'z')) && s[1] == ':' &&
                 (s[2] == '\\' || s[2] == '/')) {
@@ -206,7 +212,7 @@ static void scrub_user_path_utf8(const char *src, char *out, size_t outsz)
             if (!matched && s[0] == '/' &&
                 (s[1] == 'r' || s[1] == 'R') && (s[2] == 'o' || s[2] == 'O') &&
                 (s[3] == 'o' || s[3] == 'O') && (s[4] == 't' || s[4] == 'T') &&
-                (s[5] == '\0' || wt_is_path_delim((unsigned char)s[5]) || s[5] == ':' || s[5] == ']')) {
+                wt_is_root_boundary((unsigned char)s[5])) {
                 const char *rep = "/<user-dir>";
                 size_t rlen = strlen(rep);
                 if (pos + rlen >= outsz) rlen = outsz - 1 - pos;

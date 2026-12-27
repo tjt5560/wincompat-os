@@ -449,7 +449,13 @@ static int is_prefix_boundary(const char *base, const char *s)
     if (s == base) return 1;
     unsigned char prev = (unsigned char)s[-1];
     return prev == '/' || prev == '\\' || prev == ' ' || prev == '\t' || prev == '\'' ||
-           prev == '"' || prev == '(' || prev == ':';
+           prev == '"' || prev == '(' || prev == '[' || prev == '{' || prev == ':';
+}
+
+static int is_root_boundary(unsigned char c)
+{
+    return !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+             (c >= '0' && c <= '9') || c == '_' || c == '-');
 }
 
 static int match_win_users_prefix(const char *s, const char **after_user)
@@ -510,7 +516,7 @@ static void scrub_user_path(const char *path, char *out, size_t outsz)
                     }
                 }
             }
-            if (!matched && strncasecmp(s, "/root", 5) == 0 && (s[5] == '\0' || is_path_sep_or_delim((unsigned char)s[5]))) {
+            if (!matched && strncasecmp(s, "/root", 5) == 0 && is_root_boundary((unsigned char)s[5])) {
                 const char *rep = "/<user-dir>";
                 size_t rlen = strlen(rep);
                 if (pos + rlen >= outsz) rlen = outsz - 1 - pos;
