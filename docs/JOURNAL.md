@@ -2907,3 +2907,16 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
 - 07:50 PM ET · Testing — Registered and smoke-verified Compat (`b7858349`) and Security (`3f91db35`) 19:46 EST contract suites (`suite.toml` 1,026 -> 1,028 entries), re-verified Kernel's expanded 19:46 EST suites (`2c4240e1`), and refreshed `docs/roadmap/PHASE7_SIGNOFF.md` (`5/5` exits PASS).
 - 8:36 PM ET · Kernel — Generalized bare `/root` boundary checks across all 32 tracked `kernel/**/*.sh` `_scrub_path` helpers and all 22 kernel Python scrubbers to redact `/root!` and `/root?` (any non-`[A-Za-z0-9_-]` terminator) while keeping `/rootfs` and `/root-cert.pem` unchanged. Expanded both registered Kernel bare-`/root` negative contracts in place and verified offline under `HOME=/nonexistent` with zero `PYTHONPATH`.
 - 08:36 PM ET · Testing — Fixed `testing/ci/test_suite_lint.py` `_scrub_pii` to redact case-insensitive bare `/root` (including `/root.`, `/root!`, `/root?`) and `/root/<subpath>` while preserving `/rootfs` and `/root-cert.pem`, shipped and registered `testing.suite-lint-and-testing-root-bang-question-pii-negative-contract` (`suite.toml` 1,028 -> 1,029 entries), and refreshed `docs/roadmap/PHASE7_SIGNOFF.md` (`5/5` exits PASS).
+
+## 2026-12-26 20:36 EST — Shell — Treat `!` and `?` as bare `/root` PII boundaries across Rust and Python scrubbers
+
+- **Commit:** `79646c17` (local only, DCO `-s`).
+- **Changes:**
+  - Added `'!' | '?'` to `is_root_path_boundary` in `shell/native/src/text.rs` and to the inline `/root` boundary checks in `shell/native/src/scroll.rs` and `shell/native/src/compat_report.rs`, with unit tests for `/root!` and `/ROOT?` while preserving `/rootfs` and `/root-cert.pem`.
+  - Added `!?` to the bare `/root` boundary lookahead in all 7 Shell Python scrubbers: `shell/mockup/{fonts,screenshot}.py`, `shell/spike/harness/{scoring,spike_harness}.py`, and `shell/native/tests/{atspi_nodes,live_shell_test,probe_window}.py`.
+  - Added standalone negative contract `shell/tests/test_shell_root_exclamation_question_boundary_pii_contract.py` (`0755`, `MPL-2.0`, zero `PYTHONPATH`, `HOME=/nonexistent`).
+- **Verification (offline, zero QEMU, zero network):**
+  - `cargo fmt --all --check` OK; `cargo clippy --lib --locked --offline -j2 -- -D warnings` OK.
+  - `cargo test --offline -j2`: `--lib` **309/309**, `--bin wcos-shell` **376/376**, `--bin wcos-explorer` **22/22**.
+  - `py_compile -W error::SyntaxWarning`: **8/8 OK**; 6 Shell contract suites (`-W error::ResourceWarning`): **16/16 OK (`1.018s`)**.
+  - `shell_quiet.py --scan-only`: **PASS (`8039` strings)**; `testing/docs/`: **26/26 OK**; `check_phase7_exits.py --dry-run --strict-spdx`: **5/5 PASS (`spdx=1395/1395, missing=0`)**; `json.rs` parity: **IDENTICAL**.
