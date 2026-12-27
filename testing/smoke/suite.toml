@@ -9887,3 +9887,11 @@ timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.u-and-html-entity-separator-pii-scrub-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_kernel_u_and_html_entity_separator_pii_scrub_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
