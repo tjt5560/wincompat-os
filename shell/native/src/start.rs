@@ -1715,6 +1715,21 @@ MimeType=text/plain;application/json;
     }
 
     #[test]
+    fn scrub_start_error_redacts_unicode_and_entity_separators_and_preserves_rootfs() {
+        let out = scrub_start_error_for_ui(
+            "/home%u005calice/x /home&#92;alice/x /home&bsol;alice/x /root%u005csecret.txt /root&#92;secret.txt /rootfs /root-cert.pem /rootfs%u005cetc",
+        );
+        assert!(!out.to_lowercase().contains("alice"), "leaked alice: {out}");
+        assert!(
+            !out.to_lowercase().contains("secret.txt"),
+            "leaked secret.txt: {out}"
+        );
+        assert!(out.contains("/rootfs"));
+        assert!(out.contains("/root-cert.pem"));
+        assert!(out.contains("/rootfs%u005cetc"));
+    }
+
+    #[test]
     fn scrub_start_error_redacts_literal_backslash_paths_and_preserves_rootfs() {
         let scrubbed = scrub_start_error_for_ui(
             r"Failed /home\alice/x /home\alice\Documents\notes.txt \home\alice\x /Users\alice\x \Users\alice\x /root\secret.txt; keep /rootfs /root-cert.pem /rootfs\etc",

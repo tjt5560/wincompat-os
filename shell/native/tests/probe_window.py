@@ -19,12 +19,12 @@ _USER_PATH_RE = re.compile(r"(?:[A-Za-z]:\\Users\\[^\\\s'\":,)]+|[/\\]root(?:[/\
 
 def _scrub_pii(text: str) -> str:
     raw = str(text)
-    if "%" not in raw:
+    if "%" not in raw and "&" not in raw:
         return _USER_PATH_RE.sub("<user-path>", raw)
     cur = raw
     orig_starts = list(range(len(raw) + 1))
     for _ in range(4):
-        if "%" not in cur:
+        if "%" not in cur and "&" not in cur:
             break
         decoded_chars = []
         step_starts = []
@@ -32,6 +32,47 @@ def _scrub_pii(text: str) -> str:
         i = 0
         n = len(cur)
         while i < n:
+            if cur[i] == "%" and i + 5 < n:
+                u6 = cur[i : i + 6].lower()
+                if u6 == "%u005c":
+                    decoded_chars.append("\\")
+                    step_starts.append(i)
+                    i += 6
+                    changed = True
+                    continue
+                if u6 == "%u002f":
+                    decoded_chars.append("/")
+                    step_starts.append(i)
+                    i += 6
+                    changed = True
+                    continue
+            if cur[i] == "&":
+                e5 = cur[i : i + 5].lower()
+                if e5 == "&#92;":
+                    decoded_chars.append("\\")
+                    step_starts.append(i)
+                    i += 5
+                    changed = True
+                    continue
+                if e5 in ("&#47;", "&sol;"):
+                    decoded_chars.append("/")
+                    step_starts.append(i)
+                    i += 5
+                    changed = True
+                    continue
+                e6 = cur[i : i + 6].lower()
+                if e6 in ("&#x5c;", "&bsol;"):
+                    decoded_chars.append("\\")
+                    step_starts.append(i)
+                    i += 6
+                    changed = True
+                    continue
+                if e6 == "&#x2f;":
+                    decoded_chars.append("/")
+                    step_starts.append(i)
+                    i += 6
+                    changed = True
+                    continue
             if i + 2 < n and cur[i] == "%":
                 hex_pair = cur[i + 1 : i + 3]
                 if all(ch in "0123456789abcdefABCDEF" for ch in hex_pair):

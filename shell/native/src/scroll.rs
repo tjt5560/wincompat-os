@@ -27,6 +27,22 @@ fn scroll_decode_percent_once_with_spans(raw: &str) -> (String, Vec<usize>, bool
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes.get(i) == Some(&b'%') {
+            if let Some(u6) = bytes.get(i..i.saturating_add(6)) {
+                if u6.eq_ignore_ascii_case(b"%u005c") {
+                    decoded.push('\\');
+                    orig_starts.push(i);
+                    i = i.saturating_add(6);
+                    changed = true;
+                    continue;
+                }
+                if u6.eq_ignore_ascii_case(b"%u002f") {
+                    decoded.push('/');
+                    orig_starts.push(i);
+                    i = i.saturating_add(6);
+                    changed = true;
+                    continue;
+                }
+            }
             if let (Some(&hi_b), Some(&lo_b)) = (
                 bytes.get(i.saturating_add(1)),
                 bytes.get(i.saturating_add(2)),
@@ -40,6 +56,40 @@ fn scroll_decode_percent_once_with_spans(raw: &str) -> (String, Vec<usize>, bool
                         changed = true;
                         continue;
                     }
+                }
+            }
+        }
+        if bytes.get(i) == Some(&b'&') {
+            if let Some(e5) = bytes.get(i..i.saturating_add(5)) {
+                if e5 == b"&#92;" {
+                    decoded.push('\\');
+                    orig_starts.push(i);
+                    i = i.saturating_add(5);
+                    changed = true;
+                    continue;
+                }
+                if e5 == b"&#47;" || e5.eq_ignore_ascii_case(b"&sol;") {
+                    decoded.push('/');
+                    orig_starts.push(i);
+                    i = i.saturating_add(5);
+                    changed = true;
+                    continue;
+                }
+            }
+            if let Some(e6) = bytes.get(i..i.saturating_add(6)) {
+                if e6.eq_ignore_ascii_case(b"&#x5c;") || e6.eq_ignore_ascii_case(b"&bsol;") {
+                    decoded.push('\\');
+                    orig_starts.push(i);
+                    i = i.saturating_add(6);
+                    changed = true;
+                    continue;
+                }
+                if e6.eq_ignore_ascii_case(b"&#x2f;") {
+                    decoded.push('/');
+                    orig_starts.push(i);
+                    i = i.saturating_add(6);
+                    changed = true;
+                    continue;
                 }
             }
         }
@@ -59,7 +109,7 @@ fn scroll_decode_percent_once_with_spans(raw: &str) -> (String, Vec<usize>, bool
 fn scroll_decode_percent_with_spans(raw: &str) -> (String, Vec<usize>) {
     let (mut decoded, mut orig_starts, mut changed) = scroll_decode_percent_once_with_spans(raw);
     for _ in 0..3 {
-        if !changed || !decoded.contains('%') {
+        if !changed || (!decoded.contains('%') && !decoded.contains('&')) {
             break;
         }
         let (next_decoded, step_starts, next_changed) =
@@ -189,7 +239,7 @@ fn scrub_surface_user_path_percent_aware(raw: &str) -> String {
 
 /// Strip control, whitespace, and BiDi override characters from a surface label.
 fn scrub_surface_user_path(raw: &str) -> String {
-    if raw.contains('%') || raw.contains('\\') {
+    if raw.contains('%') || raw.contains('\\') || raw.contains('&') {
         return scrub_surface_user_path_percent_aware(raw);
     }
     let mut out = raw.to_string();
@@ -492,6 +542,42 @@ mod tests {
         assert!(sanitize_surface_name("%2Froot-cert.pem").contains("%2Froot-cert.pem"));
         let rootfs_cleaned = sanitize_surface_name("/rootfs/etc/os-release");
         assert!(rootfs_cleaned.contains("rootfs"));
+    }
+
+    #[test]
+    fn scrub_surface_user_path_redacts_unicode_and_entity_separators_and_preserves_rootfs() {
+        for sample in [
+            "/home%u005calice/x",
+            "/home%u002falice/x",
+            "/home&#92;alice/x",
+            "/home&bsol;alice/x",
+        ] {
+            let out = scrub_surface_user_path(sample);
+            assert!(
+                !out.to_lowercase().contains("alice"),
+                "leaked alice in {sample}: {out}"
+            );
+        }
+        for sample in [
+            "/root%u005csecret.txt",
+            "/root&#92;secret.txt",
+            "/root&bsol;secret.txt",
+        ] {
+            let out = scrub_surface_user_path(sample);
+            assert!(
+                !out.to_lowercase().contains("secret.txt"),
+                "leaked secret.txt in {sample}: {out}"
+            );
+        }
+        for keep in [
+            "/rootfs",
+            "/root-cert.pem",
+            r"/rootfs\etc",
+            "/rootfs%u005cetc",
+            "/rootfs&#92;etc",
+        ] {
+            assert_eq!(scrub_surface_user_path(keep), keep);
+        }
     }
 
     #[test]

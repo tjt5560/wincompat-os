@@ -155,6 +155,22 @@ fn report_decode_percent_once_with_spans(raw: &str) -> (String, Vec<usize>, bool
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes.get(i) == Some(&b'%') {
+            if let Some(u6) = bytes.get(i..i.saturating_add(6)) {
+                if u6.eq_ignore_ascii_case(b"%u005c") {
+                    decoded.push('\\');
+                    orig_starts.push(i);
+                    i = i.saturating_add(6);
+                    changed = true;
+                    continue;
+                }
+                if u6.eq_ignore_ascii_case(b"%u002f") {
+                    decoded.push('/');
+                    orig_starts.push(i);
+                    i = i.saturating_add(6);
+                    changed = true;
+                    continue;
+                }
+            }
             if let (Some(&hi_b), Some(&lo_b)) = (
                 bytes.get(i.saturating_add(1)),
                 bytes.get(i.saturating_add(2)),
@@ -168,6 +184,40 @@ fn report_decode_percent_once_with_spans(raw: &str) -> (String, Vec<usize>, bool
                         changed = true;
                         continue;
                     }
+                }
+            }
+        }
+        if bytes.get(i) == Some(&b'&') {
+            if let Some(e5) = bytes.get(i..i.saturating_add(5)) {
+                if e5 == b"&#92;" {
+                    decoded.push('\\');
+                    orig_starts.push(i);
+                    i = i.saturating_add(5);
+                    changed = true;
+                    continue;
+                }
+                if e5 == b"&#47;" || e5.eq_ignore_ascii_case(b"&sol;") {
+                    decoded.push('/');
+                    orig_starts.push(i);
+                    i = i.saturating_add(5);
+                    changed = true;
+                    continue;
+                }
+            }
+            if let Some(e6) = bytes.get(i..i.saturating_add(6)) {
+                if e6.eq_ignore_ascii_case(b"&#x5c;") || e6.eq_ignore_ascii_case(b"&bsol;") {
+                    decoded.push('\\');
+                    orig_starts.push(i);
+                    i = i.saturating_add(6);
+                    changed = true;
+                    continue;
+                }
+                if e6.eq_ignore_ascii_case(b"&#x2f;") {
+                    decoded.push('/');
+                    orig_starts.push(i);
+                    i = i.saturating_add(6);
+                    changed = true;
+                    continue;
                 }
             }
         }
@@ -187,7 +237,7 @@ fn report_decode_percent_once_with_spans(raw: &str) -> (String, Vec<usize>, bool
 fn report_decode_percent_with_spans(raw: &str) -> (String, Vec<usize>) {
     let (mut decoded, mut orig_starts, mut changed) = report_decode_percent_once_with_spans(raw);
     for _ in 0..3 {
-        if !changed || !decoded.contains('%') {
+        if !changed || (!decoded.contains('%') && !decoded.contains('&')) {
             break;
         }
         let (next_decoded, step_starts, next_changed) =
@@ -338,7 +388,7 @@ fn redact_unix_paths_percent_aware(s: &str) -> String {
 }
 
 fn redact_unix_paths(s: &str) -> String {
-    if s.contains('%') || s.contains('\\') {
+    if s.contains('%') || s.contains('\\') || s.contains('&') {
         return redact_unix_paths_percent_aware(s);
     }
     const PREFIXES: &[&str] = &[
@@ -1373,5 +1423,21 @@ mod tests {
             lit_out.contains(r"/rootfs\etc"),
             "/rootfs\\etc mangled: {lit_out}"
         );
+    }
+
+    #[test]
+    fn redact_comment_redacts_unicode_and_entity_separators_and_preserves_rootfs() {
+        let raw = r"A=/home%u005calice/x B=/home%u002falice/x C=/home&#92;alice/x D=/home&bsol;alice/x E=/root%u005csecret.txt F=/root&#92;secret.txt G=/root&bsol;secret.txt H=/rootfs I=/root-cert.pem J=/rootfs\etc K=/rootfs%u005cetc L=/rootfs&#92;etc";
+        let out = redact_comment(raw);
+        assert!(!out.to_lowercase().contains("alice"), "leaked alice: {out}");
+        assert!(
+            !out.to_lowercase().contains("secret.txt"),
+            "leaked secret.txt: {out}"
+        );
+        assert!(out.contains("H=/rootfs"));
+        assert!(out.contains("I=/root-cert.pem"));
+        assert!(out.contains(r"J=/rootfs\etc"));
+        assert!(out.contains("K=/rootfs%u005cetc"));
+        assert!(out.contains("L=/rootfs&#92;etc"));
     }
 }

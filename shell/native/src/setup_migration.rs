@@ -717,6 +717,21 @@ mod tests {
     }
 
     #[test]
+    fn scrub_user_path_redacts_unicode_and_entity_separators_and_preserves_rootfs() {
+        let out = scrub_user_path(
+            "/home%u005calice/x /home&#92;alice/x /home&bsol;alice/x /root%u005csecret.txt /root&#92;secret.txt /rootfs /root-cert.pem /rootfs%u005cetc",
+        );
+        assert!(!out.to_lowercase().contains("alice"), "leaked alice: {out}");
+        assert!(
+            !out.to_lowercase().contains("secret.txt"),
+            "leaked secret.txt: {out}"
+        );
+        assert!(out.contains("/rootfs"));
+        assert!(out.contains("/root-cert.pem"));
+        assert!(out.contains("/rootfs%u005cetc"));
+    }
+
+    #[test]
     fn scrub_user_path_redacts_literal_backslash_paths_and_preserves_rootfs() {
         assert_eq!(scrub_user_path(r"/home\alice/x"), "/<user-dir>/x");
         assert_eq!(
