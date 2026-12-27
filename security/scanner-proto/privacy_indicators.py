@@ -483,7 +483,7 @@ def _proc_camera_label(pid_fd: int, pid: int) -> str:
 
 
 def probe_proc_cameras(proc_root: Path) -> ProbeResult:
-    """Find processes holding /dev/video* by reading descriptor links only."""
+    """Find processes holding video or ALSA capture devices by reading descriptor links."""
     sessions: list[ActiveSession] = []
     reasons: list[str] = []
 
@@ -526,7 +526,8 @@ def probe_proc_cameras(proc_root: Path) -> ProbeResult:
             pid = int(name)
             pid_fd = None
             fd_dir = None
-            found = False
+            channels: set[str] = set()
+            capped = False
             try:
                 try:
                     pid_fd = os.open(name, flags, dir_fd=root_fd)
@@ -544,7 +545,7 @@ def probe_proc_cameras(proc_root: Path) -> ProbeResult:
                         target = os.readlink(desc, dir_fd=fd_dir)
                     except OSError as exc:
                         if gone(name):
-                            found = False
+                            channels.clear()
                             break
                         if exc.errno in (errno.ENOENT, errno.ESRCH):
                             # The descriptor was closed while the process remained alive.
@@ -552,28 +553,40 @@ def probe_proc_cameras(proc_root: Path) -> ProbeResult:
                         degrade(f"process {pid} descriptor unreadable: {exc.strerror or 'error'}")
                         continue
                     if target.startswith("/dev/video") and "/" not in target[len("/dev/video"):]:
-                        found = True
+                        channels.add("camera")
+                    elif re.fullmatch(r"/dev/snd/pcmC[0-9]+D[0-9]+c(?: \(deleted\))?", target):
+                        channels.add("microphone")
 
-                if found and not gone(name):
+                if channels and not gone(name):
                     label = _proc_camera_label(pid_fd, pid)
                     if not gone(name):
-                        if len(sessions) >= MAX_ACTIVE_SESSIONS:
-                            degrade("proc-root camera sessions exceeded session cap")
-                            break
-                        sessions.append(
-                            ActiveSession(
-                                channel="camera",
-                                app_name=label,
-                                binary=label,
-                                pid=pid,
-                                source="proc",
+                        for channel in ("camera", "microphone"):
+                            if channel not in channels:
+                                continue
+                            if len(sessions) >= MAX_ACTIVE_SESSIONS:
+                                degrade("proc-root sessions reached session cap")
+                                capped = True
+                                break
+                            sessions.append(
+                                ActiveSession(
+                                    channel=channel,
+                                    app_name=label,
+                                    binary=label,
+                                    pid=pid,
+                                    source="proc",
+                                )
                             )
-                        )
+                            if len(sessions) >= MAX_ACTIVE_SESSIONS:
+                                degrade("proc-root sessions reached session cap")
+                                capped = True
+                                break
             finally:
                 if fd_dir is not None:
                     os.close(fd_dir)
                 if pid_fd is not None:
                     os.close(pid_fd)
+            if capped:
+                break
 
         try:
             current = os.stat(raw, follow_symlinks=False)
@@ -605,9 +618,12 @@ def build_snapshot(
     proc_reason = proc_result.reason if proc_result is not None else ""
     if proc_result is not None:
         combined = combined + proc_result.sessions
-        if len(combined) > MAX_ACTIVE_SESSIONS:
+        if len(combined) >= MAX_ACTIVE_SESSIONS:
             proc_status = "degraded"
-            proc_reason = "; ".join(r for r in (proc_reason, "snapshot exceeded session cap") if r)
+            if len(combined) > MAX_ACTIVE_SESSIONS:
+                proc_reason = "; ".join(r for r in (proc_reason, "snapshot exceeded session cap") if r)
+            elif not proc_reason:
+                proc_reason = "snapshot reached session cap"
     all_sessions = combined[:MAX_ACTIVE_SESSIONS]
 
     # Deduplicate by (channel, app_name, pid, source)
@@ -771,7 +787,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_snap.add_argument("--portal-dir", type=str, default=None, help="Directory of portal session JSON files.")
     p_snap.add_argument("--out", type=str, default=None, help="Write snapshot atomically to this path.")
 
-    p_snap.add_argument("--proc-root", type=str, default=None, help="Optional process directory to inspect for directly opened /dev/video* devices.")
+    p_snap.add_argument("--proc-root", type=str, default=None, help="Optional process directory to inspect for directly opened camera and ALSA capture devices.")
 
     p_val = sub.add_parser("validate", help="Validate a wcos-privacy-indicators-v1 JSON file.")
     p_val.add_argument("path", type=str, help="Path to snapshot JSON file.")
@@ -783,7 +799,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--max-requests", type=int, default=1, help="Number of client reads before exiting.")
     p_srv.add_argument("--timeout", type=float, default=5.0, help="Accept timeout in seconds.")
 
-    p_srv.add_argument("--proc-root", type=str, default=None, help="Optional process directory to inspect for directly opened /dev/video* devices.")
+    p_srv.add_argument("--proc-root", type=str, default=None, help="Optional process directory to inspect for directly opened camera and ALSA capture devices.")
 
     return parser
 
