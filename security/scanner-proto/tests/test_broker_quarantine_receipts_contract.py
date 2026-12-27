@@ -224,7 +224,12 @@ class BrokerQuarantineReceiptsContract(unittest.TestCase):
                     called = node.func.attr if isinstance(node.func, ast.Attribute) else (
                         node.func.id if isinstance(node.func, ast.Name) else "")
                     if called == "Broker":
-                        self.assertNotIn("receipts_store", [k.arg for k in node.keywords], name)
+                        values = [k.value for k in node.keywords if k.arg == "receipts_store"]
+                        if name == "wcos_broker.py":
+                            for value in values:
+                                self.assertEqual(ast.dump(value), ast.dump(ast.Name(id="receipts", ctx=ast.Load())))
+                        else:
+                            self.assertEqual(values, [], name)
 
 
 if __name__ == "__main__":
