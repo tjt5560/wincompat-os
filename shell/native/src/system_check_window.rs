@@ -175,6 +175,7 @@ struct Widgets {
     headline: gtk::Label,
     location: gtk::Label,
     badges: gtk::Grid,
+    driver_readiness: gtk::Box,
     hints: gtk::Box,
     trust: gtk::Box,
     trust_status: gtk::Label,
@@ -309,6 +310,21 @@ impl Widgets {
             self.badges.attach(&card, column, line, 1, 1);
         }
         self.badges.set_visible(!snap.subsystems.is_empty());
+
+        clear(&self.driver_readiness);
+        match &snap.driver_readiness {
+            Some(driver) if confirmed => {
+                self.driver_readiness
+                    .append(&heading("Driver readiness (read-only)"));
+                for line in &driver.lines {
+                    let text = label(line);
+                    text.set_selectable(true);
+                    self.driver_readiness.append(&text);
+                }
+                self.driver_readiness.set_visible(true);
+            }
+            _ => self.driver_readiness.set_visible(false),
+        }
 
         clear(&self.hints);
         if !snap.remediation_hints.is_empty() {
@@ -510,6 +526,10 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
     badges.set_column_spacing(10);
     badges.set_row_spacing(10);
     results.append(&badges);
+    let driver_readiness = vertical(6);
+    driver_readiness.add_css_class("wcos-tray-card");
+    driver_readiness.set_visible(false);
+    results.append(&driver_readiness);
     let hints = vertical(6);
     results.append(&hints);
 
@@ -571,6 +591,7 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
         headline,
         location,
         badges,
+        driver_readiness,
         hints,
         trust,
         trust_status,

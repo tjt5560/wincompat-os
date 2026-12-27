@@ -189,8 +189,194 @@ pub struct SystemCheckItem {
     pub detail: String,
 }
 
+/// Read-only display of `details.ab_driver_readiness`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriverReadinessView {
+    pub lines: Vec<String>,
+    pub error: bool,
+    pub needs_attention: bool,
+}
+
+pub mod driver_readiness {
+    use super::{obj_get, safe_text, DriverReadinessView};
+    use crate::json::Value;
+
+    const FIELDS: [&str; 12] = [
+        "status",
+        "readiness",
+        "mode",
+        "active_slot",
+        "inactive_slot",
+        "active_driver",
+        "inactive_driver",
+        "kernel_release",
+        "extension",
+        "verified",
+        "summary",
+        "remediation",
+    ];
+
+    fn field<'a>(val: &'a Value, key: &str) -> Result<&'a Value, ()> {
+        obj_get(val, key).ok_or(())
+    }
+
+    fn optional(val: &Value, key: &str, max: usize) -> Result<Option<String>, ()> {
+        match field(val, key)? {
+            Value::Null => Ok(None),
+            Value::Str(s) => {
+                if s.trim().is_empty() || s.chars().count() > max {
+                    return Err(());
+                }
+                let cleaned = safe_text(s, max);
+                if cleaned.trim().is_empty() {
+                    Err(())
+                } else {
+                    Ok(Some(cleaned))
+                }
+            }
+            _ => Err(()),
+        }
+    }
+
+    fn required(val: &Value, key: &str) -> Result<String, ()> {
+        match field(val, key)? {
+            Value::Str(s) => Ok(s.clone()),
+            _ => Err(()),
+        }
+    }
+
+    fn slot_line(title: &str, slot: Option<&str>, driver: Option<&str>) -> String {
+        let driver = driver.unwrap_or("Not reported");
+        match slot {
+            Some(slot) => format!("{title} (slot {}): {driver}", slot.to_ascii_uppercase()),
+            None => format!("{title}: {driver}"),
+        }
+    }
+
+    fn parse(val: &Value) -> Result<DriverReadinessView, ()> {
+        if !matches!(val, Value::Obj(_)) {
+            return Err(());
+        }
+        for key in FIELDS {
+            field(val, key)?;
+        }
+        let status = required(val, "status")?;
+        let readiness = required(val, "readiness")?;
+        let mode = required(val, "mode")?;
+        if !matches!(mode.as_str(), "staged" | "candidate") {
+            return Err(());
+        }
+        let active_slot = optional(val, "active_slot", 8)?;
+        let inactive_slot = optional(val, "inactive_slot", 8)?;
+        match (active_slot.as_deref(), inactive_slot.as_deref()) {
+            (Some("a"), Some("b")) | (Some("b"), Some("a")) | (None, None) => {}
+            _ => return Err(()),
+        }
+        let active_driver = optional(val, "active_driver", 64)?;
+        let inactive_driver = optional(val, "inactive_driver", 64)?;
+        for driver in [&active_driver, &inactive_driver].into_iter().flatten() {
+            if !matches!(
+                driver.as_str(),
+                "nouveau" | "nvidia-open" | "nvidia-580" | "nvidia-unknown"
+            ) {
+                return Err(());
+            }
+        }
+        let kernel = optional(val, "kernel_release", 256)?;
+        let extension = optional(val, "extension", 512)?;
+        let verified = match field(val, "verified")? {
+            Value::Bool(b) => *b,
+            _ => return Err(()),
+        };
+        let summary = optional(val, "summary", 2048)?.ok_or(())?;
+        let remediation = optional(val, "remediation", 2048)?;
+
+        let status_text = match (status.as_str(), readiness.as_str()) {
+            ("pass", "verified") => {
+                if !verified
+                    || active_slot.is_none()
+                    || active_driver.is_none()
+                    || !matches!(
+                        inactive_driver.as_deref(),
+                        Some("nvidia-open" | "nvidia-580")
+                    )
+                    || kernel.is_none()
+                    || extension.is_none()
+                {
+                    return Err(());
+                }
+                "PASS — Verified"
+            }
+            ("pass", "not_required") => {
+                if active_slot.is_none()
+                    || active_driver.as_deref() != Some("nouveau")
+                    || inactive_driver.as_deref() != Some("nouveau")
+                {
+                    return Err(());
+                }
+                "PASS — NVIDIA driver extension not required"
+            }
+            ("warn", "blocked") => "WARN — Blocked",
+            ("warn", "unknown") => "WARN — Unknown",
+            ("warn", "unavailable") => "WARN — Unavailable",
+            ("skip", "unavailable") => "SKIPPED — Not checked",
+            _ => return Err(()),
+        };
+        if readiness != "verified" && verified {
+            return Err(());
+        }
+        if status == "pass" && remediation.is_some() {
+            return Err(());
+        }
+        if active_slot.is_none() && (active_driver.is_some() || inactive_driver.is_some()) {
+            return Err(());
+        }
+
+        let mut lines = vec![
+            format!("Status: {status_text}"),
+            slot_line(
+                "Active slot",
+                active_slot.as_deref(),
+                active_driver.as_deref(),
+            ),
+            slot_line(
+                if mode == "candidate" {
+                    "Inactive slot, proposed update"
+                } else {
+                    "Inactive slot"
+                },
+                inactive_slot.as_deref(),
+                inactive_driver.as_deref(),
+            ),
+            format!("Summary: {summary}"),
+        ];
+        if let Some(remediation) = remediation {
+            lines.push(format!("Remediation: {remediation}"));
+        }
+        Ok(DriverReadinessView {
+            lines,
+            error: false,
+            needs_attention: status == "warn",
+        })
+    }
+
+    pub fn from_report(report: &Value) -> Option<DriverReadinessView> {
+        let details = obj_get(report, "details")?;
+        let val = obj_get(details, "ab_driver_readiness")?;
+        Some(parse(val).unwrap_or_else(|()| DriverReadinessView {
+            lines: vec![
+                "Error: The driver readiness data in this report is invalid. Driver readiness could not be determined. Run System Check again."
+                    .to_string(),
+            ],
+            error: true,
+            needs_attention: true,
+        }))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckSummary {
+    pub driver_readiness: Option<DriverReadinessView>,
     pub overall: CheckVerdict,
     pub pii_scrubbed: bool,
     pub report_path: String,
@@ -736,7 +922,12 @@ fn adapt_launcher_report(
             CheckVerdict::Fail => fail_count = fail_count.saturating_add(1),
         }
     }
+    let driver_readiness = driver_readiness::from_report(val);
+    if driver_readiness.as_ref().is_some_and(|d| d.needs_attention) {
+        overall = worst_verdict(overall, CheckVerdict::Warn);
+    }
     Ok(SystemCheckSummary {
+        driver_readiness,
         overall,
         pii_scrubbed: true,
         report_path: safe_text(&safe_path, 240),
@@ -845,7 +1036,14 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         CheckVerdict::Pass
     };
 
+    let driver_readiness = driver_readiness::from_report(&val);
+    let overall = if driver_readiness.as_ref().is_some_and(|d| d.needs_attention) {
+        worst_verdict(overall, CheckVerdict::Warn)
+    } else {
+        overall
+    };
     Ok(SystemCheckSummary {
+        driver_readiness,
         overall,
         pii_scrubbed,
         report_path: text::clean(&safe_report_path, 240),
@@ -1374,6 +1572,7 @@ pub enum ExportTrustAckState {
 /// Structured pre-export preview model for the one-click "WCOS System Check" flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreExportPreview {
+    pub driver_readiness: Option<DriverReadinessView>,
     pub overall: CheckVerdict,
     pub pii_scrubbed: bool,
     pub destination: ReportDestination,
@@ -1484,6 +1683,7 @@ impl PreExportPreview {
         }
 
         Ok(Self {
+            driver_readiness: summary.driver_readiness.clone(),
             overall: summary.overall,
             pii_scrubbed: summary.pii_scrubbed,
             destination: summary.destination,

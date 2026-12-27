@@ -56,6 +56,7 @@ pub struct ExportActionView {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckViewSnapshot {
+    pub driver_readiness: Option<crate::system_check::DriverReadinessView>,
     pub title: &'static str,
     pub headline: String,
     pub overall: Option<CheckVerdict>,
@@ -362,6 +363,11 @@ impl SystemCheckViewModel {
         };
 
         SystemCheckViewSnapshot {
+            driver_readiness: self
+                .preview
+                .as_ref()
+                .map(|preview| preview.driver_readiness.clone())
+                .unwrap_or(None),
             title: "WCOS System Check",
             headline,
             overall,
