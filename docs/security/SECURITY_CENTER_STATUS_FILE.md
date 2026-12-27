@@ -32,3 +32,38 @@ This integration has not been added to guest images.
 - Publish the first report before starting the desktop, and refresh it periodically. Remove the report when the publishing service stops so that the desktop does not continue to show an old one.
 
 The status command and its dependencies must be installed in the guest before this integration can run there.
+
+## Host-only installation check
+
+```sh
+python3 -B security/scanner-proto/security_center_install_check.py
+python3 -B security/scanner-proto/security_center_install_check.py --installed-root /path/to/staged-root
+```
+
+The first command stages the status command and its dependencies from `security/scanner-proto/` into a temporary root. The second checks the files already present under the given root by copying them into a temporary root, leaving the given root unchanged. Both run only the staged copies, publish synthetic reports with `--output`, and remove the temporary root afterwards.
+
+The check publishes a protected report from signed synthetic definitions, then verifies that corrupt or missing inputs, tampered definitions, and an oversized report each publish a degraded report. Every published file must be a regular JSON file of at most 65,536 bytes with mode `0640` in the setgid directory. It also checks that the command refuses symlinks and input-store overwrites. The command prints JSON and exits with `0` on success or `1` on failure.
+
+Install these 15 files together in `/usr/lib/wcos/security/`, owned by `root:root` with mode `0644`:
+
+```text
+amsi_stub.py
+app_permissions.py
+app_receipts.py
+archive_scan.py
+behavioural_cli.py
+behavioural_rules.py
+crash_rollback.py
+definitions.py
+ipc.py
+quarantine.py
+sandbox.py
+security_center_status.py
+wcos_broker.py
+wcos_dbus.py
+wcos_scan.py
+```
+
+Run the installed command with Python 3. Verifying signed definitions also requires one of `libcrypto.so.3`, the Python `cryptography` package, or OpenSSL 3. YARA and `dbus_next` are optional for publishing this report. The separate launcher client at `/usr/libexec/wcos/wcos_scan.py` is not used.
+
+The output field `missing_dependencies` lists files missing from the checked source or staged root. The separate field `guest_installer` lists required files that `kernel/boot/install-security.sh` does not currently install. The latter is informational and does not change the exit status of the staged check. This check does not install anything in a guest image.
