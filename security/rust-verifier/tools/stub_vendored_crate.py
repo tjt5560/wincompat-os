@@ -30,7 +30,7 @@ import errno
 _PII_RE = re.compile(
     r"(?:[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))[^\\/\s'\"`:;,\)\]]+"
     r"|(?:/home|/Users|/run/media|/media|/mnt)/[^/\s'\"`:;,\)\]]+"
-    r"|(?:(?<=file://localhost)|(?<![A-Za-z0-9_.-]))/root(?:/[^/\s'\"`:;,\)\]]*)?(?![A-Za-z0-9_-])",
+    r"|(?:(?<=file://localhost)|(?<![A-Za-z0-9_.-]))/root(?:[/\\][^/\s'\"`:;,\)\]]*)?(?![A-Za-z0-9_-])",
     re.IGNORECASE,
 )
 _FAT32_CHMOD_ERRNOS = frozenset(

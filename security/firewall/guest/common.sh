@@ -26,7 +26,7 @@ _fw_scrub_path() {
     printf '%s' "${s//[[:cntrl:]]/ }"
     return 0
   fi
-  local sed_expr='s#[A-Za-z]:(\\{1,2}|/)Users(\\{1,2}|/)[^]\\/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(/home|/Users|/run/media|/media|/mnt)/[^]/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(^|[^A-Za-z0-9_.-]|file://localhost)/root(/[^]/[:space:]'\''"`:;,)]*)?($|[^A-Za-z0-9_-])#\1/<user-dir>\3#gI; s#[[:cntrl:]]# #g'
+  local sed_expr='s#[A-Za-z]:(\\{1,2}|/)Users(\\{1,2}|/)[^]\\/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(/home|/Users|/run/media|/media|/mnt)/[^]/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(^|[^A-Za-z0-9_.-]|file://localhost)/root([/\\][^]/\\[:space:]'\''"`:;,)]*)?($|[^A-Za-z0-9_-])#\1/<user-dir>\3#gI; s#[[:cntrl:]]# #g'
   out=$(printf '%s' "$s" | "$sed_bin" -E "$sed_expr")
   if [[ "$out" == *%* || "$out" == *\\* ]]; then
     local rest="$out" res="" tok dec sub hex val ch t

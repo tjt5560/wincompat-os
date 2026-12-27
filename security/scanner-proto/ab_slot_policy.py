@@ -583,7 +583,7 @@ def _reject_constant(token: str) -> Any:
     raise ValueError(f"disallowed JSON constant: {token!r}")
 
 
-_USER_PATH_RE = re.compile(r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s\'\"`:;,)\]]+|/root(?:/[^/\\\s\'\"`:;,)\]]+)?(?![A-Za-z0-9_-]))", re.IGNORECASE)
+_USER_PATH_RE = re.compile(r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s\'\"`:;,)\]]+|/root(?:[/\\][^/\\\s\'\"`:;,)\]]+)?(?![A-Za-z0-9_-]))", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+", re.IGNORECASE)
 
 

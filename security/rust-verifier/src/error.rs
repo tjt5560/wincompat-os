@@ -120,11 +120,11 @@ fn scrub_user_paths_raw(raw: &str) -> String {
                     .is_some_and(|tail| tail.eq_ignore_ascii_case(b"file://localhost")))
         {
             match bytes.get(i.saturating_add(5)) {
-                Some(&b'/') => {
+                Some(&b'/' | &b'\\') => {
                     out.push_str("/<user-dir>");
                     i = i.saturating_add(6);
                     while let Some(&b) = bytes.get(i) {
-                        if is_path_sep_or_delim(b, b'/') {
+                        if is_path_sep_or_delim(b, b'/') || b == b'\\' {
                             break;
                         }
                         i = i.saturating_add(1);
@@ -342,6 +342,10 @@ mod tests {
         let lit = scrub_user_paths("/home\\alice/x /home\\alice\\Documents\\notes.txt \\home\\alice\\x /Users\\alice\\x \\Users\\alice\\x /root\\secret.txt /rootfs /root-cert.pem /rootfs\\etc");
         assert!(!lit.to_ascii_lowercase().contains("alice"));
         assert!(!lit.contains("/root\\"));
+        assert!(!lit.contains("secret.txt"));
+        let lit_uri = scrub_user_paths("file:///root\\secret.txt /rootfs\\etc");
+        assert!(!lit_uri.contains("secret.txt"));
+        assert!(lit_uri.contains("/rootfs\\etc"));
         assert!(lit.contains("/rootfs "));
         assert!(lit.contains("/root-cert.pem"));
         assert!(lit.contains("/rootfs\\etc"));

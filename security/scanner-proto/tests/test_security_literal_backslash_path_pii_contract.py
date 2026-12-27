@@ -51,6 +51,7 @@ def _samples() -> tuple[list[str], list[str]]:
         f"/{us}\\{u}\\x",
         f"\\{us}\\{u}\\x",
         f"/{rt}\\secret.txt",
+        f"file:///{rt}\\secret.txt",
     ]
     preserved_cases = [
         f"/{rt}fs",
@@ -91,9 +92,12 @@ class TestSecurityLiteralBackslashPathPii(unittest.TestCase):
                         self.assertNotIn(user_tok, out.lower(), f"leaked user in {p.name}.{fn_name}: {out!r}")
                         self.assertNotIn(rt_slash, out.lower(), f"leaked root/ in {p.name}.{fn_name}: {out!r}")
                         self.assertNotIn(rt_bsl, out.lower(), f"leaked root\\ in {p.name}.{fn_name}: {out!r}")
+                        if "secret.txt" in sample:
+                            self.assertNotIn("secret.txt", out.lower(), f"leaked trailing filename in {p.name}.{fn_name}: {out!r}")
                     mixed = f"{redacted_cases[5]} {preserved_cases[0]} {preserved_cases[2]}"
                     mixed_out = fn(mixed)
                     self.assertNotIn(rt_bsl, mixed_out.lower())
+                    self.assertNotIn("secret.txt", mixed_out.lower())
                     self.assertIn(preserved_cases[0], mixed_out)
                     self.assertIn(preserved_cases[2], mixed_out)
 
@@ -145,10 +149,14 @@ class TestSecurityLiteralBackslashPathPii(unittest.TestCase):
                     self.assertNotIn(user_tok, r.stdout.lower(), f"leaked user in {path.name}: {r.stdout!r}")
                     self.assertNotIn(rt_slash, r.stdout.lower(), f"leaked root/ in {path.name}: {r.stdout!r}")
                     self.assertNotIn(rt_bsl, r.stdout.lower(), f"leaked root\\ in {path.name}: {r.stdout!r}")
+                    if "secret.txt" in sample:
+                        self.assertNotIn("secret.txt", r.stdout.lower(), f"leaked trailing filename in {path.name}: {r.stdout!r}")
 
     def test_rust_verifier_literal_backslash_scrub_present(self) -> None:
         self.assertIn("/rootfs\\\\etc", RUST_LIB.read_text(encoding="utf-8"))
         self.assertIn("/rootfs\\\\etc", RUST_ERR.read_text(encoding="utf-8"))
+        self.assertIn("file:///root\\\\secret.txt", RUST_LIB.read_text(encoding="utf-8"))
+        self.assertIn("file:///root\\\\secret.txt", RUST_ERR.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

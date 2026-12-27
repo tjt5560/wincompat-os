@@ -44,7 +44,7 @@ _scrub_path_sed() {
   local s=${1:-} sed_bin=${2:-}
   printf '%s' "$s" | "$sed_bin" -E \
     -e 's#(/[Hh][Oo][Mm][Ee]|/[Uu][Ss][Ee][Rr][Ss]|/[Rr][Uu][Nn]/[Mm][Ee][Dd][Ii][Aa]|/[Mm][Ee][Dd][Ii][Aa]|/[Mm][Nn][Tt])/[^/\\[:space:]'\''"`:;,)]+#/<user-dir>#g' \
-    -e 's#(^|[^A-Za-z0-9_.-]|[Ff][Ii][Ll][Ee]://[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt])/[Rr][Oo][Oo][Tt](/[^]/\\[:space:]'\''"`:;,)]+)?($|[^A-Za-z0-9_-])#\1/<user-dir>\3#g' \
+    -e 's#(^|[^A-Za-z0-9_.-]|[Ff][Ii][Ll][Ee]://[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt])/[Rr][Oo][Oo][Tt]([/\\][^]/\\[:space:]'\''"`:;,)]+)?($|[^A-Za-z0-9_-])#\1/<user-dir>\3#g' \
     -e 's#[A-Za-z]:(\\{1,2}|/)[Uu][Ss][Ee][Rr][Ss](\\{1,2}|/)[^/\\[:space:]'\''"`:;,)]+#/<user-dir>#g'
 }
 

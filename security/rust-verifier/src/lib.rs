@@ -345,7 +345,7 @@ fn scrub_user_path_raw(text: &str) -> String {
                     .is_some_and(|tail| tail.eq_ignore_ascii_case(b"file://localhost")))
         {
             match bytes.get(i.saturating_add(5)) {
-                Some(&b'/') => {
+                Some(&b'/' | &b'\\') => {
                     matched_posix = Some(6);
                 }
                 None => {
@@ -367,7 +367,7 @@ fn scrub_user_path_raw(text: &str) -> String {
             out.push_str("/<user-dir>");
             i = i.saturating_add(pfx_len);
             while let Some(&b) = bytes.get(i) {
-                if b == b'/'
+                if matches!(b, b'/' | b'\\')
                     || b.is_ascii_whitespace()
                     || matches!(b, b'\'' | b'"' | b'`' | b':' | b';' | b',' | b')' | b']')
                 {
@@ -522,6 +522,10 @@ mod boundary_tests {
         let lit = scrub_user_path("/home\\alice/x /home\\alice\\Documents\\notes.txt \\home\\alice\\x /Users\\alice\\x \\Users\\alice\\x /root\\secret.txt /rootfs /root-cert.pem /rootfs\\etc");
         assert!(!lit.to_ascii_lowercase().contains("alice"));
         assert!(!lit.contains("/root\\"));
+        assert!(!lit.contains("secret.txt"));
+        let lit_uri = scrub_user_path("file:///root\\secret.txt /rootfs\\etc");
+        assert!(!lit_uri.contains("secret.txt"));
+        assert!(lit_uri.contains("/rootfs\\etc"));
         assert!(lit.contains("/rootfs "));
         assert!(lit.contains("/root-cert.pem"));
         assert!(lit.contains("/rootfs\\etc"));
