@@ -71,7 +71,40 @@ static int is_file_localhost_prefix(const char *in, const char *p)
     return (size_t)(p - in) >= n && strncasecmp(p - n, "file://localhost", n) == 0;
 }
 
-static void scrub_user_path(const char *in, char *out, size_t outsz)
+static int pct_hex_val(unsigned char c)
+{
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
+    if (c >= 'a' && c <= 'f') return (int)(c - 'a' + 10);
+    return -1;
+}
+
+static int decode_pct_ascii(const char *in, char *out, size_t outsz)
+{
+    if (!in || !out || outsz == 0) return 0;
+    size_t j = 0;
+    int changed = 0;
+    for (const char *p = in; *p && j + 1 < outsz; ) {
+        if (p[0] == '%' && p[1] && p[2]) {
+            int hi = pct_hex_val((unsigned char)p[1]);
+            int lo = pct_hex_val((unsigned char)p[2]);
+            if (hi >= 0 && lo >= 0) {
+                unsigned char v = (unsigned char)((hi << 4) | lo);
+                if (v >= 0x20 && v <= 0x7e) {
+                    out[j++] = (char)v;
+                    p += 3;
+                    changed = 1;
+                    continue;
+                }
+            }
+        }
+        out[j++] = *p++;
+    }
+    out[j] = '\0';
+    return changed;
+}
+
+static void scrub_user_path_once(const char *in, char *out, size_t outsz)
 {
     if (!out || outsz == 0) return;
     if (!in) {
@@ -123,6 +156,24 @@ static void scrub_user_path(const char *in, char *out, size_t outsz)
         out[j++] = (c < 0x20 || c == 0x7f) ? ' ' : (char)c;
     }
     out[j] = '\0';
+}
+
+static void scrub_user_path(const char *in, char *out, size_t outsz)
+{
+    scrub_user_path_once(in, out, outsz);
+    if (!out || outsz == 0 || !strchr(out, '%')) return;
+    char dec[1024];
+    char dec_out[1024];
+    size_t cap = outsz < sizeof(dec) ? outsz : sizeof(dec);
+    if (decode_pct_ascii(out, dec, cap)) {
+        scrub_user_path_once(dec, dec_out, cap);
+        if (strcmp(dec_out, dec) != 0) {
+            size_t len = strlen(dec_out);
+            if (len >= outsz) len = outsz - 1;
+            memcpy(out, dec_out, len);
+            out[len] = '\0';
+        }
+    }
 }
 
 static int has_dotdot_component(const char *path)

@@ -54,8 +54,22 @@ _FAT_CHMOD_ERRNOS = frozenset(
 )
 
 
+def _decode_pct_ascii(text: str) -> str:
+    return re.sub(
+        r"%([0-9A-Fa-f]{2})",
+        lambda m: chr(int(m.group(1), 16)) if 0x20 <= int(m.group(1), 16) <= 0x7E else m.group(0),
+        text,
+    )
+
+
 def _scrub_path(text):
     cleaned = USER_PATH_PII_RE.sub("/<user-dir>", str(text))
+    if "%" in cleaned:
+        dec = _decode_pct_ascii(cleaned)
+        if dec != cleaned:
+            dec_out = USER_PATH_PII_RE.sub("/<user-dir>", dec)
+            if dec_out != dec:
+                cleaned = dec_out
     return "".join(ch if (ord(ch) >= 0x20 and ord(ch) != 0x7F) else " " for ch in cleaned)
 
 

@@ -46,8 +46,24 @@ USER_PATH_PII_RE = re.compile(
 )
 
 
+def _decode_pct_ascii(text: str) -> str:
+    return re.sub(
+        r"%([0-9A-Fa-f]{2})",
+        lambda m: chr(int(m.group(1), 16)) if 0x20 <= int(m.group(1), 16) <= 0x7E else m.group(0),
+        text,
+    )
+
+
 def _redact_user_path(text: str) -> str:
-    return USER_PATH_PII_RE.sub(lambda m: f"{m.group(1)}[REDACTED]" if m.group(1) else "[REDACTED]", text)
+    _repl = lambda m: f"{m.group(1)}[REDACTED]" if m.group(1) else "[REDACTED]"
+    out = USER_PATH_PII_RE.sub(_repl, text)
+    if "%" in out:
+        dec = _decode_pct_ascii(out)
+        if dec != out:
+            dec_out = USER_PATH_PII_RE.sub(_repl, dec)
+            if dec_out != dec:
+                out = dec_out
+    return out
 
 
 def _is_readonly_dir(directory: pathlib.Path) -> bool:

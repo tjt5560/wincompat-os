@@ -96,6 +96,14 @@ def _is_sensitive_key(key: str) -> bool:
     return any(tok in low for tok in SENSITIVE_KEY_TOKENS)
 
 
+def _decode_pct_ascii(text: str) -> str:
+    return re.sub(
+        r"%([0-9A-Fa-f]{2})",
+        lambda m: chr(int(m.group(1), 16)) if 0x20 <= int(m.group(1), 16) <= 0x7E else m.group(0),
+        text,
+    )
+
+
 def scrub_text(text: str, *, extra_tokens: tuple[str, ...] = ()) -> str:
     out = UUID_RE.sub("<uuid>", text)
     out = MAC_RE.sub("<mac>", out)
@@ -105,12 +113,21 @@ def scrub_text(text: str, *, extra_tokens: tuple[str, ...] = ()) -> str:
     out = SERIAL_KV_RE.sub(r"\1\2<redacted>", out)
     out = HOST_KV_RE.sub(r"\1\2<redacted>", out)
     out = SSID_KV_RE.sub(r"\1\2<redacted>", out)
-    out = LINUX_HOME_RE.sub("/home/<user>", out)
-    out = MEDIA_USER_RE.sub("/media/<user>", out)
-    out = MACOS_HOME_RE.sub("/Users/<user>", out)
-    out = ROOT_SUBPATH_RE.sub("/root/<user>", out)
-    out = ROOT_HOME_RE.sub("/<user-dir>", out)
-    out = WIN_HOME_RE.sub(r"\1<user>", out)
+    def _scrub_paths(s: str) -> str:
+        s = LINUX_HOME_RE.sub("/home/<user>", s)
+        s = MEDIA_USER_RE.sub("/media/<user>", s)
+        s = MACOS_HOME_RE.sub("/Users/<user>", s)
+        s = ROOT_SUBPATH_RE.sub("/root/<user>", s)
+        s = ROOT_HOME_RE.sub("/<user-dir>", s)
+        return WIN_HOME_RE.sub(r"\1<user>", s)
+
+    out = _scrub_paths(out)
+    if "%" in out:
+        dec = _decode_pct_ascii(out)
+        if dec != out:
+            dec_out = _scrub_paths(dec)
+            if dec_out != dec:
+                out = dec_out
     for tok in extra_tokens:
         cleaned = tok.strip()
         if len(cleaned) >= 3 and cleaned.lower() not in SAFE_GENERIC_TOKENS:

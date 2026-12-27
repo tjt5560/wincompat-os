@@ -37,12 +37,27 @@ FORBIDDEN_VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
 
 
 
+def _decode_pct_ascii(text: str) -> str:
+    return re.sub(
+        r"%([0-9A-Fa-f]{2})",
+        lambda m: chr(int(m.group(1), 16)) if 0x20 <= int(m.group(1), 16) <= 0x7E else m.group(0),
+        text,
+    )
+
+
 def _redact_user_path(text: str) -> str:
     def _sub(m: re.Match[str]) -> str:
         if m.group(3):
             return "/<user-dir>"
         return f"{m.group(1) or m.group(2)}[REDACTED]"
-    return USER_PATH_PII_RE.sub(_sub, text)
+    out = USER_PATH_PII_RE.sub(_sub, text)
+    if "%" in out:
+        dec = _decode_pct_ascii(out)
+        if dec != out:
+            dec_out = USER_PATH_PII_RE.sub(_sub, dec)
+            if dec_out != dec:
+                out = dec_out
+    return out
 
 
 def _is_readonly_fs(path: pathlib.Path) -> bool:
