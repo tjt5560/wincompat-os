@@ -1140,6 +1140,10 @@ if [ "$WCOS_DESKTOP" = 1 ]; then
   git_rev=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)
   shell_src=$(basename "${WCOS_SHELL_BIN:-$HERE/desktop/wcos-shell-placeholder}")
   explorer_src=${WCOS_EXPLORER_BIN:+$(basename "$WCOS_EXPLORER_BIN")}
+  firmware_manifest_args=()
+  if [ -n "$FIRMWARE_DIR" ]; then
+    firmware_manifest_args=(--include-firmware)
+  fi
   sudo python3 "$HERE/build_manifest.py" \
     --rootfs "$DIR" \
     --image "$IMG" \
@@ -1151,7 +1155,8 @@ if [ "$WCOS_DESKTOP" = 1 ]; then
     --root-label "$ROOT_LABEL" \
     --shell-source "$shell_src" \
     --explorer-source "$explorer_src" \
-    --output "$IMG.manifest.json"
+    --output "$IMG.manifest.json" \
+    ${firmware_manifest_args[@]+"${firmware_manifest_args[@]}"}
   sudo chown "$(id -u):$(id -g)" "$IMG.manifest.json"
   sudo python3 "$HERE/build_manifest.py" --verify "$IMG.manifest.json" --rootfs "$DIR" --image "$IMG" --kernel "$KERNEL"
 fi
