@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-27 (Sunday)
+- 5:05 PM ET · Compat — Added eleven fail-closed `uxtheme.dll` shims for WinSCP delay imports and updated the coverage report in `cbc970a3`. Added `compat/peloader/tests/test_peloader_uxtheme_contract.py`; normal and sanitizer tests passed on a clean local clone. PE32 checks were static only.
 - 5:04 PM ET · Kernel — Added informational webcam driver diagnostics and comparison in `96db47d4`, distinguishing no detected video devices from unavailable or unreadable directories. Added `kernel/tests/test_system_check_webcam_contract.py`; host tests passed on a clean local clone, and no image was rebuilt.
 - 5:04 PM ET · Security — Added an optional `--proc-root` camera probe to the privacy indicator snapshot and serve commands in c74dc33b. It reads descriptor links without opening cameras or reading command lines. Seven new tests and five existing privacy indicator tests passed on a clean clone.
 - 5:02 PM ET · Security — Added an optional `--firmware-root` to the source-offer audit in 404161c7, listing staged firmware licenses and `WHENCE` with their hashes while keeping firmware review pending. Seven new tests and four existing source-offer tests passed on a clean clone.
