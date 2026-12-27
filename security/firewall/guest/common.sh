@@ -64,6 +64,14 @@ _fw_scrub_path() {
           sub=$(printf '%s' "$dec" | "$sed_bin" -E "$sed_expr")
           if [ "$sub" != "$dec" ]; then
             res+="$sub"
+          elif [[ "$dec" == *\\* ]]; then
+            local norm="${dec//\\//}" sub_norm
+            sub_norm=$(printf '%s' "$norm" | "$sed_bin" -E "$sed_expr")
+            if [ "$sub_norm" != "$norm" ]; then
+              res+="$sub_norm"
+            else
+              res+="$tok"
+            fi
           else
             res+="$tok"
           fi

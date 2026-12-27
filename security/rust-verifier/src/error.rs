@@ -333,5 +333,11 @@ mod tests {
         assert!(dbl.contains("file:///%2572ootfs/etc/os-release"));
         assert!(dbl.contains("%252Froot-cert.pem"));
         assert!(dbl.contains("100%2525 ok"));
+        let bsl = scrub_user_paths("/home%5Calice/x /home%5calice/x %5Chome%5Calice%5Cx file:///%5Croot%5Csecret.txt /home%255Calice/x /%5Crootfs /rootfs%5Cetc /root-cert.pem");
+        assert!(!bsl.to_ascii_lowercase().contains("alice"));
+        assert!(!bsl.contains("%5Croot%5C"));
+        assert!(bsl.contains("/%5Crootfs"));
+        assert!(bsl.contains("/rootfs%5Cetc"));
+        assert!(bsl.contains("/root-cert.pem"));
     }
 }

@@ -604,7 +604,14 @@ def _scrub_user_path(text: object) -> str:
                     break
                 dec = nxt
             sub = _core(dec)
-            return sub if sub != dec else tok
+            if sub != dec:
+                return sub
+            if "\\" in dec:
+                norm = dec.replace("\\", "/")
+                sub_norm = _core(norm)
+                if sub_norm != norm:
+                    return sub_norm
+            return tok
         out = re.sub(r"\S+", _pct_tok, out)
     return out
 

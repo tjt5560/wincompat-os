@@ -286,6 +286,14 @@ pub(crate) fn scrub_percent_encoded_tokens(text: &str, scrub: impl Fn(&str) -> S
                     let sub = scrub(&dec);
                     if sub != dec {
                         out.push_str(&sub);
+                    } else if dec.contains('\\') {
+                        let norm = dec.replace('\\', "/");
+                        let sub_norm = scrub(&norm);
+                        if sub_norm != norm {
+                            out.push_str(&sub_norm);
+                        } else {
+                            out.push_str(tok);
+                        }
                     } else {
                         out.push_str(tok);
                     }
@@ -505,5 +513,11 @@ mod boundary_tests {
         assert!(dbl.contains("file:///%2572ootfs/etc/os-release"));
         assert!(dbl.contains("%252Froot-cert.pem"));
         assert!(dbl.contains("100%2525 ok"));
+        let bsl = scrub_user_path("/home%5Calice/x /home%5calice/x %5Chome%5Calice%5Cx file:///%5Croot%5Csecret.txt /home%255Calice/x /%5Crootfs /rootfs%5Cetc /root-cert.pem");
+        assert!(!bsl.to_ascii_lowercase().contains("alice"));
+        assert!(!bsl.contains("%5Croot%5C"));
+        assert!(bsl.contains("/%5Crootfs"));
+        assert!(bsl.contains("/rootfs%5Cetc"));
+        assert!(bsl.contains("/root-cert.pem"));
     }
 }

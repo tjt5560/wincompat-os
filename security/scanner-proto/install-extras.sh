@@ -92,6 +92,14 @@ _scrub_path() {
           sub="$(_scrub_path_sed "$dec" "$sed_bin")"
           if [ "$sub" != "$dec" ]; then
             res+="$sub"
+          elif [[ "$dec" == *\\* ]]; then
+            local norm="${dec//\\//}" sub_norm
+            sub_norm="$(_scrub_path_sed "$norm" "$sed_bin")"
+            if [ "$sub_norm" != "$norm" ]; then
+              res+="$sub_norm"
+            else
+              res+="$tok"
+            fi
           else
             res+="$tok"
           fi

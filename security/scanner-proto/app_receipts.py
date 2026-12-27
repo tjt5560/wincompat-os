@@ -80,7 +80,14 @@ def scrub_text(raw: Any, max_len: int = MAX_SUMMARY_LEN) -> str:
                     break
                 dec = nxt
             sub = _HOME_PATH_RE.sub("<redacted-path>", dec)
-            return sub if sub != dec else tok
+            if sub != dec:
+                return sub
+            if "\\" in dec:
+                norm = dec.replace("\\", "/")
+                sub_norm = _HOME_PATH_RE.sub("<redacted-path>", norm)
+                if sub_norm != norm:
+                    return sub_norm
+            return tok
         cleaned = re.sub(r"\S+", _pct_tok, cleaned)
     cleaned = _IPV4_RE.sub("<redacted-ip>", cleaned)
     cleaned = _TOKEN_RE.sub("<redacted-token>", cleaned)
@@ -219,7 +226,14 @@ def _scrub_user_path(text: object) -> str:
                     break
                 dec = nxt
             sub = _core(dec)
-            return sub if sub != dec else tok
+            if sub != dec:
+                return sub
+            if "\\" in dec:
+                norm = dec.replace("\\", "/")
+                sub_norm = _core(norm)
+                if sub_norm != norm:
+                    return sub_norm
+            return tok
         out = re.sub(r"\S+", _pct_tok, out)
     return out
 
