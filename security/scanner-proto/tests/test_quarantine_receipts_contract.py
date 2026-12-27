@@ -222,7 +222,23 @@ class QuarantineReceiptsContract(unittest.TestCase):
                     called = node.func.attr if isinstance(node.func, ast.Attribute) else (
                         node.func.id if isinstance(node.func, ast.Name) else "")
                     if called in ("quarantine_file", "restore_file", "delete_file"):
-                        self.assertNotIn("receipts_store", [k.arg for k in node.keywords], name)
+                        values = [k.value for k in node.keywords if k.arg == "receipts_store"]
+                        if name == "wcos_broker.py" and called == "quarantine_file":
+                            # The broker may forward only its own optional, disabled-by-default setting.
+                            for value in values:
+                                self.assertEqual(ast.dump(value), ast.dump(ast.parse(
+                                    "self.receipts_store", mode="eval").body))
+                        else:
+                            self.assertEqual(values, [], name)
+            if name == "wcos_broker.py":
+                broker = next(n for n in ast.parse(text).body
+                              if isinstance(n, ast.ClassDef) and n.name == "Broker")
+                init = next(n for n in broker.body
+                            if isinstance(n, ast.FunctionDef) and n.name == "__init__")
+                defaults = {a.arg: d for a, d in zip(init.args.kwonlyargs, init.args.kw_defaults)}
+                self.assertIn("receipts_store", defaults)
+                self.assertIsInstance(defaults["receipts_store"], ast.Constant)
+                self.assertIsNone(defaults["receipts_store"].value)
 
 
 if __name__ == "__main__":

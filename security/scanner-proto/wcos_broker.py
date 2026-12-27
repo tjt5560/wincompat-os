@@ -479,8 +479,12 @@ class Engine:
 
 
 class Broker:
-    def __init__(self, engine: Engine, store: str = DEFAULT_STORE, max_file_size: int = 256 << 20):
+    receipts_store = None
+
+    def __init__(self, engine: Engine, store: str = DEFAULT_STORE, max_file_size: int = 256 << 20,
+                 *, receipts_store=None):
         self.engine, self.store, self.max_file_size = engine, store, max_file_size
+        self.receipts_store = receipts_store
 
     def open_for_scan(self, path: str):
         """Open read-only without following a final symlink or blocking on a FIFO. -> (fd, stat)."""
@@ -515,15 +519,35 @@ class Broker:
             self._quarantine(path, st, res)
         return res
 
+    def _record_denied_quarantine(self, path: str) -> None:
+        try:
+            qmod._write_quarantine_receipt(
+                self.receipts_store, "quarantine", False, self.store,
+                [path, os.path.abspath(__file__)])
+        except Exception:
+            qmod._warn_receipt_failure()
+
     def _quarantine(self, path: str, scanned: os.stat_result, res: dict) -> None:
         """Quarantine is a broker action. Refuse if the path no longer names the file that was scanned."""
         try:
-            now = os.lstat(path)
+            try:
+                now = os.lstat(path)
+            except OSError:
+                # The scanned file was removed or became inaccessible before quarantine.
+                if self.receipts_store is not None:
+                    self._record_denied_quarantine(path)
+                raise
             if (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) != \
                     (scanned.st_dev, scanned.st_ino, scanned.st_size, scanned.st_mtime_ns):
                 res["quarantine_error"] = "file changed after it was scanned; not quarantined"
+                if self.receipts_store is not None:
+                    self._record_denied_quarantine(path)
                 return
-            meta = qmod.quarantine_file(path, self.store, res["detections"], expect_sha256=res.get("sha256"))
+            if self.receipts_store is None:
+                meta = qmod.quarantine_file(path, self.store, res["detections"], expect_sha256=res.get("sha256"))
+            else:
+                meta = qmod.quarantine_file(path, self.store, res["detections"], expect_sha256=res.get("sha256"),
+                                            receipts_store=self.receipts_store)
             res["quarantined_as"] = meta["id"]
         except (OSError, qmod.QuarantineError) as e:
             res["quarantine_error"] = str(e)
