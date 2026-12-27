@@ -535,6 +535,86 @@ def _compare_webcams(before, after):
     return _compare_class_devices(before, after, "webcams", "video", "webcam")
 
 
+def _display_connectors(report, label):
+    peripherals = report.get("details", {}).get("peripherals")
+    if not isinstance(peripherals, dict) or "display_connectors" not in peripherals:
+        return "unknown", MISSING
+    data = _obj(peripherals["display_connectors"], f"{label} display_connectors")
+    status = data.get("status")
+    if not isinstance(status, str) or status not in (
+        "detected", "none_detected", "unavailable", "unreadable", "unknown", "skip", "not_installed"
+    ):
+        raise CompareError(f"{label} display_connectors has an invalid status")
+    if peripherals.get("status") in ("skip", "not_installed", "unknown"):
+        return "unknown", MISSING
+    if status not in ("detected", "none_detected"):
+        return status, MISSING
+    devices = {}
+    for item in _list(data.get("devices"), f"{label} display connector devices"):
+        _obj(item, f"{label} display connector devices")
+        name = item.get("connector")
+        if not isinstance(name, str) or not re.fullmatch(
+            r"card[0-9]+-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*-[0-9]+", name
+        ):
+            raise CompareError(f"{label} display connector entry has an invalid connector")
+        if name in devices:
+            raise CompareError(f"{label} display connector entries contain a duplicate connector")
+        connection = item.get("status", "unknown")
+        enabled = item.get("enabled")
+        if not isinstance(connection, str) or connection not in ("connected", "disconnected", "unknown"):
+            raise CompareError(f"{label} display connector entry has an invalid connection status")
+        if enabled is not None and not isinstance(enabled, bool):
+            raise CompareError(f"{label} display connector entry has an invalid enabled state")
+        devices[name] = {"status": connection, "enabled": enabled}
+    if (status == "detected") != bool(devices):
+        raise CompareError(f"{label} display_connectors has an inconsistent status")
+    return status, devices
+
+
+def _compare_display_connectors(before, after):
+    a_status, a = _display_connectors(before, "before report")
+    b_status, b = _display_connectors(after, "after report")
+    result = {"change": "unknown", "informational": True, "devices": []}
+    if a is MISSING or b is MISSING:
+        result["before"] = a_status
+        result["after"] = b_status
+        return result
+
+    def sort_key(name):
+        return [(0, int(part), "") if part.isdigit() else (1, 0, part)
+                for part in re.split(r"([0-9]+)", name)]
+
+    for name in sorted(set(a) | set(b), key=sort_key):
+        ident = {"connector": name}
+        if name not in a:
+            change = "added"
+        elif name not in b:
+            change = "removed"
+        else:
+            x, y = a[name], b[name]
+            changed = (
+                (x["status"] != "unknown" and y["status"] != "unknown" and x["status"] != y["status"])
+                or (x["enabled"] is not None and y["enabled"] is not None and x["enabled"] != y["enabled"])
+            )
+            unknown = any(
+                v["status"] == "unknown" or v["enabled"] is None for v in (x, y)
+            )
+            if changed:
+                change = "changed"
+            elif unknown:
+                change = "unknown"
+            else:
+                continue
+        result["devices"].append({
+            "device": ident,
+            "change": change,
+            "before": a.get(name),
+            "after": b.get(name),
+        })
+    result["change"] = _aggregate(result["devices"])
+    return result
+
+
 def compare(before, after):
     scrubber = Scrubber([before, after])
     a, b = before, after
@@ -620,6 +700,7 @@ def compare(before, after):
         "audio_cards": _compare_audio(a, b),
         "webcams": _compare_webcams(a, b),
         "input_devices": _compare_class_devices(a, b, "input_devices", "input", "input"),
+        "display_connectors": _compare_display_connectors(a, b),
         "modules": driver_fields,
         "ab_driver_readiness": ab_fields,
         "note": "Loaded modules and USB devices are recorded as limited samples in saved reports.",
@@ -686,6 +767,8 @@ def _scrub_result(result, scrubber):
     webcams["devices"] = [clean_diff(e) for e in webcams["devices"]]
     input_devices = drivers["input_devices"]
     input_devices["devices"] = [clean_diff(e) for e in input_devices["devices"]]
+    display_connectors = drivers["display_connectors"]
+    display_connectors["devices"] = [clean_diff(e) for e in display_connectors["devices"]]
     for group in (drivers["modules"], drivers["ab_driver_readiness"], result["firmware"]["fields"]):
         for key, entry in group.items():
             group[key] = clean_diff(entry)

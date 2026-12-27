@@ -606,6 +606,46 @@ def _inspect_webcams(sysfs_root: Path) -> dict[str, Any]:
     return _inspect_class_drivers(sysfs_root, "video4linux", "video")
 
 
+def _inspect_display_connectors(sysfs_root: Path) -> dict[str, Any]:
+    """Read only DRM connector status and enabled attributes."""
+    def result(status: str, devices: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        return {"status": status, "informational": True, "devices": devices or []}
+
+    root = sysfs_root / "class" / "drm"
+    try:
+        mode = os.lstat(root).st_mode
+    except FileNotFoundError:
+        return result("unavailable")
+    except OSError:
+        return result("unreadable")
+    if not stat.S_ISDIR(mode):
+        return result("unavailable")
+    try:
+        names = [
+            name for name in os.listdir(root)
+            if re.fullmatch(r"card[0-9]+-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*-[0-9]+", name)
+        ]
+    except FileNotFoundError:
+        return result("unavailable")
+    except OSError:
+        return result("unreadable")
+
+    def sort_key(name: str):
+        return [(0, int(part), "") if part.isdigit() else (1, 0, part)
+                for part in re.split(r"([0-9]+)", name)]
+
+    devices: list[dict[str, Any]] = []
+    for name in sorted(names, key=sort_key):
+        node = root / name
+        status = _read_small_text(node / "status", max_bytes=64)
+        enabled = _read_small_text(node / "enabled", max_bytes=64)
+        if status not in ("connected", "disconnected", "unknown") or enabled not in ("enabled", "disabled"):
+            devices.append({"connector": name, "status": "unknown", "enabled": None})
+        else:
+            devices.append({"connector": name, "status": status, "enabled": enabled == "enabled"})
+    return result("detected" if devices else "none_detected", devices)
+
+
 def inspect_peripherals(*, sysfs_root: Path, dev_root: Path) -> dict[str, Any]:
     """Inspect bare-metal audio, rfkill radios, thermal zones, and power supplies safely.
 
@@ -775,6 +815,7 @@ def inspect_peripherals(*, sysfs_root: Path, dev_root: Path) -> dict[str, Any]:
         "power_supply": power_supply_info,
         "webcams": _inspect_webcams(sysfs_root),
         "input_devices": _inspect_class_drivers(sysfs_root, "input", "input"),
+        "display_connectors": _inspect_display_connectors(sysfs_root),
     }
 
 def inspect_dmesg_errors(
