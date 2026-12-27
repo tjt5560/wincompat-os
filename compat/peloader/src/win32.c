@@ -54,6 +54,7 @@ static const char *g_cmdline = "";
 #define WIN32_HMOD_MSIMG32 ((HANDLE)0x34)
 #define WIN32_HMOD_GDI32 ((HANDLE)0x35)
 #define WIN32_HMOD_WININET ((HANDLE)0x36)
+#define WIN32_HMOD_OLEAUT32 ((HANDLE)0x37)
 #define WIN32_HMOD_SELF ((HANDLE)0x40)
 
 typedef struct {
@@ -298,6 +299,7 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
     if (strcasecmp(name, "msimg32.dll") == 0 || strcasecmp(name, "msimg32") == 0) return WIN32_HMOD_MSIMG32;
     if (strcasecmp(name, "gdi32.dll") == 0 || strcasecmp(name, "gdi32") == 0) return WIN32_HMOD_GDI32;
     if (strcasecmp(name, "wininet.dll") == 0 || strcasecmp(name, "wininet") == 0) return WIN32_HMOD_WININET;
+    if (strcasecmp(name, "oleaut32.dll") == 0 || strcasecmp(name, "oleaut32") == 0) return WIN32_HMOD_OLEAUT32;
     g_last_error = ERROR_MOD_NOT_FOUND;
     return NULL;
 }
@@ -333,6 +335,7 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
     else if (hModule == WIN32_HMOD_MSIMG32) dll = "msimg32.dll";
     else if (hModule == WIN32_HMOD_GDI32) dll = "gdi32.dll";
     else if (hModule == WIN32_HMOD_WININET) dll = "wininet.dll";
+    else if (hModule == WIN32_HMOD_OLEAUT32) dll = "oleaut32.dll";
     else {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -844,6 +847,7 @@ static int g_cleanup_registered;
 static void bc_release_all(void);
 static void gd_release_all(void);
 static void reg_release_all(void);
+static void oa_release_all(void);
 static void wcos_release_objects(void)
 {
     for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++) {
@@ -853,6 +857,7 @@ static void wcos_release_objects(void)
     bc_release_all();
     gd_release_all();
     reg_release_all();
+    oa_release_all();
 }
 
 static void wcos_cleanup_at_exit(void)
@@ -3064,6 +3069,481 @@ static WINAPI BOOL net_InternetCloseHandle(HANDLE h)
     return 0;
 }
 
+/* OLE Automation strings and a bounded subset of VARIANT types. */
+#include <float.h>
+#include <math.h>
+#include <inttypes.h>
+
+#define OA_S_OK 0
+#define OA_E_INVALIDARG ((int32_t)0x80070057U)
+#define OA_E_OUTOFMEMORY ((int32_t)0x8007000EU)
+#define OA_E_BADVARTYPE ((int32_t)0x80020008U)
+#define OA_E_OVERFLOW ((int32_t)0x8002000AU)
+#define OA_E_TYPEMISMATCH ((int32_t)0x80020005U)
+
+enum {
+    OA_EMPTY = 0, OA_NULL = 1, OA_I2 = 2, OA_I4 = 3, OA_R4 = 4, OA_R8 = 5,
+    OA_BSTR = 8, OA_BOOL = 11, OA_I1 = 16, OA_UI1 = 17, OA_UI2 = 18,
+    OA_UI4 = 19, OA_I8 = 20, OA_UI8 = 21, OA_INT = 22, OA_UINT = 23
+};
+
+#define OA_MAX_STRINGS 2048U
+#define OA_BUCKETS 4096U
+#define OA_MAX_STRING_BYTES (1024U * 1024U)
+#define OA_MAX_TOTAL_BYTES (16U * 1024U * 1024U)
+
+typedef struct {
+    unsigned char *base;
+    uint16_t *text;
+    size_t size;
+} oa_entry;
+
+static oa_entry oa_table[OA_BUCKETS];
+static size_t oa_count, oa_total;
+
+typedef struct {
+    uint16_t vt;
+    uint16_t reserved[3];
+    union {
+        uint64_t align;
+        unsigned char bytes[16];
+    } value;
+} oa_variant;
+
+static size_t oa_hash(const void *p)
+{
+    uint64_t x = (uint64_t)(uintptr_t)p >> 3;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    return (size_t)x & (OA_BUCKETS - 1U);
+}
+
+static int oa_find(const void *p)
+{
+    if (!p) return -1;
+    size_t i = oa_hash(p);
+    while (oa_table[i].base) {
+        if ((const void *)oa_table[i].text == p) return (int)i;
+        i = (i + 1U) & (OA_BUCKETS - 1U);
+    }
+    return -1;
+}
+
+static uint16_t *oa_alloc(const uint16_t *src, size_t chars)
+{
+    if (chars > OA_MAX_STRING_BYTES / 2U) {
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return NULL;
+    }
+    size_t bytes = chars * 2U;
+    size_t size = 8U + bytes + 2U;
+    if (oa_count >= OA_MAX_STRINGS || size > OA_MAX_TOTAL_BYTES - oa_total || !wcos_register_cleanup()) {
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return NULL;
+    }
+    unsigned char *base = malloc(size);
+    if (!base) {
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return NULL;
+    }
+    uint32_t prefix = (uint32_t)bytes;
+    memset(base, 0, 4);
+    memcpy(base + 4, &prefix, 4);
+    uint16_t *text = (uint16_t *)(void *)(base + 8);
+    if (bytes) memcpy(text, src, bytes);
+    text[chars] = 0;
+    size_t i = oa_hash(text);
+    while (oa_table[i].base) i = (i + 1U) & (OA_BUCKETS - 1U);
+    oa_table[i].base = base;
+    oa_table[i].text = text;
+    oa_table[i].size = size;
+    oa_count++;
+    oa_total += size;
+    return text;
+}
+
+static void oa_release(size_t i)
+{
+    free(oa_table[i].base);
+    oa_total -= oa_table[i].size;
+    oa_count--;
+    size_t hole = i;
+    for (size_t j = (i + 1U) & (OA_BUCKETS - 1U); oa_table[j].base; j = (j + 1U) & (OA_BUCKETS - 1U)) {
+        size_t k = oa_hash(oa_table[j].text);
+        if (((j - k) & (OA_BUCKETS - 1U)) >= ((j - hole) & (OA_BUCKETS - 1U))) {
+            oa_table[hole] = oa_table[j];
+            hole = j;
+        }
+    }
+    memset(&oa_table[hole], 0, sizeof oa_table[hole]);
+}
+
+static void oa_release_all(void)
+{
+    for (size_t i = 0; i < OA_BUCKETS; i++) {
+        free(oa_table[i].base);
+        memset(&oa_table[i], 0, sizeof oa_table[i]);
+    }
+    oa_count = 0;
+    oa_total = 0;
+}
+
+static WINAPI uint16_t *oa_SysAllocString(const uint16_t *s)
+{
+    if (!s) return NULL;
+    size_t n = 0;
+    while (n <= OA_MAX_STRING_BYTES / 2U && s[n]) n++;
+    return oa_alloc(s, n);
+}
+
+static WINAPI void oa_SysFreeString(uint16_t *s)
+{
+    if (!s) return;
+    int i = oa_find(s);
+    if (i < 0) {
+        g_last_error = ERROR_INVALID_HANDLE;
+        return;
+    }
+    oa_release((size_t)i);
+}
+
+static int oa_supported(uint16_t vt)
+{
+    switch (vt) {
+    case OA_EMPTY: case OA_NULL: case OA_I2: case OA_I4: case OA_R4: case OA_R8:
+    case OA_BSTR: case OA_BOOL: case OA_I1: case OA_UI1: case OA_UI2: case OA_UI4:
+    case OA_I8: case OA_UI8: case OA_INT: case OA_UINT:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static uint16_t *oa_get_bstr(const oa_variant *v)
+{
+    uint16_t *p;
+    memcpy(&p, v->value.bytes, sizeof p);
+    return p;
+}
+
+static int32_t oa_validate(const oa_variant *v)
+{
+    if (!oa_supported(v->vt)) return OA_E_BADVARTYPE;
+    if (v->vt == OA_BSTR) {
+        uint16_t *p = oa_get_bstr(v);
+        if (p && oa_find(p) < 0) return OA_E_INVALIDARG;
+    }
+    return OA_S_OK;
+}
+
+static WINAPI void oa_VariantInit(oa_variant *v)
+{
+    if (!v) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return;
+    }
+    memset(v, 0, sizeof *v);
+}
+
+static WINAPI int32_t oa_VariantClear(oa_variant *v)
+{
+    if (!v) return OA_E_INVALIDARG;
+    int32_t hr = oa_validate(v);
+    if (hr) return hr;
+    if (v->vt == OA_BSTR) {
+        int i = oa_find(oa_get_bstr(v));
+        if (i >= 0) oa_release((size_t)i);
+    }
+    memset(v, 0, sizeof *v);
+    return OA_S_OK;
+}
+
+/* Exact integer magnitude and sign, or a finite floating-point value. */
+typedef struct {
+    int floating;
+    int negative;
+    uint64_t magnitude;
+    double real;
+} oa_number;
+
+static oa_number oa_signed(int64_t x)
+{
+    oa_number n = {0};
+    n.negative = x < 0;
+    n.magnitude = x < 0 ? (uint64_t)(-(x + 1)) + 1U : (uint64_t)x;
+    return n;
+}
+
+static oa_number oa_unsigned(uint64_t x)
+{
+    oa_number n = {0};
+    n.magnitude = x;
+    return n;
+}
+
+static double oa_double(const oa_number *n)
+{
+    if (n->floating) return n->real;
+    double d = (double)n->magnitude;
+    return n->negative ? -d : d;
+}
+
+static int oa_zero(const oa_number *n)
+{
+    return n->floating ? n->real == 0.0 : n->magnitude == 0;
+}
+
+static int oa_space(uint16_t c)
+{
+    return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
+static int oa_digit(char c) { return c >= '0' && c <= '9'; }
+
+static int32_t oa_parse(const uint16_t *s, uint16_t target, oa_number *n)
+{
+    memset(n, 0, sizeof *n);
+    if (!s) return OA_E_TYPEMISMATCH;
+    int idx = oa_find(s);
+    if (idx < 0) return OA_E_INVALIDARG;
+    size_t len = (oa_table[idx].size - 10U) / 2U;
+    size_t start = 0, end = len;
+    while (start < end && oa_space(s[start])) start++;
+    while (end > start && oa_space(s[end - 1])) end--;
+    len = end - start;
+    if (!len || len > 127) return OA_E_TYPEMISMATCH;
+    char buf[128];
+    for (size_t i = 0; i < len; i++) {
+        uint16_t c = s[start + i];
+        if (!c || c > 127) return OA_E_TYPEMISMATCH;
+        buf[i] = (char)c;
+    }
+    buf[len] = 0;
+    if (target == OA_BOOL) {
+        if (strcasecmp(buf, "true") == 0) { *n = oa_signed(-1); return OA_S_OK; }
+        if (strcasecmp(buf, "false") == 0) { *n = oa_signed(0); return OA_S_OK; }
+    }
+
+    size_t p = 0;
+    int neg = 0;
+    if (buf[p] == '+' || buf[p] == '-') { neg = buf[p] == '-'; p++; }
+    size_t digits = 0;
+    int overflow = 0;
+    uint64_t mag = 0;
+    while (oa_digit(buf[p])) {
+        unsigned d = (unsigned)(buf[p++] - '0');
+        if (mag > (UINT64_MAX - d) / 10U) overflow = 1;
+        else mag = mag * 10U + d;
+        digits++;
+    }
+    int plain = 1;
+    if (buf[p] == '.') {
+        plain = 0;
+        p++;
+        while (oa_digit(buf[p])) { p++; digits++; }
+    }
+    if (!digits) return OA_E_TYPEMISMATCH;
+    if (buf[p] == 'e' || buf[p] == 'E') {
+        plain = 0;
+        p++;
+        if (buf[p] == '+' || buf[p] == '-') p++;
+        size_t exp = 0;
+        while (oa_digit(buf[p])) { p++; exp++; }
+        if (!exp) return OA_E_TYPEMISMATCH;
+    }
+    if (buf[p]) return OA_E_TYPEMISMATCH;
+    if (plain && !overflow) {
+        n->negative = neg && mag != 0;
+        n->magnitude = mag;
+        return OA_S_OK;
+    }
+    errno = 0;
+    double d = strtod(buf, NULL);
+    if (!isfinite(d)) return OA_E_OVERFLOW;
+    n->floating = 1;
+    n->real = d;
+    return OA_S_OK;
+}
+
+#define OA_READ(dst, v) memcpy(&(dst), (v)->value.bytes, sizeof(dst))
+#define OA_WRITE(v, src) memcpy((v)->value.bytes, &(src), sizeof(src))
+
+static int32_t oa_read_number(const oa_variant *v, uint16_t target, oa_number *n)
+{
+    memset(n, 0, sizeof *n);
+    switch (v->vt) {
+    case OA_EMPTY: return OA_S_OK;
+    case OA_I1: { int8_t x; OA_READ(x, v); *n = oa_signed(x); return 0; }
+    case OA_I2: case OA_BOOL: { int16_t x; OA_READ(x, v); *n = oa_signed(x); return 0; }
+    case OA_I4: case OA_INT: { int32_t x; OA_READ(x, v); *n = oa_signed(x); return 0; }
+    case OA_I8: { int64_t x; OA_READ(x, v); *n = oa_signed(x); return 0; }
+    case OA_UI1: { uint8_t x; OA_READ(x, v); *n = oa_unsigned(x); return 0; }
+    case OA_UI2: { uint16_t x; OA_READ(x, v); *n = oa_unsigned(x); return 0; }
+    case OA_UI4: case OA_UINT: { uint32_t x; OA_READ(x, v); *n = oa_unsigned(x); return 0; }
+    case OA_UI8: { uint64_t x; OA_READ(x, v); *n = oa_unsigned(x); return 0; }
+    case OA_R4: {
+        float x; OA_READ(x, v);
+        if (!isfinite(x)) return OA_E_OVERFLOW;
+        n->floating = 1; n->real = x; return 0;
+    }
+    case OA_R8: {
+        double x; OA_READ(x, v);
+        if (!isfinite(x)) return OA_E_OVERFLOW;
+        n->floating = 1; n->real = x; return 0;
+    }
+    case OA_BSTR: return oa_parse(oa_get_bstr(v), target, n);
+    default: return OA_E_TYPEMISMATCH;
+    }
+}
+
+static int32_t oa_to_integer(const oa_number *in, oa_number *out)
+{
+    *out = *in;
+    if (!in->floating) return OA_S_OK;
+    double x = in->real;
+    if (!isfinite(x)) return OA_E_OVERFLOW;
+    double a = fabs(x);
+    if (a >= 18446744073709551616.0) return OA_E_OVERFLOW;
+    uint64_t whole = (uint64_t)a;
+    double frac = a - (double)whole;
+    if (frac > 0.5 || (frac == 0.5 && (whole & 1U))) {
+        if (whole == UINT64_MAX) return OA_E_OVERFLOW;
+        whole++;
+    }
+    out->floating = 0;
+    out->real = 0;
+    out->magnitude = whole;
+    out->negative = x < 0 && whole != 0;
+    return OA_S_OK;
+}
+
+static int32_t oa_write_number(oa_variant *out, uint16_t vt, const oa_number *n)
+{
+    out->vt = vt;
+    if (vt == OA_BOOL) {
+        int16_t b = oa_zero(n) ? 0 : -1;
+        OA_WRITE(out, b);
+        return 0;
+    }
+    if (vt == OA_R4 || vt == OA_R8) {
+        double d = oa_double(n);
+        if (vt == OA_R8) { OA_WRITE(out, d); return 0; }
+        if (d > (double)FLT_MAX || d < -(double)FLT_MAX) return OA_E_OVERFLOW;
+        float f = (float)d;
+        OA_WRITE(out, f);
+        return 0;
+    }
+    oa_number z;
+    int32_t hr = oa_to_integer(n, &z);
+    if (hr) return hr;
+    unsigned bits;
+    int is_signed;
+    switch (vt) {
+    case OA_I1: bits = 8; is_signed = 1; break;
+    case OA_I2: bits = 16; is_signed = 1; break;
+    case OA_I4: case OA_INT: bits = 32; is_signed = 1; break;
+    case OA_I8: bits = 64; is_signed = 1; break;
+    case OA_UI1: bits = 8; is_signed = 0; break;
+    case OA_UI2: bits = 16; is_signed = 0; break;
+    case OA_UI4: case OA_UINT: bits = 32; is_signed = 0; break;
+    case OA_UI8: bits = 64; is_signed = 0; break;
+    default: return OA_E_BADVARTYPE;
+    }
+    uint64_t max;
+    if (is_signed) {
+        uint64_t limit = UINT64_C(1) << (bits - 1U);
+        max = z.negative ? limit : limit - 1U;
+    } else {
+        if (z.negative && z.magnitude) return OA_E_OVERFLOW;
+        max = bits == 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1U;
+    }
+    if (z.magnitude > max) return OA_E_OVERFLOW;
+    uint64_t raw = z.negative ? UINT64_C(0) - z.magnitude : z.magnitude;
+    memcpy(out->value.bytes, &raw, bits / 8U);
+    return 0;
+}
+
+static int32_t oa_write_string(oa_variant *out, const uint16_t *s, size_t chars)
+{
+    uint16_t *p = oa_alloc(s, chars);
+    if (!p) return OA_E_OUTOFMEMORY;
+    out->vt = OA_BSTR;
+    OA_WRITE(out, p);
+    return 0;
+}
+
+static WINAPI int32_t oa_VariantChangeType(oa_variant *dest, const oa_variant *src, uint16_t flags, uint16_t vt)
+{
+    if (!dest || !src) return OA_E_INVALIDARG;
+    if (flags & (uint16_t)~0x0017U) return OA_E_INVALIDARG;
+    if (!oa_supported(vt)) return OA_E_BADVARTYPE;
+    int32_t hr = oa_validate(src);
+    if (hr) return hr;
+    hr = oa_validate(dest);
+    if (hr) return hr;
+
+    oa_variant out;
+    memset(&out, 0, sizeof out);
+    out.vt = vt;
+
+    if (src->vt == OA_NULL || vt == OA_NULL) {
+        if (src->vt != vt) return OA_E_TYPEMISMATCH;
+    } else if (vt == OA_EMPTY) {
+        if (src->vt != OA_EMPTY) return OA_E_TYPEMISMATCH;
+    } else if (vt == OA_BSTR) {
+        if (src->vt == OA_BSTR) {
+            uint16_t *s = oa_get_bstr(src);
+            if (dest == src) return OA_S_OK;
+            if (s) {
+                int i = oa_find(s);
+                hr = oa_write_string(&out, s, (oa_table[i].size - 10U) / 2U);
+            }
+        } else if (src->vt == OA_EMPTY) {
+            hr = oa_write_string(&out, NULL, 0);
+        } else {
+            oa_number n;
+            hr = oa_read_number(src, vt, &n);
+            if (hr) return hr;
+            char buf[64];
+            if (src->vt == OA_BOOL && (flags & 2U)) {
+                snprintf(buf, sizeof buf, "%s", oa_zero(&n) ? "False" : "True");
+            } else if (!n.floating) {
+                snprintf(buf, sizeof buf, "%s%" PRIu64, n.negative ? "-" : "", n.magnitude);
+            } else if (src->vt == OA_R4) {
+                snprintf(buf, sizeof buf, "%.7g", n.real);
+                if ((float)strtod(buf, NULL) != (float)n.real)
+                    snprintf(buf, sizeof buf, "%.9g", n.real);
+            } else {
+                snprintf(buf, sizeof buf, "%.15g", n.real);
+                if (strtod(buf, NULL) != n.real)
+                    snprintf(buf, sizeof buf, "%.17g", n.real);
+            }
+            uint16_t w[64];
+            size_t len = strlen(buf);
+            for (size_t i = 0; i < len; i++) w[i] = (uint8_t)buf[i];
+            hr = oa_write_string(&out, w, len);
+        }
+        if (hr) return hr;
+    } else {
+        oa_number n;
+        hr = oa_read_number(src, vt, &n);
+        if (hr) return hr;
+        hr = oa_write_number(&out, vt, &n);
+        if (hr) return hr;
+    }
+
+    if (dest->vt == OA_BSTR) {
+        int i = oa_find(oa_get_bstr(dest));
+        if (i >= 0) oa_release((size_t)i);
+    }
+    memcpy(dest, &out, sizeof out);
+    return OA_S_OK;
+}
+
+#undef OA_READ
+#undef OA_WRITE
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -3157,11 +3637,25 @@ static const export_entry exports[] = {
     {"wininet.dll", "InternetSetOptionW", (void *)net_InternetSetOptionW},
     {"wininet.dll", "InternetGetLastResponseInfoA", (void *)net_InternetGetLastResponseInfoA},
     {"wininet.dll", "InternetCloseHandle", (void *)net_InternetCloseHandle},
+    {"oleaut32.dll", "SysAllocString", (void *)oa_SysAllocString},
+    {"oleaut32.dll", "SysFreeString", (void *)oa_SysFreeString},
+    {"oleaut32.dll", "VariantInit", (void *)oa_VariantInit},
+    {"oleaut32.dll", "VariantClear", (void *)oa_VariantClear},
+    {"oleaut32.dll", "VariantChangeType", (void *)oa_VariantChangeType},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)
 {
-    (void)ordinal;
+    if (dll && *dll && by_ordinal && strcasecmp(dll, "oleaut32.dll") == 0) {
+        switch (ordinal) {
+        case 2: return (void *)oa_SysAllocString;
+        case 6: return (void *)oa_SysFreeString;
+        case 8: return (void *)oa_VariantInit;
+        case 9: return (void *)oa_VariantClear;
+        case 12: return (void *)oa_VariantChangeType;
+        default: return NULL;
+        }
+    }
     if (!dll || !*dll || by_ordinal || !name || !*name) return NULL;
     for (size_t i = 0; i < sizeof exports / sizeof exports[0]; i++)
         if (strcasecmp(dll, exports[i].dll) == 0 && strcmp(name, exports[i].name) == 0) return exports[i].fn;
