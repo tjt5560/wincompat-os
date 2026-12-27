@@ -943,6 +943,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.desktop-security-components-integration-contract",
         "testing.staged-archive-extraction-integration-contract",
         "kernel.desktop-security-status-staged-broker-contract",
+        "kernel.broker-receipts-dropin-contract",
         "security.broker-scan-receipts-contract",
         "security.event-consumer-app-receipts-contract",
         "compat.peloader-shlwapi-registry-contract",
