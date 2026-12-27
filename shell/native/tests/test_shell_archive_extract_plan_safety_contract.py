@@ -486,6 +486,19 @@ class ShellArchiveExtractPlanSafetyContractTest(unittest.TestCase):
         start = src.index("pub struct ArchiveExtractPlan")
         end = src.index("#[cfg(test)]", start)
         plan = src[start:end]
+        # The host-only preview opens its input file read-only, without following links.
+        read_only = (
+            "let file = std::fs::OpenOptions::new()\n"
+            "        .read(true)\n"
+            "        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)\n"
+            "        .open(path)"
+        )
+        if read_only in plan:
+            self.assertEqual(plan.count(read_only), 1)
+            preview_start = plan.index("pub const ARCHIVE_PREVIEW_ENV")
+            self.assertGreater(plan.index(read_only), preview_start)
+            plan = plan.replace(read_only, "", 1)
+            plan = plan.replace("use std::os::unix::fs::OpenOptionsExt;", "", 1)
         for forbidden in (
             "std::process", "Command::", "fs::write", "fs::remove", "fs::create_dir",
             "File::create", "OpenOptions", "set_permissions", "std::net",

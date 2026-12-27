@@ -729,6 +729,336 @@ impl FilesTab {
     }
 }
 
+/// Optional local fixture enabling the host-only archive extraction preview in Files.
+pub const ARCHIVE_PREVIEW_ENV: &str = "WCOS_ARCHIVE_PREVIEW_FILE";
+
+/// Read-only archive view backed by a previously recorded listing and scan results.
+#[derive(Clone, Debug)]
+pub struct ArchiveExtractPreview {
+    tab: FilesTab,
+    hook: PathBuf,
+    staging_root: PathBuf,
+    listing: ArchiveListing,
+    results: Vec<RecordedArchiveResult>,
+}
+
+#[derive(Clone, Debug)]
+struct RecordedArchiveResult {
+    member: String,
+    exit_code: Option<i32>,
+    output: Vec<u8>,
+    previous_staging_entries: Option<Vec<PathBuf>>,
+}
+
+/// Plain-text preview for one selected archive member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchiveExtractPreviewItem {
+    pub command: Option<String>,
+    pub clean: bool,
+    pub status: String,
+}
+
+fn preview_fields<'a>(
+    v: &'a Value,
+    required: &[&str],
+    optional: &[&str],
+) -> Result<&'a [(String, Value)], String> {
+    let Value::Obj(fields) = v else {
+        return Err("archive preview data must be an object".into());
+    };
+    if required.iter().any(|k| obj_get(fields, k).is_none())
+        || fields
+            .iter()
+            .any(|(k, _)| !required.contains(&k.as_str()) && !optional.contains(&k.as_str()))
+    {
+        return Err("archive preview data has missing or unexpected fields".into());
+    }
+    Ok(fields)
+}
+
+fn preview_string<'a>(fields: &'a [(String, Value)], key: &str) -> Result<&'a str, String> {
+    match obj_get(fields, key) {
+        Some(Value::Str(s)) => Ok(s.as_str()),
+        _ => Err(format!("archive preview data has invalid {key}")),
+    }
+}
+
+fn preview_json(v: &Value, out: &mut String) -> Result<(), String> {
+    match v {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Int(Some(n)) => out.push_str(&n.to_string()),
+        Value::Int(None) => return Err("archive preview data contains an invalid number".into()),
+        Value::Str(s) => {
+            out.push('"');
+            for c in s.chars() {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    c if c.is_control() => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+        }
+        Value::Arr(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                preview_json(item, out)?;
+            }
+            out.push(']');
+        }
+        Value::Obj(fields) => {
+            out.push('{');
+            for (i, (key, value)) in fields.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                preview_json(&Value::Str(key.clone()), out)?;
+                out.push(':');
+                preview_json(value, out)?;
+            }
+            out.push('}');
+        }
+    }
+    Ok(())
+}
+
+fn preview_recorded(v: &Value) -> Result<String, String> {
+    match v {
+        // A string preserves malformed recorded output so the preview can show it as blocked.
+        Value::Str(s) => Ok(s.clone()),
+        Value::Obj(_) => {
+            let mut out = String::new();
+            preview_json(v, &mut out)?;
+            Ok(out)
+        }
+        _ => Err("archive preview recorded output must be an object or a string".into()),
+    }
+}
+
+fn preview_display(s: &str) -> String {
+    crate::text::clean(&crate::text::scrub_user_path(s), 4096)
+}
+
+fn preview_quote(arg: &str) -> String {
+    let shown = preview_display(arg);
+    if !shown.is_empty()
+        && shown
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':' | '='))
+    {
+        shown
+    } else {
+        format!("'{}'", shown.replace('\'', "'\\''"))
+    }
+}
+
+fn read_preview_file(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = validate_safe_absolute_file_path(path)?;
+    let meta = require_regular_file(path)?;
+    let limit = u64::try_from(MAX_ARCHIVE_HOOK_JSON_BYTES)
+        .map_err(|_| "archive preview limit is invalid".to_string())?;
+    if meta.len() > limit {
+        return Err("archive preview file is too large".into());
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .open(path)
+        .map_err(|_| "archive preview file could not be opened".to_string())?;
+    if !file
+        .metadata()
+        .map_err(|_| "archive preview file could not be read".to_string())?
+        .is_file()
+    {
+        return Err("archive preview file is not a regular file".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| "archive preview file could not be read".to_string())?;
+    if bytes.len() > MAX_ARCHIVE_HOOK_JSON_BYTES || bytes.contains(&0) {
+        return Err("archive preview file is too large or contains NUL".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "archive preview file is not valid UTF-8".into())
+}
+
+impl ArchiveExtractPreview {
+    pub fn load(path: &Path, selected_archive: &Path) -> Result<Self, String> {
+        let raw = read_preview_file(path)?;
+        Self::parse(&raw, selected_archive)
+    }
+
+    pub fn parse(raw: &str, selected_archive: &Path) -> Result<Self, String> {
+        if raw.len() > MAX_ARCHIVE_HOOK_JSON_BYTES || raw.contains('\0') {
+            return Err("archive preview data is too large or contains NUL".into());
+        }
+        let root = json::parse(raw).map_err(|e| format!("invalid archive preview data: {e}"))?;
+        let fields = preview_fields(
+            &root,
+            &["schema", "archive", "staging_root", "listing", "results"],
+            &["hook"],
+        )?;
+        if preview_string(fields, "schema")? != "wcos-archive-extract-preview-v1" {
+            return Err("unexpected archive preview schema".into());
+        }
+        let archive = PathBuf::from(preview_string(fields, "archive")?);
+        if archive.as_os_str() != selected_archive.as_os_str() {
+            return Err("the preview data is for a different archive".into());
+        }
+        let hook = if obj_get(fields, "hook").is_some() {
+            PathBuf::from(preview_string(fields, "hook")?)
+        } else {
+            PathBuf::from(ARCHIVE_HOOK_SCRIPT)
+        };
+        let staging_root = PathBuf::from(preview_string(fields, "staging_root")?);
+        let _ = staging_entries(&staging_root)?;
+        let listing = parse_archive_hook_json(&preview_recorded(
+            obj_get(fields, "listing").ok_or("archive preview listing is missing")?,
+        )?)?;
+        let mut tab = FilesTab::folder(
+            1,
+            archive
+                .parent()
+                .unwrap_or_else(|| Path::new("/"))
+                .to_path_buf(),
+        );
+        tab.enter_archive(archive)?;
+
+        let Some(Value::Arr(items)) = obj_get(fields, "results") else {
+            return Err("archive preview results must be a list".into());
+        };
+        if items.len() > MAX_ARCHIVE_ENTRIES {
+            return Err("archive preview has too many results".into());
+        }
+        let mut results: Vec<RecordedArchiveResult> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for item in items {
+            let f = preview_fields(
+                item,
+                &["member", "exit_code", "output"],
+                &["previous_staging_entries"],
+            )?;
+            let member = preview_string(f, "member")?;
+            if validate_archive_member(member)? != member
+                || !listing.entries.iter().any(|e| e.name == member)
+            {
+                return Err("archive preview result is for an unlisted member".into());
+            }
+            if !seen.insert(member.to_string()) {
+                return Err("archive preview has duplicate results for a member".into());
+            }
+            let exit_code = match obj_get(f, "exit_code") {
+                Some(Value::Null) => None,
+                Some(Value::Int(Some(n))) => Some(
+                    i32::try_from(*n)
+                        .map_err(|_| "archive preview exit code is invalid".to_string())?,
+                ),
+                _ => return Err("archive preview exit code is invalid".into()),
+            };
+            let output =
+                preview_recorded(obj_get(f, "output").ok_or("archive preview output is missing")?)?
+                    .into_bytes();
+            let previous_staging_entries = match obj_get(f, "previous_staging_entries") {
+                None => None,
+                Some(Value::Arr(names)) => {
+                    let mut paths = Vec::new();
+                    for name in names {
+                        let Value::Str(name) = name else {
+                            return Err("archive preview staging entry is invalid".into());
+                        };
+                        if name.is_empty()
+                            || name == "."
+                            || name == ".."
+                            || name.contains('/')
+                            || name.contains('\\')
+                            || name.chars().any(char::is_control)
+                        {
+                            return Err("archive preview staging entry is invalid".into());
+                        }
+                        paths.push(normalized_staging_root(&staging_root).join(name));
+                    }
+                    Some(paths)
+                }
+                Some(_) => return Err("archive preview staging entries must be a list".into()),
+            };
+            results.push(RecordedArchiveResult {
+                member: member.to_string(),
+                exit_code,
+                output,
+                previous_staging_entries,
+            });
+        }
+        Ok(Self {
+            tab,
+            hook,
+            staging_root,
+            listing,
+            results,
+        })
+    }
+
+    pub fn title(&self) -> &str {
+        &self.tab.title
+    }
+
+    pub fn entries(&self) -> &[ArchiveEntry] {
+        &self.listing.entries
+    }
+
+    pub fn select(&self, index: usize) -> ArchiveExtractPreviewItem {
+        let blocked = |command: Option<String>, reason: &str| ArchiveExtractPreviewItem {
+            command,
+            clean: false,
+            status: format!(
+                "Blocked: {}",
+                preview_display(reason.strip_prefix("blocked by ").unwrap_or(reason))
+            ),
+        };
+        let Some(entry) = self.listing.entries.get(index) else {
+            return blocked(None, "no archive member is selected");
+        };
+        let mut plan = match self.tab.plan_archive_extract(
+            &self.hook,
+            &self.listing,
+            &entry.name,
+            &self.staging_root,
+        ) {
+            Ok(plan) => plan,
+            Err(reason) => return blocked(None, &reason),
+        };
+        let command = plan
+            .argv()
+            .iter()
+            .map(|arg| preview_quote(arg))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let Some(result) = self.results.iter().find(|r| r.member == entry.name) else {
+            return blocked(Some(command), "no recorded scan result for this member");
+        };
+        if let Some(previous) = &result.previous_staging_entries {
+            plan.previous_entries.clone_from(previous);
+        }
+        match plan.evaluate(result.exit_code, &result.output) {
+            ArchiveExtractGate::Allowed { .. } => ArchiveExtractPreviewItem {
+                command: Some(command),
+                clean: true,
+                status: "Clean: the recorded result passed the extraction checks.".into(),
+            },
+            ArchiveExtractGate::Blocked { reason } => blocked(Some(command), &reason),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

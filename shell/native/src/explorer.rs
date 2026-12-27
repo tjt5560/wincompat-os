@@ -273,6 +273,9 @@ impl Explorer {
              .wcos-places row { padding: 6px 10px; }\n\
              .wcos-places row:focus-visible { outline: 2px solid @wcos_accent; outline-offset: -2px; }\n\
              .wcos-status { color: @wcos_muted; padding: 4px 10px; }\n\
+             .wcos-archive-preview-list { background-color: @wcos_raised; color: @wcos_text; }\n\
+             .wcos-archive-preview-list row { background: transparent; color: @wcos_text; padding: 6px 10px; }\n\
+             .wcos-archive-preview-list row:selected { background-color: alpha(@wcos_accent,0.22); color: @wcos_text; }\n\
              .wcos-toolbar { padding: 6px; }"
         ));
         if let Some(display) = gdk::Display::default() {
@@ -1349,6 +1352,128 @@ impl Explorer {
         dialog.present();
     }
 
+    fn archive_preview_selection(self: &Rc<Self>) {
+        use wcos_shell::files_tabs_archive::{ArchiveExtractPreview, ARCHIVE_PREVIEW_ENV};
+
+        if self.in_trash() {
+            return;
+        }
+        let sel = self.selected();
+        let [row] = sel.as_slice() else {
+            self.say("Select one archive to preview extraction.");
+            return;
+        };
+        if row.is_dir || !wcos_shell::files_tabs_archive::is_supported_archive(&row.path) {
+            self.say("Select one archive to preview extraction.");
+            return;
+        }
+        let Some(input) = std::env::var_os(ARCHIVE_PREVIEW_ENV) else {
+            return;
+        };
+
+        fn label(text: &str) -> gtk::Label {
+            let l = gtk::Label::new(Some(text));
+            l.set_use_markup(false);
+            l.set_xalign(0.0);
+            l.set_wrap(true);
+            l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            l.set_selectable(false);
+            l
+        }
+
+        let dialog = gtk::Window::builder()
+            .transient_for(&self.win)
+            .modal(false)
+            .title("Archive extraction preview")
+            .default_width(680)
+            .default_height(560)
+            .build();
+        dialog.add_css_class("wcos-files");
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        root.set_margin_top(14);
+        root.set_margin_bottom(14);
+        root.set_margin_start(14);
+        root.set_margin_end(14);
+        root.append(&label(
+            "Preview only. This window runs no commands and extracts no files.",
+        ));
+
+        match ArchiveExtractPreview::load(Path::new(&input), &row.path) {
+            Err(reason) => {
+                root.append(&label(&format!(
+                    "Blocked: {}",
+                    clean(&wcos_shell::text::scrub_user_path(&reason), 500)
+                )));
+            }
+            Ok(preview) => {
+                let preview = Rc::new(preview);
+                let title = label(preview.title());
+                title.add_css_class("heading");
+                root.append(&title);
+
+                let list = gtk::ListBox::new();
+                list.add_css_class("wcos-archive-preview-list");
+                list.set_selection_mode(gtk::SelectionMode::Single);
+                list.update_property(&[gtk::accessible::Property::Label("Archive contents")]);
+                for entry in preview.entries() {
+                    let item = gtk::ListBoxRow::new();
+                    let l = gtk::Label::new(Some(&format!(
+                        "{} ({})",
+                        clean(&entry.name, 1024),
+                        human_size(entry.size)
+                    )));
+                    l.set_use_markup(false);
+                    l.set_xalign(0.0);
+                    l.set_wrap(true);
+                    l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                    item.set_child(Some(&l));
+                    list.append(&item);
+                }
+                let scroll = gtk::ScrolledWindow::new();
+                scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+                scroll.set_vexpand(true);
+                scroll.set_child(Some(&list));
+                root.append(&scroll);
+
+                root.append(&label("Planned extract command"));
+                let command = label("");
+                command.set_selectable(true);
+                root.append(&command);
+                let status = label("");
+                root.append(&status);
+
+                let show = {
+                    let preview = preview.clone();
+                    move |index: Option<usize>| {
+                        let item = preview.select(index.unwrap_or(usize::MAX));
+                        command.set_text(item.command.as_deref().unwrap_or("No command planned."));
+                        status.set_text(&item.status);
+                    }
+                };
+                let show = Rc::new(show);
+                let on_select = show.clone();
+                list.connect_row_selected(move |_, selected| {
+                    on_select(selected.and_then(|r| usize::try_from(r.index()).ok()));
+                });
+                if let Some(first) = list.row_at_index(0) {
+                    list.select_row(Some(&first));
+                    show(Some(0));
+                } else {
+                    show(None);
+                }
+            }
+        }
+
+        let close = gtk::Button::with_label("Close");
+        close.set_halign(gtk::Align::End);
+        let d = dialog.clone();
+        close.connect_clicked(move |_| d.close());
+        root.append(&close);
+        dialog.set_child(Some(&root));
+        dialog.present();
+        close.grab_focus();
+    }
+
     fn properties_selection(self: &Rc<Self>) {
         if self.in_trash() {
             let sel = self.selected();
@@ -1770,6 +1895,15 @@ impl Explorer {
                 ("Properties", 13),
             ]);
         }
+        if !trash && std::env::var_os(wcos_shell::files_tabs_archive::ARCHIVE_PREVIEW_ENV).is_some()
+        {
+            let sel = self.selected();
+            if let [row] = sel.as_slice() {
+                if !row.is_dir && wcos_shell::files_tabs_archive::is_supported_archive(&row.path) {
+                    items.push(("Preview archive extraction", 14));
+                }
+            }
+        }
         for (label, id) in items {
             let b = gtk::Button::with_label(label);
             b.set_halign(gtk::Align::Fill);
@@ -1794,6 +1928,7 @@ impl Explorer {
                     11 => me.undo_last(),
                     12 => me.open_with_selection(),
                     13 => me.properties_selection(),
+                    14 => me.archive_preview_selection(),
                     _ => {}
                 }
             });
