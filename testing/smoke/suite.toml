@@ -9935,3 +9935,27 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.peloader-kernel32-api-batch-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_peloader_kernel32_api_batch_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.source-offer-and-dynamic-linking-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_source_offer_and_dynamic_linking_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.source-offer-audit-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_source_offer_audit.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
