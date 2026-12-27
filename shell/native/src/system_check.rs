@@ -631,14 +631,22 @@ fn parse_audio_card_drivers(val: &Value) -> Option<Vec<AudioCardDriver>> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WebcamDriver {
+pub struct PeripheralDriver {
     pub video: String,
     pub driver: Option<String>,
 }
 
-fn parse_webcam_drivers(val: &Value) -> Option<Vec<WebcamDriver>> {
+fn parse_webcam_drivers(val: &Value) -> Option<Vec<PeripheralDriver>> {
+    parse_class_drivers(val, "webcams", "video")
+}
+
+fn parse_input_device_drivers(val: &Value) -> Option<Vec<PeripheralDriver>> {
+    parse_class_drivers(val, "input_devices", "input")
+}
+
+fn parse_class_drivers(val: &Value, section: &str, prefix: &str) -> Option<Vec<PeripheralDriver>> {
     let peripherals = nested(val, &["details", "peripherals"])?;
-    let webcams = obj_get(peripherals, "webcams")?;
+    let data = obj_get(peripherals, section)?;
     if let Some(status) = obj_get(peripherals, "status") {
         if matches!(
             val_str(status),
@@ -650,9 +658,9 @@ fn parse_webcam_drivers(val: &Value) -> Option<Vec<WebcamDriver>> {
     if obj_get(peripherals, "available").is_some_and(|v| val_bool(v) != Some(true)) {
         return None;
     }
-    let status = obj_get(webcams, "status").and_then(val_str)?;
+    let status = obj_get(data, "status").and_then(val_str)?;
     if !matches!(status, "detected" | "none_detected")
-        || obj_get(webcams, "informational").and_then(val_bool) != Some(true)
+        || obj_get(data, "informational").and_then(val_bool) != Some(true)
     {
         return None;
     }
@@ -673,7 +681,7 @@ fn parse_webcam_drivers(val: &Value) -> Option<Vec<WebcamDriver>> {
             }
         }
     }
-    let cards = obj_get(webcams, "devices").and_then(val_arr)?;
+    let cards = obj_get(data, "devices").and_then(val_arr)?;
     if (status == "detected") == cards.is_empty() {
         return None;
     }
@@ -683,8 +691,8 @@ fn parse_webcam_drivers(val: &Value) -> Option<Vec<WebcamDriver>> {
     let mut seen = std::collections::BTreeSet::new();
     let mut result = Vec::new();
     for item in cards {
-        let card = obj_get(item, "video").and_then(val_str)?;
-        let number = card.strip_prefix("video")?;
+        let card = obj_get(item, prefix).and_then(val_str)?;
+        let number = card.strip_prefix(prefix)?;
         if number.is_empty() || number.len() > 10 || !number.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
@@ -712,7 +720,7 @@ fn parse_webcam_drivers(val: &Value) -> Option<Vec<WebcamDriver>> {
                 return None;
             }
         }
-        result.push(WebcamDriver {
+        result.push(PeripheralDriver {
             video: card.to_string(),
             driver,
         });
@@ -722,7 +730,8 @@ fn parse_webcam_drivers(val: &Value) -> Option<Vec<WebcamDriver>> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckSummary {
-    pub webcam_drivers: Option<Vec<WebcamDriver>>,
+    pub webcam_drivers: Option<Vec<PeripheralDriver>>,
+    pub input_device_drivers: Option<Vec<PeripheralDriver>>,
     pub audio_card_drivers: Option<Vec<AudioCardDriver>>,
     pub usb_interface_drivers: Option<Vec<UsbInterfaceDriver>>,
     pub pci_device_drivers: Option<Vec<PciDeviceDriver>>,
@@ -1302,6 +1311,7 @@ fn adapt_launcher_report(
         pci_device_drivers: parse_pci_device_drivers(val),
         audio_card_drivers: parse_audio_card_drivers(val),
         webcam_drivers: parse_webcam_drivers(val),
+        input_device_drivers: parse_input_device_drivers(val),
         driver_readiness,
         overall,
         pii_scrubbed: true,
@@ -1423,6 +1433,7 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         pci_device_drivers: parse_pci_device_drivers(&val),
         audio_card_drivers: parse_audio_card_drivers(&val),
         webcam_drivers: parse_webcam_drivers(&val),
+        input_device_drivers: parse_input_device_drivers(&val),
         driver_readiness,
         overall,
         pii_scrubbed,

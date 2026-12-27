@@ -220,6 +220,7 @@ class SystemCheckCompareSafetyContractTest(unittest.TestCase):
             "PCI device drivers": ("Unknown", "Unknown", "Unknown"),
             "Audio card drivers": ("Unknown", "Unknown", "Unknown"),
             "Webcam drivers": ("Unknown", "Unknown", "Unknown"),
+            "Input device drivers": ("Unknown", "Unknown", "Unknown"),
                 })
 
     def test_02_missing_and_skipped_checks_are_unknown(self):
@@ -265,6 +266,7 @@ class SystemCheckCompareSafetyContractTest(unittest.TestCase):
             "PCI device drivers": ("Unknown", "Unknown", "Unknown"),
             "Audio card drivers": ("Unknown", "Unknown", "Unknown"),
             "Webcam drivers": ("Unknown", "Unknown", "Unknown"),
+            "Input device drivers": ("Unknown", "Unknown", "Unknown"),
         })
 
     def test_03_legacy_reports_and_duplicate_checks(self):

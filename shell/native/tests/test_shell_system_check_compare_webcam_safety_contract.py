@@ -232,6 +232,9 @@ class SystemCheckCompareWebcamSafetyContractTest(unittest.TestCase):
             },
             "peripherals": {"audio": {"present": True, "card_count": 0, "cards": []}},
         }
+        report["details"]["peripherals"]["input_devices"] = {
+            "status": "none_detected", "informational": True, "devices": [],
+        }
         if devices is not None:
             report["details"]["peripherals"]["webcams"] = {
                 "status": "detected" if devices else "none_detected",
