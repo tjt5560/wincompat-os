@@ -882,6 +882,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.root-excl-question-and-parity-pii-contract",
         "compat.all-42-scrubbers-exclaim-question-root-pii-negative-contract",
         "shell.root-exclamation-question-boundary-pii-contract",
+        "kernel.open-hook-c-bare-root-boundary-pii-scrub-negative-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",

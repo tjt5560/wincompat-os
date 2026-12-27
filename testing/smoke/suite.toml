@@ -9631,3 +9631,11 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.open-hook-c-bare-root-boundary-pii-scrub-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_open_hook_c_bare_root_boundary_pii_scrub_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
