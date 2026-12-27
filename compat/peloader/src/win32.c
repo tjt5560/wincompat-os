@@ -290,6 +290,18 @@ static void win32_scrub_text(const char *src, char *dst, size_t dst_cap)
                 if (strcmp(dec, scrubbed) != 0) {
                     emit = scrubbed;
                     emit_len = strlen(scrubbed);
+                } else if (strchr(dec, '\\') != NULL) {
+                    char norm[512];
+                    size_t nlen = strlen(dec);
+                    for (size_t k = 0; k < nlen && k + 1 < sizeof(norm); k++) {
+                        norm[k] = (dec[k] == '\\') ? '/' : dec[k];
+                    }
+                    norm[nlen < sizeof(norm) ? nlen : sizeof(norm) - 1] = '\0';
+                    win32_scrub_text_raw(norm, scrubbed, sizeof(scrubbed));
+                    if (strcmp(norm, scrubbed) != 0) {
+                        emit = scrubbed;
+                        emit_len = strlen(scrubbed);
+                    }
                 }
             }
         }

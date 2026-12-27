@@ -64,7 +64,14 @@ def _scrub_pct_tokens(text: str, scrub_fn) -> str:
         if decoded == tok:
             return tok
         scrubbed = scrub_fn(decoded)
-        return scrubbed if scrubbed != decoded else tok
+        if scrubbed != decoded:
+            return scrubbed
+        if "\\" in decoded:
+            norm = decoded.replace("\\", "/")
+            scrubbed_norm = scrub_fn(norm)
+            if scrubbed_norm != norm:
+                return scrubbed_norm
+        return tok
 
     return re.sub(r"[^\s\"'()\[\]{}<>,;=]+", _dec, text)
 
