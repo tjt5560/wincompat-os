@@ -10,6 +10,9 @@ use std::path::{Component, Path, PathBuf};
 use crate::json::{self, Value};
 use crate::text::clean_title;
 
+#[path = "archive_extract.rs"]
+pub mod archive_extract;
+
 /// Maximum open tabs per file-manager pane.
 pub const MAX_TABS_PER_PANE: usize = 16;
 /// Maximum archive entries accepted from `wcos-archive-hook-v1`.

@@ -139,7 +139,9 @@ fn main() -> gtk::glib::ExitCode {
             .filter(|p| is_safe_folder_path(p));
         explorer::Explorer::build(app, start);
     });
-    app.run()
+    let result = app.run();
+    wcos_shell::files_tabs_archive::archive_extract::finish_all();
+    result
 }
 
 #[cfg(test)]

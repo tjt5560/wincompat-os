@@ -258,6 +258,294 @@ fn button(label: &str, tip: &str) -> gtk::Button {
     b
 }
 
+struct ArchiveScanUi {
+    preview: Rc<wcos_shell::files_tabs_archive::ArchiveExtractPreview>,
+    list: gtk::ListBox,
+    command: gtk::Label,
+    status: gtk::Label,
+    staged: gtk::Label,
+    scan: gtk::Button,
+    cancel: gtk::Button,
+    job: RefCell<Option<wcos_shell::files_tabs_archive::archive_extract::ArchiveScanJob>>,
+    closed: Cell<bool>,
+    rendered: RefCell<Option<wcos_shell::files_tabs_archive::archive_extract::ArchiveScanState>>,
+}
+
+impl ArchiveScanUi {
+    fn selected(&self) -> Option<usize> {
+        self.list
+            .selected_row()
+            .and_then(|r| usize::try_from(r.index()).ok())
+    }
+
+    fn show_selection(&self) {
+        let item = self.preview.select(self.selected().unwrap_or(usize::MAX));
+        self.command
+            .set_text(item.command.as_deref().unwrap_or("No command planned."));
+        self.status.set_text(&item.status);
+        self.staged.set_text("");
+        self.staged.set_visible(false);
+    }
+
+    fn blocked(reason: &str) -> String {
+        format!(
+            "Blocked: {}",
+            clean(
+                &wcos_shell::text::scrub_user_path(
+                    reason.strip_prefix("blocked by ").unwrap_or(reason)
+                ),
+                500
+            )
+        )
+    }
+
+    fn refresh(&self) {
+        use wcos_shell::files_tabs_archive::archive_extract::{display_path, ArchiveScanState};
+        if self.closed.get() {
+            return;
+        }
+        let current = {
+            let job = self.job.borrow();
+            job.as_ref()
+                .map(|j| (j.state(), j.command(), j.has_staged_files()))
+        };
+        let Some((state, command, has_files)) = current else {
+            self.list.set_sensitive(true);
+            self.scan.set_sensitive(self.selected().is_some());
+            self.cancel.set_sensitive(false);
+            return;
+        };
+        if let Some(command) = command {
+            if self.command.text().as_str() != command {
+                self.command.set_text(&command);
+            }
+        }
+        let busy = matches!(
+            state,
+            ArchiveScanState::Running | ArchiveScanState::Cancelling
+        );
+        self.list.set_sensitive(!busy);
+        let replaceable = !has_files || matches!(state, ArchiveScanState::Clean { .. });
+        self.scan
+            .set_sensitive(!busy && replaceable && self.selected().is_some());
+        self.cancel.set_sensitive(
+            matches!(
+                state,
+                ArchiveScanState::Running | ArchiveScanState::Clean { .. }
+            ) || (!busy && has_files),
+        );
+        if self.rendered.borrow().as_ref() == Some(&state) {
+            return;
+        }
+        self.staged.set_text("");
+        self.staged.set_visible(false);
+        match &state {
+            ArchiveScanState::Running => {
+                let name = self
+                    .selected()
+                    .and_then(|i| self.preview.entries().get(i))
+                    .map(|e| clean(&e.name, 1024))
+                    .unwrap_or_default();
+                self.status.set_text(&format!(
+                    "Scanning and extracting {name}. This member remains blocked until the scan is clean."
+                ));
+            }
+            ArchiveScanState::Cancelling => {
+                self.status
+                    .set_text("Blocked: cancelling extraction and removing staged files.");
+            }
+            ArchiveScanState::Clean { path, .. } => {
+                self.status
+                    .set_text("Clean: the scan passed. The extracted file has not been opened.");
+                self.staged.set_text(&format!(
+                    "Staged file: {}\nThis temporary file is removed when you cancel or close this window.",
+                    display_path(path)
+                ));
+                self.staged.set_visible(true);
+            }
+            ArchiveScanState::Blocked(reason) => {
+                self.status.set_text(&Self::blocked(reason));
+            }
+            ArchiveScanState::Cancelled => {
+                self.status
+                    .set_text("Blocked: extraction cancelled. The staged files were removed.");
+            }
+        }
+        *self.rendered.borrow_mut() = Some(state);
+    }
+
+    /// Discard the previous job. Returns false if its files could not be removed yet.
+    fn discard(&self) -> bool {
+        use wcos_shell::files_tabs_archive::archive_extract::ArchiveScanState;
+        let mut job = self.job.borrow_mut();
+        if let Some(previous) = job.as_ref() {
+            previous.cancel();
+            let state = previous.state();
+            if matches!(
+                state,
+                ArchiveScanState::Running | ArchiveScanState::Cancelling
+            ) || previous.has_staged_files()
+            {
+                drop(job);
+                self.refresh();
+                return false;
+            }
+        }
+        *job = None;
+        *self.rendered.borrow_mut() = None;
+        true
+    }
+
+    fn start(&self) {
+        if self.closed.get() {
+            return;
+        }
+        let Some(index) = self.selected() else {
+            self.status
+                .set_text("Blocked: no archive member is selected.");
+            return;
+        };
+        if !self.discard() {
+            return;
+        }
+        self.show_selection();
+        match self.preview.start_scan_extract(index) {
+            Ok(job) => {
+                *self.job.borrow_mut() = Some(job);
+                self.refresh();
+            }
+            Err(reason) => {
+                self.status.set_text(&Self::blocked(&reason));
+                self.refresh();
+            }
+        }
+    }
+
+    fn close(&self) -> bool {
+        use wcos_shell::files_tabs_archive::archive_extract::ArchiveScanState;
+        if let Some(job) = self.job.borrow().as_ref() {
+            job.cancel();
+            if let ArchiveScanState::Blocked(reason) = job.state() {
+                if job.has_staged_files() {
+                    self.staged.set_text("");
+                    self.staged.set_visible(false);
+                    self.status.set_text(&Self::blocked(&reason));
+                    return false;
+                }
+            }
+        }
+        self.closed.set(true);
+        self.staged.set_text("");
+        self.staged.set_visible(false);
+        true
+    }
+}
+
+fn attach_archive_scan(
+    parent: &gtk::ApplicationWindow,
+    dialog: &gtk::Window,
+    root: &gtk::Box,
+    preview: Rc<wcos_shell::files_tabs_archive::ArchiveExtractPreview>,
+    list: &gtk::ListBox,
+    command: &gtk::Label,
+    status: &gtk::Label,
+) {
+    let staged = gtk::Label::new(None);
+    staged.set_use_markup(false);
+    staged.set_xalign(0.0);
+    staged.set_wrap(true);
+    staged.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    staged.set_selectable(true);
+    staged.set_visible(false);
+    root.append(&staged);
+
+    let scan = gtk::Button::with_label("Scan and extract");
+    scan.add_css_class("wcos-action");
+    let cancel = gtk::Button::with_label("Cancel extraction");
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    actions.append(&scan);
+    actions.append(&cancel);
+    root.append(&actions);
+
+    let ui = Rc::new(ArchiveScanUi {
+        preview,
+        list: list.clone(),
+        command: command.clone(),
+        status: status.clone(),
+        staged,
+        scan: scan.clone(),
+        cancel: cancel.clone(),
+        job: RefCell::new(None),
+        closed: Cell::new(false),
+        rendered: RefCell::new(None),
+    });
+
+    let weak = Rc::downgrade(&ui);
+    list.connect_row_selected(move |_, _| {
+        if let Some(ui) = weak.upgrade() {
+            if ui.closed.get() {
+                return;
+            }
+            if ui.discard() {
+                ui.show_selection();
+            }
+            ui.refresh();
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    scan.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.start();
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    cancel.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            if let Some(job) = ui.job.borrow().as_ref() {
+                job.cancel();
+            }
+            ui.refresh();
+        }
+    });
+
+    dialog.set_destroy_with_parent(true);
+    let weak = Rc::downgrade(&ui);
+    dialog.connect_close_request(move |_| match weak.upgrade() {
+        Some(ui) if !ui.close() => glib::Propagation::Stop,
+        _ => glib::Propagation::Proceed,
+    });
+    let weak = Rc::downgrade(&ui);
+    dialog.connect_destroy(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            let _ = ui.close();
+            ui.closed.set(true);
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    parent.connect_close_request(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            let _ = ui.close();
+            ui.closed.set(true);
+        }
+        glib::Propagation::Proceed
+    });
+
+    ui.refresh();
+    let weak_dialog = dialog.downgrade();
+    glib::timeout_add_local(Duration::from_millis(80), move || {
+        if ui.closed.get() {
+            return glib::ControlFlow::Break;
+        }
+        if weak_dialog.upgrade().is_none() {
+            let _ = ui.close();
+            ui.closed.set(true);
+            return glib::ControlFlow::Break;
+        }
+        ui.refresh();
+        glib::ControlFlow::Continue
+    });
+}
+
 impl Explorer {
     pub fn build(app: &gtk::Application, start: Option<PathBuf>) -> Rc<Explorer> {
         let shell_settings = load_shell_settings();
@@ -1402,7 +1690,7 @@ impl Explorer {
         root.set_margin_start(14);
         root.set_margin_end(14);
         root.append(&label(
-            "Preview only. This window runs no commands and extracts no files.",
+            "Select one member, then choose Scan and extract. The file is extracted only if the scan is clean and is never opened automatically.",
         ));
 
         match ArchiveExtractPreview::for_selection(
@@ -1455,23 +1743,29 @@ impl Explorer {
 
                 let show = {
                     let preview = preview.clone();
+                    let command = command.clone();
+                    let status = status.clone();
                     move |index: Option<usize>| {
                         let item = preview.select(index.unwrap_or(usize::MAX));
                         command.set_text(item.command.as_deref().unwrap_or("No command planned."));
                         status.set_text(&item.status);
                     }
                 };
-                let show = Rc::new(show);
-                let on_select = show.clone();
-                list.connect_row_selected(move |_, selected| {
-                    on_select(selected.and_then(|r| usize::try_from(r.index()).ok()));
-                });
                 if let Some(first) = list.row_at_index(0) {
                     list.select_row(Some(&first));
                     show(Some(0));
                 } else {
                     show(None);
                 }
+                attach_archive_scan(
+                    &self.win,
+                    &dialog,
+                    &root,
+                    preview.clone(),
+                    &list,
+                    &command,
+                    &status,
+                );
             }
         }
 
