@@ -938,6 +938,376 @@ def _atomic_write_text(path: Path, text: str, mode: int = 0o600, *, allow_non_po
         raise
 
 
+def inspect_ab_driver_readiness(
+    *,
+    proc_root: Path = Path("/proc"),
+    esp_dir: Path | None = None,
+    active_slot: str | None = None,
+    active_extension: Path | None = None,
+    active_driver: str | None = None,
+    new_kernel_release: str | None = None,
+    driver_extension: Path | None = None,
+    driver_sha256: str | None = None,
+    new_kernel_abi_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Read-only check of the NVIDIA driver for the inactive A/B slot."""
+    candidate = any(
+        v is not None
+        for v in (new_kernel_release, driver_extension, driver_sha256, new_kernel_abi_sha256)
+    )
+    result: dict[str, Any] = {
+        "status": "warn",
+        "readiness": "blocked",
+        "mode": "candidate" if candidate else "staged",
+        "active_slot": None,
+        "inactive_slot": None,
+        "active_driver": None,
+        "inactive_driver": None,
+        "kernel_release": None,
+        "extension": None,
+        "verified": False,
+        "summary": "",
+        "remediation": None,
+    }
+
+    def finish(status: str, readiness: str, summary: str, remediation: str | None = None) -> dict[str, Any]:
+        result.update(status=status, readiness=readiness, summary=summary, remediation=remediation)
+        return result
+
+    driver_hint = (
+        "Stay on the current system and wait for a driver update, or install a verified NVIDIA driver "
+        "extension that matches the inactive slot's kernel and your current NVIDIA driver branch. "
+        "You can also switch back to the built-in nouveau driver and upgrade now."
+    )
+    boot_hint = (
+        "Stay on the current system. Check that the boot partition is available and that both boot slots "
+        "have valid entries, then run System Check again."
+    )
+
+    live = Path(proc_root) == Path("/proc")
+    auto = esp_dir is None
+    requested = not auto or candidate or any(v is not None for v in (active_slot, active_extension, active_driver))
+    cmdline_path = Path(proc_root) / "cmdline"
+    cmdline = _read_small_text(cmdline_path)
+
+    if auto and live:
+        for cand in (Path("/efi"), Path("/boot/efi")):
+            if os.path.lexists(cand / "loader"):
+                esp_dir = cand
+                break
+
+    if esp_dir is None:
+        nvidia_running = any(
+            token in cmdline.split()
+            for token in ("nvidia_drm.modeset=1", "nvidia_drm.fbdev=1", "wcos.gpu_driver=nvidia-open", "wcos.gpu_driver=nvidia-580")
+        ) or any(
+            token.startswith("wcos.gpu_extension")
+            or (
+                token.startswith(("modprobe.blacklist=", "module_blacklist="))
+                and "nouveau" in token.split("=", 1)[1].split(",")
+            )
+            for token in cmdline.split()
+        )
+        if requested or nvidia_running:
+            return finish(
+                "warn", "unavailable",
+                "The boot partition is unavailable, so the inactive slot's driver could not be checked.",
+                "Stay on the current system and run System Check again with the boot partition available.",
+            )
+        return finish(
+            "skip", "unavailable",
+            "No A/B boot partition was found; the inactive slot's driver was not checked.",
+        )
+
+    stage = "boot"
+    try:
+        esp = Path(esp_dir)
+        _assert_no_traversal_or_symlink(esp, "esp_dir")
+        if not esp.is_dir():
+            raise SystemCheckError("boot partition is missing")
+        module_path = _locate_sibling("wcos_ab_rollback.py")
+        if module_path is None:
+            raise SystemCheckError("A/B checker is missing")
+        previous_bytecode = sys.dont_write_bytecode
+        try:
+            sys.dont_write_bytecode = True
+            ab = _load_python_module(module_path, "wcos_ab_rollback_syscheck")
+        finally:
+            sys.dont_write_bytecode = previous_bytecode
+
+        if os.path.lexists(cmdline_path):
+            if cmdline_path.is_symlink() or not cmdline_path.is_file():
+                raise ValueError("unsafe command line")
+            with cmdline_path.open("rb") as fh:
+                raw_cmdline = fh.read(65537)
+            if len(raw_cmdline) > 65536:
+                raise ValueError("command line is too large")
+            cmdline = raw_cmdline.decode("utf-8", errors="strict").strip()
+
+        slots, _ = ab.scan_slots(esp)
+        detected = ab._gpu_cmdline_slot(cmdline)
+        if active_slot is not None and active_slot not in ("a", "b"):
+            raise ValueError("invalid active slot")
+        if active_slot and detected and active_slot != detected:
+            return finish(
+                "warn", "unknown",
+                "The selected active slot does not match the slot that is currently running.",
+                "Run System Check again without selecting a different active slot.",
+            )
+        active = active_slot or detected
+        if active is None:
+            return finish(
+                "warn", "unknown",
+                "System Check could not tell which boot slot is currently running.",
+                "Stay on the current system and run System Check again, specifying whether slot A or slot B is running.",
+            )
+        target = "b" if active == "a" else "a"
+        result["active_slot"] = active
+        result["inactive_slot"] = target
+
+        entries = esp / "loader" / "entries"
+        ab._assert_safe_path(entries, "boot entries")
+        if not entries.is_dir():
+            raise ValueError("boot entries are missing")
+        for slot in ("a", "b"):
+            matches = [
+                entry for entry in entries.iterdir()
+                if (m := ab.ENTRY_NAME_RE.match(entry.name)) and m.group(1) == slot
+            ]
+            if len(matches) != 1 or matches[0].is_symlink() or not matches[0].is_file():
+                raise ValueError("ambiguous boot entry")
+        if active not in slots or target not in slots:
+            raise ValueError("both slots are required")
+        current, inactive = slots[active], slots[target]
+
+        stage = "active"
+        branches: set[str] = set()
+        nvidia = False
+        option_sets = [current.options]
+        if detected == active and cmdline:
+            option_sets.append(cmdline)
+        for options in option_sets:
+            nvidia = nvidia or ab._gpu_has_nvidia_flags(options)
+            for value in ab._gpu_values(options, "wcos.gpu_driver"):
+                if value in ab.GPU_BRANCHES:
+                    nvidia = True
+                    branches.add(value)
+                elif value != "nouveau":
+                    raise ValueError("unknown GPU driver")
+            if ab._gpu_values(options, "wcos.gpu_extension"):
+                nvidia = True
+
+        current_record = ab._gpu_read_record(esp, active)
+        protected: list[Path] = []
+        if current_record is not None:
+            recorded = current_record["driver"]
+            if (
+                ab._gpu_values(current.options, "wcos.gpu_driver") != [recorded]
+                or ab._gpu_values(current.options, "wcos.kernel_release") != [current_record.get("kernel_release")]
+            ):
+                raise ValueError("active driver record disagrees with boot entry")
+            if recorded in ab.GPU_BRANCHES:
+                nvidia = True
+                branches.add(recorded)
+                active_artifact = ab._gpu_recorded_artifact(esp, active, current_record)
+                if ab._gpu_values(current.options, "wcos.gpu_extension") != [active_artifact.name]:
+                    raise ValueError("active driver extension disagrees with boot entry")
+                protected.append(active_artifact)
+        elif ab._gpu_values(current.options, "wcos.gpu_extension"):
+            raise ValueError("active driver record is missing")
+
+        active_paths: list[tuple[Path, bool]] = []
+        if active_extension is not None:
+            active_paths.append((Path(active_extension), False))
+        if auto and live:
+            for directory in (Path("/var/lib/extensions"), Path("/etc/extensions")):
+                if os.path.lexists(directory):
+                    ab._assert_safe_path(directory, "active extensions directory")
+                    active_paths.extend((entry, True) for entry in sorted(directory.iterdir()))
+        for path, ignore in active_paths:
+            branch = ab._gpu_active_extension_branch(path, ignore_unrelated=ignore)
+            if branch is not None:
+                nvidia = True
+                branches.add(branch)
+                protected.append(path)
+        if active_driver is not None:
+            if active_driver not in ab.GPU_BRANCHES:
+                raise ValueError("invalid active driver")
+            nvidia = True
+            branches.add(active_driver)
+        if len(branches) > 1:
+            raise ValueError("conflicting active drivers")
+        branch = next(iter(branches), None)
+        result["active_driver"] = (branch or "nvidia-unknown") if nvidia else "nouveau"
+
+        if nvidia and branch is None:
+            return finish(
+                "warn", "blocked",
+                "An NVIDIA driver is active, but System Check could not identify which NVIDIA driver branch it uses.",
+                "Stay on the current system. Run System Check again and specify the active NVIDIA driver branch "
+                "or provide the active driver extension.",
+            )
+
+        if candidate:
+            stage = "candidate"
+            if new_kernel_release is None:
+                return finish(
+                    "warn", "blocked",
+                    "The kernel version for the proposed update was not provided.",
+                    "Run System Check again and provide the new kernel version along with its driver extension "
+                    "and expected checksum.",
+                )
+            prepared, context = ab._prepare_update(
+                esp,
+                new_kernel_release=new_kernel_release,
+                cmdline=cmdline,
+                explicit_slot=active,
+                active_extension=Path(active_extension) if active_extension is not None else None,
+                active_extensions_dir=None,
+                active_driver=branch,
+                driver_extension=Path(driver_extension) if driver_extension is not None else None,
+                driver_sha256=driver_sha256,
+                new_kernel_abi_sha256=new_kernel_abi_sha256,
+                driver_store=None,
+                choice=None,
+            )
+            result["kernel_release"] = new_kernel_release if ab.GPU_TOKEN_RE.fullmatch(new_kernel_release) else None
+            if not prepared["ok"]:
+                return finish(
+                    "warn", "blocked",
+                    f"The proposed update for inactive slot {target.upper()} has no verified NVIDIA driver "
+                    f"extension matching kernel {result['kernel_release']}.",
+                    driver_hint,
+                )
+            verified = context.get("verified")
+            if verified is None:
+                result["inactive_driver"] = "nouveau"
+                return finish(
+                    "pass", "not_required",
+                    "The current system uses the built-in nouveau driver, so the proposed update does not need an NVIDIA driver extension.",
+                )
+            for path in protected:
+                if ab._gpu_overlap(path, context["store"] / target):
+                    raise ValueError("driver stores overlap")
+            result.update(
+                inactive_driver=prepared["driver"],
+                extension=verified["extension"],
+                verified=True,
+            )
+            return finish(
+                "pass", "verified",
+                f"The proposed driver extension for inactive slot {target.upper()} is verified and matches "
+                f"kernel {new_kernel_release}.",
+            )
+
+        stage = "boot"
+        if not inactive.bootable:
+            return finish(
+                "warn", "blocked",
+                f"Inactive slot {target.upper()} is not bootable.",
+                boot_hint,
+            )
+        entry_text = ab._read_regular_text(entries / inactive.entry_file, "bls_entry")
+        fields = [line.strip().split(None, 1)[0] for line in entry_text.splitlines()
+                  if line.strip() and not line.strip().startswith("#")]
+        if any(fields.count(field) > 1 for field in ("options", "version", "linux")):
+            raise ValueError("duplicate boot entry fields")
+        if ab._gpu_values(inactive.options, "root") != [f"PARTUUID={ab.SLOT_PARTUUIDS[target]}"]:
+            raise ValueError("ambiguous root partition")
+        linux = Path(inactive.linux_path.lstrip("/"))
+        ab._assert_safe_path(esp / linux, "inactive kernel")
+        if inactive.linux_path == current.linux_path:
+            raise ValueError("shared kernel image")
+
+        stage = "inactive"
+        driver = ab._gpu_slot_driver(esp, inactive)
+        if driver is None:
+            drivers = ab._gpu_values(inactive.options, "wcos.gpu_driver")
+            if (
+                nvidia
+                or ab._gpu_has_nvidia_flags(inactive.options)
+                or any(value != "nouveau" for value in drivers)
+                or len(drivers) > 1
+            ):
+                return finish(
+                    "warn", "blocked",
+                    f"Inactive slot {target.upper()} has no verified matching NVIDIA driver extension.",
+                    driver_hint,
+                )
+            result["inactive_driver"] = "nouveau"
+            return finish(
+                "pass", "not_required",
+                f"Both the current system and inactive slot {target.upper()} use the built-in nouveau driver.",
+            )
+
+        result["kernel_release"] = driver["kernel_release"]
+        if driver["driver"] == "nouveau":
+            if nvidia:
+                return finish(
+                    "warn", "blocked",
+                    f"The current system uses NVIDIA, but inactive slot {target.upper()} has no verified NVIDIA driver extension.",
+                    driver_hint,
+                )
+            result["inactive_driver"] = "nouveau"
+            return finish(
+                "pass", "not_required",
+                f"Both the current system and inactive slot {target.upper()} use the built-in nouveau driver.",
+            )
+
+        if nvidia and driver["driver"] != branch:
+            return finish(
+                "warn", "blocked",
+                f"Inactive slot {target.upper()} has a different NVIDIA driver branch from the current system.",
+                driver_hint,
+            )
+        if not ab._gpu_has_nvidia_flags(inactive.options):
+            return finish(
+                "warn", "blocked",
+                f"Inactive slot {target.upper()} has an NVIDIA driver, but its boot entry does not enable that driver.",
+                driver_hint,
+            )
+        if not all(token in inactive.options.split() for token in ab.GPU_NVIDIA_OPTIONS):
+            return finish(
+                "warn", "blocked",
+                f"Inactive slot {target.upper()} is missing boot options required by its NVIDIA driver.",
+                driver_hint,
+            )
+        target_record = ab._gpu_read_record(esp, target)
+        if target_record is None:
+            raise ValueError("inactive driver record disappeared")
+        target_artifact = ab._gpu_recorded_artifact(esp, target, target_record)
+        if any(ab._gpu_overlap(path, target_artifact) for path in protected):
+            return finish(
+                "warn", "blocked",
+                f"Inactive slot {target.upper()} shares driver files with the current system.",
+                driver_hint,
+            )
+        result.update(inactive_driver=driver["driver"], extension=driver["extension"], verified=True)
+        return finish(
+            "pass", "verified",
+            f"Inactive slot {target.upper()} has a verified NVIDIA driver extension matching "
+            f"kernel {driver['kernel_release']}.",
+        )
+    except (SystemCheckError, ValueError, OSError, RuntimeError, ImportError, SyntaxError, KeyError, TypeError, AttributeError):
+        if stage in ("inactive", "candidate"):
+            return finish(
+                "warn", "blocked",
+                "The inactive slot's driver could not be verified. Its files or driver record may be missing, changed, or incompatible.",
+                driver_hint,
+            )
+        if stage == "active":
+            return finish(
+                "warn", "unknown",
+                "The current system's graphics driver could not be identified safely.",
+                "Stay on the current system and check its graphics driver settings, then run System Check again.",
+            )
+        return finish(
+            "warn", "unknown",
+            "The A/B boot information could not be read safely, so the inactive slot's driver was not verified.",
+            boot_hint,
+        )
+
+
 def _derive_overall_status(checks: dict[str, dict[str, Any]]) -> str:
     statuses = [str(v.get("status", "pass")).lower() for v in checks.values()]
     if "fail" in statuses:
@@ -1108,6 +1478,12 @@ def render_summary_text(report: dict[str, Any], *, bundle_dir_display: str) -> s
         st = str(item.get("status", "unknown")).upper()
         detail = str(item.get("summary", ""))
         lines.append(f"  - [{st}] {key}: {detail}")
+    details = report.get("details")
+    ab_driver = details.get("ab_driver_readiness") if isinstance(details, dict) else None
+    if isinstance(ab_driver, dict):
+        lines.append("")
+        lines.append("A/B Driver Readiness:")
+        lines.append(f"  {str(ab_driver.get('status', 'unknown')).upper()} - {ab_driver.get('summary', '')}")
     hints = report.get("remediation_hints")
     if isinstance(hints, list) and hints:
         lines.append("")
@@ -1141,6 +1517,14 @@ def run_system_check(
     allow_live_dmesg: bool = True,
     compat_hook: Path | None = None,
     security_hook: Path | None = None,
+    esp_dir: Path | None = None,
+    ab_active_slot: str | None = None,
+    ab_active_extension: Path | None = None,
+    ab_active_driver: str | None = None,
+    ab_new_kernel_release: str | None = None,
+    ab_driver_extension: Path | None = None,
+    ab_driver_sha256: str | None = None,
+    ab_new_kernel_abi_sha256: str | None = None,
 ) -> dict[str, Any]:
     _assert_no_traversal_or_symlink(sysfs_root, "sysfs_root", allow_virtual=True)
     _assert_no_traversal_or_symlink(proc_root, "proc_root", allow_virtual=True)
@@ -1259,6 +1643,18 @@ def run_system_check(
         },
     }
 
+    ab_driver_readiness = inspect_ab_driver_readiness(
+        proc_root=proc_root,
+        esp_dir=esp_dir,
+        active_slot=ab_active_slot,
+        active_extension=ab_active_extension,
+        active_driver=ab_active_driver,
+        new_kernel_release=ab_new_kernel_release,
+        driver_extension=ab_driver_extension,
+        driver_sha256=ab_driver_sha256,
+        new_kernel_abi_sha256=ab_new_kernel_abi_sha256,
+    )
+
     if usb_mounts is None:
         eff_mounts = tuple(Path(p) for p in DEFAULT_USB_MOUNTS)
         eff_media = tuple(Path(p) for p in DEFAULT_MEDIA_ROOTS) if media_roots is None else media_roots
@@ -1274,6 +1670,14 @@ def run_system_check(
     )
     bundle_dir = base_dir / f"wcos-system-check-{ts}"
     _assert_no_traversal_or_symlink(bundle_dir, "bundle_dir")
+    protected_esps = [Path(esp_dir)] if esp_dir is not None else (
+        [Path("/efi"), Path("/boot/efi")] if Path(proc_root) == Path("/proc") else []
+    )
+    for protected_esp in protected_esps:
+        resolved_esp = protected_esp.resolve(strict=False)
+        resolved_bundle = bundle_dir.resolve(strict=False)
+        if resolved_bundle == resolved_esp or resolved_esp in resolved_bundle.parents:
+            raise SystemCheckError("refusing to write a diagnostic bundle to the boot partition")
     bundle_dir.mkdir(mode=0o700, parents=False, exist_ok=True)
     try:
         os.chmod(bundle_dir, 0o700)
@@ -1290,6 +1694,15 @@ def run_system_check(
         peripherals=peripherals,
         dmesg_info=dmesg_info,
     )
+
+    if ab_driver_readiness.get("remediation"):
+        remediation_hints.append(
+            {
+                "subsystem": "gpu",
+                "severity": "warn",
+                "hint": str(ab_driver_readiness["remediation"]),
+            }
+        )
 
     raw_report: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
@@ -1309,6 +1722,7 @@ def run_system_check(
             "dmesg_errors": dmesg_info,
             "compat": compat_res,
             "security": security_res,
+            "ab_driver_readiness": ab_driver_readiness,
         },
     }
 
@@ -1356,6 +1770,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-live-dmesg", action="store_true", help="Skip invoking live dmesg.")
     p.add_argument("--compat-hook", type=Path, default=None, help="Explicit compat_system_check.py path.")
     p.add_argument("--security-hook", type=Path, default=None, help="Explicit security_system_check.py path.")
+    p.add_argument("--esp-dir", type=Path, default=None, help="Boot partition to inspect for A/B driver readiness.")
+    p.add_argument("--ab-active-slot", choices=("a", "b"), default=None, help="Active A/B slot, if not identified by the command line.")
+    p.add_argument("--ab-active-extension", type=Path, default=None, help="Currently active NVIDIA driver extension.")
+    p.add_argument("--ab-active-driver", choices=("nvidia-open", "nvidia-580"), default=None, help="Currently active NVIDIA driver branch.")
+    p.add_argument("--ab-new-kernel-release", default=None, help="Check a proposed update for this kernel release.")
+    p.add_argument("--ab-driver-extension", type=Path, default=None, help="Candidate NVIDIA driver extension for the proposed update.")
+    p.add_argument("--ab-driver-sha256", default=None, help="Expected SHA-256 of the candidate driver manifest or image.")
+    p.add_argument("--ab-new-kernel-abi-sha256", default=None, help="Expected ABI SHA-256 of the proposed kernel.")
     p.add_argument("--json", action="store_true", help="Print full machine-readable JSON to stdout.")
     p.add_argument("--quiet", action="store_true", help="Suppress human-readable stdout summary.")
     return p
@@ -1368,6 +1790,7 @@ def main(argv: list[str] | None = None) -> int:
         "--out-dir", "--usb-mount", "--desktop-dir", "--tmp-dir",
         "--sysfs-root", "--proc-root", "--dev-root", "--firmware-root",
         "--dmesg-file", "--compat-hook", "--security-hook",
+        "--esp-dir", "--ab-active-extension", "--ab-driver-extension",
     }
     for idx, tok in enumerate(raw_argv):
         if tok in path_flags and idx + 1 < len(raw_argv) and not raw_argv[idx + 1].strip():
@@ -1395,6 +1818,14 @@ def main(argv: list[str] | None = None) -> int:
             allow_live_dmesg=not args.no_live_dmesg,
             compat_hook=args.compat_hook,
             security_hook=args.security_hook,
+            esp_dir=args.esp_dir,
+            ab_active_slot=args.ab_active_slot,
+            ab_active_extension=args.ab_active_extension,
+            ab_active_driver=args.ab_active_driver,
+            ab_new_kernel_release=args.ab_new_kernel_release,
+            ab_driver_extension=args.ab_driver_extension,
+            ab_driver_sha256=args.ab_driver_sha256,
+            ab_new_kernel_abi_sha256=args.ab_new_kernel_abi_sha256,
         )
     except (SystemCheckError, ValueError, OSError) as exc:
         safe_err = scrub_text(str(exc), extra_tokens=_runtime_pii_tokens())
