@@ -64,6 +64,8 @@ static const char *g_cmdline = "";
 #define WIN32_HMOD_UIAUTOMATIONCORE ((HANDLE)0x3e)
 #define WIN32_HMOD_GDIPLUS ((HANDLE)0x3f)
 #define WIN32_HMOD_SELF ((HANDLE)0x40)
+#define WIN32_HMOD_ADVAPI32 ((HANDLE)0x41)
+#define WIN32_HMOD_RPCRT4 ((HANDLE)0x42)
 
 typedef struct {
     DWORD dwLowDateTime;
@@ -316,6 +318,8 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
     if (strcasecmp(name, "urlmon.dll") == 0 || strcasecmp(name, "urlmon") == 0) return WIN32_HMOD_URLMON;
     if (strcasecmp(name, "uiautomationcore.dll") == 0 || strcasecmp(name, "uiautomationcore") == 0) return WIN32_HMOD_UIAUTOMATIONCORE;
     if (strcasecmp(name, "gdiplus.dll") == 0 || strcasecmp(name, "gdiplus") == 0) return WIN32_HMOD_GDIPLUS;
+    if (strcasecmp(name, "advapi32.dll") == 0 || strcasecmp(name, "advapi32") == 0) return WIN32_HMOD_ADVAPI32;
+    if (strcasecmp(name, "rpcrt4.dll") == 0 || strcasecmp(name, "rpcrt4") == 0) return WIN32_HMOD_RPCRT4;
     g_last_error = ERROR_MOD_NOT_FOUND;
     return NULL;
 }
@@ -360,6 +364,8 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
     else if (hModule == WIN32_HMOD_URLMON) dll = "urlmon.dll";
     else if (hModule == WIN32_HMOD_UIAUTOMATIONCORE) dll = "uiautomationcore.dll";
     else if (hModule == WIN32_HMOD_GDIPLUS) dll = "gdiplus.dll";
+    else if (hModule == WIN32_HMOD_ADVAPI32) dll = "advapi32.dll";
+    else if (hModule == WIN32_HMOD_RPCRT4) dll = "rpcrt4.dll";
     else {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -4489,6 +4495,76 @@ static WINAPI int32_t fc_GdipDrawPath(void * a0, void * a1, void * a2)
     return FC_GDIP_NOT_IMPLEMENTED;
 }
 
+/* Unavailable system, registry and UUID calls. No caller memory is read or changed. */
+static WINAPI uint32_t fc_GetFinalPathNameByHandleW(void * a0, void * a1, uint32_t a2, uint32_t a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI uint32_t fc_GetLogicalProcessorInformation(void * a0, void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI void fc_GetNativeSystemInfo(void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+}
+
+static WINAPI int fc_GetSystemTimes(void * a0, void * a1, void * a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_GetTimeZoneInformationForYear(uint16_t a0, void * a1, void * a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_IsWow64Process(void * a0, void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI uint32_t fc_LocaleNameToLCID(const void * a0, uint32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_ProcessIdToSessionId(uint32_t a0, void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int32_t fc_RegDeleteKeyExW(void * a0, const void * a1, uint32_t a2, uint32_t a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return 50;
+}
+
+static WINAPI int32_t fc_UuidCreate(void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return 50;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -4710,6 +4786,16 @@ static const export_entry exports[] = {
     {"gdiplus.dll", "GdipDrawRectangleI", (void *)fc_GdipDrawRectangleI},
     {"gdiplus.dll", "GdipFillRectangleI", (void *)fc_GdipFillRectangleI},
     {"gdiplus.dll", "GdipDrawPath", (void *)fc_GdipDrawPath},
+    {"kernel32.dll", "GetFinalPathNameByHandleW", (void *)fc_GetFinalPathNameByHandleW},
+    {"kernel32.dll", "GetLogicalProcessorInformation", (void *)fc_GetLogicalProcessorInformation},
+    {"kernel32.dll", "GetNativeSystemInfo", (void *)fc_GetNativeSystemInfo},
+    {"kernel32.dll", "GetSystemTimes", (void *)fc_GetSystemTimes},
+    {"kernel32.dll", "GetTimeZoneInformationForYear", (void *)fc_GetTimeZoneInformationForYear},
+    {"kernel32.dll", "IsWow64Process", (void *)fc_IsWow64Process},
+    {"kernel32.dll", "LocaleNameToLCID", (void *)fc_LocaleNameToLCID},
+    {"kernel32.dll", "ProcessIdToSessionId", (void *)fc_ProcessIdToSessionId},
+    {"advapi32.dll", "RegDeleteKeyExW", (void *)fc_RegDeleteKeyExW},
+    {"rpcrt4.dll", "UuidCreate", (void *)fc_UuidCreate},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)
