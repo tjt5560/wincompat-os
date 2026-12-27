@@ -11340,3 +11340,12 @@ timeout_sec = 120
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.system-check-compare-webcam-safety-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_system_check_compare_webcam_safety_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
