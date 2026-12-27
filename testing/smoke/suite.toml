@@ -10827,3 +10827,12 @@ timeout_sec = 120
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.archive-show-saved-copy-safety-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_archive_show_saved_copy_safety_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
