@@ -9,17 +9,17 @@ make -C compat/peloader && python3 compat/peloader/tools/corpus_coverage.py --wr
 ```
 
 This is a static report of what each binary asks of the platform. "implemented" counts imports
-that the 54-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
+that the 61-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
 The apps themselves are verified by the Wine guest checks (`kernel/boot/guest/wcos-wine-tests.sh`
 and `docs/compat/COMPATIBILITY_STATUS.md`).
 
 ## Summary
 
 - Entries parsed: 25/25 (skipped: 0, parse errors: 0)
-- Total ordinary imports: 15176 (676 resolved by M0 shim); total delay imports: 231
-- Delay imports with a matching M0 shim: 12/231 (static match; the loader binds delay imports at load time for x86-64 images and rejects unresolved ones unless --lenient is used)
+- Total ordinary imports: 15176 (690 resolved by M0 shim); total delay imports: 231
+- Delay imports with a matching M0 shim: 19/231 (static match; the loader binds delay imports at load time for x86-64 images and rejects unresolved ones unless --lenient is used)
 - Unique imported DLLs: 113
-- Unique imported Win32 APIs: 10721 (52 resolved by M0 shim)
+- Unique imported Win32 APIs: 10721 (59 resolved by M0 shim)
 
 ## Per-binary import and directory summary
 
@@ -40,8 +40,8 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 | `age-1.4.0-x64` | age file encryption tool (age.exe, x64, Go) | age.exe | PE32+ | 12/48 (25.0%) | 0 | 0 | - | none |
 | `windirstat-2.9.3-x64` | WinDirStat portable (WinDirStat.exe, x64) | WinDirStat.exe | PE32+ | 38/578 (6.6%) | 24 | 0 | 2 | none |
 | `syncthing-2.2.0-x64` | Syncthing (syncthing.exe, x64, Go) | syncthing.exe | PE32+ | 28/139 (20.1%) | 0 | 9 | 2 | none |
-| `notepadpp-x64-8.9.9.1` | Notepad++ portable, x64 (whole folder) | notepad++.exe | PE32+ | 44/633 (7.0%) | 0 | 0 | 0 | none |
-| `notepadpp-x86-8.9.9.1` | Notepad++ portable, 32-bit (whole folder) | notepad++.exe | PE32 | 44/627 (7.0%) | 0 | 0 | 0 | none |
+| `notepadpp-x64-8.9.9.1` | Notepad++ portable, x64 (whole folder) | notepad++.exe | PE32+ | 51/633 (8.1%) | 0 | 0 | 0 | none |
+| `notepadpp-x86-8.9.9.1` | Notepad++ portable, 32-bit (whole folder) | notepad++.exe | PE32 | 51/627 (8.1%) | 0 | 0 | 0 | none |
 | `winscp-portable-6.7.2` | WinSCP portable, 32-bit (whole folder) | WinSCP.exe | PE32 | 39/887 (4.4%) | 67 | 647 | 0 | none |
 | `keepassxc-portable-2.7.12` | KeePassXC portable, 64-bit (whole folder) | KeePassXC-2.7.12-Win64/KeePassXC.exe | PE32+ | 0/3913 (0.0%) | 0 | 46 | 0 | none |
 | `peazip-portable-11.5.0` | PeaZip portable, 64-bit (whole folder, LCL) | peazip_portable-11.5.0.WIN64/peazip.exe | PE32+ | 37/522 (7.1%) | 0 | 0 | 1 | none |

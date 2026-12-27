@@ -50,6 +50,7 @@ static const char *g_cmdline = "";
 #define WIN32_HMOD_KERNEL32 ((HANDLE)0x30)
 #define WIN32_HMOD_USER32 ((HANDLE)0x31)
 #define WIN32_HMOD_SHLWAPI ((HANDLE)0x32)
+#define WIN32_HMOD_BCRYPT ((HANDLE)0x33)
 #define WIN32_HMOD_SELF ((HANDLE)0x40)
 
 typedef struct {
@@ -290,6 +291,7 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
     if (strcasecmp(name, "kernel32.dll") == 0 || strcasecmp(name, "kernel32") == 0) return WIN32_HMOD_KERNEL32;
     if (strcasecmp(name, "user32.dll") == 0 || strcasecmp(name, "user32") == 0) return WIN32_HMOD_USER32;
     if (strcasecmp(name, "shlwapi.dll") == 0 || strcasecmp(name, "shlwapi") == 0) return WIN32_HMOD_SHLWAPI;
+    if (strcasecmp(name, "bcrypt.dll") == 0 || strcasecmp(name, "bcrypt") == 0) return WIN32_HMOD_BCRYPT;
     g_last_error = ERROR_MOD_NOT_FOUND;
     return NULL;
 }
@@ -321,6 +323,7 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
     if (hModule == WIN32_HMOD_KERNEL32) dll = "kernel32.dll";
     else if (hModule == WIN32_HMOD_USER32) dll = "user32.dll";
     else if (hModule == WIN32_HMOD_SHLWAPI) dll = "shlwapi.dll";
+    else if (hModule == WIN32_HMOD_BCRYPT) dll = "bcrypt.dll";
     else {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -829,12 +832,14 @@ static uint16_t *g_cmdline_w;
 static char *g_cmdline_w_src;
 static int g_cleanup_registered;
 
+static void bc_release_all(void);
 static void wcos_release_objects(void)
 {
     for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++) {
         if (g_objects[i].kind == WCOS_OBJ_FILE && g_objects[i].fd >= 0) close(g_objects[i].fd);
         memset(&g_objects[i], 0, sizeof g_objects[i]);
     }
+    bc_release_all();
 }
 
 static void wcos_cleanup_at_exit(void)
@@ -1723,6 +1728,445 @@ static WINAPI uint16_t *shl_StrRStrIW(const uint16_t *s, const uint16_t *last, c
     return (uint16_t *)(uintptr_t)found;
 }
 
+/* ---------------- bcrypt.dll hash functions ----------------
+ * API: https://learn.microsoft.com/windows/win32/api/bcrypt/
+ * Hashes: RFC 1321 (MD5), FIPS 180-4 (SHA-1, SHA-256, SHA-384, SHA-512),
+ * RFC 2104 (HMAC). Self-contained so the static loader needs no crypto library. */
+typedef int32_t BC_STATUS;
+#define BC_SUCCESS ((BC_STATUS)0)
+#define BC_INVALID_HANDLE ((BC_STATUS)0xC0000008u)
+#define BC_INVALID_PARAMETER ((BC_STATUS)0xC000000Du)
+#define BC_NO_MEMORY ((BC_STATUS)0xC0000017u)
+#define BC_BUFFER_TOO_SMALL ((BC_STATUS)0xC0000023u)
+#define BC_NOT_SUPPORTED ((BC_STATUS)0xC00000BBu)
+#define BC_NOT_FOUND ((BC_STATUS)0xC0000225u)
+#define BC_HMAC_FLAG 0x00000008u
+#define BC_REUSABLE_FLAG 0x00000020u
+#define BC_MAX_HANDLES 128
+#define BC_OBJECT_LENGTH 1024u
+
+static const uint32_t bc_md5_k[64] = {
+    0xd76aa478U, 0xe8c7b756U, 0x242070dbU, 0xc1bdceeeU, 0xf57c0fafU, 0x4787c62aU, 0xa8304613U, 0xfd469501U,
+    0x698098d8U, 0x8b44f7afU, 0xffff5bb1U, 0x895cd7beU, 0x6b901122U, 0xfd987193U, 0xa679438eU, 0x49b40821U,
+    0xf61e2562U, 0xc040b340U, 0x265e5a51U, 0xe9b6c7aaU, 0xd62f105dU, 0x02441453U, 0xd8a1e681U, 0xe7d3fbc8U,
+    0x21e1cde6U, 0xc33707d6U, 0xf4d50d87U, 0x455a14edU, 0xa9e3e905U, 0xfcefa3f8U, 0x676f02d9U, 0x8d2a4c8aU,
+    0xfffa3942U, 0x8771f681U, 0x6d9d6122U, 0xfde5380cU, 0xa4beea44U, 0x4bdecfa9U, 0xf6bb4b60U, 0xbebfbc70U,
+    0x289b7ec6U, 0xeaa127faU, 0xd4ef3085U, 0x04881d05U, 0xd9d4d039U, 0xe6db99e5U, 0x1fa27cf8U, 0xc4ac5665U,
+    0xf4292244U, 0x432aff97U, 0xab9423a7U, 0xfc93a039U, 0x655b59c3U, 0x8f0ccc92U, 0xffeff47dU, 0x85845dd1U,
+    0x6fa87e4fU, 0xfe2ce6e0U, 0xa3014314U, 0x4e0811a1U, 0xf7537e82U, 0xbd3af235U, 0x2ad7d2bbU, 0xeb86d391U,
+};
+static const uint32_t bc_sha256_k[64] = {
+    0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
+    0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
+    0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+    0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
+    0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U, 0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
+    0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+    0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
+    0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U, 0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U,
+};
+static const uint32_t bc_sha256_iv[8] = {
+    0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU, 0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U,
+};
+static const uint64_t bc_sha512_k[80] = {
+    0x428a2f98d728ae22ULL, 0x7137449123ef65cdULL, 0xb5c0fbcfec4d3b2fULL, 0xe9b5dba58189dbbcULL,
+    0x3956c25bf348b538ULL, 0x59f111f1b605d019ULL, 0x923f82a4af194f9bULL, 0xab1c5ed5da6d8118ULL,
+    0xd807aa98a3030242ULL, 0x12835b0145706fbeULL, 0x243185be4ee4b28cULL, 0x550c7dc3d5ffb4e2ULL,
+    0x72be5d74f27b896fULL, 0x80deb1fe3b1696b1ULL, 0x9bdc06a725c71235ULL, 0xc19bf174cf692694ULL,
+    0xe49b69c19ef14ad2ULL, 0xefbe4786384f25e3ULL, 0x0fc19dc68b8cd5b5ULL, 0x240ca1cc77ac9c65ULL,
+    0x2de92c6f592b0275ULL, 0x4a7484aa6ea6e483ULL, 0x5cb0a9dcbd41fbd4ULL, 0x76f988da831153b5ULL,
+    0x983e5152ee66dfabULL, 0xa831c66d2db43210ULL, 0xb00327c898fb213fULL, 0xbf597fc7beef0ee4ULL,
+    0xc6e00bf33da88fc2ULL, 0xd5a79147930aa725ULL, 0x06ca6351e003826fULL, 0x142929670a0e6e70ULL,
+    0x27b70a8546d22ffcULL, 0x2e1b21385c26c926ULL, 0x4d2c6dfc5ac42aedULL, 0x53380d139d95b3dfULL,
+    0x650a73548baf63deULL, 0x766a0abb3c77b2a8ULL, 0x81c2c92e47edaee6ULL, 0x92722c851482353bULL,
+    0xa2bfe8a14cf10364ULL, 0xa81a664bbc423001ULL, 0xc24b8b70d0f89791ULL, 0xc76c51a30654be30ULL,
+    0xd192e819d6ef5218ULL, 0xd69906245565a910ULL, 0xf40e35855771202aULL, 0x106aa07032bbd1b8ULL,
+    0x19a4c116b8d2d0c8ULL, 0x1e376c085141ab53ULL, 0x2748774cdf8eeb99ULL, 0x34b0bcb5e19b48a8ULL,
+    0x391c0cb3c5c95a63ULL, 0x4ed8aa4ae3418acbULL, 0x5b9cca4f7763e373ULL, 0x682e6ff3d6b2b8a3ULL,
+    0x748f82ee5defb2fcULL, 0x78a5636f43172f60ULL, 0x84c87814a1f0ab72ULL, 0x8cc702081a6439ecULL,
+    0x90befffa23631e28ULL, 0xa4506cebde82bde9ULL, 0xbef9a3f7b2c67915ULL, 0xc67178f2e372532bULL,
+    0xca273eceea26619cULL, 0xd186b8c721c0c207ULL, 0xeada7dd6cde0eb1eULL, 0xf57d4f7fee6ed178ULL,
+    0x06f067aa72176fbaULL, 0x0a637dc5a2c898a6ULL, 0x113f9804bef90daeULL, 0x1b710b35131c471bULL,
+    0x28db77f523047d84ULL, 0x32caab7b40c72493ULL, 0x3c9ebe0a15c9bebcULL, 0x431d67c49c100d4cULL,
+    0x4cc5d4becb3e42b6ULL, 0x597f299cfc657e2aULL, 0x5fcb6fab3ad6faecULL, 0x6c44198c4a475817ULL,
+};
+static const uint64_t bc_sha512_iv[8] = {
+    0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL, 0x3c6ef372fe94f82bULL, 0xa54ff53a5f1d36f1ULL,
+    0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL, 0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL,
+};
+static const uint64_t bc_sha384_iv[8] = {
+    0xcbbb9d5dc1059ed8ULL, 0x629a292a367cd507ULL, 0x9159015a3070dd17ULL, 0x152fecd8f70e5939ULL,
+    0x67332667ffc00b31ULL, 0x8eb44a8768581511ULL, 0xdb0c2e0d64f98fa7ULL, 0x47b5481dbefa4fa4ULL,
+};
+
+enum { BC_MD5, BC_SHA1, BC_SHA256, BC_SHA384, BC_SHA512 };
+typedef struct { const char *name; uint32_t digest, block; } bc_alg;
+static const bc_alg bc_algs[] = {
+    {"MD5", 16, 64}, {"SHA1", 20, 64}, {"SHA256", 32, 64},
+    {"SHA384", 48, 128}, {"SHA512", 64, 128}
+};
+
+typedef struct {
+    int alg;
+    uint64_t h[8];
+    uint64_t bytes;
+    uint8_t buf[128];
+    uint32_t used;
+} bc_state;
+
+enum { BC_FREE, BC_PROVIDER, BC_HASH };
+typedef struct {
+    uintptr_t id;
+    int kind, alg, hmac, reusable, finished;
+    bc_state state;
+    uint8_t ipad[128], opad[128];
+} bc_object;
+
+static bc_object bc_objects[BC_MAX_HANDLES];
+static uintptr_t bc_serial = 0x10000000;
+
+static void bc_wipe(void *p, size_t n)
+{
+    volatile uint8_t *v = p;
+    while (n--) *v++ = 0;
+}
+
+static void bc_release_all(void) { bc_wipe(bc_objects, sizeof bc_objects); }
+
+static uint32_t bc_rol32(uint32_t x, unsigned n) { return (x << n) | (x >> (32 - n)); }
+static uint32_t bc_ror32(uint32_t x, unsigned n) { return (x >> n) | (x << (32 - n)); }
+static uint64_t bc_ror64(uint64_t x, unsigned n) { return (x >> n) | (x << (64 - n)); }
+
+static void bc_compress(bc_state *s, const uint8_t *b)
+{
+    if (s->alg == BC_MD5) {
+        static const unsigned shift[4][4] = {
+            {7, 12, 17, 22}, {5, 9, 14, 20}, {4, 11, 16, 23}, {6, 10, 15, 21}
+        };
+        uint32_t m[16];
+        for (unsigned i = 0; i < 16; i++)
+            m[i] = (uint32_t)b[4*i] | (uint32_t)b[4*i+1] << 8 |
+                   (uint32_t)b[4*i+2] << 16 | (uint32_t)b[4*i+3] << 24;
+        uint32_t a = (uint32_t)s->h[0], bb = (uint32_t)s->h[1];
+        uint32_t c = (uint32_t)s->h[2], d = (uint32_t)s->h[3];
+        for (unsigned i = 0; i < 64; i++) {
+            uint32_t f; unsigned g;
+            if (i < 16) { f = (bb & c) | (~bb & d); g = i; }
+            else if (i < 32) { f = (d & bb) | (~d & c); g = (5*i + 1) % 16; }
+            else if (i < 48) { f = bb ^ c ^ d; g = (3*i + 5) % 16; }
+            else { f = c ^ (bb | ~d); g = (7*i) % 16; }
+            uint32_t t = d;
+            d = c; c = bb;
+            bb = bb + bc_rol32(a + f + bc_md5_k[i] + m[g], shift[i/16][i%4]);
+            a = t;
+        }
+        s->h[0] = (uint32_t)s->h[0] + a;
+        s->h[1] = (uint32_t)s->h[1] + bb;
+        s->h[2] = (uint32_t)s->h[2] + c;
+        s->h[3] = (uint32_t)s->h[3] + d;
+        bc_wipe(m, sizeof m);
+    } else if (s->alg == BC_SHA1 || s->alg == BC_SHA256) {
+        uint32_t w[80];
+        for (unsigned i = 0; i < 16; i++)
+            w[i] = (uint32_t)b[4*i] << 24 | (uint32_t)b[4*i+1] << 16 |
+                   (uint32_t)b[4*i+2] << 8 | (uint32_t)b[4*i+3];
+        if (s->alg == BC_SHA1) {
+            for (unsigned i = 16; i < 80; i++)
+                w[i] = bc_rol32(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1);
+            uint32_t a=(uint32_t)s->h[0], bb=(uint32_t)s->h[1], c=(uint32_t)s->h[2];
+            uint32_t d=(uint32_t)s->h[3], e=(uint32_t)s->h[4];
+            for (unsigned i = 0; i < 80; i++) {
+                uint32_t f, k;
+                if (i < 20) { f=(bb & c) | (~bb & d); k=0x5a827999U; }
+                else if (i < 40) { f=bb ^ c ^ d; k=0x6ed9eba1U; }
+                else if (i < 60) { f=(bb & c) | (bb & d) | (c & d); k=0x8f1bbcdcU; }
+                else { f=bb ^ c ^ d; k=0xca62c1d6U; }
+                uint32_t t=bc_rol32(a,5)+f+e+k+w[i];
+                e=d; d=c; c=bc_rol32(bb,30); bb=a; a=t;
+            }
+            s->h[0]=(uint32_t)s->h[0]+a; s->h[1]=(uint32_t)s->h[1]+bb;
+            s->h[2]=(uint32_t)s->h[2]+c; s->h[3]=(uint32_t)s->h[3]+d;
+            s->h[4]=(uint32_t)s->h[4]+e;
+        } else {
+            for (unsigned i = 16; i < 64; i++) {
+                uint32_t x=w[i-15], y=w[i-2];
+                uint32_t s0=bc_ror32(x,7)^bc_ror32(x,18)^(x>>3);
+                uint32_t s1=bc_ror32(y,17)^bc_ror32(y,19)^(y>>10);
+                w[i]=w[i-16]+s0+w[i-7]+s1;
+            }
+            uint32_t a=(uint32_t)s->h[0], bb=(uint32_t)s->h[1], c=(uint32_t)s->h[2], d=(uint32_t)s->h[3];
+            uint32_t e=(uint32_t)s->h[4], f=(uint32_t)s->h[5], g=(uint32_t)s->h[6], h=(uint32_t)s->h[7];
+            for (unsigned i=0;i<64;i++) {
+                uint32_t s1=bc_ror32(e,6)^bc_ror32(e,11)^bc_ror32(e,25);
+                uint32_t ch=(e & f)^(~e & g);
+                uint32_t t1=h+s1+ch+bc_sha256_k[i]+w[i];
+                uint32_t s0=bc_ror32(a,2)^bc_ror32(a,13)^bc_ror32(a,22);
+                uint32_t maj=(a & bb)^(a & c)^(bb & c);
+                uint32_t t2=s0+maj;
+                h=g; g=f; f=e; e=d+t1; d=c; c=bb; bb=a; a=t1+t2;
+            }
+            uint32_t out[8]={a,bb,c,d,e,f,g,h};
+            for (unsigned i=0;i<8;i++) s->h[i]=(uint32_t)s->h[i]+out[i];
+            bc_wipe(out,sizeof out);
+        }
+        bc_wipe(w,sizeof w);
+    } else {
+        uint64_t w[80];
+        for (unsigned i=0;i<16;i++) {
+            w[i]=0;
+            for (unsigned j=0;j<8;j++) w[i]=(w[i]<<8)|b[8*i+j];
+        }
+        for (unsigned i=16;i<80;i++) {
+            uint64_t x=w[i-15], y=w[i-2];
+            uint64_t s0=bc_ror64(x,1)^bc_ror64(x,8)^(x>>7);
+            uint64_t s1=bc_ror64(y,19)^bc_ror64(y,61)^(y>>6);
+            w[i]=w[i-16]+s0+w[i-7]+s1;
+        }
+        uint64_t a=s->h[0], bb=s->h[1], c=s->h[2], d=s->h[3];
+        uint64_t e=s->h[4], f=s->h[5], g=s->h[6], h=s->h[7];
+        for (unsigned i=0;i<80;i++) {
+            uint64_t s1=bc_ror64(e,14)^bc_ror64(e,18)^bc_ror64(e,41);
+            uint64_t ch=(e & f)^(~e & g);
+            uint64_t t1=h+s1+ch+bc_sha512_k[i]+w[i];
+            uint64_t s0=bc_ror64(a,28)^bc_ror64(a,34)^bc_ror64(a,39);
+            uint64_t maj=(a & bb)^(a & c)^(bb & c);
+            uint64_t t2=s0+maj;
+            h=g; g=f; f=e; e=d+t1; d=c; c=bb; bb=a; a=t1+t2;
+        }
+        s->h[0]+=a; s->h[1]+=bb; s->h[2]+=c; s->h[3]+=d;
+        s->h[4]+=e; s->h[5]+=f; s->h[6]+=g; s->h[7]+=h;
+        bc_wipe(w,sizeof w);
+    }
+}
+
+static void bc_init(bc_state *s, int alg)
+{
+    memset(s,0,sizeof *s);
+    s->alg=alg;
+    if (alg==BC_MD5 || alg==BC_SHA1) {
+        s->h[0]=0x67452301U; s->h[1]=0xefcdab89U;
+        s->h[2]=0x98badcfeU; s->h[3]=0x10325476U;
+        s->h[4]=0xc3d2e1f0U;
+    } else if (alg==BC_SHA256) {
+        for (unsigned i=0;i<8;i++) s->h[i]=bc_sha256_iv[i];
+    } else if (alg==BC_SHA384) {
+        memcpy(s->h,bc_sha384_iv,sizeof s->h);
+    } else {
+        memcpy(s->h,bc_sha512_iv,sizeof s->h);
+    }
+}
+
+static void bc_update(bc_state *s, const uint8_t *data, size_t n)
+{
+    uint32_t block=bc_algs[s->alg].block;
+    s->bytes += n;
+    while (n) {
+        size_t take=block-s->used;
+        if (take>n) take=n;
+        memcpy(s->buf+s->used,data,take);
+        s->used+=(uint32_t)take; data+=take; n-=take;
+        if (s->used==block) { bc_compress(s,s->buf); s->used=0; }
+    }
+}
+
+static void bc_final(bc_state *s, uint8_t *out)
+{
+    uint32_t block=bc_algs[s->alg].block;
+    uint32_t lenbytes=block==128 ? 16 : 8;
+    uint64_t bits=s->bytes*8;
+    s->buf[s->used++]=0x80;
+    if (s->used>block-lenbytes) {
+        memset(s->buf+s->used,0,block-s->used);
+        bc_compress(s,s->buf); s->used=0;
+    }
+    memset(s->buf+s->used,0,block-s->used);
+    for (unsigned i=0;i<8;i++) {
+        if (s->alg==BC_MD5) s->buf[block-8+i]=(uint8_t)(bits>>(8*i));
+        else s->buf[block-1-i]=(uint8_t)(bits>>(8*i));
+    }
+    bc_compress(s,s->buf);
+    uint32_t digest=bc_algs[s->alg].digest;
+    for (uint32_t i=0;i<digest;i++) {
+        if (s->alg==BC_MD5) out[i]=(uint8_t)(s->h[i/4]>>(8*(i%4)));
+        else if (block==128) out[i]=(uint8_t)(s->h[i/8]>>(8*(7-i%8)));
+        else out[i]=(uint8_t)(s->h[i/4]>>(8*(3-i%4)));
+    }
+}
+
+static int bc_wide_eq(const uint16_t *w, const char *s)
+{
+    if (!w) return 0;
+    size_t i=0;
+    for (;s[i];i++) if (w[i]!=(unsigned char)s[i]) return 0;
+    return w[i]==0;
+}
+
+static bc_object *bc_find(HANDLE h, int kind)
+{
+    uintptr_t id=(uintptr_t)h;
+    if (!id) return NULL;
+    for (size_t i=0;i<BC_MAX_HANDLES;i++)
+        if (bc_objects[i].kind!=BC_FREE && bc_objects[i].id==id &&
+            (!kind || bc_objects[i].kind==kind)) return &bc_objects[i];
+    return NULL;
+}
+
+static bc_object *bc_alloc(int kind)
+{
+    if (!wcos_register_cleanup() || bc_serial>=UINTPTR_MAX-16) return NULL;
+    for (size_t i=0;i<BC_MAX_HANDLES;i++) {
+        if (bc_objects[i].kind==BC_FREE) {
+            memset(&bc_objects[i],0,sizeof bc_objects[i]);
+            bc_serial+=16;
+            bc_objects[i].id=bc_serial;
+            bc_objects[i].kind=kind;
+            return &bc_objects[i];
+        }
+    }
+    return NULL;
+}
+
+static WINAPI BC_STATUS bc_BCryptOpenAlgorithmProvider(HANDLE *out, const uint16_t *alg,
+                                                       const uint16_t *impl, DWORD flags)
+{
+    if (!out) return BC_INVALID_PARAMETER;
+    *out=NULL;
+    if (!alg) return BC_INVALID_PARAMETER;
+    if (flags & ~BC_HMAC_FLAG) return BC_NOT_SUPPORTED;
+    if (impl && !bc_wide_eq(impl,"Microsoft Primitive Provider")) return BC_NOT_FOUND;
+    int found=-1;
+    for (int i=0;i<(int)(sizeof bc_algs/sizeof bc_algs[0]);i++)
+        if (bc_wide_eq(alg,bc_algs[i].name)) found=i;
+    if (found<0) return BC_NOT_FOUND;
+    bc_object *o=bc_alloc(BC_PROVIDER);
+    if (!o) return BC_NO_MEMORY;
+    o->alg=found; o->hmac=(flags & BC_HMAC_FLAG)!=0;
+    *out=(HANDLE)o->id;
+    return BC_SUCCESS;
+}
+
+static WINAPI BC_STATUS bc_BCryptCloseAlgorithmProvider(HANDLE h, DWORD flags)
+{
+    bc_object *o=bc_find(h,BC_PROVIDER);
+    if (!o) return BC_INVALID_HANDLE;
+    if (flags) return BC_INVALID_PARAMETER;
+    bc_wipe(o,sizeof *o);
+    return BC_SUCCESS;
+}
+
+static void bc_hash_reset(bc_object *o)
+{
+    bc_init(&o->state,o->alg);
+    if (o->hmac) bc_update(&o->state,o->ipad,bc_algs[o->alg].block);
+    o->finished=0;
+}
+
+static WINAPI BC_STATUS bc_BCryptCreateHash(HANDLE alg, HANDLE *out, uint8_t *object, DWORD object_len,
+                                            uint8_t *secret, DWORD secret_len, DWORD flags)
+{
+    if (!out) return BC_INVALID_PARAMETER;
+    *out=NULL;
+    bc_object *p=bc_find(alg,BC_PROVIDER);
+    if (!p) return BC_INVALID_HANDLE;
+    if (flags & ~BC_REUSABLE_FLAG) return BC_NOT_SUPPORTED;
+    if ((!object && object_len) || (object && object_len<BC_OBJECT_LENGTH)) return BC_INVALID_PARAMETER;
+    if (!secret && secret_len) return BC_INVALID_PARAMETER;
+    if (!p->hmac && (secret || secret_len)) return BC_INVALID_PARAMETER;
+
+    bc_object *o=bc_alloc(BC_HASH);
+    if (!o) return BC_NO_MEMORY;
+    o->alg=p->alg; o->hmac=p->hmac; o->reusable=(flags & BC_REUSABLE_FLAG)!=0;
+    if (o->hmac) {
+        uint8_t key[128]={0};
+        uint32_t block=bc_algs[o->alg].block;
+        if (secret_len>block) {
+            bc_state t;
+            bc_init(&t,o->alg);
+            bc_update(&t,secret,secret_len);
+            bc_final(&t,key);
+            bc_wipe(&t,sizeof t);
+        } else if (secret_len) memcpy(key,secret,secret_len);
+        for (uint32_t i=0;i<block;i++) {
+            o->ipad[i]=key[i]^0x36;
+            o->opad[i]=key[i]^0x5c;
+        }
+        bc_wipe(key,sizeof key);
+    }
+    bc_hash_reset(o);
+    *out=(HANDLE)o->id;
+    return BC_SUCCESS;
+}
+
+static WINAPI BC_STATUS bc_BCryptHashData(HANDLE h, uint8_t *input, DWORD len, DWORD flags)
+{
+    bc_object *o=bc_find(h,BC_HASH);
+    if (!o || o->finished) return BC_INVALID_HANDLE;
+    if (flags) return BC_INVALID_PARAMETER;
+    if (!input && len) return BC_INVALID_PARAMETER;
+    if (len) bc_update(&o->state,input,len);
+    return BC_SUCCESS;
+}
+
+static WINAPI BC_STATUS bc_BCryptFinishHash(HANDLE h, uint8_t *out, DWORD len, DWORD flags)
+{
+    bc_object *o=bc_find(h,BC_HASH);
+    if (!o || o->finished) return BC_INVALID_HANDLE;
+    if (flags || !out || len!=bc_algs[o->alg].digest) return BC_INVALID_PARAMETER;
+    uint8_t digest[64];
+    bc_final(&o->state,digest);
+    if (o->hmac) {
+        bc_state outer;
+        bc_init(&outer,o->alg);
+        bc_update(&outer,o->opad,bc_algs[o->alg].block);
+        bc_update(&outer,digest,len);
+        bc_final(&outer,digest);
+        bc_wipe(&outer,sizeof outer);
+    }
+    memcpy(out,digest,len);
+    bc_wipe(digest,sizeof digest);
+    if (o->reusable) bc_hash_reset(o);
+    else {
+        o->finished=1;
+        bc_wipe(&o->state,sizeof o->state);
+        bc_wipe(o->ipad,sizeof o->ipad);
+        bc_wipe(o->opad,sizeof o->opad);
+    }
+    return BC_SUCCESS;
+}
+
+static WINAPI BC_STATUS bc_BCryptDestroyHash(HANDLE h)
+{
+    bc_object *o=bc_find(h,BC_HASH);
+    if (!o) return BC_INVALID_HANDLE;
+    bc_wipe(o,sizeof *o);
+    return BC_SUCCESS;
+}
+
+static WINAPI BC_STATUS bc_BCryptGetProperty(HANDLE h, const uint16_t *prop, uint8_t *out,
+                                             DWORD len, DWORD *result, DWORD flags)
+{
+    if (result) *result=0;
+    bc_object *o=bc_find(h,0);
+    if (!o) return BC_INVALID_HANDLE;
+    if (!prop || !result || flags) return BC_INVALID_PARAMETER;
+    uint8_t value[64]={0};
+    DWORD size=4, number=0;
+    if (bc_wide_eq(prop,"ObjectLength")) number=BC_OBJECT_LENGTH;
+    else if (bc_wide_eq(prop,"HashDigestLength")) number=bc_algs[o->alg].digest;
+    else if (bc_wide_eq(prop,"AlgorithmName")) {
+        const char *name=bc_algs[o->alg].name;
+        size=(DWORD)((strlen(name)+1)*2);
+        for (size_t i=0;name[i];i++) value[2*i]=(uint8_t)name[i];
+    } else return BC_NOT_SUPPORTED;
+    if (!bc_wide_eq(prop,"AlgorithmName")) memcpy(value,&number,4);
+    *result=size;
+    if (!out && !len) return BC_SUCCESS;
+    if (!out) { *result=0; return BC_INVALID_PARAMETER; }
+    if (len<size) return BC_BUFFER_TOO_SMALL;
+    memcpy(out,value,size);
+    return BC_SUCCESS;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -1787,6 +2231,13 @@ static const export_entry exports[] = {
     {"shlwapi.dll", "StrStrW", (void *)shl_StrStrW},
     {"shlwapi.dll", "StrStrIW", (void *)shl_StrStrIW},
     {"shlwapi.dll", "StrRStrIW", (void *)shl_StrRStrIW},
+    {"bcrypt.dll", "BCryptOpenAlgorithmProvider", (void *)bc_BCryptOpenAlgorithmProvider},
+    {"bcrypt.dll", "BCryptCloseAlgorithmProvider", (void *)bc_BCryptCloseAlgorithmProvider},
+    {"bcrypt.dll", "BCryptGetProperty", (void *)bc_BCryptGetProperty},
+    {"bcrypt.dll", "BCryptCreateHash", (void *)bc_BCryptCreateHash},
+    {"bcrypt.dll", "BCryptHashData", (void *)bc_BCryptHashData},
+    {"bcrypt.dll", "BCryptFinishHash", (void *)bc_BCryptFinishHash},
+    {"bcrypt.dll", "BCryptDestroyHash", (void *)bc_BCryptDestroyHash},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

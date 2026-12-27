@@ -415,7 +415,7 @@ def render_report(rows, summary):
         "```",
         "",
         "This is a static report of what each binary asks of the platform. \"implemented\" counts imports",
-        "that the 54-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.",
+        "that the 61-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.",
         "The apps themselves are verified by the Wine guest checks (`kernel/boot/guest/wcos-wine-tests.sh`",
         "and `docs/compat/COMPATIBILITY_STATUS.md`).",
         "",

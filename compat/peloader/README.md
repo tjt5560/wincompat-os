@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 54-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 61-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,7 +74,7 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 54-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 61-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **File, console and event shims:** `GetCommandLineW` returns the command line as UTF-16.
@@ -102,6 +102,12 @@ These return a pointer into the original string. `StrRStrIW` considers only matc
 argument; NULL searches the whole string. NULL inputs, empty search strings and missing matches return NULL.
 Case-insensitive searches use locale-independent, single-unit Unicode case mappings for the Basic Multilingual Plane;
 supplementary characters are compared as exact surrogate pairs.
+
+**bcrypt hash shims:** `BCryptOpenAlgorithmProvider`, `BCryptGetProperty`, `BCryptCreateHash`, `BCryptHashData`,
+`BCryptFinishHash`, `BCryptDestroyHash` and `BCryptCloseAlgorithmProvider` support incremental MD5, SHA-1, SHA-256,
+SHA-384 and SHA-512, including HMAC and reusable hashes. Supported properties are `ObjectLength`, `HashDigestLength`
+and `AlgorithmName`. Unsupported algorithms, unsupported properties and invalid handles return errors.
+The implementation is self-contained and works in the fully static loader.
 
 **Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), SEH/unwind tables, DLL loading,
 resources, or threads, so normal CRT programs don't run. Delay imports are bound at load time through the same resolver as ordinary imports; unresolved delay imports
