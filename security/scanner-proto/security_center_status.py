@@ -1217,6 +1217,270 @@ def explain_firewall_alert(
         "network_io": False,
     }
 
+MAX_DESKTOP_STATUS_BYTES = 64 * 1024
+
+
+def _encode_desktop_status(doc: dict[str, Any], pretty: bool = False) -> bytes:
+    return (json.dumps(doc, indent=2 if pretty else None, sort_keys=True,
+                       allow_nan=False) + "\n").encode("utf-8")
+
+
+def _bounded_desktop_status(doc: dict[str, Any], pretty: bool = False) -> bytes:
+    data = _encode_desktop_status(doc, pretty)
+    if len(data) <= MAX_DESKTOP_STATUS_BYTES:
+        return data
+    if pretty:
+        data = _encode_desktop_status(doc, False)
+        if len(data) <= MAX_DESKTOP_STATUS_BYTES:
+            return data
+
+    # Replace any previous report rather than leave stale permissions visible.
+    reason = "security_status_too_large"
+    fallback: dict[str, Any] = {
+        "schema": SCHEMA_NAME,
+        "schema_version": SCHEMA_VERSION,
+        "generated_at": doc.get("generated_at", ""),
+        "overall": "degraded",
+        "reasons": [reason],
+        "telemetry_enabled": False,
+        "network_io": False,
+        "protection": {
+            "state": "unavailable", "degraded": True, "degraded_reason": reason,
+            "fail_closed": True, "capabilities": [],
+        },
+        "definitions": {"status": "missing", "error": reason},
+        "quarantine": {"status": "unavailable", "recent": []},
+        "behavioural_alerts": {"status": "unavailable", "recent": []},
+        "exclusions": {"status": "unavailable"},
+    }
+    if "app_permissions" in doc:
+        fallback["reasons"].append("app_permissions_too_large")
+        fallback["app_permissions"] = {
+            "status": "degraded",
+            "read_only": True,
+            "fail_closed": True,
+            "reason": "app_permissions_too_large",
+            "summary": {
+                "schema": "wcos-app-permissions-v1",
+                "schema_version": 1,
+                "telemetry_enabled": False,
+                "default_policy": "deny",
+                "capabilities": [],
+                "apps": [],
+            },
+            "granted_permissions": [],
+            "granted_count": 0,
+        }
+    if "app_receipts" in doc:
+        fallback["reasons"].append("app_receipts_too_large")
+        fallback["app_receipts"] = {
+            "status": "degraded",
+            "read_only": True,
+            "fail_closed": True,
+            "reason": "app_receipts_too_large",
+            "schema": "wcos-app-receipt-v1",
+            "total_count": 0,
+            "returned_count": 0,
+            "truncated": False,
+            "by_event_type": {},
+            "by_outcome": {},
+            "receipts": [],
+        }
+    fallback["reasons"].sort()
+    data = _encode_desktop_status(fallback, pretty)
+    if len(data) > MAX_DESKTOP_STATUS_BYTES:
+        raise ValueError("desktop status exceeds size limit")
+    return data
+
+
+def _output_path(output: str) -> str:
+    if not isinstance(output, str) or not output.strip():
+        raise ValueError("invalid --output path")
+    if any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in output):
+        raise ValueError("invalid --output path: control character")
+    if output.endswith("/") or output.split("/")[-1] in ("", ".", ".."):
+        raise ValueError("--output must name a file")
+    path = _check_safe_path(output, "--output", check_final_symlink=True)
+    if len(os.fsencode(path)) > 4096:
+        raise ValueError("--output path is too long")
+    return path
+
+
+def _open_output_dir(parent: str) -> int:
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(os.sep, flags)
+    try:
+        for part in parent.split(os.sep):
+            if not part:
+                continue
+            nxt = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _same_or_inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _check_output_target(
+    dir_fd: int,
+    path: str,
+    input_files: list[str],
+    input_dirs: list[str],
+) -> None:
+    name = os.path.basename(path)
+    try:
+        target = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        target = None
+    if target is not None and not stat.S_ISREG(target.st_mode):
+        raise ValueError("--output must not be a symlink or a non-regular file")
+
+    parent_stat = os.fstat(dir_fd)
+    for source, is_dir in [(p, False) for p in input_files] + [(p, True) for p in input_dirs]:
+        if not isinstance(source, str) or not source:
+            continue
+        try:
+            source_abs = os.path.abspath(source)
+            source_real = os.path.realpath(source)
+        except (ValueError, OSError):
+            continue
+        pairs = ((path, source_abs), (path, source_real))
+        for out, src in pairs:
+            if out == src or (is_dir and _same_or_inside(out, src)):
+                raise ValueError("--output must not overwrite or be inside an input store")
+        try:
+            src_stat = os.stat(source)
+        except (OSError, ValueError):
+            src_stat = None
+        if src_stat is not None and target is not None:
+            if (src_stat.st_dev, src_stat.st_ino) == (target.st_dev, target.st_ino):
+                raise ValueError("--output must not overwrite an input store")
+        if is_dir and src_stat is not None:
+            # Also detect directory aliases through bind mounts.
+            current = os.path.dirname(path)
+            while True:
+                try:
+                    cur_stat = os.stat(current)
+                    if (cur_stat.st_dev, cur_stat.st_ino) == (src_stat.st_dev, src_stat.st_ino):
+                        raise ValueError("--output must not be inside an input store")
+                except (FileNotFoundError, NotADirectoryError):
+                    pass
+                parent = os.path.dirname(current)
+                if parent == current:
+                    break
+                current = parent
+        if not is_dir:
+            try:
+                src_parent = os.stat(os.path.dirname(source_abs))
+            except (OSError, ValueError):
+                src_parent = None
+            if (
+                src_parent is not None
+                and (src_parent.st_dev, src_parent.st_ino) == (parent_stat.st_dev, parent_stat.st_ino)
+                and os.path.basename(source_abs) == name
+            ):
+                raise ValueError("--output must not overwrite an input store")
+
+    if target is not None:
+        # Only replace a report previously published by this command.
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_DESKTOP_STATUS_BYTES:
+                raise ValueError("--output would overwrite an existing file that is not a status report")
+            chunks = []
+            size = 0
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_DESKTOP_STATUS_BYTES:
+                    raise ValueError("--output would overwrite an existing file that is not a status report")
+                chunks.append(chunk)
+        finally:
+            os.close(fd)
+        try:
+            previous = json.loads(b"".join(chunks).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            previous = None
+        if not isinstance(previous, dict) or previous.get("schema") != SCHEMA_NAME:
+            raise ValueError("--output would overwrite an existing file that is not a status report")
+
+
+def _check_desktop_output(output: str, input_files: list[str], input_dirs: list[str]) -> str:
+    path = _output_path(output)
+    fd = _open_output_dir(os.path.dirname(path))
+    try:
+        _check_output_target(fd, path, input_files, input_dirs)
+    finally:
+        os.close(fd)
+    return path
+
+
+def publish_desktop_status(
+    output: str,
+    doc: dict[str, Any],
+    *,
+    input_files: list[str] | None = None,
+    input_dirs: list[str] | None = None,
+    pretty: bool = False,
+) -> None:
+    """Atomically publish a bounded status report for the desktop."""
+    input_files = input_files or []
+    input_dirs = input_dirs or []
+    path = _output_path(output)
+    data = _bounded_desktop_status(doc, pretty)
+    dir_fd = _open_output_dir(os.path.dirname(path))
+    temp_name = None
+    try:
+        _check_output_target(dir_fd, path, input_files, input_dirs)
+        parent_stat = os.fstat(dir_fd)
+        candidate = ".wcos-security-status-" + os.urandom(16).hex() + ".tmp"
+        fd = os.open(
+            candidate,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+            dir_fd=dir_fd,
+        )
+        temp_name = candidate
+        try:
+            view = memoryview(data)
+            while view:
+                written = os.write(fd, view)
+                if written <= 0:
+                    raise OSError("could not write desktop status")
+                view = view[written:]
+            if parent_stat.st_mode & stat.S_ISGID:
+                if os.fstat(fd).st_gid != parent_stat.st_gid:
+                    os.fchown(fd, -1, parent_stat.st_gid)
+                os.fchmod(fd, 0o640)
+            else:
+                os.fchmod(fd, 0o600)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        _output_path(output)
+        _check_output_target(dir_fd, path, input_files, input_dirs)
+        os.replace(temp_name, os.path.basename(path), src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        temp_name = None
+        os.fsync(dir_fd)
+    finally:
+        try:
+            if temp_name is not None:
+                try:
+                    os.unlink(temp_name, dir_fd=dir_fd)
+                except FileNotFoundError:
+                    pass
+        finally:
+            os.close(dir_fd)
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="WCOS Security Center UI v1 offline local status aggregator (zero network I/O).",
@@ -1230,6 +1494,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--permissions-store", help="Path to local per-app permissions store (read-only)")
     p.add_argument("--receipts-store", help="Path to local app activity receipts JSONL store (read-only)")
     p.add_argument("--recent-limit", type=int, default=DEFAULT_RECENT_LIMIT, help="Max recent items per list")
+    p.add_argument("--output", metavar="PATH", help="Atomically publish the report to this file for the desktop")
     p.add_argument("--pretty", action="store_true", help="Pretty-print JSON output")
     return p.parse_args(argv)
 
@@ -1256,6 +1521,18 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"error: {msg}\n")
         return 2
     try:
+        input_files = [
+            value for value in (
+                args.broker_status, args.alerts_log, args.exclusions_file,
+                args.permissions_store, args.receipts_store,
+            ) if value is not None
+        ]
+        input_dirs = [
+            value for value in (args.defs_dir, args.keys_dir, args.quarantine_dir)
+            if value is not None
+        ]
+        if args.output is not None:
+            _check_desktop_output(args.output, input_files, input_dirs)
         doc = build_status(
             broker_status_path=args.broker_status,
             defs_dir=args.defs_dir,
@@ -1271,6 +1548,16 @@ def main(argv: list[str] | None = None) -> int:
         msg = _scrub_user_path(exc)
         sys.stderr.write(f"error: {msg}\n")
         return 2
+    if args.output is not None:
+        try:
+            publish_desktop_status(
+                args.output, doc, input_files=input_files, input_dirs=input_dirs,
+                pretty=args.pretty,
+            )
+        except (ValueError, OSError) as exc:
+            sys.stderr.write(f"error: {_scrub_user_path(exc)}\n")
+            return 2
+        return 0
     indent = 2 if args.pretty else None
     sys.stdout.write(json.dumps(doc, indent=indent, sort_keys=True, allow_nan=False) + "\n")
     return 0
