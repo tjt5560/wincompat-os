@@ -57,13 +57,13 @@ def _decode_pct_ascii(text: str) -> str:
 
 def _redact_user_path(text: str) -> str:
     _repl = lambda m: f"{m.group(1)}[REDACTED]" if m.group(1) else "[REDACTED]"
-    out = USER_PATH_PII_RE.sub(_repl, text)
-    if "%" in out:
-        dec = _decode_pct_ascii(out)
-        if dec != out:
+    if "%" in text:
+        dec = _decode_pct_ascii(text)
+        if dec != text:
             dec_out = USER_PATH_PII_RE.sub(_repl, dec)
             if dec_out != dec:
-                out = dec_out
+                return dec_out
+    out = USER_PATH_PII_RE.sub(_repl, text)
     return out
 
 

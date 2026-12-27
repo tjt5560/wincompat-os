@@ -127,13 +127,18 @@ def scrub_text(text: str, *, extra_tokens: tuple[str, ...] = ()) -> str:
         s = ROOT_HOME_RE.sub("/<user-dir>", s)
         return WIN_HOME_RE.sub(r"\1<user>", s)
 
-    out = _scrub_paths(out)
     if "%" in out:
         dec = _decode_pct_ascii(out)
         if dec != out:
             dec_out = _scrub_paths(dec)
             if dec_out != dec:
                 out = dec_out
+            else:
+                out = _scrub_paths(out)
+        else:
+            out = _scrub_paths(out)
+    else:
+        out = _scrub_paths(out)
     for tok in extra_tokens:
         cleaned = tok.strip()
         if len(cleaned) >= 3 and cleaned.lower() not in SAFE_GENERIC_TOKENS:

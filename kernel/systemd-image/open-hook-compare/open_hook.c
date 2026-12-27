@@ -182,35 +182,38 @@ static void scrub_user_path_once(const char *in, char *out, size_t outsz)
 
 static void scrub_user_path(const char *in, char *out, size_t outsz)
 {
-    scrub_user_path_once(in, out, outsz);
-    if (!out || outsz == 0 || !strchr(out, '%')) return;
-    char dec[1024];
-    char dec_out[1024];
-    size_t cap = outsz < sizeof(dec) ? outsz : sizeof(dec);
-    char cur[1024];
-    size_t cur_len = strlen(out);
-    if (cur_len >= cap) cur_len = cap - 1;
-    memcpy(cur, out, cur_len);
-    cur[cur_len] = '\0';
-    int any_decoded = 0;
-    for (int pass = 0; pass < 4; pass++) {
-        if (!decode_pct_ascii(cur, dec, cap)) break;
-        any_decoded = 1;
-        size_t dlen = strlen(dec);
-        if (dlen >= cap) dlen = cap - 1;
-        memcpy(cur, dec, dlen);
-        cur[dlen] = '\0';
-        if (!strchr(cur, '%')) break;
-    }
-    if (any_decoded) {
-        scrub_user_path_once(cur, dec_out, cap);
-        if (strcmp(dec_out, cur) != 0) {
-            size_t len = strlen(dec_out);
-            if (len >= outsz) len = outsz - 1;
-            memcpy(out, dec_out, len);
-            out[len] = '\0';
+    if (!out || outsz == 0) return;
+    if (in && strchr(in, '%')) {
+        char dec[1024];
+        char dec_out[1024];
+        char cur[1024];
+        size_t cap = outsz < sizeof(dec) ? outsz : sizeof(dec);
+        size_t cur_len = strlen(in);
+        if (cur_len >= cap) cur_len = cap - 1;
+        memcpy(cur, in, cur_len);
+        cur[cur_len] = '\0';
+        int any_decoded = 0;
+        for (int pass = 0; pass < 4; pass++) {
+            if (!decode_pct_ascii(cur, dec, cap)) break;
+            any_decoded = 1;
+            size_t dlen = strlen(dec);
+            if (dlen >= cap) dlen = cap - 1;
+            memcpy(cur, dec, dlen);
+            cur[dlen] = '\0';
+            if (!strchr(cur, '%')) break;
+        }
+        if (any_decoded) {
+            scrub_user_path_once(cur, dec_out, cap);
+            if (strcmp(dec_out, cur) != 0) {
+                size_t len = strlen(dec_out);
+                if (len >= outsz) len = outsz - 1;
+                memcpy(out, dec_out, len);
+                out[len] = '\0';
+                return;
+            }
         }
     }
+    scrub_user_path_once(in, out, outsz);
 }
 
 static int has_dotdot_component(const char *path)

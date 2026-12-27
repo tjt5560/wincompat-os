@@ -56,13 +56,13 @@ def _redact_user_path(text: str) -> str:
         if m.group(3):
             return "/<user-dir>"
         return f"{m.group(1) or m.group(2)}[REDACTED]"
-    out = USER_PATH_PII_RE.sub(_sub, text)
-    if "%" in out:
-        dec = _decode_pct_ascii(out)
-        if dec != out:
+    if "%" in text:
+        dec = _decode_pct_ascii(text)
+        if dec != text:
             dec_out = USER_PATH_PII_RE.sub(_sub, dec)
             if dec_out != dec:
-                out = dec_out
+                return dec_out
+    out = USER_PATH_PII_RE.sub(_sub, text)
     return out
 
 

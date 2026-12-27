@@ -31,6 +31,7 @@ umask 077
 _scrub_path() {
   local s="${1:-}"
   local sed_bin="" tr_bin=""
+  local dec="" dec_out="" pct_matched=0
   sed_bin="$(command -v sed 2>/dev/null || true)"
   if [ -z "$sed_bin" ] && [ -x /usr/bin/sed ]; then sed_bin=/usr/bin/sed; fi
   if [ -z "$sed_bin" ] && [ -x /bin/sed ]; then sed_bin=/bin/sed; fi
@@ -38,10 +39,30 @@ _scrub_path() {
   if [ -z "$tr_bin" ] && [ -x /usr/bin/tr ]; then tr_bin=/usr/bin/tr; fi
   if [ -z "$tr_bin" ] && [ -x /bin/tr ]; then tr_bin=/bin/tr; fi
   if [ -n "$sed_bin" ]; then
-    s="$(printf '%s' "$s" | "$sed_bin" -E \
+    pct_matched=0
+    case "$s" in
+      *%*)
+        dec="$(printf '%s' "$s" | "$sed_bin" -E \
+          -e 's#%25#%#gI' -e 's#%25#%#gI' -e 's#%25#%#gI' \
+          -e 's#%2[fF]#/#g' -e 's#%5[cC]#\\#g' -e 's#%72#r#g' -e 's#%52#R#g' -e 's#%3[aA]#:#g')"
+        if [ "$dec" != "$s" ]; then
+          dec_out="$(printf '%s' "$dec" | "$sed_bin" -E \
       -e 's#[/\\](home|Users|run[/\\]media|media|mnt)[/\\][^/\\[:space:]:",;'\'']+#/<user-dir>#gI' \
       -e 's#(^|file://localhost|[^A-Za-z0-9_])[/\\]root([/\\][^/\\[:space:]:",;'\'')]*)?([^A-Za-z0-9_-]|$)#\1/<user-dir>\3#gI' \
       -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#gI')"
+          if [ "$dec_out" != "$dec" ]; then
+            s="$dec_out"
+            pct_matched=1
+          fi
+        fi
+        ;;
+    esac
+    if [ "$pct_matched" -eq 0 ]; then
+      s="$(printf '%s' "$s" | "$sed_bin" -E \
+      -e 's#[/\\](home|Users|run[/\\]media|media|mnt)[/\\][^/\\[:space:]:",;'\'']+#/<user-dir>#gI' \
+      -e 's#(^|file://localhost|[^A-Za-z0-9_])[/\\]root([/\\][^/\\[:space:]:",;'\'')]*)?([^A-Za-z0-9_-]|$)#\1/<user-dir>\3#gI' \
+      -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#gI')"
+    fi
   fi
   if [ -n "$tr_bin" ]; then
     s="$(printf '%s' "$s" | "$tr_bin" '\000-\037\177' ' ')"

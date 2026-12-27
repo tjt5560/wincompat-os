@@ -69,13 +69,16 @@ def _decode_pct_ascii(text: str) -> str:
 
 
 def _scrub_path(text):
-    cleaned = USER_PATH_PII_RE.sub("/<user-dir>", str(text))
-    if "%" in cleaned:
-        dec = _decode_pct_ascii(cleaned)
-        if dec != cleaned:
+    raw = str(text)
+    cleaned = None
+    if "%" in raw:
+        dec = _decode_pct_ascii(raw)
+        if dec != raw:
             dec_out = USER_PATH_PII_RE.sub("/<user-dir>", dec)
             if dec_out != dec:
                 cleaned = dec_out
+    if cleaned is None:
+        cleaned = USER_PATH_PII_RE.sub("/<user-dir>", raw)
     return "".join(ch if (ord(ch) >= 0x20 and ord(ch) != 0x7F) else " " for ch in cleaned)
 
 
