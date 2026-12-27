@@ -204,8 +204,31 @@ class TestSessionScriptScoringAndSpikeCStrictParity(unittest.TestCase):
         self.assertIsNotNone(gtk_cflags, "gtk4 + gtk4-layer-shell-0 pkg-config required")
         self.assertIsNotNone(wl_cflags, "wayland-client pkg-config required")
 
+        scanner = shutil.which("wayland-scanner")
+        self.assertIsNotNone(scanner, "wayland-scanner must be available to generate protocol files")
         with tempfile.TemporaryDirectory(prefix="wcos-spike-c-bin-") as td:
             td_path = Path(td)
+            gen_dir = td_path / "generated"
+            gen_dir.mkdir()
+            protocols = TOPLEVELS_DIR / "protocols"
+            for output, mode, protocol in (
+                ("gen-wlr.h", "client-header", "wlr-foreign-toplevel-management-unstable-v1.xml"),
+                ("gen-wlr.c", "private-code", "wlr-foreign-toplevel-management-unstable-v1.xml"),
+                ("gen-ext.h", "client-header", "ext-foreign-toplevel-list-v1.xml"),
+                ("gen-ext.c", "private-code", "ext-foreign-toplevel-list-v1.xml"),
+            ):
+                generated = subprocess.run(
+                    [scanner, mode, str(protocols / protocol), str(gen_dir / output)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(generated.returncode, 0, generated.stderr)
+                self.assertTrue((gen_dir / output).is_file(), output)
+            # Quoted includes are resolved beside the source file first, so compile
+            # copies next to the freshly generated headers.
+            shared_src = gen_dir / SHARED_CONN_C.name
+            top_src = gen_dir / TOPLEVELS_C.name
+            shutil.copyfile(SHARED_CONN_C, shared_src)
+            shutil.copyfile(TOPLEVELS_C, top_src)
             spike_bin = td_path / "spike-gtk"
             r1 = subprocess.run(
                 [gcc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
@@ -219,7 +242,7 @@ class TestSessionScriptScoringAndSpikeCStrictParity(unittest.TestCase):
             shared_obj = td_path / "shared_conn.o"
             r2 = subprocess.run(
                 [gcc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
-                 "-I", str(TOPLEVELS_DIR), *gtk_cflags, "-c", str(SHARED_CONN_C), "-o", str(shared_obj)],
+                 "-I", str(gen_dir), *gtk_cflags, "-c", str(shared_src), "-o", str(shared_obj)],
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -229,8 +252,8 @@ class TestSessionScriptScoringAndSpikeCStrictParity(unittest.TestCase):
             top_bin = td_path / "toplevels"
             r3 = subprocess.run(
                 [gcc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
-                 "-I", str(TOPLEVELS_DIR), *wl_cflags,
-                 str(TOPLEVELS_C), str(TOPLEVELS_DIR / "gen-wlr.c"), str(TOPLEVELS_DIR / "gen-ext.c"),
+                 "-I", str(gen_dir), *wl_cflags,
+                 str(top_src), str(gen_dir / "gen-wlr.c"), str(gen_dir / "gen-ext.c"),
                  "-o", str(top_bin), *wl_libs],
                 capture_output=True,
                 text=True,

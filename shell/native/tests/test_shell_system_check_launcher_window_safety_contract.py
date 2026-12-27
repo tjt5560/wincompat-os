@@ -260,7 +260,7 @@ class SystemCheckLauncherWindowSafetyContractTest(unittest.TestCase):
             legacy = {
                 "pii_scrubbed": True,
                 "telemetry_enabled": False,
-                "report_path": "/tmp/wcos-legacy/report.json",
+                "report_path": str(self.base / "wcos-legacy" / "report.json"),
                 key: [row],
             }
             out = self.run_view(legacy)
@@ -316,7 +316,7 @@ class SystemCheckLauncherWindowSafetyContractTest(unittest.TestCase):
             ("checks", {}),
             ("items", []),
             ("persistence", "cloud"),
-            ("bundle_dir", "/tmp/../etc/report"),
+            ("bundle_dir", str(self.base) + "/../etc/report"),
             ("bundle_dir", "/proc/self/report"),
             ("overall_status", "unknown"),
             ("details", []),

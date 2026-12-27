@@ -75,11 +75,39 @@ class TestShellSessionAndDocsShellParity(unittest.TestCase):
             self.assertIn("[Desktop Entry]", text, str(p))
             self.assertIn("Type=Application", text, str(p))
             self.assertIn("Terminal=false", text, str(p))
-            exec_lines = [ln for ln in text.splitlines() if ln.startswith("Exec=")]
-            icon_lines = [ln for ln in text.splitlines() if ln.startswith("Icon=")]
-            self.assertEqual(len(exec_lines), 1, f"{p} must have exactly one Exec= line")
-            self.assertEqual(len(icon_lines), 1, f"{p} must have exactly one Icon= line")
-            self.assertNotRegex(exec_lines[0], FORBIDDEN_NET_RE, str(p))
+            sections = {}
+            current = None
+            for ln in text.splitlines():
+                if ln.startswith("[") and ln.endswith("]"):
+                    current = ln[1:-1]
+                    self.assertNotIn(current, sections, f"{p} has duplicate section {ln}")
+                    sections[current] = []
+                elif current is not None:
+                    sections[current].append(ln)
+            main = sections.get("Desktop Entry", [])
+            exec_lines = [ln for ln in main if ln.startswith("Exec=")]
+            icon_lines = [ln for ln in main if ln.startswith("Icon=")]
+            self.assertEqual(len(exec_lines), 1, f"{p} must have exactly one Exec= line in [Desktop Entry]")
+            self.assertEqual(len(icon_lines), 1, f"{p} must have exactly one Icon= line in [Desktop Entry]")
+
+            declared = []
+            for ln in main:
+                if ln.startswith("Actions="):
+                    declared.extend(a for a in ln[len("Actions="):].split(";") if a)
+            self.assertEqual(len(declared), len(set(declared)), f"{p} has duplicate actions")
+            expected = {"Desktop Entry"} | {f"Desktop Action {a}" for a in declared}
+            self.assertEqual(set(sections), expected, f"{p} has unexpected or missing sections")
+            for action in declared:
+                action_lines = sections[f"Desktop Action {action}"]
+                action_exec = [ln for ln in action_lines if ln.startswith("Exec=")]
+                action_names = [ln for ln in action_lines if ln.startswith("Name=")]
+                self.assertEqual(len(action_exec), 1, f"{p} action {action} must have exactly one Exec= line")
+                self.assertEqual(len(action_names), 1, f"{p} action {action} must have exactly one Name= line")
+                self.assertTrue(action_names[0][len("Name="):].strip(), f"{p} action {action} has no name")
+                exec_lines.extend(action_exec)
+            for ln in exec_lines:
+                self.assertTrue(ln[len("Exec="):].strip(), f"{p} has an empty Exec= line")
+                self.assertNotRegex(ln, FORBIDDEN_NET_RE, str(p))
             self.assertNotRegex(text, FORBIDDEN_PERSONAL_RE, str(p))
 
     def test_labwc_xml_configs_valid_and_offline(self) -> None:

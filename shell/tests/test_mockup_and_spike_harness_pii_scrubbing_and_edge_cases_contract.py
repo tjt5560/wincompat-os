@@ -12,6 +12,7 @@ only, zero QEMU, zero cargo build, and verifies json.rs byte-identical parity.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
@@ -92,9 +93,32 @@ class MockupAndSpikeHarnessPiiAndEdgeCasesTests(unittest.TestCase):
         # screenshot.py runs module-level CLI code on import, so verify its regex
         # directly via source inspection + CLI stderr scrubbing below.
         screenshot_src = (ROOT / "shell/mockup/screenshot.py").read_text(encoding="utf-8")
-        self.assertIn("/root(?:/", screenshot_src)
         self.assertIn("re.IGNORECASE", screenshot_src)
         self.assertIn("_scrub_pii(x) for x in", screenshot_src)
+        tree = ast.parse(screenshot_src)
+        nodes = [
+            n for n in tree.body
+            if (isinstance(n, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "_USER_PATH_RE" for t in n.targets))
+            or (isinstance(n, ast.FunctionDef) and n.name == "_scrub_pii")
+        ]
+        self.assertEqual(len(nodes), 2)
+        namespace = {"re": re}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "shell/mockup/screenshot.py", "exec"), namespace)
+        self.assertTrue(namespace["_USER_PATH_RE"].flags & re.IGNORECASE)
+        scrub = namespace["_scrub_pii"]
+        for sample in PII_SAMPLES + (
+            "/ROOT/private/token.json",
+            "\\ROOT\\private\\token.json",
+            "%2Froot%2Fprivate%2Ftoken.json",
+        ):
+            scrubbed = scrub(f"failed opening {sample} now")
+            self.assertIn("<user-path>", scrubbed, f"screenshot.py failed to scrub {sample!r}")
+            for leak in ("alice", "Bob", "carol", "dave", "private", "token.json", "secret-drive"):
+                self.assertNotIn(leak, scrubbed, f"screenshot.py leaked {leak!r} from {sample!r}")
+        for bare in ("/root", "/ROOT"):
+            self.assertEqual(scrub(f"failed in {bare}"), "failed in <user-path>")
+        self.assertEqual(scrub("/rootfs-wine/drive_c"), "/rootfs-wine/drive_c")
 
         for mod_label, mod in (
             ("fonts.py", fonts_mod),
