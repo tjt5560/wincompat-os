@@ -64,8 +64,13 @@ def _decode_pct_ascii(text: str) -> str:
     cur = text
     for _ in range(4):
         nxt = re.sub(
-            r"%([0-9A-Fa-f]{2})",
-            lambda m: chr(int(m.group(1), 16)) if 0x20 <= int(m.group(1), 16) <= 0x7E else m.group(0),
+            r"(?i)%(?:u00)?([0-9A-Fa-f]{2})|&#(?:x([0-9A-Fa-f]{1,4})|([0-9]{1,4}));|&(bsol|sol);",
+            lambda m: (
+                chr(int(m.group(1), 16)) if (m.group(1) and 0x20 <= int(m.group(1), 16) <= 0x7E)
+                else chr(int(m.group(2), 16)) if (m.group(2) and 0x20 <= int(m.group(2), 16) <= 0x7E)
+                else chr(int(m.group(3), 10)) if (m.group(3) and 0x20 <= int(m.group(3), 10) <= 0x7E)
+                else ("\\" if (m.group(4) or "").lower() == "bsol" else "/" if m.group(4) else m.group(0))
+            ),
             cur,
         )
         if nxt == cur:
@@ -79,7 +84,7 @@ def _redact_user_path(text: str) -> str:
         if m.group(3):
             return "/<user-dir>"
         return f"{m.group(1) or m.group(2)}[REDACTED]"
-    if "%" in text:
+    if "%" in text or "&" in text:
         dec = _decode_pct_ascii(text)
         if dec != text:
             dec_out = USER_PATH_PII_RE.sub(_sub, dec)

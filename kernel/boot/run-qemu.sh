@@ -23,9 +23,11 @@ _scrub_path() {
   if [ -n "$sed_bin" ]; then
     pct_matched=0
     case "$s" in
-      *%*)
+      *%*|*\&*)
         dec="$(printf '%s' "$s" | "$sed_bin" -E \
           -e 's#%25#%#gI' -e 's#%25#%#gI' -e 's#%25#%#gI' \
+          -e 's#%u002[fF]#/#gI' -e 's#%u005[cC]#\\#gI' \
+          -e 's@&#92;|&#x0*5[cC];|&bsol;@\\@gI' -e 's@&#47;|&#x0*2[fF];|&sol;@/@gI' \
           -e 's#%2[fF]#/#g' -e 's#%5[cC]#\\#g' -e 's#%72#r#g' -e 's#%52#R#g' -e 's#%3[aA]#:#g')"
         if [ "$dec" != "$s" ]; then
           dec_out="$(printf '%s' "$dec" | "$sed_bin" -E \

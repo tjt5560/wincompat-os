@@ -85,6 +85,20 @@ static int decode_pct_ascii(const char *in, char *out, size_t outsz)
     size_t j = 0;
     int changed = 0;
     for (const char *p = in; *p && j + 1 < outsz; ) {
+        if (p[0] == '%' && (p[1] == 'u' || p[1] == 'U') &&
+            p[2] == '0' && p[3] == '0' && p[4] && p[5]) {
+            int hi = pct_hex_val((unsigned char)p[4]);
+            int lo = pct_hex_val((unsigned char)p[5]);
+            if (hi >= 0 && lo >= 0) {
+                unsigned char v = (unsigned char)((hi << 4) | lo);
+                if (v >= 0x20 && v <= 0x7e) {
+                    out[j++] = (char)v;
+                    p += 6;
+                    changed = 1;
+                    continue;
+                }
+            }
+        }
         if (p[0] == '%' && p[1] && p[2]) {
             int hi = pct_hex_val((unsigned char)p[1]);
             int lo = pct_hex_val((unsigned char)p[2]);
@@ -93,6 +107,42 @@ static int decode_pct_ascii(const char *in, char *out, size_t outsz)
                 if (v >= 0x20 && v <= 0x7e) {
                     out[j++] = (char)v;
                     p += 3;
+                    changed = 1;
+                    continue;
+                }
+            }
+        }
+        if (p[0] == '&') {
+            if (strncasecmp(p, "&bsol;", 6) == 0) {
+                out[j++] = '\\';
+                p += 6;
+                changed = 1;
+                continue;
+            }
+            if (strncasecmp(p, "&sol;", 5) == 0) {
+                out[j++] = '/';
+                p += 5;
+                changed = 1;
+                continue;
+            }
+            if (p[1] == '#') {
+                const char *q = p + 2;
+                int v = 0, digits = 0, base = 10;
+                if (*q == 'x' || *q == 'X') {
+                    base = 16;
+                    q++;
+                }
+                while (*q && *q != ';' && digits < 4) {
+                    int d = (base == 16) ? pct_hex_val((unsigned char)*q)
+                                         : ((*q >= '0' && *q <= '9') ? (*q - '0') : -1);
+                    if (d < 0) { digits = 0; break; }
+                    v = v * base + d;
+                    digits++;
+                    q++;
+                }
+                if (digits > 0 && *q == ';' && v >= 0x20 && v <= 0x7e) {
+                    out[j++] = (char)v;
+                    p = q + 1;
                     changed = 1;
                     continue;
                 }
@@ -183,7 +233,7 @@ static void scrub_user_path_once(const char *in, char *out, size_t outsz)
 static void scrub_user_path(const char *in, char *out, size_t outsz)
 {
     if (!out || outsz == 0) return;
-    if (in && strchr(in, '%')) {
+    if (in && (strchr(in, '%') || strchr(in, '&'))) {
         char dec[1024];
         char dec_out[1024];
         char cur[1024];
@@ -200,7 +250,7 @@ static void scrub_user_path(const char *in, char *out, size_t outsz)
             if (dlen >= cap) dlen = cap - 1;
             memcpy(cur, dec, dlen);
             cur[dlen] = '\0';
-            if (!strchr(cur, '%')) break;
+            if (!strchr(cur, '%') && !strchr(cur, '&')) break;
         }
         if (any_decoded) {
             scrub_user_path_once(cur, dec_out, cap);

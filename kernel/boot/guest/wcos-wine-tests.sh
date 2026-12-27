@@ -23,9 +23,11 @@ _scrub_path() {
   if [ -n "$_sp_sed" ]; then
     _sp_matched=0
     case "$_sp_s" in
-      *%*)
+      *%*|*\&*)
         _sp_dec="$(printf '%s' "$_sp_s" | "$_sp_sed" -E \
           -e 's#%25#%#gI' -e 's#%25#%#gI' -e 's#%25#%#gI' \
+          -e 's#%u002[fF]#/#gI' -e 's#%u005[cC]#\\#gI' \
+          -e 's@&#92;|&#x0*5[cC];|&bsol;@\\@gI' -e 's@&#47;|&#x0*2[fF];|&sol;@/@gI' \
           -e 's#%2[fF]#/#g' -e 's#%5[cC]#\\#g' -e 's#%72#r#g' -e 's#%52#R#g' -e 's#%3[aA]#:#g')"
         if [ "$_sp_dec" != "$_sp_s" ]; then
           _sp_dec_out="$(printf '%s' "$_sp_dec" | "$_sp_sed" -E \
