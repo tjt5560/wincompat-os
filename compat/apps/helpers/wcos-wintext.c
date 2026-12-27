@@ -170,7 +170,7 @@ static int wt_is_file_uri_authority_end(const char *base, const char *s)
     return 1;
 }
 
-static void scrub_user_path_utf8(const char *src, char *out, size_t outsz)
+static void scrub_user_path_utf8_raw(const char *src, char *out, size_t outsz)
 {
     if (!out || outsz == 0) return;
     out[0] = '\0';
@@ -249,6 +249,85 @@ static void scrub_user_path_utf8(const char *src, char *out, size_t outsz)
         out[pos++] = *s++;
     }
     out[pos] = '\0';
+}
+
+static int wt_hex_val(unsigned char c)
+{
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return (int)(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
+    return -1;
+}
+
+static int wt_is_pct_tok_delim(unsigned char c)
+{
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
+           c == '"' || c == '\'' || c == '(' || c == ')' ||
+           c == '[' || c == ']' || c == '{' || c == '}' ||
+           c == '<' || c == '>' || c == ',' || c == ';' || c == '=';
+}
+
+static void scrub_user_path_utf8(const char *src, char *dst, size_t dst_cap)
+{
+    scrub_user_path_utf8_raw(src, dst, dst_cap);
+    if (!dst || dst_cap == 0 || !strchr(dst, '%')) return;
+
+    char inbuf[2048];
+    size_t in_len = strlen(dst);
+    if (in_len >= sizeof(inbuf)) return;
+    memcpy(inbuf, dst, in_len + 1);
+
+    size_t d = 0;
+    const char *p = inbuf;
+    while (*p && d + 1 < dst_cap) {
+        if (wt_is_pct_tok_delim((unsigned char)*p)) {
+            dst[d++] = *p++;
+            continue;
+        }
+        const char *tok_start = p;
+        int has_pct = 0;
+        while (*p && !wt_is_pct_tok_delim((unsigned char)*p)) {
+            if (*p == '%') has_pct = 1;
+            p++;
+        }
+        size_t tok_len = (size_t)(p - tok_start);
+        const char *emit = tok_start;
+        size_t emit_len = tok_len;
+        char dec[512];
+        char scrubbed[512];
+        if (has_pct && tok_len < sizeof(dec)) {
+            size_t di = 0;
+            int changed = 0;
+            for (size_t k = 0; k < tok_len && di + 1 < sizeof(dec); ) {
+                if (tok_start[k] == '%' && k + 2 < tok_len) {
+                    int hi = wt_hex_val((unsigned char)tok_start[k + 1]);
+                    int lo = wt_hex_val((unsigned char)tok_start[k + 2]);
+                    if (hi >= 0 && lo >= 0) {
+                        int val = (hi << 4) | lo;
+                        if (val >= 0x20 && val <= 0x7E) {
+                            dec[di++] = (char)val;
+                            k += 3;
+                            changed = 1;
+                            continue;
+                        }
+                    }
+                }
+                dec[di++] = tok_start[k++];
+            }
+            dec[di] = '\0';
+            if (changed) {
+                scrub_user_path_utf8_raw(dec, scrubbed, sizeof(scrubbed));
+                if (strcmp(dec, scrubbed) != 0) {
+                    emit = scrubbed;
+                    emit_len = strlen(scrubbed);
+                }
+            }
+        }
+        for (size_t k = 0; k < emit_len && d + 1 < dst_cap; k++) {
+            dst[d++] = emit[k];
+        }
+    }
+    dst[d] = '\0';
 }
 
 static void sanitize_utf8_inplace(char *s, size_t cap)

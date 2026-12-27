@@ -147,7 +147,7 @@ static int win32_is_file_uri_authority_end(const char *base, const char *s)
     return 1;
 }
 
-static void win32_scrub_text(const char *src, char *out, size_t outsz)
+static void win32_scrub_text_raw(const char *src, char *out, size_t outsz)
 {
     if (!out || outsz == 0) return;
     out[0] = '\0';
@@ -209,6 +209,85 @@ static void win32_scrub_text(const char *src, char *out, size_t outsz)
         out[pos++] = (c < 0x20U || c == 0x7fU) ? ' ' : (char)c;
     }
     out[pos] = '\0';
+}
+
+static int win32_hex_val(unsigned char c)
+{
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return (int)(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
+    return -1;
+}
+
+static int win32_is_pct_tok_delim(unsigned char c)
+{
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
+           c == '"' || c == '\'' || c == '(' || c == ')' ||
+           c == '[' || c == ']' || c == '{' || c == '}' ||
+           c == '<' || c == '>' || c == ',' || c == ';' || c == '=';
+}
+
+static void win32_scrub_text(const char *src, char *dst, size_t dst_cap)
+{
+    win32_scrub_text_raw(src, dst, dst_cap);
+    if (!dst || dst_cap == 0 || !strchr(dst, '%')) return;
+
+    char inbuf[2048];
+    size_t in_len = strlen(dst);
+    if (in_len >= sizeof(inbuf)) return;
+    memcpy(inbuf, dst, in_len + 1);
+
+    size_t d = 0;
+    const char *p = inbuf;
+    while (*p && d + 1 < dst_cap) {
+        if (win32_is_pct_tok_delim((unsigned char)*p)) {
+            dst[d++] = *p++;
+            continue;
+        }
+        const char *tok_start = p;
+        int has_pct = 0;
+        while (*p && !win32_is_pct_tok_delim((unsigned char)*p)) {
+            if (*p == '%') has_pct = 1;
+            p++;
+        }
+        size_t tok_len = (size_t)(p - tok_start);
+        const char *emit = tok_start;
+        size_t emit_len = tok_len;
+        char dec[512];
+        char scrubbed[512];
+        if (has_pct && tok_len < sizeof(dec)) {
+            size_t di = 0;
+            int changed = 0;
+            for (size_t k = 0; k < tok_len && di + 1 < sizeof(dec); ) {
+                if (tok_start[k] == '%' && k + 2 < tok_len) {
+                    int hi = win32_hex_val((unsigned char)tok_start[k + 1]);
+                    int lo = win32_hex_val((unsigned char)tok_start[k + 2]);
+                    if (hi >= 0 && lo >= 0) {
+                        int val = (hi << 4) | lo;
+                        if (val >= 0x20 && val <= 0x7E) {
+                            dec[di++] = (char)val;
+                            k += 3;
+                            changed = 1;
+                            continue;
+                        }
+                    }
+                }
+                dec[di++] = tok_start[k++];
+            }
+            dec[di] = '\0';
+            if (changed) {
+                win32_scrub_text_raw(dec, scrubbed, sizeof(scrubbed));
+                if (strcmp(dec, scrubbed) != 0) {
+                    emit = scrubbed;
+                    emit_len = strlen(scrubbed);
+                }
+            }
+        }
+        for (size_t k = 0; k < emit_len && d + 1 < dst_cap; k++) {
+            dst[d++] = emit[k];
+        }
+    }
+    dst[d] = '\0';
 }
 
 /* user32!MessageBoxA has no display yet (Graphics M1): log it headlessly and return IDOK. */

@@ -40,7 +40,28 @@ _USER_PATH_RE = re.compile(
 )
 
 
-def _scrub_user_path(text: object) -> str:
+
+def _scrub_pct_tokens(text: str, scrub_fn) -> str:
+    if "%" not in text:
+        return text
+
+    def _dec(m):
+        tok = m.group(0)
+        if "%" not in tok:
+            return tok
+        decoded = re.sub(
+            r"%([0-9A-Fa-f]{2})",
+            lambda h: chr(int(h.group(1), 16)) if 0x20 <= int(h.group(1), 16) <= 0x7E else h.group(0),
+            tok,
+        )
+        if decoded == tok:
+            return tok
+        scrubbed = scrub_fn(decoded)
+        return scrubbed if scrubbed != decoded else tok
+
+    return re.sub(r"[^\s\"'()\[\]{}<>,;=]+", _dec, text)
+
+def _scrub_user_path_raw(text: object) -> str:
     return _USER_PATH_RE.sub("/<user-dir>", str(text))
 TOKEN_RE = re.compile(r"\b(?:ghp_|gho_|ghu_|ghs_|sk-|pk_live_|sk_live_|Bearer\s+)[A-Za-z0-9._-]{6,}\b")
 MISSING_DLL_RE = re.compile(
@@ -49,16 +70,24 @@ MISSING_DLL_RE = re.compile(
 )
 
 
+def _scrub_user_path(text: object) -> str:
+    return _scrub_pct_tokens(_scrub_user_path_raw(text), _scrub_user_path_raw)
+
 def scrub_pii(text: str, *, max_chars: int = MAX_EXCERPT_CHARS) -> str:
     """Scrub user paths, emails, IPv4 addresses, and token-like strings."""
-    cleaned = UNIX_HOME_RE.sub("/home/<user>", text)
-    cleaned = RUN_MEDIA_USER_RE.sub("/run/media/<user>", cleaned)
-    cleaned = MEDIA_USER_RE.sub("/media/<user>", cleaned)
-    cleaned = MNT_USER_RE.sub("/mnt/<user>", cleaned)
-    cleaned = WIN_USER_RE.sub(r"C:\\Users\\<user>", cleaned)
-    cleaned = EMAIL_RE.sub("<email>", cleaned)
-    cleaned = IPV4_RE.sub("<ip>", cleaned)
-    cleaned = TOKEN_RE.sub("<redacted-token>", cleaned)
+    def _apply_pii_patterns(s: str) -> str:
+        s = UNIX_HOME_RE.sub("/home/<user>", s)
+        s = RUN_MEDIA_USER_RE.sub("/run/media/<user>", s)
+        s = MEDIA_USER_RE.sub("/media/<user>", s)
+        s = MNT_USER_RE.sub("/mnt/<user>", s)
+        s = WIN_USER_RE.sub(r"C:\\Users\\<user>", s)
+        s = EMAIL_RE.sub("<email>", s)
+        s = IPV4_RE.sub("<ip>", s)
+        s = TOKEN_RE.sub("<redacted-token>", s)
+        return s
+
+    cleaned = _apply_pii_patterns(text)
+    cleaned = _scrub_pct_tokens(cleaned, _apply_pii_patterns)
     cleaned = "".join(ch if ch == "\n" or ord(ch) >= 0x20 else " " for ch in cleaned).strip()
     if len(cleaned) > max_chars:
         cleaned = cleaned[: max_chars - 3].rstrip() + "..."

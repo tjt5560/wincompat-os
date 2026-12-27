@@ -28,7 +28,28 @@ _USER_PATH_RE = re.compile(
 )
 
 
-def _scrub_user_path(text: object) -> str:
+
+def _scrub_pct_tokens(text: str, scrub_fn) -> str:
+    if "%" not in text:
+        return text
+
+    def _dec(m):
+        tok = m.group(0)
+        if "%" not in tok:
+            return tok
+        decoded = re.sub(
+            r"%([0-9A-Fa-f]{2})",
+            lambda h: chr(int(h.group(1), 16)) if 0x20 <= int(h.group(1), 16) <= 0x7E else h.group(0),
+            tok,
+        )
+        if decoded == tok:
+            return tok
+        scrubbed = scrub_fn(decoded)
+        return scrubbed if scrubbed != decoded else tok
+
+    return re.sub(r"[^\s\"'()\[\]{}<>,;=]+", _dec, text)
+
+def _scrub_user_path_raw(text: object) -> str:
     """Redact personal home-directory prefixes before printing diagnostics."""
     return _USER_PATH_RE.sub("<user-path>", str(text))
 import hashlib
@@ -44,6 +65,9 @@ import struct
 import sys
 import tempfile
 from typing import Any
+
+def _scrub_user_path(text: object) -> str:
+    return _scrub_pct_tokens(_scrub_user_path_raw(text), _scrub_user_path_raw)
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_CORPUS = REPO_ROOT / "compat" / "apps" / "corpus.toml"
