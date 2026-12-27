@@ -49,6 +49,7 @@ static const char *g_cmdline = "";
 #define WIN32_CURRENT_PROCESS ((HANDLE)(intptr_t)-1)
 #define WIN32_HMOD_KERNEL32 ((HANDLE)0x30)
 #define WIN32_HMOD_USER32 ((HANDLE)0x31)
+#define WIN32_HMOD_SHLWAPI ((HANDLE)0x32)
 #define WIN32_HMOD_SELF ((HANDLE)0x40)
 
 typedef struct {
@@ -288,6 +289,7 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
     if (!name) return WIN32_HMOD_SELF;
     if (strcasecmp(name, "kernel32.dll") == 0 || strcasecmp(name, "kernel32") == 0) return WIN32_HMOD_KERNEL32;
     if (strcasecmp(name, "user32.dll") == 0 || strcasecmp(name, "user32") == 0) return WIN32_HMOD_USER32;
+    if (strcasecmp(name, "shlwapi.dll") == 0 || strcasecmp(name, "shlwapi") == 0) return WIN32_HMOD_SHLWAPI;
     g_last_error = ERROR_MOD_NOT_FOUND;
     return NULL;
 }
@@ -318,6 +320,7 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
     const char *dll = NULL;
     if (hModule == WIN32_HMOD_KERNEL32) dll = "kernel32.dll";
     else if (hModule == WIN32_HMOD_USER32) dll = "user32.dll";
+    else if (hModule == WIN32_HMOD_SHLWAPI) dll = "shlwapi.dll";
     else {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -1283,6 +1286,180 @@ static BOOL wcos_close_object(HANDLE h)
     return 1;
 }
 
+/* ---------------- SHLWAPI.dll path helpers ---------------- */
+#define SHL_MAX_PATH 260u
+
+static int shl_sep(uint16_t c) { return c == '\\' || c == '/'; }
+
+static int shl_drive(const uint16_t *p)
+{
+    return ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':';
+}
+
+static WINAPI char *shl_PathFindFileNameA(const char *path)
+{
+    if (!path) return NULL;
+    const char *name = path;
+    if (path[0] && path[1] == ':' &&
+        ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')))
+        name = path + 2;
+    for (const char *p = name; *p; p++)
+        if (*p == '\\' || *p == '/') name = p + 1;
+    return (char *)(uintptr_t)name;
+}
+
+static WINAPI char *shl_PathFindExtensionA(const char *path)
+{
+    if (!path) return NULL;
+    const char *name = shl_PathFindFileNameA(path);
+    const char *ext = NULL;
+    const char *p = name;
+    for (; *p; p++)
+        if (*p == '.') ext = p;
+    return (char *)(uintptr_t)(ext ? ext : p);
+}
+
+static WINAPI BOOL shl_PathIsRelativeW(const uint16_t *path)
+{
+    if (!path) return 1;
+    return !(shl_sep(path[0]) || shl_drive(path));
+}
+
+static uint16_t shl_fold(uint16_t c)
+{
+    if (c >= 'A' && c <= 'Z') return (uint16_t)(c + ('a' - 'A'));
+    if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return (uint16_t)(c + 0x20);
+    return c;
+}
+
+/* Recognizes UNC paths; the diagnostic loader has no mapped network drives. */
+static WINAPI BOOL shl_PathIsNetworkPathW(const uint16_t *path)
+{
+    if (!path || path[0] != '\\' || path[1] != '\\' || !path[2] || path[2] == '\\') return 0;
+    if ((path[2] == '?' || path[2] == '.') && path[3] == '\\') {
+        if (path[2] == '?' && shl_fold(path[4]) == 'u' && path[4] &&
+            shl_fold(path[5]) == 'n' && shl_fold(path[6]) == 'c' &&
+            path[7] == '\\' && path[8] && path[8] != '\\')
+            return 1;
+        return 0;
+    }
+    return 1;
+}
+
+static WINAPI BOOL shl_PathAppendW(uint16_t *path, const uint16_t *more)
+{
+    if (!path || !more) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+    size_t a = 0, b = 0;
+    while (a < SHL_MAX_PATH && path[a]) a++;
+    while (b < SHL_MAX_PATH && more[b]) b++;
+    if (a >= SHL_MAX_PATH || b >= SHL_MAX_PATH) { g_last_error = 206; return 0; }
+
+    /* Copy both inputs first so the appended string may alias the destination. */
+    uint16_t c[2 * SHL_MAX_PATH + 2];
+    size_t n = a;
+    memcpy(c, path, a * sizeof *c);
+    size_t start = 0;
+    if (a) {
+        while (start < b && shl_sep(more[start])) start++;
+        if (start < b && !shl_sep(c[n - 1])) c[n++] = '\\';
+    }
+    for (size_t k = start; k < b; k++) c[n++] = more[k];
+    c[n] = 0;
+
+    uint16_t out[2 * SHL_MAX_PATH + 4];
+    size_t begin[2 * SHL_MAX_PATH + 2], text[2 * SHL_MAX_PATH + 2];
+    size_t o = 0, i = 0, count = 0;
+    int absolute = 0;
+
+    if (n >= 3 && shl_sep(c[0]) && shl_sep(c[1]) && !shl_sep(c[2])) {
+        /* Preserve the UNC server and share as the root. */
+        absolute = 1;
+        out[o++] = '\\'; out[o++] = '\\'; i = 2;
+        while (i < n && !shl_sep(c[i])) out[o++] = c[i++];
+        size_t j = i;
+        while (j < n && shl_sep(c[j])) j++;
+        if (j < n) {
+            out[o++] = '\\';
+            i = j;
+            while (i < n && !shl_sep(c[i])) out[o++] = c[i++];
+        }
+    } else if (shl_drive(c)) {
+        absolute = 1;
+        out[o++] = c[0]; out[o++] = ':'; i = 2;
+        if (i < n && shl_sep(c[i])) { out[o++] = '\\'; i++; }
+    } else if (n && shl_sep(c[0])) {
+        absolute = 1;
+        out[o++] = '\\'; i = 1;
+    }
+
+    while (i < n) {
+        while (i < n && shl_sep(c[i])) i++;
+        if (i == n) break;
+        size_t s = i;
+        while (i < n && !shl_sep(c[i])) i++;
+        size_t len = i - s;
+        if (len == 1 && c[s] == '.') continue;
+        if (len == 2 && c[s] == '.' && c[s + 1] == '.') {
+            int last_parent = count && o - text[count - 1] == 2 &&
+                              out[text[count - 1]] == '.' && out[text[count - 1] + 1] == '.';
+            if (count && !last_parent) { o = begin[--count]; continue; }
+            if (absolute) continue;
+        }
+        begin[count] = o;
+        if (o > 0 && out[o - 1] != '\\') out[o++] = '\\';
+        text[count++] = o;
+        memcpy(out + o, c + s, len * sizeof *c);
+        o += len;
+    }
+    if (n && shl_sep(c[n - 1]) && o && out[o - 1] != '\\') out[o++] = '\\';
+    if (o == 0 && n > 0) out[o++] = '.';
+    if (o >= SHL_MAX_PATH) { g_last_error = 206; return 0; }
+    out[o] = 0;
+    memcpy(path, out, (o + 1) * sizeof *out);
+    return 1;
+}
+
+static WINAPI BOOL shl_PathFileExistsW(const uint16_t *path)
+{
+    char host[PATH_MAX];
+    if (!wcos_path_to_utf8(path, host, sizeof host)) return 0;
+    struct stat st;
+    if (stat(host, &st) != 0) {
+        int saved = errno;
+        g_last_error = wcos_errno(saved);
+        return 0;
+    }
+    return 1;
+}
+
+static int shl_wild(const uint16_t *file, const uint16_t *pat, size_t plen)
+{
+    size_t i = 0, j = 0, star = SIZE_MAX, retry = 0;
+    while (file[i]) {
+        if (j < plen && pat[j] == '*') { star = j++; retry = i; }
+        else if (j < plen && (pat[j] == '?' || shl_fold(pat[j]) == shl_fold(file[i]))) { i++; j++; }
+        else if (star != SIZE_MAX) { j = star + 1; i = ++retry; }
+        else return 0;
+    }
+    while (j < plen && pat[j] == '*') j++;
+    return j == plen;
+}
+
+static WINAPI BOOL shl_PathMatchSpecW(const uint16_t *file, const uint16_t *spec)
+{
+    if (!file || !spec) return 0;
+    const uint16_t *p = spec;
+    for (;;) {
+        const uint16_t *start = p;
+        while (*p && *p != ';') p++;
+        while (start < p && *start == ' ') start++;
+        if (shl_wild(file, start, (size_t)(p - start))) return 1;
+        if (!*p) break;
+        p++;
+    }
+    return 0;
+}
+
 /* user32!MessageBoxA has no display yet (Graphics M1): log it headlessly and return IDOK. */
 static WINAPI int u32_MessageBoxA(HANDLE hwnd, const char *text, const char *caption, unsigned type)
 {
@@ -1350,6 +1527,13 @@ static const export_entry exports[] = {
     {"kernel32.dll", "ResetEvent", (void *)k32_ResetEvent},
     {"kernel32.dll", "WaitForSingleObject", (void *)k32_WaitForSingleObject},
     {"user32.dll", "MessageBoxA", (void *)u32_MessageBoxA},
+    {"shlwapi.dll", "PathFindFileNameA", (void *)shl_PathFindFileNameA},
+    {"shlwapi.dll", "PathFindExtensionA", (void *)shl_PathFindExtensionA},
+    {"shlwapi.dll", "PathIsRelativeW", (void *)shl_PathIsRelativeW},
+    {"shlwapi.dll", "PathIsNetworkPathW", (void *)shl_PathIsNetworkPathW},
+    {"shlwapi.dll", "PathAppendW", (void *)shl_PathAppendW},
+    {"shlwapi.dll", "PathFileExistsW", (void *)shl_PathFileExistsW},
+    {"shlwapi.dll", "PathMatchSpecW", (void *)shl_PathMatchSpecW},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

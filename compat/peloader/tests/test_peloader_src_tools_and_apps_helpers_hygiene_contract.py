@@ -63,6 +63,28 @@ EXPECTED_FILES = (
 )
 
 
+# Match comments and literals in source order so that, for example, a comment
+# marker inside a string does not start a comment.
+_C_NONCODE = re.compile(
+    r"//(?:\\\n|[^\n])*"
+    r"|/\*.*?(?:\*/|\Z)"
+    r'|"(?:\\[\s\S]|[^"\\])*"'
+    r"|'(?:\\[\s\S]|[^'\\])*'"
+    , re.S)
+
+
+def _c_braces_balanced(text: str) -> bool:
+    depth = 0
+    for ch in _C_NONCODE.sub(" ", text):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
 class TestPeloaderSrcToolsAndAppsHelpersHygieneContract(unittest.TestCase):
     def test_spdx_modes_and_zero_pii_across_all_ten_files(self) -> None:
         if (REPO_ROOT / ".git").exists():
@@ -101,13 +123,36 @@ class TestPeloaderSrcToolsAndAppsHelpersHygieneContract(unittest.TestCase):
             for pat in PII_PATTERNS:
                 self.assertIsNone(pat.search(txt), f"{rel} matched forbidden PII/host pattern {pat.pattern}")
 
+    def test_c_brace_check_ignores_literals_and_detects_imbalance(self) -> None:
+        balanced = [
+            "int f(void) { char c = '{'; return c; }",
+            'void f(void) { puts("}}{{\\"{"); }',
+            "/* { */ int f(void) { // }\n return 0; }",
+            r"""int f(void) { char a = '\''; char b = '\\'; return a + b; }""",
+            'int f(void) { puts("/*"); return 0; } // "',
+        ]
+        for text in balanced:
+            with self.subTest(text=text):
+                self.assertTrue(_c_braces_balanced(text))
+        unbalanced = [
+            "int f(void) { char c = '}';",
+            "int f(void) { } }",
+            "} int f(void) {",
+            'int f(void) { puts("}");',
+            "int f(void) { /* } */",
+            "int f(void) { // }\n",
+        ]
+        for text in unbalanced:
+            with self.subTest(text=text):
+                self.assertFalse(_c_braces_balanced(text))
+
     def test_c_sources_headers_and_makefile_clean_room_and_syntax(self) -> None:
         c_and_h = [f for f in EXPECTED_FILES if f.endswith((".c", ".h"))]
         self.assertEqual(len(c_and_h), 7)
         for rel in c_and_h:
             txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
             self.assertEqual(FORBIDDEN_C_NET_INC.findall(txt), [], f"{rel} includes network header")
-            self.assertEqual(txt.count("{"), txt.count("}"), f"{rel} has unbalanced braces")
+            self.assertTrue(_c_braces_balanced(txt), f"{rel} has unbalanced braces")
 
         if shutil.which("gcc"):
             for rel in (

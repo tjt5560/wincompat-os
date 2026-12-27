@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import configparser
+import re
 import stat
 import subprocess
 import tempfile
@@ -60,6 +61,28 @@ def _parse_unit(path: Path) -> configparser.ConfigParser:
     cp.optionxform = str  # preserve systemd key casing
     cp.read_string(path.read_text(encoding="utf-8"))
     return cp
+
+
+# Match comments and literals in source order so that, for example, a comment
+# marker inside a string does not start a comment.
+_C_NONCODE = re.compile(
+    r"//(?:\\\n|[^\n])*"
+    r"|/\*.*?(?:\*/|\Z)"
+    r'|"(?:\\[\s\S]|[^"\\])*"'
+    r"|'(?:\\[\s\S]|[^'\\])*'"
+    , re.S)
+
+
+def _c_braces_balanced(text: str) -> bool:
+    depth = 0
+    for ch in _C_NONCODE.sub(" ", text):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
 
 
 class TestDesktopAndInstallerGateGuestUnitsContract(unittest.TestCase):
@@ -124,9 +147,32 @@ class TestDesktopAndInstallerGateGuestUnitsContract(unittest.TestCase):
         guest_src = GUEST_GATE.read_text(encoding="utf-8")
         self.assertIn("--fixture-dir", guest_src)
 
+    def test_c_brace_check_ignores_literals_and_detects_imbalance(self) -> None:
+        balanced = [
+            "int f(void) { char c = '{'; return c; }",
+            'void f(void) { puts("}}{{\\"{"); }',
+            "/* { */ int f(void) { // }\n return 0; }",
+            r"""int f(void) { char a = '\''; char b = '\\'; return a + b; }""",
+            'int f(void) { puts("/*"); return 0; } // "',
+        ]
+        for text in balanced:
+            with self.subTest(text=text):
+                self.assertTrue(_c_braces_balanced(text))
+        unbalanced = [
+            "int f(void) { char c = '}';",
+            "int f(void) { } }",
+            "} int f(void) {",
+            'int f(void) { puts("}");',
+            "int f(void) { /* } */",
+            "int f(void) { // }\n",
+        ]
+        for text in unbalanced:
+            with self.subTest(text=text):
+                self.assertFalse(_c_braces_balanced(text))
+
     def test_wcos_wintext_c_contract_and_clean_room(self) -> None:
         src = WINTEXT_C.read_text(encoding="utf-8")
-        self.assertEqual(src.count("{"), src.count("}"), "unbalanced braces in wcos-wintext.c")
+        self.assertTrue(_c_braces_balanced(src), "unbalanced braces in wcos-wintext.c")
         self.assertEqual(src.count("("), src.count(")"), "unbalanced parens in wcos-wintext.c")
 
         for token in (
