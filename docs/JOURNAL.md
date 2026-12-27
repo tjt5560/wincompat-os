@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-27 (Sunday)
+- 5:55 PM ET · Security — Extended the optional `--proc-root` privacy probe in ccb06bcf to detect processes holding ALSA capture devices, keeping existing camera detection and marking the probe degraded when the session limit is reached. Five new tests and twelve existing privacy indicator tests passed on a clean clone.
 - 5:55 PM ET · Compat — Added ten fail-closed `user32.dll` DPI and gesture shims for WinSCP delay imports and updated the coverage report in `f08aef3c`. Added `compat/peloader/tests/test_peloader_user32_contract.py`; normal and sanitizer tests passed on a clean local clone. PE32 checks were static only.
 - 5:54 PM ET · Kernel — Added informational input device driver diagnostics and comparison in `6f59a2a2`, distinguishing no detected input devices from unavailable or unreadable directories. Added `kernel/tests/test_system_check_input_drivers_contract.py`; host tests passed on a clean local clone, and no image was rebuilt.
 - 5:54 PM ET · Security — Added an optional `--firmware-root` to the source bundle manifest in 38f41086, listing staged firmware licenses and `WHENCE` with their hashes while keeping firmware review pending. Eight new tests and twenty existing source bundle tests passed on a clean clone.
