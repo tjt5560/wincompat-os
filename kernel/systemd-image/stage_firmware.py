@@ -635,6 +635,174 @@ def stage_firmware_bundle(fw_dir: Path, rootfs_dir: Path) -> dict[str, Any]:
     return summary
 
 
+class _StagedPathError(FirmwareContractError):
+    def __init__(self, kind: str, path: Path):
+        super().__init__(f"{kind}: {path.as_posix()}")
+        self.kind = kind
+        self.path = path
+
+
+def _open_tree_path(root: Path, rel: Path, *, directory: bool = False) -> int:
+    """Open a path below root without following any symlink."""
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(root, dir_flags)
+    current = Path()
+    try:
+        for idx, part in enumerate(rel.parts):
+            current = current / part
+            last = idx == len(rel.parts) - 1
+            want_dir = directory or not last
+            try:
+                st = os.stat(part, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError as exc:
+                raise _StagedPathError("missing", current) from exc
+            if stat.S_ISLNK(st.st_mode):
+                raise _StagedPathError("symlinks", current)
+            if want_dir and not stat.S_ISDIR(st.st_mode):
+                raise _StagedPathError("invalid", current)
+            if not want_dir and not stat.S_ISREG(st.st_mode):
+                raise _StagedPathError("invalid", current)
+            flags = dir_flags if want_dir else (
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
+            )
+            try:
+                nxt = os.open(part, flags, dir_fd=fd)
+            except FileNotFoundError as exc:
+                raise _StagedPathError("missing", current) from exc
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise _StagedPathError("symlinks", current) from exc
+                raise
+            os.close(fd)
+            fd = nxt
+            opened = os.fstat(fd)
+            if want_dir and not stat.S_ISDIR(opened.st_mode):
+                raise _StagedPathError("invalid", current)
+            if not want_dir:
+                if not stat.S_ISREG(opened.st_mode):
+                    raise _StagedPathError("invalid", current)
+                if opened.st_size > MAX_BLOB_BYTES:
+                    raise _StagedPathError("invalid", current)
+        result = fd
+        fd = -1
+        return result
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _same_bytes(source: int, staged: int) -> bool:
+    with os.fdopen(source, "rb") as src, os.fdopen(staged, "rb") as dst:
+        if os.fstat(src.fileno()).st_size != os.fstat(dst.fileno()).st_size:
+            return False
+        total = 0
+        while True:
+            a = src.read(65536)
+            b = dst.read(65536)
+            if a != b:
+                return False
+            if not a:
+                return True
+            total += len(a)
+            if total > MAX_BLOB_BYTES:
+                raise FirmwareContractError("file exceeds size limit during staged verification")
+
+
+def verify_staged_firmware(fw_dir: Path, rootfs_dir: Path) -> dict[str, Any]:
+    """Read-only comparison of a verified firmware bundle with its staged copy."""
+    summary = verify_firmware_bundle(fw_dir)
+    fw_root = _check_safe_root(fw_dir, "firmware dir")
+    root = _check_safe_root(rootfs_dir, "stage rootfs")
+
+    fw_base = Path("usr/lib/firmware")
+    lic_base = Path("usr/share/licenses/wcos-firmware")
+    pairs: list[tuple[Path, Path]] = [
+        (Path("lib/firmware") / rel, fw_base / rel) for rel in summary["blobs"]
+    ]
+    docs = [MANIFEST_NAME, summary["whence_file"], *summary["license_files"]]
+    pairs.extend((Path(rel), lic_base / rel) for rel in docs)
+    expected = {dst.as_posix() for _, dst in pairs}
+
+    problems: dict[str, set[str]] = {
+        "missing": set(), "changed": set(), "symlinks": set(), "invalid": set()
+    }
+    unrelated: dict[str, list[str]] = {
+        fw_base.as_posix(): [], lic_base.as_posix(): []
+    }
+    verified = 0
+
+    def record(exc: _StagedPathError) -> None:
+        problems[exc.kind].add(exc.path.as_posix())
+
+    for src_rel, dst_rel in pairs:
+        try:
+            staged_fd = _open_tree_path(root, dst_rel)
+        except _StagedPathError as exc:
+            record(exc)
+            continue
+        try:
+            source_fd = _open_tree_path(fw_root, src_rel)
+        except BaseException:
+            os.close(staged_fd)
+            raise
+        if _same_bytes(source_fd, staged_fd):
+            verified += 1
+        else:
+            problems["changed"].add(dst_rel.as_posix())
+
+    def scan(fd: int, rel: Path, base: Path) -> None:
+        with os.scandir(fd) as entries:
+            names = sorted(entry.name for entry in entries)
+        for name in names:
+            child = rel / name
+            key = child.as_posix()
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                problems["missing"].add(key)
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                problems["symlinks"].add(key)
+            elif stat.S_ISDIR(st.st_mode):
+                child_fd = _open_tree_path(root, child, directory=True)
+                try:
+                    scan(child_fd, child, base)
+                finally:
+                    os.close(child_fd)
+            elif not stat.S_ISREG(st.st_mode):
+                problems["invalid"].add(key)
+            elif key not in expected:
+                unrelated[base.as_posix()].append(key)
+
+    for base in (fw_base, lic_base):
+        try:
+            fd = _open_tree_path(root, base, directory=True)
+        except _StagedPathError as exc:
+            record(exc)
+            continue
+        try:
+            scan(fd, base, base)
+        except _StagedPathError as exc:
+            record(exc)
+        finally:
+            os.close(fd)
+
+    # Make sure the original bundle is still valid after the comparison.
+    if verify_firmware_bundle(fw_dir) != summary:
+        raise FirmwareContractError("original firmware bundle changed during staged verification")
+
+    failed = any(problems.values())
+    return {
+        "status": "fail" if failed else "pass",
+        "upstream_tag": summary["upstream_tag"],
+        "verified_count": verified,
+        "expected_count": len(pairs),
+        **{kind: sorted(paths) for kind, paths in problems.items()},
+        "unrelated_firmware_files": sorted(unrelated[fw_base.as_posix()]),
+        "unrelated_license_files": sorted(unrelated[lic_base.as_posix()]),
+    }
+
+
 def _parse_cli_dir(raw: str, label: str) -> Path:
     if not isinstance(raw, str) or not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise FirmwareContractError(f"empty, NUL, or control-character path in {label}: {raw!r}")
@@ -655,9 +823,32 @@ def main(argv: list[str] | None = None) -> int:
     p_stg.add_argument("--rootfs", type=str, required=True)
     p_stg.add_argument("--json", action="store_true")
 
+    p_check = sub.add_parser("verify-staged", help="Read-only comparison of staged firmware with the original bundle.")
+    p_check.add_argument("--firmware-dir", type=str, required=True)
+    p_check.add_argument("--rootfs", type=str, required=True)
+    p_check.add_argument("--json", action="store_true")
+
     args = ap.parse_args(argv)
     try:
         fw_dir = _parse_cli_dir(args.firmware_dir, "--firmware-dir")
+        if args.cmd == "verify-staged":
+            rootfs_dir = _parse_cli_dir(args.rootfs, "--rootfs")
+            result = verify_staged_firmware(fw_dir, rootfs_dir)
+            if args.json:
+                print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
+            else:
+                print(
+                    f"VERIFY-STAGED-FIRMWARE: status={result['status']} "
+                    f"verified={result['verified_count']}/{result['expected_count']} "
+                    f"unrelated={len(result['unrelated_firmware_files'])}"
+                )
+                for kind in ("missing", "changed", "symlinks", "invalid",
+                             "unrelated_firmware_files", "unrelated_license_files"):
+                    for item in result[kind]:
+                        stream = sys.stderr if kind in ("missing", "changed", "symlinks", "invalid") else sys.stdout
+                        print(f"{kind}: {json.dumps(_redact_user_path(item))}", file=stream)
+            return 0 if result["status"] == "pass" else 2
+
         if args.cmd == "verify":
             summary = verify_firmware_bundle(fw_dir)
             if args.json:
