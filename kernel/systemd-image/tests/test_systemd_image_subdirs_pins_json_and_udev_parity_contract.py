@@ -51,6 +51,63 @@ def _tracked_files() -> list[str]:
     return [f for f in res.stdout.splitlines() if f]
 
 
+STATUS_PUBLISHER = "kernel/systemd-image/desktop/wcos_security_status_publisher.py"
+
+
+def _check_local_notifications(tree: ast.Module) -> None:
+    """Restrict the status publisher's socket use to local Unix datagram notifications."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] == "socket":
+                    assert (alias.name, alias.asname) == ("socket", None), "aliased socket import"
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            assert node.module.split(".")[0] != "socket", "direct socket import"
+
+    functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "notify_ready"]
+    assert len(functions) == 1, "expected one notify_ready function"
+    notify = functions[0]
+    local_nodes = set(ast.walk(notify))
+    attributes = {
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "socket"
+    }
+    assert attributes, "missing local notification socket"
+    for node in attributes:
+        assert node in local_nodes, f"socket use outside notify_ready: line {node.lineno}"
+    assert {n.attr for n in attributes} == {"socket", "AF_UNIX", "SOCK_DGRAM"}, "non-local socket use"
+    bases = {n.value for n in attributes}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "socket":
+            assert node in bases, f"indirect socket use: line {node.lineno}"
+    calls = [
+        n for n in ast.walk(notify)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+        and isinstance(n.func.value, ast.Name) and n.func.value.id == "socket"
+        and n.func.attr == "socket"
+    ]
+    assert len(calls) == 1, "expected one notification socket"
+    assert [ast.unparse(arg) for arg in calls[0].args] == ["socket.AF_UNIX", "socket.SOCK_DGRAM"], (
+        "notification socket must be a Unix datagram socket"
+    )
+    assert not calls[0].keywords, "unexpected notification socket arguments"
+    assert "os.environ.get('NOTIFY_SOCKET')" in ast.unparse(notify), "missing systemd notification address"
+
+
+def _check_network_imports(rel: str, tree: ast.Module) -> None:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                root = a.name.split(".", 1)[0]
+                if root == "socket" and rel == STATUS_PUBLISHER:
+                    _check_local_notifications(tree)
+                    continue
+                assert root not in FORBIDDEN_PY_NET, f"{rel}: forbidden network import {a.name}"
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            root = node.module.split(".", 1)[0]
+            assert root not in FORBIDDEN_PY_NET, f"{rel}: forbidden network import {node.module}"
+
+
 class TestSystemdImageSubdirsPinsJsonAndUdevParityContract(unittest.TestCase):
     def test_all_tracked_files_spdx_modes_syntax_and_zero_net_or_host_path(self) -> None:
         files = _tracked_files()
@@ -68,18 +125,45 @@ class TestSystemdImageSubdirsPinsJsonAndUdevParityContract(unittest.TestCase):
             if rel.endswith(".py"):
                 py_compile.compile(str(p), doraise=True)
                 tree = ast.parse(txt, filename=rel)
-                for node in ast.walk(tree):
-                    if isinstance(node, ast.Import):
-                        for a in node.names:
-                            self.assertNotIn(a.name.split(".", 1)[0], FORBIDDEN_PY_NET, rel)
-                    elif isinstance(node, ast.ImportFrom) and node.module:
-                        self.assertNotIn(node.module.split(".", 1)[0], FORBIDDEN_PY_NET, rel)
+                _check_network_imports(rel, tree)
             elif rel.endswith(".sh") or (
                 txt.startswith("#!") and ("/sh" in txt.splitlines()[0] or "bash" in txt.splitlines()[0])
             ):
                 shell_bin = "bash" if "bash" in txt.splitlines()[0] else "sh"
                 r = subprocess.run([shell_bin, "-n", str(p)], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, f"{rel}: {shell_bin} -n failed: {r.stderr}")
+
+    def test_status_publisher_allows_only_local_notifications(self) -> None:
+        source = (REPO_ROOT / STATUS_PUBLISHER).read_text(encoding="utf-8")
+        _check_network_imports(STATUS_PUBLISHER, ast.parse(source))
+
+    def test_network_sockets_are_still_rejected(self) -> None:
+        source = (REPO_ROOT / STATUS_PUBLISHER).read_text(encoding="utf-8")
+        variants = {
+            "ipv4": source.replace("socket.AF_UNIX", "socket.AF_INET"),
+            "ipv6": source.replace("socket.AF_UNIX", "socket.AF_INET6"),
+            "stream": source.replace("socket.SOCK_DGRAM", "socket.SOCK_STREAM"),
+            "extra socket": source + "\nsocket.socket(socket.AF_INET, socket.SOCK_STREAM)\n",
+            "extra local socket": source + "\nsocket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)\n",
+            "connection": source + "\nsocket.create_connection(('example.invalid', 80))\n",
+            "indirect": source + "\nfactory = socket\n",
+            "alias": source.replace("import socket", "import socket as net"),
+            "from import": source + "\nfrom socket import socket\n",
+            "http": source + "\nimport urllib.request\n",
+        }
+        for name, variant in variants.items():
+            with self.subTest(name=name):
+                self.assertNotEqual(variant, source)
+                with self.assertRaises(AssertionError):
+                    _check_network_imports(STATUS_PUBLISHER, ast.parse(variant))
+        for rel in (
+            "kernel/systemd-image/desktop/other.py",
+            "kernel/systemd-image/guest/other.py",
+            "kernel/systemd-image/guest/wcos_security_status_publisher.py",
+        ):
+            with self.subTest(rel=rel):
+                with self.assertRaises(AssertionError):
+                    _check_network_imports(rel, ast.parse(source))
 
     def test_shell_handoff_pins_json_schema_and_pin_parity(self) -> None:
         pins_path = SI_DIR / "desktop/shell-handoff.pins.json"
