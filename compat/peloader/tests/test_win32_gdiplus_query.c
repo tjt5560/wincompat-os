@@ -556,8 +556,8 @@ int main(void)
         for (size_t k = i + 1; k < NAMES; k++)
             CHECK(p != res("gdiplus.dll", apis[k].name));
     }
-    const char *deferred[] = {"GdipDrawLine", "GdipTranslateWorldTransform", "GdipSaveImageToFile",
-        "GdipReleaseDC", "GdipSetWorldTransform", "GdipDeleteUnknown", "gdiplusstartup", ""};
+    const char *deferred[] = {"GdipDrawLine", "GdipFillPath", "GdipSaveImageToFile",
+        "GdipReleaseDC", "GdipDrawPath", "GdipDeleteUnknown", "gdiplusstartup", ""};
     for (size_t i = 0; i < sizeof deferred / sizeof deferred[0]; i++) {
         CHECK(win32_resolve("gdiplus.dll", deferred[i], 0, 0) == NULL);
         CHECK(GetProc(m, deferred[i]) == NULL);

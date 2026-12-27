@@ -4262,6 +4262,77 @@ static WINAPI int32_t fc_GdipSetPenDashStyle(void * a0, int32_t a1)
     return FC_GDIP_NOT_IMPLEMENTED;
 }
 
+/* Unavailable GDI+ transform calls. No caller memory is read or changed. */
+static WINAPI int32_t fc_GdipTranslateWorldTransform(void * a0, float a1, float a2, int32_t a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipRotateWorldTransform(void * a0, float a1, int32_t a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipResetWorldTransform(void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipScaleWorldTransform(void * a0, float a1, float a2, int32_t a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetWorldTransform(void * a0, void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipInvertMatrix(void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipTranslateMatrix(void * a0, float a1, float a2, int32_t a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipTransformMatrixPoints(void * a0, void * a1, int32_t a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipScaleMatrix(void * a0, float a1, float a2, int32_t a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipRotateMatrix(void * a0, float a1, int32_t a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -4452,6 +4523,16 @@ static const export_entry exports[] = {
     {"gdiplus.dll", "GdipSetStringFormatMeasurableCharacterRanges", (void *)fc_GdipSetStringFormatMeasurableCharacterRanges},
     {"gdiplus.dll", "GdipSetPropertyItem", (void *)fc_GdipSetPropertyItem},
     {"gdiplus.dll", "GdipSetPenDashStyle", (void *)fc_GdipSetPenDashStyle},
+    {"gdiplus.dll", "GdipTranslateWorldTransform", (void *)fc_GdipTranslateWorldTransform},
+    {"gdiplus.dll", "GdipRotateWorldTransform", (void *)fc_GdipRotateWorldTransform},
+    {"gdiplus.dll", "GdipResetWorldTransform", (void *)fc_GdipResetWorldTransform},
+    {"gdiplus.dll", "GdipScaleWorldTransform", (void *)fc_GdipScaleWorldTransform},
+    {"gdiplus.dll", "GdipSetWorldTransform", (void *)fc_GdipSetWorldTransform},
+    {"gdiplus.dll", "GdipInvertMatrix", (void *)fc_GdipInvertMatrix},
+    {"gdiplus.dll", "GdipTranslateMatrix", (void *)fc_GdipTranslateMatrix},
+    {"gdiplus.dll", "GdipTransformMatrixPoints", (void *)fc_GdipTransformMatrixPoints},
+    {"gdiplus.dll", "GdipScaleMatrix", (void *)fc_GdipScaleMatrix},
+    {"gdiplus.dll", "GdipRotateMatrix", (void *)fc_GdipRotateMatrix},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

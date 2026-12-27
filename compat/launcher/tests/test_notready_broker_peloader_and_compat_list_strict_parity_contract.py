@@ -221,6 +221,7 @@ class TestNotreadyBrokerPeloaderAndCompatListStrictParityContract(unittest.TestC
             "compat/peloader/tests/test_win32_gdiplus_create.c",
             "compat/peloader/tests/test_win32_gdiplus_query.c",
             "compat/peloader/tests/test_win32_gdiplus_state.c",
+            "compat/peloader/tests/test_win32_gdiplus_transform.c",
             "compat/peloader/fixtures/src/hello_crt.c",
             "compat/peloader/fixtures/src/hello_min.c",
             "compat/peloader/fixtures/src/msgbox.c",

@@ -205,7 +205,7 @@ class TestLaunchScanStandinsAndPeloaderFixtures(unittest.TestCase):
         self.assertIn("__attribute__((ms_abi))", impl)
         self.assertIn("g_exit_code = 3;", impl)
         exports = re.findall(r'\{"([^"]+\.dll)",\s*"([^"]+)",', impl)
-        self.assertEqual(len(exports), 180, f"unexpected export count: {exports}")
+        self.assertEqual(len(exports), 190, f"unexpected export count: {exports}")
         self.assertEqual(len(set(exports)), len(exports), f"duplicate export entries: {exports}")
         export_pairs = set(exports)
         for needed in (
@@ -347,6 +347,16 @@ class TestLaunchScanStandinsAndPeloaderFixtures(unittest.TestCase):
             ("gdiplus.dll", "GdipSetStringFormatMeasurableCharacterRanges"),
             ("gdiplus.dll", "GdipSetPropertyItem"),
             ("gdiplus.dll", "GdipSetPenDashStyle"),
+            ("gdiplus.dll", "GdipTranslateWorldTransform"),
+            ("gdiplus.dll", "GdipRotateWorldTransform"),
+            ("gdiplus.dll", "GdipResetWorldTransform"),
+            ("gdiplus.dll", "GdipScaleWorldTransform"),
+            ("gdiplus.dll", "GdipSetWorldTransform"),
+            ("gdiplus.dll", "GdipInvertMatrix"),
+            ("gdiplus.dll", "GdipTranslateMatrix"),
+            ("gdiplus.dll", "GdipTransformMatrixPoints"),
+            ("gdiplus.dll", "GdipScaleMatrix"),
+            ("gdiplus.dll", "GdipRotateMatrix"),
         ):
             self.assertIn(needed, export_pairs)
         # `Beep` is deliberately absent so unimpl.c exercises the trap stub.
