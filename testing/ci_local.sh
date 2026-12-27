@@ -29,18 +29,19 @@ IFS=$'\n\t'
 umask 077
 
 _scrub_pii() {
-  local _sed=""
+  local _sed="" _s="" _r=""
   if command -v sed >/dev/null 2>&1; then _sed="$(command -v sed)"
   elif [ -x /usr/bin/sed ]; then _sed=/usr/bin/sed
   elif [ -x /bin/sed ]; then _sed=/bin/sed
   fi
   if [ -n "$_sed" ]; then
+    _s='(/|\\|%2[Ff]|%5[Cc]|%252[Ff]|%255[Cc]|%25252[Ff]|%25255[Cc])'
+    _r='([Rr]|%72|%52|%2572|%2552|%252572|%252552)[Oo][Oo][Tt]'
     printf '%s' "$*" | "$_sed" -E \
-      -e 's#/(home|Users|run/media|media|mnt)/[^/\\[:space:]"'"'"'):]+#/<user-dir>#gI' \
-      -e 's#/[Rr][Oo][Oo][Tt]/[^/\\[:space:]"'"'"'):]+#/<user-dir>#g' \
-      -e 's#/[Rr][Oo][Oo][Tt]([^A-Za-z0-9_-]|$)#/<user-dir>\1#g' \
-      -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#gI' \
-      -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#gI'
+      -e "s#[A-Za-z]:${_s}+Users${_s}+[^/\\[:space:]\"'):%]+#/<user-dir>#gI" \
+      -e "s#${_s}(home|Users|run${_s}media|media|mnt)${_s}[^/\\[:space:]\"'):%]+#/<user-dir>#gI" \
+      -e "s#${_s}${_r}${_s}[^[:space:]\"'):]+#/<user-dir>#g" \
+      -e "s#${_s}${_r}([^A-Za-z0-9_-]|\$)#/<user-dir>\\3#g"
   else
     printf '%s' "$*"
   fi

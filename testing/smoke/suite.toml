@@ -9855,3 +9855,11 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.all-9-shell-scrubbers-backslash-and-encoded-pii-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_testing_all_9_shell_scrubbers_backslash_and_encoded_pii_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
