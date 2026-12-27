@@ -226,6 +226,37 @@ impl SecurityPanel {
                 }
             }
         }
+        if let Some(section) = app_receipts::from_env() {
+            self.body
+                .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            self.body
+                .append(&plain_label("wcos-app-name", "App activity (read-only)"));
+            match section {
+                app_receipts::Section::Error(message) => {
+                    self.body.append(&plain_label("wcos-app-note", message));
+                }
+                app_receipts::Section::Activity(activity) => {
+                    self.body
+                        .append(&plain_label("wcos-app-note", &activity.overview));
+                    if !activity.receipts.is_empty() {
+                        self.body
+                            .append(&plain_label("wcos-app-note", &activity.events));
+                        self.body
+                            .append(&plain_label("wcos-app-note", &activity.outcomes));
+                    }
+                    for receipt in activity.receipts {
+                        let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                        card.add_css_class("wcos-tray-card");
+                        card.append(&plain_label("wcos-app-name", &receipt.title));
+                        card.append(&plain_label("wcos-app-note", &receipt.event));
+                        if !receipt.summary.is_empty() {
+                            card.append(&plain_label("wcos-app-note", &receipt.summary));
+                        }
+                        self.body.append(&card);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -618,7 +649,7 @@ mod app_permissions {
         })
     }
 
-    fn read_report(path: &Path) -> Option<String> {
+    pub(super) fn read_report(path: &Path) -> Option<String> {
         let s = path.to_str()?;
         if s.trim().is_empty() || s.len() > 4096 || s.chars().any(char::is_control) {
             return None;
@@ -693,6 +724,374 @@ mod app_permissions {
     }
 }
 // END app permissions reader
+
+// BEGIN app receipts reader
+mod app_receipts {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use crate::json::Value;
+
+    const MAX_RECEIPTS: usize = 100;
+    pub const DEGRADED: &str =
+        "Error: App activity is unavailable because the activity data is degraded. No activity receipts are shown.";
+    pub const MALFORMED: &str =
+        "Error: App activity could not be read because the activity data is invalid. No activity receipts are shown.";
+
+    const EVENTS: [(&str, &str); 6] = [
+        ("device_access", "Device access"),
+        ("permission_denied", "Permission denied"),
+        ("scan_verdict", "Scan result"),
+        ("sandbox_run", "Sandbox run"),
+        ("file_touch_summary", "File access"),
+        ("network_egress", "Network access"),
+    ];
+    const OUTCOMES: [(&str, &str); 7] = [
+        ("allowed", "Allowed"),
+        ("denied", "Denied"),
+        ("started", "Started"),
+        ("stopped", "Stopped"),
+        ("clean", "Clean"),
+        ("quarantined", "Moved to quarantine"),
+        ("info", "Information"),
+    ];
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Receipt {
+        pub title: String,
+        pub event: String,
+        pub summary: String,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Activity {
+        pub overview: String,
+        pub events: String,
+        pub outcomes: String,
+        pub receipts: Vec<Receipt>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Section {
+        Activity(Activity),
+        Error(&'static str),
+    }
+
+    fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+        match v {
+            Value::Obj(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn ensure(ok: bool) -> Result<(), ()> {
+        if ok {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
+    fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, ()> {
+        match get(v, key) {
+            Some(Value::Str(s)) => Ok(s.as_str()),
+            _ => Err(()),
+        }
+    }
+
+    fn count(v: &Value) -> Result<i64, ()> {
+        match v {
+            Value::Int(Some(n)) if *n >= 0 => Ok(*n),
+            _ => Err(()),
+        }
+    }
+
+    fn number(v: &Value, key: &str) -> Result<i64, ()> {
+        count(get(v, key).ok_or(())?)
+    }
+
+    fn expect(v: &Value, key: &str, expected: Value) -> Result<(), ()> {
+        ensure(get(v, key) == Some(&expected))
+    }
+
+    fn exact_fields(v: &Value, required: &[&str], optional: &[&str]) -> Result<(), ()> {
+        let Value::Obj(fields) = v else {
+            return Err(());
+        };
+        ensure(required.iter().all(|key| get(v, key).is_some()))?;
+        ensure(
+            fields.iter().all(|(key, _)| {
+                required.contains(&key.as_str()) || optional.contains(&key.as_str())
+            }),
+        )
+    }
+
+    fn label(table: &[(&str, &'static str)], key: &str) -> Result<&'static str, ()> {
+        table
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, label)| *label)
+            .ok_or(())
+    }
+
+    fn counts<'a>(
+        p: &'a Value,
+        key: &str,
+        table: &[(&str, &'static str)],
+        total: i64,
+    ) -> Result<BTreeMap<&'a str, i64>, ()> {
+        let Some(Value::Obj(fields)) = get(p, key) else {
+            return Err(());
+        };
+        let mut out = BTreeMap::new();
+        let mut sum: i64 = 0;
+        for (name, value) in fields {
+            label(table, name)?;
+            let n = count(value)?;
+            sum = sum.checked_add(n).ok_or(())?;
+            out.insert(name.as_str(), n);
+        }
+        ensure(sum == total)?;
+        Ok(out)
+    }
+
+    fn describe(prefix: &str, map: &BTreeMap<&str, i64>, table: &[(&str, &'static str)]) -> String {
+        let parts: Vec<String> = map
+            .iter()
+            .map(|(key, n)| {
+                let name = table
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, label)| *label)
+                    .unwrap_or(key);
+                format!("{name}: {n}")
+            })
+            .collect();
+        if parts.is_empty() {
+            format!("{prefix}: None")
+        } else {
+            format!("{prefix}: {}", parts.join(", "))
+        }
+    }
+
+    fn check_visible(
+        totals: &BTreeMap<&str, i64>,
+        visible: &BTreeMap<&str, i64>,
+        truncated: bool,
+    ) -> Result<(), ()> {
+        for (key, n) in visible {
+            ensure(*n <= totals.get(key).copied().unwrap_or(0))?;
+        }
+        if !truncated {
+            for (key, n) in totals {
+                ensure(*n == visible.get(key).copied().unwrap_or(0))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn display_text(r: &Value, key: &str, fallback: &str, max: usize) -> Result<String, ()> {
+        let Some(value) = get(r, key) else {
+            return Ok(fallback.to_string());
+        };
+        let Value::Str(s) = value else {
+            return Err(());
+        };
+        ensure(!s.chars().any(char::is_control))?;
+        let cleaned = crate::text::clean(&crate::text::scrub_user_path(s), max);
+        if cleaned.is_empty() {
+            Ok(fallback.to_string())
+        } else {
+            Ok(cleaned)
+        }
+    }
+
+    fn valid_id(id: &str) -> bool {
+        let mut bytes = id.bytes();
+        let Some(first) = bytes.next() else {
+            return false;
+        };
+        id.len() <= 96
+            && (first.is_ascii_lowercase() || first.is_ascii_digit())
+            && bytes.all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+            })
+    }
+
+    fn parse_activity(root: &Value, p: &Value) -> Result<Activity, ()> {
+        ensure(string(root, "schema")? == "wcos.security_center.status.v1")?;
+        expect(root, "schema_version", Value::Int(Some(1)))?;
+        expect(root, "telemetry_enabled", Value::Bool(false))?;
+        expect(root, "network_io", Value::Bool(false))?;
+        ensure(matches!(
+            string(root, "overall")?,
+            "protected" | "attention" | "degraded"
+        ))?;
+        exact_fields(
+            p,
+            &[
+                "status",
+                "read_only",
+                "fail_closed",
+                "reason",
+                "schema",
+                "total_count",
+                "returned_count",
+                "truncated",
+                "by_event_type",
+                "by_outcome",
+                "receipts",
+            ],
+            &[],
+        )?;
+        ensure(string(p, "status")? == "ok")?;
+        expect(p, "read_only", Value::Bool(true))?;
+        expect(p, "fail_closed", Value::Bool(false))?;
+        ensure(string(p, "reason")?.is_empty())?;
+        ensure(string(p, "schema")? == "wcos-app-receipt-v1")?;
+
+        let Some(Value::Arr(rows)) = get(p, "receipts") else {
+            return Err(());
+        };
+        ensure(rows.len() <= MAX_RECEIPTS)?;
+        let total = number(p, "total_count")?;
+        let returned = number(p, "returned_count")?;
+        ensure(returned == i64::try_from(rows.len()).map_err(|_| ())? && returned <= total)?;
+        let truncated = match get(p, "truncated") {
+            Some(Value::Bool(b)) => *b,
+            _ => return Err(()),
+        };
+        ensure(truncated == (returned < total))?;
+        ensure(total == 0 || returned > 0)?;
+
+        let events = counts(p, "by_event_type", &EVENTS, total)?;
+        let outcomes = counts(p, "by_outcome", &OUTCOMES, total)?;
+        let mut seen_events: BTreeMap<&str, i64> = BTreeMap::new();
+        let mut seen_outcomes: BTreeMap<&str, i64> = BTreeMap::new();
+        let mut receipts = Vec::with_capacity(rows.len());
+        let mut previous: Option<i64> = None;
+
+        for r in rows {
+            exact_fields(
+                r,
+                &[
+                    "schema",
+                    "schema_version",
+                    "telemetry_enabled",
+                    "timestamp_unix",
+                    "app_id",
+                    "event_type",
+                    "outcome",
+                ],
+                &["app_name", "resource", "summary"],
+            )?;
+            ensure(string(r, "schema")? == "wcos-app-receipt-v1")?;
+            expect(r, "schema_version", Value::Int(Some(1)))?;
+            expect(r, "telemetry_enabled", Value::Bool(false))?;
+            let timestamp = number(r, "timestamp_unix")?;
+            if let Some(prev) = previous {
+                ensure(timestamp <= prev)?;
+            }
+            previous = Some(timestamp);
+            let id = string(r, "app_id")?;
+            ensure(valid_id(id))?;
+            let event_key = string(r, "event_type")?;
+            let outcome_key = string(r, "outcome")?;
+            let event = label(&EVENTS, event_key)?;
+            let outcome = label(&OUTCOMES, outcome_key)?;
+            for (map, key) in [
+                (&mut seen_events, event_key),
+                (&mut seen_outcomes, outcome_key),
+            ] {
+                let n = map.entry(key).or_insert(0);
+                *n = n.checked_add(1).ok_or(())?;
+            }
+            let name = display_text(r, "app_name", id, 128)?;
+            let resource = display_text(r, "resource", "unknown", 64)?;
+            let summary = display_text(r, "summary", "", 240)?;
+            let time =
+                crate::security_status::format_unix_time(u64::try_from(timestamp).map_err(|_| ())?);
+            receipts.push(Receipt {
+                title: format!("{name} ({id})"),
+                event: format!("{event} · {outcome} · {resource} · {time}"),
+                summary,
+            });
+        }
+        check_visible(&events, &seen_events, truncated)?;
+        check_visible(&outcomes, &seen_outcomes, truncated)?;
+
+        let overview = if total == 0 {
+            "No app activity has been recorded.".to_string()
+        } else if truncated {
+            format!("Showing the {returned} most recent of {total} activity receipts.")
+        } else if total == 1 {
+            "Showing 1 activity receipt.".to_string()
+        } else {
+            format!("Showing {total} activity receipts.")
+        };
+        Ok(Activity {
+            overview,
+            events: describe("By event type", &events, &EVENTS),
+            outcomes: describe("By outcome", &outcomes, &OUTCOMES),
+            receipts,
+        })
+    }
+
+    /// Reports without activity data keep their existing display. Unreadable reports
+    /// already produce an error in the app permissions section.
+    pub fn parse_report(text: &str) -> Option<Section> {
+        let Ok(root @ Value::Obj(_)) = crate::json::parse(text) else {
+            return None;
+        };
+        let mut problem = false;
+        let mut bad_reasons = true;
+        if let Some(Value::Arr(items)) = get(&root, "reasons") {
+            bad_reasons = false;
+            for item in items {
+                match item {
+                    Value::Str(s) => {
+                        if s.starts_with("app_receipts") {
+                            problem = true;
+                        }
+                    }
+                    _ => bad_reasons = true,
+                }
+            }
+        }
+        let Some(p) = get(&root, "app_receipts") else {
+            return if problem {
+                Some(Section::Error(DEGRADED))
+            } else {
+                None
+            };
+        };
+        if problem || string(p, "status") == Ok("degraded") {
+            return Some(Section::Error(DEGRADED));
+        }
+        if bad_reasons {
+            return Some(Section::Error(MALFORMED));
+        }
+        Some(match parse_activity(&root, p) {
+            Ok(activity) => Section::Activity(activity),
+            Err(()) => Section::Error(MALFORMED),
+        })
+    }
+
+    pub fn load(path: &Path) -> Option<Section> {
+        super::app_permissions::read_report(path).and_then(|text| parse_report(&text))
+    }
+
+    pub fn from_env() -> Option<Section> {
+        let value = std::env::var_os("WCOS_SECURITY_STATUS_FILE")?;
+        let s = value.to_str()?;
+        if s.trim().is_empty() {
+            None
+        } else {
+            load(Path::new(s))
+        }
+    }
+}
+// END app receipts reader
 
 #[cfg(test)]
 mod tests {
