@@ -23,7 +23,7 @@ _fw_scrub_path() {
     done
   fi
   if [ -n "$sed_bin" ]; then
-    printf '%s' "$s" | "$sed_bin" -E 's#[A-Za-z]:(\\{1,2}|/)Users(\\{1,2}|/)[^\\/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(/home|/Users|/run/media|/media|/mnt)/[^/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(^|[[:space:]'\''"`:;,(=])/root(/[^/[:space:]'\''"`:;,)]*)?($|[[:space:]'\''"`:;,)/])#\1/<user-dir>\3#gI; s#[[:cntrl:]]# #g'
+    printf '%s' "$s" | "$sed_bin" -E 's#[A-Za-z]:(\\{1,2}|/)Users(\\{1,2}|/)[^]\\/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(/home|/Users|/run/media|/media|/mnt)/[^]/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(^|[[:space:]'\''"`:;,(=[])/root(/[^]/[:space:]'\''"`:;,)]*)?($|[]/[:space:]'\''"`:;.,)])#\1/<user-dir>\3#gI; s#[[:cntrl:]]# #g'
   else
     printf '%s' "${s//[[:cntrl:]]/ }"
   fi
