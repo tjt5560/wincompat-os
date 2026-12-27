@@ -27,7 +27,40 @@ _PII_PATH_RE = re.compile(
 
 
 def _scrub_pii(text: str) -> str:
-    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+    s = str(text)
+    if "%" not in s:
+        return _PII_PATH_RE.sub("/<user-dir>", s)
+    dec: list[str] = []
+    starts: list[int] = []
+    ends: list[int] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        if i + 2 < n and s[i] == "%":
+            h = s[i + 1 : i + 3]
+            if all(c in "0123456789abcdefABCDEF" for c in h):
+                dec.append(chr(int(h, 16)))
+                starts.append(i)
+                ends.append(i + 3)
+                i += 3
+                continue
+        dec.append(s[i])
+        starts.append(i)
+        ends.append(i + 1)
+        i += 1
+    decoded = "".join(dec)
+    out: list[str] = []
+    last = 0
+    for m in _PII_PATH_RE.finditer(decoded):
+        if m.start() == m.end():
+            continue
+        os_ = starts[m.start()]
+        oe = ends[m.end() - 1]
+        out.append(s[last:os_])
+        out.append("/<user-dir>")
+        last = oe
+    out.append(s[last:])
+    return "".join(out)
 
 
 def _is_forbidden_sys_path(raw: str) -> bool:

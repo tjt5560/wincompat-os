@@ -890,6 +890,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.file-localhost-root-uri-pii-scrub-negative-contract",
         "compat.file-uri-localhost-root-pii-negative-contract",
         "security.file-localhost-root-pii-contract",
+        "testing.all-36-python-scrubbers-percent-encoded-pii-negative-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
