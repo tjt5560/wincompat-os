@@ -212,7 +212,92 @@ pub fn open_regular_readonly(path: &std::path::Path, max_bytes: u64) -> std::io:
 /// Redact POSIX (`/home/<user>`, `/Users/<user>`, `/run/media/<user>`, `/media/<user>`,
 /// `/mnt/<user>`) and Windows (`C:\Users\<user>`, `C:\\Users\\<user>`, `C:/Users/<user>`)
 /// user-identifying path prefixes in diagnostic strings so stderr never leaks local usernames.
+pub(crate) fn decode_pct_ascii(token: &str) -> String {
+    let bytes = token.as_bytes();
+    let mut out = String::with_capacity(token.len());
+    let mut i = 0usize;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
+            if let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2)) {
+                if let (Some(d1), Some(d2)) = ((h1 as char).to_digit(16), (h2 as char).to_digit(16))
+                {
+                    let val = ((d1 << 4) | d2) as u8;
+                    if (0x21..=0x7E).contains(&val) {
+                        out.push(val as char);
+                        i = i.saturating_add(3);
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(ch) = token.get(i..).and_then(|s| s.chars().next()) {
+            out.push(ch);
+            i = i.saturating_add(ch.len_utf8());
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+pub(crate) fn scrub_percent_encoded_tokens(text: &str, scrub: impl Fn(&str) -> String) -> String {
+    if !text.contains('%') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while let Some(rest) = text.get(i..) {
+        if rest.is_empty() {
+            break;
+        }
+        let Some(first) = rest.chars().next() else {
+            break;
+        };
+        if first.is_whitespace() {
+            let mut end = first.len_utf8();
+            for ch in rest.get(end..).unwrap_or("").chars() {
+                if !ch.is_whitespace() {
+                    break;
+                }
+                end = end.saturating_add(ch.len_utf8());
+            }
+            if let Some(ws) = rest.get(..end) {
+                out.push_str(ws);
+            }
+            i = i.saturating_add(end);
+        } else {
+            let mut end = first.len_utf8();
+            for ch in rest.get(end..).unwrap_or("").chars() {
+                if ch.is_whitespace() {
+                    break;
+                }
+                end = end.saturating_add(ch.len_utf8());
+            }
+            if let Some(tok) = rest.get(..end) {
+                if tok.contains('%') {
+                    let dec = decode_pct_ascii(tok);
+                    let sub = scrub(&dec);
+                    if sub != dec {
+                        out.push_str(&sub);
+                    } else {
+                        out.push_str(tok);
+                    }
+                } else {
+                    out.push_str(tok);
+                }
+            }
+            i = i.saturating_add(end);
+        }
+    }
+    out
+}
+
 pub fn scrub_user_path(text: &str) -> String {
+    let out = scrub_user_path_raw(text);
+    scrub_percent_encoded_tokens(&out, scrub_user_path_raw)
+}
+
+fn scrub_user_path_raw(text: &str) -> String {
     const PREFIXES: [&str; 5] = ["/home/", "/Users/", "/run/media/", "/media/", "/mnt/"];
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
@@ -401,5 +486,10 @@ mod boundary_tests {
         assert!(uri.contains("file://localhost/<user-dir>"));
         assert!(uri.contains("file://localhost/rootfs/etc/fstab"));
         assert!(uri.contains("file://localhost/root-cert.pem"));
+        let enc = scrub_user_path("/home%2Falice/x /home%2falice/x %2Fhome%2Falice/x file:///%72oot/secret.txt file:///%72ootfs/etc/fstab /%72oot-cert.pem");
+        assert!(!enc.to_ascii_lowercase().contains("alice"));
+        assert!(!enc.contains("%72oot/"));
+        assert!(enc.contains("file:///%72ootfs/etc/fstab"));
+        assert!(enc.contains("/%72oot-cert.pem"));
     }
 }

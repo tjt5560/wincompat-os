@@ -40,17 +40,61 @@ _find_python3() {
   fi
 }
 
+_scrub_path_sed() {
+  local s=${1:-} sed_bin=${2:-}
+  printf '%s' "$s" | "$sed_bin" -E \
+    -e 's#(/[Hh][Oo][Mm][Ee]|/[Uu][Ss][Ee][Rr][Ss]|/[Rr][Uu][Nn]/[Mm][Ee][Dd][Ii][Aa]|/[Mm][Ee][Dd][Ii][Aa]|/[Mm][Nn][Tt])/[^/\\[:space:]'\''"`:;,)]+#/<user-dir>#g' \
+    -e 's#(^|[^A-Za-z0-9_.-]|[Ff][Ii][Ll][Ee]://[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt])/[Rr][Oo][Oo][Tt](/[^]/\\[:space:]'\''"`:;,)]+)?($|[^A-Za-z0-9_-])#\1/<user-dir>\3#g' \
+    -e 's#[A-Za-z]:(\\{1,2}|/)[Uu][Ss][Ee][Rr][Ss](\\{1,2}|/)[^/\\[:space:]'\''"`:;,)]+#/<user-dir>#g'
+}
+
 _scrub_path() {
-  local s=${1:-} sed_bin
+  local s=${1:-} sed_bin out
   sed_bin="$(_find_sed)"
-  if [ -n "$sed_bin" ]; then
-    printf '%s' "$s" | "$sed_bin" -E \
-      -e 's#(/[Hh][Oo][Mm][Ee]|/[Uu][Ss][Ee][Rr][Ss]|/[Rr][Uu][Nn]/[Mm][Ee][Dd][Ii][Aa]|/[Mm][Ee][Dd][Ii][Aa]|/[Mm][Nn][Tt])/[^/\\[:space:]'\''"`:;,)]+#/<user-dir>#g' \
-      -e 's#(^|[^A-Za-z0-9_.-]|[Ff][Ii][Ll][Ee]://[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt])/[Rr][Oo][Oo][Tt](/[^]/\\[:space:]'\''"`:;,)]+)?($|[^A-Za-z0-9_-])#\1/<user-dir>\3#g' \
-      -e 's#[A-Za-z]:(\\{1,2}|/)[Uu][Ss][Ee][Rr][Ss](\\{1,2}|/)[^/\\[:space:]'\''"`:;,)]+#/<user-dir>#g'
-  else
+  if [ -z "$sed_bin" ]; then
     printf '%s' "$s"
+    return 0
   fi
+  out="$(_scrub_path_sed "$s" "$sed_bin")"
+  if [[ "$out" == *%* ]]; then
+    local rest="$out" res="" tok dec sub hex val ch t
+    while [ -n "$rest" ]; do
+      if [[ "$rest" =~ ^([[:space:]]+)(.*)$ ]]; then
+        res+="${BASH_REMATCH[1]}"
+        rest="${BASH_REMATCH[2]}"
+      elif [[ "$rest" =~ ^([^[:space:]]+)(.*)$ ]]; then
+        tok="${BASH_REMATCH[1]}"
+        rest="${BASH_REMATCH[2]}"
+        if [[ "$tok" == *%* ]]; then
+          dec=""
+          t="$tok"
+          while [[ "$t" =~ ^([^%]*)%([0-9A-Fa-f]{2})(.*)$ ]]; do
+            dec+="${BASH_REMATCH[1]}"
+            hex="${BASH_REMATCH[2]}"
+            t="${BASH_REMATCH[3]}"
+            val=$((16#$hex))
+            if [ "$val" -ge 33 ] && [ "$val" -le 126 ]; then
+              printf -v ch "\\x$hex"
+              dec+="$ch"
+            else
+              dec+="%$hex"
+            fi
+          done
+          dec+="$t"
+          sub="$(_scrub_path_sed "$dec" "$sed_bin")"
+          if [ "$sub" != "$dec" ]; then
+            res+="$sub"
+          else
+            res+="$tok"
+          fi
+        else
+          res+="$tok"
+        fi
+      fi
+    done
+    out="$res"
+  fi
+  printf '%s' "$out"
 }
 
 _reject_unsafe_path() {

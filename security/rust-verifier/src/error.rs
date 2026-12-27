@@ -84,6 +84,11 @@ fn is_path_sep_or_delim(b: u8, sep: u8) -> bool {
 /// Scrub POSIX (`/home/<u`, `/Users/<u`, `/run/media/<u`, `/media/<u`, `/mnt/<u`)
 /// and Windows (`C:\Users\<u`, `C:\\Users\\<u`) user-path PII segments.
 pub fn scrub_user_paths(raw: &str) -> String {
+    let out = scrub_user_paths_raw(raw);
+    crate::scrub_percent_encoded_tokens(&out, scrub_user_paths_raw)
+}
+
+fn scrub_user_paths_raw(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
     let mut i = 0usize;
@@ -316,5 +321,10 @@ mod tests {
         assert!(uri.contains("file://localhost/<user-dir>"));
         assert!(uri.contains("file://localhost/rootfs/etc/fstab"));
         assert!(uri.contains("file://localhost/root-cert.pem"));
+        let enc = scrub_user_paths("/home%2Falice/x /home%2falice/x %2Fhome%2Falice/x file:///%72oot/secret.txt file:///%72ootfs/etc/fstab /%72oot-cert.pem");
+        assert!(!enc.to_ascii_lowercase().contains("alice"));
+        assert!(!enc.contains("%72oot/"));
+        assert!(enc.contains("file:///%72ootfs/etc/fstab"));
+        assert!(enc.contains("/%72oot-cert.pem"));
     }
 }

@@ -12,7 +12,7 @@ KERNEL=${WCOS_KERNEL-$REPO/kernel/boot/work/bzImage-wcos}
 EXPECTED_PASSED=53
 
 _fw_scrub_path() {
-  local s=${1:-} sed_bin=""
+  local s=${1:-} sed_bin="" out
   sed_bin=$(command -v sed 2>/dev/null || true)
   if [ -z "$sed_bin" ]; then
     for cand in /usr/bin/sed /bin/sed; do
@@ -22,11 +22,51 @@ _fw_scrub_path() {
       fi
     done
   fi
-  if [ -n "$sed_bin" ]; then
-    printf '%s' "$s" | "$sed_bin" -E 's#[A-Za-z]:(\\{1,2}|/)Users(\\{1,2}|/)[^]\\/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(/home|/Users|/run/media|/media|/mnt)/[^]/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(^|[^A-Za-z0-9_.-]|file://localhost)/root(/[^]/[:space:]'\''"`:;,)]*)?($|[^A-Za-z0-9_-])#\1/<user-dir>\3#gI; s#[[:cntrl:]]# #g'
-  else
+  if [ -z "$sed_bin" ]; then
     printf '%s' "${s//[[:cntrl:]]/ }"
+    return 0
   fi
+  local sed_expr='s#[A-Za-z]:(\\{1,2}|/)Users(\\{1,2}|/)[^]\\/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(/home|/Users|/run/media|/media|/mnt)/[^]/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(^|[^A-Za-z0-9_.-]|file://localhost)/root(/[^]/[:space:]'\''"`:;,)]*)?($|[^A-Za-z0-9_-])#\1/<user-dir>\3#gI; s#[[:cntrl:]]# #g'
+  out=$(printf '%s' "$s" | "$sed_bin" -E "$sed_expr")
+  if [[ "$out" == *%* ]]; then
+    local rest="$out" res="" tok dec sub hex val ch t
+    while [ -n "$rest" ]; do
+      if [[ "$rest" =~ ^([[:space:]]+)(.*)$ ]]; then
+        res+="${BASH_REMATCH[1]}"
+        rest="${BASH_REMATCH[2]}"
+      elif [[ "$rest" =~ ^([^[:space:]]+)(.*)$ ]]; then
+        tok="${BASH_REMATCH[1]}"
+        rest="${BASH_REMATCH[2]}"
+        if [[ "$tok" == *%* ]]; then
+          dec=""
+          t="$tok"
+          while [[ "$t" =~ ^([^%]*)%([0-9A-Fa-f]{2})(.*)$ ]]; do
+            dec+="${BASH_REMATCH[1]}"
+            hex="${BASH_REMATCH[2]}"
+            t="${BASH_REMATCH[3]}"
+            val=$((16#$hex))
+            if [ "$val" -ge 33 ] && [ "$val" -le 126 ]; then
+              printf -v ch "\\x$hex"
+              dec+="$ch"
+            else
+              dec+="%$hex"
+            fi
+          done
+          dec+="$t"
+          sub=$(printf '%s' "$dec" | "$sed_bin" -E "$sed_expr")
+          if [ "$sub" != "$dec" ]; then
+            res+="$sub"
+          else
+            res+="$tok"
+          fi
+        else
+          res+="$tok"
+        fi
+      fi
+    done
+    out="$res"
+  fi
+  printf '%s' "$out"
 }
 
 _fw_reject_unsafe_path() {

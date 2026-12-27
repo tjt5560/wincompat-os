@@ -190,8 +190,20 @@ _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s
 
 
 def _scrub_user_path(text: object) -> str:
-    s = _USER_PATH_RE.sub(lambda m: (m.group(1) + "<redacted>") if m.group(1) else "/<user-dir>", str(text))
-    return _WIN_USER_PATH_RE.sub("<user-path>", s)
+    def _core(text: object) -> str:
+        s = _USER_PATH_RE.sub(lambda m: (m.group(1) + "<redacted>") if m.group(1) else "/<user-dir>", str(text))
+        return _WIN_USER_PATH_RE.sub("<user-path>", s)
+    out = _core(text)
+    if "%" in out:
+        def _pct_tok(m: re.Match[str]) -> str:
+            tok = m.group(0)
+            if "%" not in tok:
+                return tok
+            dec = re.sub(r"%([0-9A-Fa-f]{2})", lambda hm: chr(int(hm.group(1), 16)) if 0x21 <= int(hm.group(1), 16) <= 0x7E else hm.group(0), tok)
+            sub = _core(dec)
+            return sub if sub != dec else tok
+        out = re.sub(r"\S+", _pct_tok, out)
+    return out
 
 
 def _assert_writable_dir(dir_path: str, label: str = "output directory") -> None:

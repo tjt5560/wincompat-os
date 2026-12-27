@@ -70,8 +70,20 @@ _FAT_CHMOD_ERRNOS = frozenset(
 
 
 def _scrub_user_path(text: object) -> str:
-    out = _USER_PATH_RE.sub("/<user-dir>", str(text))
-    return _WIN_USER_PATH_RE.sub("/<user-dir>", out)
+    def _core(text: object) -> str:
+        out = _USER_PATH_RE.sub("/<user-dir>", str(text))
+        return _WIN_USER_PATH_RE.sub("/<user-dir>", out)
+    out = _core(text)
+    if "%" in out:
+        def _pct_tok(m: re.Match[str]) -> str:
+            tok = m.group(0)
+            if "%" not in tok:
+                return tok
+            dec = re.sub(r"%([0-9A-Fa-f]{2})", lambda hm: chr(int(hm.group(1), 16)) if 0x21 <= int(hm.group(1), 16) <= 0x7E else hm.group(0), tok)
+            sub = _core(dec)
+            return sub if sub != dec else tok
+        out = re.sub(r"\S+", _pct_tok, out)
+    return out
 
 
 def _best_effort_fchmod(fd: int, mode: int) -> None:

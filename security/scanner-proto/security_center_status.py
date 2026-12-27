@@ -81,7 +81,19 @@ _USER_PATH_RE = re.compile(
 
 
 def _scrub_user_path(text: object) -> str:
-    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+    def _core(text: object) -> str:
+        return _USER_PATH_RE.sub("/<user-dir>", str(text))
+    out = _core(text)
+    if "%" in out:
+        def _pct_tok(m: re.Match[str]) -> str:
+            tok = m.group(0)
+            if "%" not in tok:
+                return tok
+            dec = re.sub(r"%([0-9A-Fa-f]{2})", lambda hm: chr(int(hm.group(1), 16)) if 0x21 <= int(hm.group(1), 16) <= 0x7E else hm.group(0), tok)
+            sub = _core(dec)
+            return sub if sub != dec else tok
+        out = re.sub(r"\S+", _pct_tok, out)
+    return out
 
 
 def _open_regular_nofollow(path: str, max_bytes: int = MAX_CONFIG_BYTES) -> bytes:
@@ -581,16 +593,28 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 def redact_explanation_text(text: str) -> str:
     """Strip local user paths, removable-media usernames, emails, MAC/IP addresses, hostnames/serials, and secrets."""
-    out = str(text or "")
-    for pat in _SECRET_PATTERNS:
-        out = pat.sub("<redacted-secret>", out)
-    for pat in _HOME_PATH_PATTERNS:
-        out = pat.sub("<user-home>", out)
-    out = _EMAIL_PATTERN.sub("<redacted-email>", out)
-    out = _MAC_PATTERN.sub("<redacted-mac>", out)
-    out = _IPV4_PATTERN.sub("<redacted-ip>", out)
-    out = _IPV6_PATTERN.sub("<redacted-ip>", out)
-    out = _HOST_SERIAL_KV_PATTERN.sub(r"\1\2<redacted-id>", out)
+    def _core(text: object) -> str:
+        out = str(text or "")
+        for pat in _SECRET_PATTERNS:
+            out = pat.sub("<redacted-secret>", out)
+        for pat in _HOME_PATH_PATTERNS:
+            out = pat.sub("<user-home>", out)
+        out = _EMAIL_PATTERN.sub("<redacted-email>", out)
+        out = _MAC_PATTERN.sub("<redacted-mac>", out)
+        out = _IPV4_PATTERN.sub("<redacted-ip>", out)
+        out = _IPV6_PATTERN.sub("<redacted-ip>", out)
+        out = _HOST_SERIAL_KV_PATTERN.sub(r"\1\2<redacted-id>", out)
+        return out
+    out = _core(text)
+    if "%" in out:
+        def _pct_tok(m: re.Match[str]) -> str:
+            tok = m.group(0)
+            if "%" not in tok:
+                return tok
+            dec = re.sub(r"%([0-9A-Fa-f]{2})", lambda hm: chr(int(hm.group(1), 16)) if 0x21 <= int(hm.group(1), 16) <= 0x7E else hm.group(0), tok)
+            sub = _core(dec)
+            return sub if sub != dec else tok
+        out = re.sub(r"\S+", _pct_tok, out)
     return out
 
 
