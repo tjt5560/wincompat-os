@@ -76,7 +76,7 @@ class TestPeloaderKernel32ApiBatchContract(unittest.TestCase):
             self.assertEqual(rep.returncode, 0, rep.stderr)
             data = json.loads(rep.stdout)
             cov = data["coverage"]
-            self.assertEqual(cov["resolver_exports"], 51)
+            self.assertEqual(cov["resolver_exports"], 54)
             self.assertEqual(cov["implemented"], 9)
             self.assertEqual(cov["total"], 47)
             self.assertEqual(cov["missing"], 38)
@@ -84,9 +84,9 @@ class TestPeloaderKernel32ApiBatchContract(unittest.TestCase):
     def test_corpus_coverage_report_in_sync_and_improved(self) -> None:
         self.assertTrue(COVERAGE_DOC.is_file())
         doc = COVERAGE_DOC.read_text(encoding="utf-8")
-        self.assertIn("51-function M0 shim", doc)
+        self.assertIn("54-function M0 shim", doc)
         self.assertIn("676 resolved by M0 shim", doc)
-        self.assertIn("49 resolved by M0 shim", doc)
+        self.assertIn("52 resolved by M0 shim", doc)
         chk = subprocess.run(
             ["python3", str(COVERAGE_TOOL), "--check"],
             cwd=str(REPO_ROOT),
@@ -94,7 +94,41 @@ class TestPeloaderKernel32ApiBatchContract(unittest.TestCase):
             text=True,
             check=False,
         )
+        if self._missing_corpus(chk):
+            self.skipTest(chk.stderr.strip())
         self.assertEqual(chk.returncode, 0, f"corpus_coverage --check failed:\n{chk.stdout}\n{chk.stderr}")
+
+    @staticmethod
+    def _missing_corpus(result: subprocess.CompletedProcess) -> bool:
+        return result.returncode == 77 and any(
+            line.startswith("SKIP: no fetched corpus binaries found under ")
+            for line in result.stderr.splitlines()
+        )
+
+    def test_only_missing_corpus_is_skippable(self) -> None:
+        from unittest import mock
+
+        cases = (
+            (0, "", "pass"),
+            (77, "SKIP: no fetched corpus binaries found under kernel/boot/work\n", "skip"),
+            (77, "SKIP: loader not built (run make -C compat/peloader)\n", "fail"),
+            (77, "", "fail"),
+            (1, "corpus_coverage: report is stale\n", "fail"),
+            (1, "SKIP: no fetched corpus binaries found under kernel/boot/work\n", "fail"),
+            (2, "corpus_coverage: error: unsafe path\n", "fail"),
+        )
+        for code, stderr, expected in cases:
+            with self.subTest(code=code, stderr=stderr):
+                result = subprocess.CompletedProcess([], code, stdout="", stderr=stderr)
+                with mock.patch.object(subprocess, "run", return_value=result):
+                    if expected == "skip":
+                        with self.assertRaises(unittest.SkipTest):
+                            self.test_corpus_coverage_report_in_sync_and_improved()
+                    elif expected == "fail":
+                        with self.assertRaises(AssertionError):
+                            self.test_corpus_coverage_report_in_sync_and_improved()
+                    else:
+                        self.test_corpus_coverage_report_in_sync_and_improved()
 
 
 if __name__ == "__main__":

@@ -180,7 +180,8 @@ static void test_delay(void)
 {
     static const char *const names[] = {
         "PathFindFileNameA", "PathFindExtensionA", "PathIsRelativeW", "PathIsNetworkPathW",
-        "PathAppendW", "PathFileExistsW", "PathMatchSpecW"
+        "PathAppendW", "PathFileExistsW", "PathMatchSpecW",
+        "StrStrW", "StrStrIW", "StrRStrIW"
     };
     for (size_t k = 0; k < sizeof names / sizeof names[0]; k++) {
         synth s; build(&s);
@@ -230,6 +231,100 @@ static void test_delay(void)
     rc = pe_load(&img, &o, &l, err, sizeof err);
     CHECK(rc != 0);
     if (rc == 0) pe_unload(&l);
+}
+
+static W *exact_wide(const char *s)
+{
+    size_t n = strlen(s);
+    W *out = malloc((n + 1) * sizeof *out);
+    if (!out) exit(1);
+    for (size_t i = 0; i <= n; i++) out[i] = (unsigned char)s[i];
+    return out;
+}
+
+static void test_strings(void)
+{
+    W *(WINAPI *Find)(const W *, const W *) = res("SHLWAPI.dll", "StrStrW");
+    W *(WINAPI *FindI)(const W *, const W *) = res("SHLWAPI.dll", "StrStrIW");
+    W *(WINAPI *FindRI)(const W *, const W *, const W *) = res("SHLWAPI.dll", "StrRStrIW");
+    HANDLE (WINAPI *GetModule)(const char *) = res("kernel32.dll", "GetModuleHandleA");
+    void *(WINAPI *GetProc)(HANDLE, const char *) = res("kernel32.dll", "GetProcAddress");
+
+    W *s = exact_wide("One two ONE two");
+    W *n = exact_wide("two");
+    CHECK(Find(s, n) == s + 4);
+    CHECK(FindI(s, n) == s + 4);
+    CHECK(FindRI(s, NULL, n) == s + 12);
+    free(n);
+
+    n = exact_wide("one");
+    CHECK(Find(s, n) == NULL);
+    CHECK(FindI(s, n) == s);
+    CHECK(FindRI(s, NULL, n) == s + 8);
+    CHECK(FindRI(s, s + 15, n) == s + 8);
+    CHECK(FindRI(s, s + 8, n) == s + 8);
+    CHECK(FindRI(s, s + 7, n) == s);
+    CHECK(FindRI(s, s, n) == s);
+    free(n);
+
+    n = exact_wide("two");
+    CHECK(FindRI(s, s + 3, n) == NULL);
+    CHECK(FindRI(s, s + 4, n) == s + 4);
+    CHECK(FindRI(s + 5, s + 4, n) == NULL);
+    CHECK(FindRI(s + 5, s + 15, n) == s + 12);
+    free(n);
+
+    n = exact_wide("ONE two");
+    CHECK(Find(s, n) == s + 8);
+    CHECK(Find(s, s) == s);
+    CHECK(FindRI(s, NULL, s) == s);
+    free(n);
+
+    n = exact_wide("One two ONE two!");
+    CHECK(!Find(s, n) && !FindI(s, n) && !FindRI(s, NULL, n));
+    free(n);
+
+    W empty[] = {0};
+    CHECK(!Find(s, empty) && !FindI(s, empty) && !FindRI(s, NULL, empty));
+    CHECK(!Find(empty, s) && !FindI(empty, s) && !FindRI(empty, NULL, s));
+    CHECK(!Find(empty, empty) && !FindI(empty, empty) && !FindRI(empty, NULL, empty));
+    CHECK(!Find(NULL, s) && !FindI(NULL, s) && !FindRI(NULL, NULL, s));
+    CHECK(!Find(s, NULL) && !FindI(s, NULL) && !FindRI(s, NULL, NULL));
+
+    W overlap[] = {'A', 'a', 'A', 'a', 0};
+    W aa[] = {'a', 'A', 0};
+    CHECK(Find(overlap, aa) == overlap + 1);
+    CHECK(FindI(overlap, aa) == overlap);
+    CHECK(FindRI(overlap, NULL, aa) == overlap + 2);
+    CHECK(FindRI(overlap, overlap + 1, aa) == overlap + 1);
+
+    /* Latin, Greek, Cyrillic and fullwidth letters; surrogate pairs compare exactly. */
+    W uni[] = {0x00C9, 0x00FF, ' ', 0x03A3, 0x03A9, ' ', 0x0416, 0x042F, ' ',
+               0xFF21, ' ', 0xD83D, 0xDE00, 0};
+    W uni_n[] = {0x00E9, 0x0178, 0};
+    CHECK(!Find(uni, uni_n));
+    CHECK(FindI(uni, uni_n) == uni);
+    W greek[] = {0x03C2, 0x03C9, 0};
+    CHECK(FindI(uni, greek) == uni + 3);
+    W cyr[] = {0x0436, 0x044F, 0};
+    CHECK(FindRI(uni, NULL, cyr) == uni + 6);
+    W full[] = {0xFF41, 0};
+    CHECK(FindI(uni, full) == uni + 9);
+    W pair[] = {0xD83D, 0xDE00, 0};
+    CHECK(Find(uni, pair) == uni + 11);
+    CHECK(FindRI(uni, NULL, pair) == uni + 11);
+    W mul[] = {0x00D7, 0}, div[] = {0x00F7, 0};
+    CHECK(!FindI(mul, div));
+    W dotless[] = {0x0131, 0}, ii[] = {'I', 0};
+    CHECK(!FindI(dotless, ii));
+    free(s);
+
+    HANDLE m = GetModule("shlwapi.dll");
+    CHECK(GetProc(m, "StrStrW") == (void *)(uintptr_t)Find);
+    CHECK(GetProc(m, "StrStrIW") == (void *)(uintptr_t)FindI);
+    CHECK(GetProc(m, "StrRStrIW") == (void *)(uintptr_t)FindRI);
+    CHECK(win32_resolve("shlwapi.dll", "strstriw", 0, 0) == NULL);
+    CHECK(win32_resolve("kernel32.dll", "StrStrW", 0, 0) == NULL);
 }
 
 int main(void)
@@ -368,6 +463,7 @@ int main(void)
     CHECK(win32_resolve("shlwapi.dll", "pathappendw", 0, 0) == NULL);
     CHECK(win32_resolve("shlwapi.dll", NULL, 219, 1) == NULL);
 
+    test_strings();
     test_delay();
     printf("test_win32_shlwapi: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

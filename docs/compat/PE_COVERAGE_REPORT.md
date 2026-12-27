@@ -9,7 +9,7 @@ make -C compat/peloader && python3 compat/peloader/tools/corpus_coverage.py --wr
 ```
 
 This is a static report of what each binary asks of the platform. "implemented" counts imports
-that the 51-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
+that the 54-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
 The apps themselves are verified by the Wine guest checks (`kernel/boot/guest/wcos-wine-tests.sh`
 and `docs/compat/COMPATIBILITY_STATUS.md`).
 
@@ -17,9 +17,9 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 
 - Entries parsed: 25/25 (skipped: 0, parse errors: 0)
 - Total ordinary imports: 15176 (676 resolved by M0 shim); total delay imports: 231
-- Delay imports with a matching M0 shim: 8/231 (static match; the loader binds delay imports at load time for x86-64 images and rejects unresolved ones unless --lenient is used)
+- Delay imports with a matching M0 shim: 12/231 (static match; the loader binds delay imports at load time for x86-64 images and rejects unresolved ones unless --lenient is used)
 - Unique imported DLLs: 113
-- Unique imported Win32 APIs: 10721 (49 resolved by M0 shim)
+- Unique imported Win32 APIs: 10721 (52 resolved by M0 shim)
 
 ## Per-binary import and directory summary
 
