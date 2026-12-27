@@ -218,6 +218,7 @@ class SystemCheckCompareSafetyContractTest(unittest.TestCase):
                     "Security (security_check)": ("Failed", "Passed", "Changed"),
                     "USB interface drivers": ("Unknown", "Unknown", "Unknown"),
             "PCI device drivers": ("Unknown", "Unknown", "Unknown"),
+            "Audio card drivers": ("Unknown", "Unknown", "Unknown"),
                 })
 
     def test_02_missing_and_skipped_checks_are_unknown(self):
@@ -261,6 +262,7 @@ class SystemCheckCompareSafetyContractTest(unittest.TestCase):
             "old_check": ("Passed", "Unknown", "Unknown"),
             "USB interface drivers": ("Unknown", "Unknown", "Unknown"),
             "PCI device drivers": ("Unknown", "Unknown", "Unknown"),
+            "Audio card drivers": ("Unknown", "Unknown", "Unknown"),
         })
 
     def test_03_legacy_reports_and_duplicate_checks(self):

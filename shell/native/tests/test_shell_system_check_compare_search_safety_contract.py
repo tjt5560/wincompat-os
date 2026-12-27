@@ -229,9 +229,9 @@ class SystemCheckCompareSearchSafetyContractTest(unittest.TestCase):
         new = "new_check: saved Unknown, current Warning — Unknown"
         old = "old_check: saved Passed, current Unknown — Unknown"
         everything = {
-            "All": [security, hardware, sleep, new, old, "USB interface drivers: saved Unknown, current Unknown — Unknown", "PCI device drivers: saved Unknown, current Unknown — Unknown"],
+            "All": [security, hardware, sleep, new, old, "USB interface drivers: saved Unknown, current Unknown — Unknown", "PCI device drivers: saved Unknown, current Unknown — Unknown", "Audio card drivers: saved Unknown, current Unknown — Unknown"],
             "Changed": [security],
-            "Unknown": [sleep, new, old, "USB interface drivers: saved Unknown, current Unknown — Unknown", "PCI device drivers: saved Unknown, current Unknown — Unknown"],
+            "Unknown": [sleep, new, old, "USB interface drivers: saved Unknown, current Unknown — Unknown", "PCI device drivers: saved Unknown, current Unknown — Unknown", "Audio card drivers: saved Unknown, current Unknown — Unknown"],
         }
         cases = {
             "": everything,

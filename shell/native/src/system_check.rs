@@ -553,7 +553,86 @@ fn parse_pci_device_drivers(val: &Value) -> Option<Vec<PciDeviceDriver>> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioCardDriver {
+    pub card: String,
+    pub driver: Option<String>,
+}
+
+fn parse_audio_card_drivers(val: &Value) -> Option<Vec<AudioCardDriver>> {
+    let peripherals = nested(val, &["details", "peripherals"])?;
+    let audio = obj_get(peripherals, "audio")?;
+    for section in [peripherals, audio] {
+        if let Some(status) = obj_get(section, "status") {
+            if matches!(
+                val_str(status),
+                Some("skip" | "skipped" | "not_installed" | "unknown")
+            ) {
+                return None;
+            }
+        }
+        if obj_get(section, "available").is_some_and(|v| val_bool(v) != Some(true)) {
+            return None;
+        }
+    }
+    if let Some(parent) = nested(val, &["checks", "peripherals"]) {
+        let status = obj_get(parent, "status").and_then(val_str)?;
+        CheckVerdict::parse_strict(status)?;
+    }
+    if let Some(items) = obj_get(val, "checks")
+        .or_else(|| obj_get(val, "items"))
+        .and_then(val_arr)
+    {
+        for item in items {
+            if obj_get(item, "id").and_then(val_str) == Some("peripherals") {
+                let status = obj_get(item, "status")
+                    .or_else(|| obj_get(item, "verdict"))
+                    .and_then(val_str)?;
+                CheckVerdict::parse_strict(status)?;
+            }
+        }
+    }
+    let cards = obj_get(audio, "cards").and_then(val_arr)?;
+    if cards.len() > 512 {
+        return None;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut result = Vec::new();
+    for item in cards {
+        let card = obj_get(item, "card").and_then(val_str)?;
+        let number = card.strip_prefix("card")?;
+        if number.is_empty() || number.len() > 10 || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if !seen.insert(card) {
+            return None;
+        }
+        let driver = match obj_get(item, "driver")? {
+            Value::Null => None,
+            Value::Str(driver) => {
+                if driver.is_empty()
+                    || driver.chars().count() > 128
+                    || driver
+                        .chars()
+                        .any(|c| c.is_control() || c == '/' || c == '\\' || c == '%' || c == '&')
+                    || text::clean(driver, 128) != *driver
+                {
+                    return None;
+                }
+                Some(driver.clone())
+            }
+            _ => return None,
+        };
+        result.push(AudioCardDriver {
+            card: card.to_string(),
+            driver,
+        });
+    }
+    Some(result)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckSummary {
+    pub audio_card_drivers: Option<Vec<AudioCardDriver>>,
     pub usb_interface_drivers: Option<Vec<UsbInterfaceDriver>>,
     pub pci_device_drivers: Option<Vec<PciDeviceDriver>>,
     pub driver_readiness: Option<DriverReadinessView>,
@@ -1130,6 +1209,7 @@ fn adapt_launcher_report(
     Ok(SystemCheckSummary {
         usb_interface_drivers: parse_usb_interface_drivers(val),
         pci_device_drivers: parse_pci_device_drivers(val),
+        audio_card_drivers: parse_audio_card_drivers(val),
         driver_readiness,
         overall,
         pii_scrubbed: true,
@@ -1249,6 +1329,7 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
     Ok(SystemCheckSummary {
         usb_interface_drivers: parse_usb_interface_drivers(&val),
         pci_device_drivers: parse_pci_device_drivers(&val),
+        audio_card_drivers: parse_audio_card_drivers(&val),
         driver_readiness,
         overall,
         pii_scrubbed,

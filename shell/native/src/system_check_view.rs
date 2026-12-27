@@ -513,7 +513,7 @@ fn usb_comparison_rows(
     device_comparison_rows(
         saved.usb_interface_drivers.as_deref(),
         current.usb_interface_drivers.as_deref(),
-        false,
+        DeviceKind::Usb,
     )
 }
 
@@ -535,13 +535,52 @@ fn pci_comparison_rows(
                 .collect::<Vec<_>>()
         })
     };
-    device_comparison_rows(convert(saved).as_deref(), convert(current).as_deref(), true)
+    device_comparison_rows(
+        convert(saved).as_deref(),
+        convert(current).as_deref(),
+        DeviceKind::Pci,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeviceKind {
+    Usb,
+    Pci,
+    Audio,
+}
+
+fn audio_comparison_rows(
+    saved: &SystemCheckSummary,
+    current: &SystemCheckSummary,
+) -> Vec<ComparisonRow> {
+    let convert = |summary: &SystemCheckSummary| {
+        summary.audio_card_drivers.as_ref().map(|cards| {
+            cards
+                .iter()
+                .map(|card| {
+                    let number = card.card.strip_prefix("card").unwrap_or(&card.card);
+                    crate::system_check::UsbInterfaceDriver {
+                        vendor: format!("{:02}{}", number.len(), number),
+                        product: number.to_string(),
+                        interface: String::new(),
+                        interface_class: String::new(),
+                        driver: card.driver.clone(),
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    device_comparison_rows(
+        convert(saved).as_deref(),
+        convert(current).as_deref(),
+        DeviceKind::Audio,
+    )
 }
 
 fn device_comparison_rows(
     saved: Option<&[crate::system_check::UsbInterfaceDriver]>,
     current: Option<&[crate::system_check::UsbInterfaceDriver]>,
-    pci: bool,
+    kind: DeviceKind,
 ) -> Vec<ComparisonRow> {
     use std::borrow::Cow;
     let left = usb_groups(saved.unwrap_or(&[]));
@@ -560,22 +599,14 @@ fn device_comparison_rows(
         });
     };
     if keys.is_empty() {
-        let value = |known| {
-            Cow::Borrowed(if known && pci {
-                "No PCI devices"
-            } else if known {
-                "No USB interfaces"
-            } else {
-                "Unknown"
-            })
+        let (title, empty) = match kind {
+            DeviceKind::Usb => ("USB interface drivers", "No USB interfaces"),
+            DeviceKind::Pci => ("PCI device drivers", "No PCI devices"),
+            DeviceKind::Audio => ("Audio card drivers", "No audio cards"),
         };
+        let value = |known| Cow::Borrowed(if known { empty } else { "Unknown" });
         push(
-            if pci {
-                "PCI device drivers"
-            } else {
-                "USB interface drivers"
-            }
-            .to_string(),
+            title.to_string(),
             value(saved_known),
             value(current_known),
             if saved_known && current_known {
@@ -588,10 +619,12 @@ fn device_comparison_rows(
     }
     for key in &keys {
         let (vendor, product, interface, class) = *key;
-        let mut label = if pci {
-            format!("PCI {interface}, vendor {vendor}, device {product}")
-        } else {
-            format!("USB vendor {vendor}, product {product}, interface {interface}")
+        let mut label = match kind {
+            DeviceKind::Usb => {
+                format!("USB vendor {vendor}, product {product}, interface {interface}")
+            }
+            DeviceKind::Pci => format!("PCI {interface}, vendor {vendor}, device {product}"),
+            DeviceKind::Audio => format!("Audio card {product}"),
         };
         let ambiguous = keys.iter().any(|other| {
             *other != *key && other.0 == *vendor && other.1 == *product && other.2 == *interface
@@ -712,6 +745,7 @@ fn compare_summaries(
     // Device driver bindings are informational and do not affect the overall status.
     checks.extend(usb_comparison_rows(saved, current));
     checks.extend(pci_comparison_rows(saved, current));
+    checks.extend(audio_comparison_rows(saved, current));
     SystemCheckComparison {
         overall: comparison_row(
             "Overall status".to_string(),

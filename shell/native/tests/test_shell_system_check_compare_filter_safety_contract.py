@@ -221,6 +221,7 @@ class SystemCheckCompareFilterSafetyContractTest(unittest.TestCase):
             "old_check: saved Passed, current Unknown — Unknown",
             "USB interface drivers: saved Unknown, current Unknown — Unknown",
             "PCI device drivers: saved Unknown, current Unknown — Unknown",
+            "Audio card drivers: saved Unknown, current Unknown — Unknown",
         ]
         for mode in ("default", "acknowledged", "declined"):
             with self.subTest(mode=mode):
@@ -239,22 +240,23 @@ class SystemCheckCompareFilterSafetyContractTest(unittest.TestCase):
     def test_02_empty_filters_keep_overall_status(self):
         report = self.legacy([("gpu", "pass"), ("audio", "pass")])
         out = self.run_view(report, report)
-        self.assertEqual(len(out["All"]["rows"]), 4)
+        self.assertEqual(len(out["All"]["rows"]), 5)
         self.assertEqual(out["Changed"]["rows"], [])
         self.assertEqual(out["Changed"]["empty"], ["No changed checks match this filter."])
-        self.assertEqual(out["Unknown"]["rows"], ["USB interface drivers: saved Unknown, current Unknown — Unknown", "PCI device drivers: saved Unknown, current Unknown — Unknown"])
+        self.assertEqual(out["Unknown"]["rows"], ["USB interface drivers: saved Unknown, current Unknown — Unknown", "PCI device drivers: saved Unknown, current Unknown — Unknown", "Audio card drivers: saved Unknown, current Unknown — Unknown"])
         self.assertEqual(out["Unknown"]["empty"], [])
         for result in out.values():
             self.assertEqual(
                 result["overall"],
                 "Overall status: saved Passed, current Passed — Unchanged",
             )
-        # With known USB and PCI data and no unknown checks, the Unknown filter is empty.
+        # With known USB, PCI, and audio data and no unknown checks, the Unknown filter is empty.
         complete = self.legacy([("gpu", "pass"), ("modules_and_firmware", "pass")])
         complete["details"] = {"modules_and_firmware": {"usb_interface_drivers": {
             "available": True, "informational": True,
             "interfaces": [], "unbound_interfaces": [],
         }, "pci_devices": []}}
+        complete["details"]["peripherals"] = {"audio": {"present": True, "card_count": 0, "cards": []}}
         out = self.run_view(complete, complete)
         self.assertEqual(out["Unknown"]["rows"], [])
         self.assertEqual(out["Unknown"]["empty"], ["No unknown checks match this filter."])
@@ -276,6 +278,7 @@ class SystemCheckCompareFilterSafetyContractTest(unittest.TestCase):
             "Sleep and power (sleep_check): saved Unknown, current Unknown — Unknown",
             "USB interface drivers: saved Unknown, current Unknown — Unknown",
             "PCI device drivers: saved Unknown, current Unknown — Unknown",
+            "Audio card drivers: saved Unknown, current Unknown — Unknown",
         ])
         self.assertEqual(
             out["Unknown"]["overall"],

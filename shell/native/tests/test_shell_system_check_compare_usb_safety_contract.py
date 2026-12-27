@@ -263,6 +263,7 @@ class SystemCheckCompareUsbSafetyContractTest(unittest.TestCase):
         ])
         for item in (saved, current):
             item["details"]["modules_and_firmware"]["pci_devices"] = []
+            item["details"]["peripherals"] = {"audio": {"present": True, "card_count": 0, "cards": []}}
         changed = [
             "USB vendor 1234, product 5678, interface 1.0: saved driver_a, current driver_b — Changed",
             "USB vendor 1234, product 5678, interface 1.2: saved No driver, current new_driver — Changed",
