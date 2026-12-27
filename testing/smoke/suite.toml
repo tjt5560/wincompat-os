@@ -103,10 +103,50 @@ tags = ["slow", "kernel", "boot"]
 timeout = 600
 
 [[test]]
-name = "security.scanner-proto"
-cmd = "security/scanner-proto/tests/smoke.sh"
+name = "security.scanner-proto.fuzz-broker-config"
+cmd = "testing/smoke/scanner_split.sh fuzz-broker-config"
 requires = ["python3"]
-expect_stdout = ["security.scanner-proto smoke OK", "WCOS_EICAR_Test_File", "scanner_unit OK", "fault_injection OK", "quarantine_hardening OK", "archive_scan OK", "broker_engine OK", "sandbox_drop OK", "seccomp_filter OK", "guest_payload OK", "broker_caps OK", "dbus_broker OK", "verdict_cache_exclusions OK", "behavioural_rules OK", "behavioural_cli OK", "event_consumer OK", "amsi_stub OK", "dbus_amsi OK", "security_center_status OK", "offline_bundle OK", "offline_e2e_status OK", "crash_rollback OK", "crash_rollback_integration OK", "behavioural_dbus_integration OK", "config_reload OK", "app_id_lookup OK", "not_ready OK", "dbus_fake_broker OK", "broker_unit OK", "fuzz_rules OK", "fuzz_archive OK", "fuzz_ipc OK", "fuzz_broker_config OK", "definitions_update OK", "update_check OK", "update_install OK", "rust_verifier_backend OK", "fuzz_manifest OK", "fuzz_event_consumer OK", "fuzz_amsi_stub OK", "fuzz_offline_bundle OK", "firewall_unit OK", "fuzz_fw_policy OK", "boot_firewall_offline OK"]
+expect_stdout = ["scanner_unit OK", "broker_engine OK", "seccomp_filter OK", "broker_caps OK", "dbus_amsi OK", "offline_bundle OK", "crash_rollback OK", "app_id_lookup OK", "not_ready OK", "fuzz_rules OK", "fuzz_broker_config OK"]
+tags = ["fast", "security"]
+timeout = 180
+
+[[test]]
+name = "security.scanner-proto.dbus-broker"
+cmd = "testing/smoke/scanner_split.sh dbus-broker"
+requires = ["python3"]
+expect_stdout = ["fault_injection OK", "dbus_broker OK"]
+tags = ["fast", "security"]
+timeout = 180
+
+[[test]]
+name = "security.scanner-proto.update-install"
+cmd = "testing/smoke/scanner_split.sh update-install"
+requires = ["python3"]
+expect_stdout = ["quarantine_hardening OK", "archive_scan OK", "guest_payload OK", "crash_rollback_integration OK", "behavioural_dbus_integration OK", "config_reload OK", "update_install OK", "rust_verifier_backend OK", "fuzz_amsi_stub OK"]
+tags = ["fast", "security"]
+timeout = 180
+
+[[test]]
+name = "security.scanner-proto.update-check"
+cmd = "testing/smoke/scanner_split.sh update-check"
+requires = ["python3"]
+expect_stdout = ["sandbox_drop OK", "behavioural_rules OK", "behavioural_cli OK", "event_consumer OK", "dbus_fake_broker OK", "fuzz_ipc OK", "definitions_update OK", "update_check OK", "fuzz_event_consumer OK", "firewall_unit OK"]
+tags = ["fast", "security"]
+timeout = 180
+
+[[test]]
+name = "security.scanner-proto.fuzz-manifest"
+cmd = "testing/smoke/scanner_split.sh fuzz-manifest"
+requires = ["python3"]
+expect_stdout = ["verdict_cache_exclusions OK", "amsi_stub OK", "security_center_status OK", "offline_e2e_status OK", "broker_unit OK", "fuzz_archive OK", "fuzz_manifest OK", "fuzz_offline_bundle OK", "fuzz_fw_policy OK", "boot_firewall_offline OK"]
+tags = ["fast", "security"]
+timeout = 180
+
+[[test]]
+name = "security.scanner-proto.eicar"
+cmd = "testing/smoke/scanner_split.sh eicar"
+requires = ["python3"]
+expect_stdout = ["security.scanner-proto smoke OK", "WCOS_EICAR_Test_File"]
 tags = ["fast", "security"]
 timeout = 180
 
@@ -10596,5 +10636,14 @@ cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/test
 timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.scanner-split-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/contracts/test_scanner_split_contract.py"
+timeout = 60
+timeout_sec = 60
+tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]

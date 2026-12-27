@@ -8,7 +8,7 @@ Verifies without running QEMU or touching Compat's corpus:
      and generate-release-notes.sh) and wired into testing/smoke/suite.toml.
   2. Every sub-suite marker printed by security/scanner-proto/tests/smoke.sh
      (including CrashLoopGuard and behavioural rules integration tests) is
-     asserted in security.scanner-proto's expect_stdout in testing/smoke/suite.toml.
+     asserted across the split security.scanner-proto.* entries' expect_stdout in testing/smoke/suite.toml.
 """
 import pathlib
 import re
@@ -65,8 +65,9 @@ class PreviewReadinessTests(unittest.TestCase):
         self.assertIn("security.scanner-proto smoke OK", markers)
 
         tests = load_suite_by_name()
-        self.assertIn("security.scanner-proto", tests)
-        expected = set(tests["security.scanner-proto"].get("expect_stdout", []))
+        split = [t for name, t in tests.items() if name.startswith("security.scanner-proto.")]
+        self.assertTrue(split, "no split security.scanner-proto entries registered")
+        expected = {m for t in split for m in t.get("expect_stdout", [])}
         missing = [m for m in markers if m not in expected]
         self.assertEqual(missing, [], f"markers in smoke.sh missing from suite.toml: {missing}")
 

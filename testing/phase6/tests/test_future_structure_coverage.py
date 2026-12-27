@@ -946,6 +946,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.archive-extract-preview-safety-contract",
         "kernel.guest-security-status-install-contract",
         "security.event-consumer-cli-contract",
+        "testing.scanner-split-contract",
         "kernel.desktop-security-status-staging-contract",
         "kernel.desktop-archive-hook-staging-contract",
         "security.security-center-install-check-contract",
