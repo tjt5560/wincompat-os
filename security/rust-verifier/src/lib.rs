@@ -238,7 +238,11 @@ pub fn scrub_user_path(text: &str) -> String {
             && (i == 0
                 || bytes.get(i.saturating_sub(1)).is_none_or(|&b| {
                     !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-                }))
+                })
+                || bytes
+                    .get(..i)
+                    .and_then(|pfx| pfx.get(pfx.len().checked_sub(16)?..))
+                    .is_some_and(|tail| tail.eq_ignore_ascii_case(b"file://localhost")))
         {
             match bytes.get(i.saturating_add(5)) {
                 Some(&b'/') => {
@@ -391,5 +395,11 @@ mod boundary_tests {
         assert!(bare.contains("/rootfs/etc/fstab"));
         assert!(bare.contains("/root-cert.pem"));
         assert_eq!(scrub_user_path("/root"), "/<user-dir>");
+        let uri = scrub_user_path("file://localhost/root/secret.txt file://localhost/root file://localhost/rootfs/etc/fstab file://localhost/root-cert.pem");
+        assert!(!uri.contains("localhost/root/"));
+        assert!(!uri.contains("localhost/root "));
+        assert!(uri.contains("file://localhost/<user-dir>"));
+        assert!(uri.contains("file://localhost/rootfs/etc/fstab"));
+        assert!(uri.contains("file://localhost/root-cert.pem"));
     }
 }
