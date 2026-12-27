@@ -21,6 +21,10 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 </details>
 
+## 2026-12-27 (Sunday)
+
+- 12:19 AM ET · Security — Closed the percent-encoded backslash user-path PII gap (`/home%5C<user>/x`, `/home%5c<user>/x`, `%5Chome%5C<user>%5Cx`, `file:///%5Croot%5Csecret.txt`, `/home%255C<user>/x`) across all 49 Security Python scrubbers (51 functions), both shell scrubbers (`install-extras.sh`, `firewall/guest/common.sh`), and `security/rust-verifier/src/{lib,error}.rs` by adding a per-token backslash-to-slash fallback after iterative percent decoding while preserving `/rootfs`, `/root-cert.pem`, `/%5Crootfs`, and `/rootfs%5Cetc` verbatim, with standalone negative contract `security/scanner-proto/tests/test_security_encoded_backslash_path_pii_contract.py` (f8717db4).
+
 ## 2026-12-26 (Saturday)
 - 11:52 PM ET · Compat — Completed the 23:50 EST host-only double-encoded path PII-scrubbing wave (`370e633a`, zero QEMU, zero network): upgraded token-level percent-decode-on-match wrappers to bounded 3-pass printable-ASCII decoding across all 3 Compat C scrubbers (`compat/peloader/src/win32.c`, `compat/peloader/src/main.c`, `compat/apps/helpers/wcos-wintext.c`) and all 35 Compat Python scrubbers (including `compat/apps/compat_report.py` `redact_text` and `compat/apps/crash_explainer.py` `scrub_pii`), redacting double-encoded user paths and `file:///%2572oot/...` URIs while preserving `/rootfs`, `/root-cert.pem`, their double-encoded forms, and `100%2525 ok` unchanged, backed by standalone contract `compat/peloader/tests/test_compat_double_encoded_path_pii_negative_contract.py`.
 
