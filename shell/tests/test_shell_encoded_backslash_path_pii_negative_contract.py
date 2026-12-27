@@ -12,6 +12,7 @@ import ast
 import importlib.util
 import pathlib
 import re
+import subprocess
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -188,6 +189,98 @@ class ShellEncodedBackslashPathPiiNegativeContractTest(unittest.TestCase):
                     f"{rel} missing required encoded-backslash marker {marker!r}",
                 )
 
+
+    def test_wcos_desktop_session_scrubber_redacts_percent_encoded_paths(self) -> None:
+        session = REPO / "shell" / "session" / "wcos-desktop-session"
+        self.assertTrue(session.is_file(), "missing shell/session/wcos-desktop-session")
+        fn_src = subprocess.check_output(
+            ["sed", "-n", "/^scrub_user_path()/,/^}/p", str(session)],
+            text=True,
+        )
+        self.assertIn("scrub_user_path()", fn_src)
+
+        def run_scrub(sample: str) -> str:
+            res = subprocess.run(
+                ["sh", "-eu", "-c", f'{fn_src}\nscrub_user_path "$1"', "sh", sample],
+                capture_output=True,
+                text=True,
+                check=True,
+                env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"},
+            )
+            return res.stdout
+
+        encoded_home_cases = (
+            "/home%2falice/x",
+            "/home%2Falice/x",
+            "/home%5calice%5cx",
+            "/home%5Calice/x",
+            "%5Chome%5Calice%5Cx",
+            "/home%255Calice/x",
+            "/home%252falice/x",
+            "C:%5CUsers%5Calice%5Cx",
+            "open /home%5calice%5cx failed",
+        )
+        for sample in encoded_home_cases:
+            out = run_scrub(sample)
+            self.assertIn(
+                "/<user-dir>",
+                out,
+                f"wcos-desktop-session failed to redact {sample!r} -> {out!r}",
+            )
+            self.assertNotIn(
+                "alice",
+                out.lower(),
+                f"wcos-desktop-session leaked username in {sample!r} -> {out!r}",
+            )
+
+        encoded_root_cases = (
+            "/root%2Fsecret.txt",
+            "/root%2fsecret.txt",
+            "/root%5csecret.txt",
+            "/root%5Csecret.txt",
+            "/root%255csecret.txt",
+            "/root%252fsecret.txt",
+            "file:///root%2Fsecret.txt",
+            "file:///root%5csecret.txt",
+            "file:///%5Croot%5Csecret.txt",
+            "%5Croot%5Csecret.txt",
+            "%5Croot",
+        )
+        for sample in encoded_root_cases:
+            out = run_scrub(sample)
+            self.assertIn(
+                "/<user-dir>",
+                out,
+                f"wcos-desktop-session failed to redact {sample!r} -> {out!r}",
+            )
+            self.assertNotIn(
+                "secret.txt",
+                out.lower(),
+                f"wcos-desktop-session leaked root subpath in {sample!r} -> {out!r}",
+            )
+
+        for sample in PRESERVE_CASES + (r"/rootfs\etc",):
+            out = run_scrub(sample)
+            self.assertEqual(
+                out,
+                sample,
+                f"wcos-desktop-session altered control {sample!r} -> {out!r}",
+            )
+
+        mixed = (
+            "A=/home%2falice/x B=/home%5calice%5cx C=/root%2Fsecret.txt "
+            "D=/root%5csecret.txt E=/rootfs F=/root-cert.pem G=/rootfs%5Cetc "
+            "H=/%5Crootfs"
+        )
+        mixed_out = run_scrub(mixed)
+        self.assertNotIn("alice", mixed_out.lower(), f"mixed leaked alice: {mixed_out!r}")
+        self.assertNotIn(
+            "secret.txt", mixed_out.lower(), f"mixed leaked secret.txt: {mixed_out!r}"
+        )
+        self.assertIn("E=/rootfs", mixed_out)
+        self.assertIn("F=/root-cert.pem", mixed_out)
+        self.assertIn("G=/rootfs%5Cetc", mixed_out)
+        self.assertIn("H=/%5Crootfs", mixed_out)
 
 if __name__ == "__main__":
     unittest.main()

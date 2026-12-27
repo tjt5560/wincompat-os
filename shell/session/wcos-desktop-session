@@ -16,7 +16,8 @@ umask 077
 scrub_user_path() {
     _raw="$1"
     if command -v sed >/dev/null 2>&1; then
-        printf '%s' "$_raw" | sed -E -e 's#([/\\]+(home|Users|run[/\\]media|media|mnt))[/\\][^/\\[:space:]'"'"'"]+#/<user-dir>#gI' -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]'"'"'"]+#/<user-dir>#gI' -e 's#([/\\]+root)([/\\][^[:space:]'"'"'"]*)?($|[[:space:]'"'"'"])#/<user-dir>\3#gI'
+        _sep='([/\\]|%(25)*2[fF]|%(25)*5[cC])'
+        printf '%s' "$_raw" | sed -E             -e "s#(${_sep}+(home|Users|run${_sep}media|media|mnt))${_sep}[^/\\[:space:]'\"]+/#/<user-dir>/#gI"             -e "s#(${_sep}+(home|Users|run${_sep}media|media|mnt))${_sep}[^/\\[:space:]'\"]+#/<user-dir>#gI"             -e "s#[A-Za-z]:${_sep}+Users${_sep}+[^/\\[:space:]'\"]+#/<user-dir>#gI"             -e "s#(${_sep}+root)(${_sep}[^[:space:]'\"]*)?(\$|[[:space:]'\"])#/<user-dir>\7#gI"
     else
         printf '%s' "$_raw"
     fi
