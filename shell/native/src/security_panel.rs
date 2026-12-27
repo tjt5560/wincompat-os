@@ -196,6 +196,36 @@ impl SecurityPanel {
                 self.body.append(&plain_label("wcos-app-note", dropped));
             }
         }
+        if let Some(section) = app_permissions::from_env() {
+            self.body
+                .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            self.body
+                .append(&plain_label("wcos-app-name", "App permissions (read-only)"));
+            match section {
+                app_permissions::Section::Error(message) => {
+                    self.body.append(&plain_label("wcos-app-note", message));
+                }
+                app_permissions::Section::Apps(apps) => {
+                    if apps.is_empty() {
+                        self.body.append(&plain_label(
+                            "wcos-app-note",
+                            "No apps have recorded permissions. Unlisted apps are denied access.",
+                        ));
+                    }
+                    for app in apps {
+                        let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                        card.add_css_class("wcos-tray-card");
+                        card.append(&plain_label("wcos-app-name", &app.title));
+                        card.append(&plain_label("wcos-app-note", &app.allowed));
+                        card.append(&plain_label("wcos-app-note", &app.denied));
+                        if let Some(ask) = &app.ask {
+                            card.append(&plain_label("wcos-app-note", ask));
+                        }
+                        self.body.append(&card);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -350,6 +380,320 @@ fn should_close_on_key(key: gdk::Key) -> bool {
     key == gdk::Key::Escape
 }
 
+// BEGIN app permissions reader
+mod app_permissions {
+    use std::collections::BTreeSet;
+    use std::fs::{self, OpenOptions};
+    use std::io::Read;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::path::{Component, Path};
+
+    use crate::json::Value;
+
+    pub const MAX_BYTES: u64 = 64 * 1024;
+    const MAX_APPS: usize = 1024;
+    pub const DEGRADED: &str =
+        "Error: App permissions are unavailable because the permissions data is degraded. No permissions are shown.";
+    pub const MALFORMED: &str =
+        "Error: App permissions could not be read because the security status report is missing or invalid. No permissions are shown.";
+
+    const CAPABILITIES: [(&str, &str); 10] = [
+        ("microphone", "Microphone"),
+        ("camera", "Camera"),
+        ("screen_capture", "Screen capture"),
+        ("network", "Network"),
+        ("documents", "Documents"),
+        ("downloads", "Downloads"),
+        ("pictures", "Pictures"),
+        ("removable_drives", "Removable drives"),
+        ("usb_hid", "USB input devices"),
+        ("autostart", "Start automatically"),
+    ];
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct App {
+        pub title: String,
+        pub allowed: String,
+        pub denied: String,
+        pub ask: Option<String>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Section {
+        Apps(Vec<App>),
+        Error(&'static str),
+    }
+
+    fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+        match v {
+            Value::Obj(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn req<'a>(v: &'a Value, key: &str) -> Result<&'a Value, ()> {
+        get(v, key).ok_or(())
+    }
+
+    fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, ()> {
+        match req(v, key)? {
+            Value::Str(s) => Ok(s.as_str()),
+            _ => Err(()),
+        }
+    }
+
+    fn array<'a>(v: &'a Value, key: &str) -> Result<&'a [Value], ()> {
+        match req(v, key)? {
+            Value::Arr(a) => Ok(a.as_slice()),
+            _ => Err(()),
+        }
+    }
+
+    fn ensure(condition: bool) -> Result<(), ()> {
+        if condition {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
+    fn expect_value(v: &Value, key: &str, expected: Value) -> Result<(), ()> {
+        ensure(req(v, key)? == &expected)
+    }
+
+    fn text_is(v: &Value, key: &str, expected: &str) -> Result<(), ()> {
+        ensure(string(v, key)? == expected)
+    }
+
+    fn valid_id(id: &str) -> bool {
+        let mut bytes = id.bytes();
+        let Some(first) = bytes.next() else {
+            return false;
+        };
+        id.len() <= 96
+            && (first.is_ascii_lowercase() || first.is_ascii_digit())
+            && bytes.all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+            })
+    }
+
+    fn joined(prefix: &str, items: &[&str]) -> String {
+        if items.is_empty() {
+            format!("{prefix}: None")
+        } else {
+            format!("{prefix}: {}", items.join(", "))
+        }
+    }
+
+    fn parse_apps(root: &Value, p: &Value) -> Result<Vec<App>, ()> {
+        text_is(root, "schema", "wcos.security_center.status.v1")?;
+        expect_value(root, "schema_version", Value::Int(Some(1)))?;
+        expect_value(root, "telemetry_enabled", Value::Bool(false))?;
+        expect_value(root, "network_io", Value::Bool(false))?;
+        ensure(matches!(
+            string(root, "overall")?,
+            "protected" | "attention" | "degraded"
+        ))?;
+        text_is(p, "status", "ok")?;
+        expect_value(p, "read_only", Value::Bool(true))?;
+        expect_value(p, "fail_closed", Value::Bool(false))?;
+        text_is(p, "reason", "")?;
+
+        let summary = req(p, "summary")?;
+        text_is(summary, "schema", "wcos-app-permissions-v1")?;
+        expect_value(summary, "schema_version", Value::Int(Some(1)))?;
+        expect_value(summary, "telemetry_enabled", Value::Bool(false))?;
+        text_is(summary, "default_policy", "deny")?;
+        let caps = array(summary, "capabilities")?;
+        ensure(caps.len() == CAPABILITIES.len())?;
+        for (actual, (key, _)) in caps.iter().zip(CAPABILITIES.iter()) {
+            ensure(matches!(actual, Value::Str(s) if s == key))?;
+        }
+
+        let apps = array(summary, "apps")?;
+        ensure(apps.len() <= MAX_APPS)?;
+        let mut ids = BTreeSet::new();
+        let mut grants = BTreeSet::new();
+        let mut out = Vec::with_capacity(apps.len());
+        for app in apps {
+            let id = string(app, "app_id")?;
+            ensure(valid_id(id) && ids.insert(id))?;
+            let name = string(app, "display_name")?;
+            ensure(
+                !name.trim().is_empty()
+                    && name.chars().count() <= 128
+                    && !name.chars().any(char::is_control),
+            )?;
+            let name = crate::text::clean(name, 128);
+            ensure(!name.is_empty())?;
+            ensure(matches!(
+                string(app, "origin")?,
+                "linux" | "wine" | "system"
+            ))?;
+            ensure(matches!(req(app, "updated_unix")?, Value::Int(Some(n)) if *n >= 0))?;
+            let states = req(app, "capabilities")?;
+            match states {
+                Value::Obj(fields) => ensure(fields.len() == CAPABILITIES.len())?,
+                _ => return Err(()),
+            }
+            let mut allowed = Vec::new();
+            let mut denied = Vec::new();
+            let mut ask = Vec::new();
+            for (key, label) in CAPABILITIES {
+                match string(states, key)? {
+                    "allow" => {
+                        allowed.push(label);
+                        grants.insert((id, key));
+                    }
+                    "deny" => denied.push(label),
+                    "ask" => ask.push(label),
+                    _ => return Err(()),
+                }
+            }
+            out.push(App {
+                title: format!("{name} ({id})"),
+                allowed: joined("Allowed", &allowed),
+                denied: joined("Denied", &denied),
+                ask: if ask.is_empty() {
+                    None
+                } else {
+                    Some(joined("Ask first", &ask))
+                },
+            });
+        }
+
+        let listed = array(p, "granted_permissions")?;
+        let mut reported = BTreeSet::new();
+        for grant in listed {
+            let id = string(grant, "app_id")?;
+            let cap = string(grant, "capability")?;
+            ensure(reported.insert((id, cap)))?;
+        }
+        ensure(reported == grants)?;
+        let count = i64::try_from(grants.len()).map_err(|_| ())?;
+        expect_value(p, "granted_count", Value::Int(Some(count)))?;
+        Ok(out)
+    }
+
+    /// Older reports without `app_permissions` keep their existing display.
+    pub fn parse_report(text: &str) -> Option<Section> {
+        let Ok(root @ Value::Obj(_)) = crate::json::parse(text) else {
+            return Some(Section::Error(MALFORMED));
+        };
+        let mut permission_problem = false;
+        let mut bad_reasons = false;
+        if let Some(reasons) = get(&root, "reasons") {
+            match reasons {
+                Value::Arr(items) => {
+                    for item in items {
+                        match item {
+                            Value::Str(s) => {
+                                if s.starts_with("app_permissions") {
+                                    permission_problem = true;
+                                }
+                            }
+                            _ => bad_reasons = true,
+                        }
+                    }
+                }
+                _ => bad_reasons = true,
+            }
+        }
+        let Some(p) = get(&root, "app_permissions") else {
+            return if permission_problem {
+                Some(Section::Error(DEGRADED))
+            } else {
+                None
+            };
+        };
+        if permission_problem || string(p, "status") == Ok("degraded") {
+            return Some(Section::Error(DEGRADED));
+        }
+        if bad_reasons || get(&root, "reasons").is_none() {
+            return Some(Section::Error(MALFORMED));
+        }
+        Some(match parse_apps(&root, p) {
+            Ok(apps) => Section::Apps(apps),
+            Err(()) => Section::Error(MALFORMED),
+        })
+    }
+
+    fn read_report(path: &Path) -> Option<String> {
+        let s = path.to_str()?;
+        if s.trim().is_empty() || s.len() > 4096 || s.chars().any(char::is_control) {
+            return None;
+        }
+        if path.components().any(|c| matches!(c, Component::ParentDir))
+            || s.replace('\\', "/").split('/').any(|seg| seg == "..")
+        {
+            return None;
+        }
+        let vfs = format!("/{}", s.trim_start_matches('/'));
+        for prefix in ["/dev", "/proc", "/sys"] {
+            if vfs == prefix
+                || vfs
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            {
+                return None;
+            }
+        }
+        for anc in path.ancestors().skip(1) {
+            if anc.as_os_str().is_empty() || anc == Path::new("/") {
+                break;
+            }
+            let meta = fs::symlink_metadata(anc).ok()?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return None;
+            }
+        }
+        let meta = fs::symlink_metadata(path).ok()?;
+        if !meta.file_type().is_file() || meta.len() > MAX_BYTES {
+            return None;
+        }
+        const O_NOFOLLOW: i32 = 0x20000;
+        const O_NONBLOCK: i32 = 0x800;
+        const O_CLOEXEC: i32 = 0x80000;
+        const O_NOCTTY: i32 = 0x100;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+            .open(path)
+            .ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || (meta.permissions().mode() & 0o444) == 0 || meta.len() > MAX_BYTES {
+            return None;
+        }
+        let mut buf = Vec::new();
+        file.take(MAX_BYTES + 1).read_to_end(&mut buf).ok()?;
+        if u64::try_from(buf.len()).ok()? > MAX_BYTES {
+            return None;
+        }
+        let text = String::from_utf8(buf).ok()?;
+        if text.contains('\0') {
+            return None;
+        }
+        Some(text)
+    }
+
+    pub fn load(path: &Path) -> Option<Section> {
+        match read_report(path) {
+            Some(text) => parse_report(&text),
+            None => Some(Section::Error(MALFORMED)),
+        }
+    }
+
+    pub fn from_env() -> Option<Section> {
+        let value = std::env::var_os("WCOS_SECURITY_STATUS_FILE")?;
+        match value.to_str() {
+            Some(s) if s.trim().is_empty() => None,
+            Some(s) => load(Path::new(s)),
+            None => Some(Section::Error(MALFORMED)),
+        }
+    }
+}
+// END app permissions reader
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,5 +820,21 @@ mod tests {
         assert!(msg2.contains("Fail-closed protection defaults"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn app_permissions_legacy_and_invalid_reports() {
+        assert_eq!(app_permissions::parse_report(r#"{"engine":"ready"}"#), None);
+        assert_eq!(
+            app_permissions::parse_report("{broken"),
+            Some(app_permissions::Section::Error(app_permissions::MALFORMED))
+        );
+        assert_eq!(
+            app_permissions::parse_report(r#"{"app_permissions":null}"#),
+            Some(app_permissions::Section::Error(app_permissions::MALFORMED))
+        );
+        assert_eq!(
+            app_permissions::parse_report(r#"{"app_permissions":{"status":"degraded"}}"#),
+            Some(app_permissions::Section::Error(app_permissions::DEGRADED))
+        );
     }
 }
