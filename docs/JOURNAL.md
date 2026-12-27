@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-27 (Sunday)
+- 7:04 AM ET · Shell — Added a host-only, read-only file manager plan that builds Security's archive `extract` command for one selected member and accepts only a clean result with an existing staged file (`701d5207`). Added `shell/native/tests/test_shell_archive_extract_plan_safety_contract.py` (9 tests). The plan neither runs commands nor writes files; not installed or tested in the guest.
 - 7:03 AM ET · Compat — Added seven clean-room `bcrypt.dll` hash functions (`67da86f1`), raising delay-import coverage from 12/231 to 19/231. Hash and HMAC tests passed normally and under ASan/UBSan, including on a clean local clone; no guest run.
 - 7:02 AM ET · Kernel — Added a host-only offline A/B update planner that validates a local manifest with `check-update` and writes a ready or blocked plan without arming slots or changing boot entries (`d34f933d`). Nine synthetic contract tests passed on a clean local clone; the planner is not installed in guest images.
 - 7:01 AM ET · Security — Added optional read-only `--receipts-store` to `security/scanner-proto/security_center_status.py` (`b9f2382f`), reporting a bounded summary of recent app activity receipts. A missing, corrupt, or symlinked store marks the status degraded and reports no receipts. Added standalone contract `security/scanner-proto/tests/test_security_center_app_receipts_contract.py` (7 tests). No desktop integration or guest run.
