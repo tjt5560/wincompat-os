@@ -79,11 +79,38 @@ def _make_minimal_rootfs(root: Path) -> None:
         "etc/wcos/security/open-gate.json": b'{"enabled": false}\n',
         "usr/libexec/wcos/wcos-run-helper": b"#!/bin/sh\necho run-helper\n",
         "usr/libexec/wcos/wcos-shell": b"#!/bin/sh\necho shell\n",
+        "usr/libexec/wcos/archive_scan_hook.py": b"# fake desktop security file\n",
+        "usr/libexec/wcos/wcos_security_status_publisher.py": b"# fake desktop security file\n",
+        "etc/systemd/system/wcos-security-status.service": b"# fake desktop security file\n",
+        "usr/lib/tmpfiles.d/wcos-security-status.conf": b"# fake desktop security file\n",
+        "etc/systemd/system/wcos-desktop.service": b"# fake desktop security file\n",
+        "etc/wcos/security/broker.json": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/rules/hashes.json": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/rules/wcos-test.yar": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/amsi_stub.py": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/app_permissions.py": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/app_receipts.py": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/archive_scan.py": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/behavioural_cli.py": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/behavioural_rules.py": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/crash_rollback.py": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/definitions.py": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/engine_worker.py": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/ipc.py": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/quarantine.py": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/sandbox.py": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/security_center_status.py": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/wcos_broker.py": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/wcos_dbus.py": b"# fake desktop security file\n",
+        "usr/lib/wcos/security/wcos_scan.py": b"# fake desktop security file\n",
     }
     for rel, content in files.items():
         dst = root / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(content)
+    link = root / "etc/systemd/system/multi-user.target.wants/wcos-security-status.service"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to("/etc/systemd/system/wcos-security-status.service")
 
 
 def _make_valid_firmware_bundle(fw_dir: Path) -> None:

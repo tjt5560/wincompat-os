@@ -46,13 +46,16 @@ def _run_cli(script: pathlib.Path, args: list[str]) -> subprocess.CompletedProce
 
 
 def _make_minimal_rootfs(mod, rootfs: pathlib.Path) -> None:
-    for _name, guest_path, _required in mod.COMPONENT_SPECS:
+    for _name, guest_path, _required in mod.COMPONENT_SPECS + mod.DESKTOP_SECURITY_SPECS:
         target = rootfs / guest_path.lstrip("/")
         target.parent.mkdir(parents=True, exist_ok=True)
         if _name == "wcos-open-gate-config":
             target.write_text('{"enabled": false}\n', encoding="utf-8")
         else:
             target.write_text("placeholder\n", encoding="utf-8")
+    link = rootfs / mod.DESKTOP_SECURITY_LINK.lstrip("/")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(mod.DESKTOP_SECURITY_LINK_TARGET)
 
 
 class BaremetalSleepHistoryGpuProbeAndManifestEdgeCasesTest(unittest.TestCase):

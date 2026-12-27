@@ -60,6 +60,13 @@ def _make_fake_rootfs(
         dest = root / guest_path.lstrip("/")
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(content)
+    for _, guest_path, _ in build_manifest.DESKTOP_SECURITY_SPECS:
+        dest = root / guest_path.lstrip("/")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"# fake desktop security file\n")
+    link = root / build_manifest.DESKTOP_SECURITY_LINK.lstrip("/")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(build_manifest.DESKTOP_SECURITY_LINK_TARGET)
     return payloads
 
 

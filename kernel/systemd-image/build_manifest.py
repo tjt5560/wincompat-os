@@ -3,7 +3,8 @@
 """Generate and verify reproducible build manifests and input pins for WCOS desktop images.
 
 Records SHA-256 hashes and sizes for staged desktop components (wcos-shell,
-wcos-explorer, wcos-open-gate, open-gate.json, wcos-open, desktop_metadata.py, wcos-hung.exe),
+wcos-explorer, wcos-open-gate, open-gate.json, wcos-open, desktop_metadata.py, wcos-hung.exe,
+archive scanning and desktop security status publishing),
 alongside the image and kernel digests, without wall-clock timestamps or
 host-specific paths.
 """
@@ -40,6 +41,32 @@ COMPONENT_SPECS: tuple[tuple[str, str, bool], ...] = (
     ("wcos-shell", "/usr/libexec/wcos/wcos-shell", True),
 )
 
+
+# Desktop security files are recorded only by new desktop manifests. Older
+# manifests omit this marker and remain verifiable against their original files.
+DESKTOP_SECURITY_VERSION = 1
+DESKTOP_SECURITY_RULES = "/usr/lib/wcos/security/rules"
+DESKTOP_SECURITY_LINK = "/etc/systemd/system/multi-user.target.wants/wcos-security-status.service"
+DESKTOP_SECURITY_LINK_TARGET = "/etc/systemd/system/wcos-security-status.service"
+DESKTOP_SECURITY_MODULES = (
+    "amsi_stub", "app_permissions", "app_receipts", "archive_scan",
+    "behavioural_cli", "behavioural_rules", "crash_rollback", "definitions",
+    "engine_worker", "ipc", "quarantine", "sandbox", "security_center_status",
+    "wcos_broker", "wcos_dbus", "wcos_scan",
+)
+DESKTOP_SECURITY_SPECS: tuple[tuple[str, str, bool], ...] = (
+    ("archive-scan-hook", "/usr/libexec/wcos/archive_scan_hook.py", True),
+    ("security-status-publisher", "/usr/libexec/wcos/wcos_security_status_publisher.py", True),
+    ("security-status-service", "/etc/systemd/system/wcos-security-status.service", True),
+    ("security-status-tmpfiles", "/usr/lib/tmpfiles.d/wcos-security-status.conf", True),
+    ("desktop-service", "/etc/systemd/system/wcos-desktop.service", True),
+    ("security-broker-config", "/etc/wcos/security/broker.json", True),
+    ("security-rule:hashes.json", DESKTOP_SECURITY_RULES + "/hashes.json", True),
+    ("security-rule:wcos-test.yar", DESKTOP_SECURITY_RULES + "/wcos-test.yar", True),
+) + tuple(
+    ("security-module:" + name, "/usr/lib/wcos/security/" + name + ".py", True)
+    for name in DESKTOP_SECURITY_MODULES
+)
 
 USER_PATH_PII_RE = re.compile(
     r"""(?i)([/\\](?:home|Users|run[/\\]media|media|mnt)[/\\]|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+|(?:(?<=file://localhost)|(?<![A-Za-z0-9_]))[/\\]root(?:[/\\][^/\s'"\\,;]*|(?![A-Za-z0-9_-]))"""
@@ -419,6 +446,40 @@ def check_manifest_pins(manifest_path: pathlib.Path, pins_path: pathlib.Path) ->
     return errors
 
 
+def _desktop_security_rules(rootfs: pathlib.Path) -> dict[str, str]:
+    directory = _resolve_in_rootfs(rootfs, DESKTOP_SECURITY_RULES)
+    if not directory.is_dir():
+        raise ManifestError(f"missing security rules directory ({DESKTOP_SECURITY_RULES})")
+    rules: dict[str, str] = {}
+
+    def fail(exc: OSError) -> None:
+        raise ManifestError(f"cannot read security rules directory: {exc}") from exc
+
+    for base, dirs, files in os.walk(directory, followlinks=False, onerror=fail):
+        base_path = pathlib.Path(base)
+        for name in dirs:
+            if (base_path / name).is_symlink():
+                raise ManifestError(f"symlinked directory in security rules: {_redact_user_path(str(base_path / name))}")
+        for name in files:
+            path = base_path / name
+            relative = path.relative_to(directory).as_posix()
+            guest_path = DESKTOP_SECURITY_RULES + "/" + relative
+            target = _resolve_in_rootfs(rootfs, guest_path)
+            if not stat.S_ISREG(os.lstat(target).st_mode):
+                raise ManifestError(f"not a regular security rule file: {guest_path}")
+            rules["security-rule:" + relative] = guest_path
+    return rules
+
+
+def _check_desktop_security_link(rootfs: pathlib.Path) -> None:
+    # Check parent directories without rejecting the final symlink itself.
+    parent, _, name = DESKTOP_SECURITY_LINK.rpartition("/")
+    directory = _resolve_in_rootfs(rootfs, parent)
+    link = directory / name
+    if not link.is_symlink() or os.readlink(link) != DESKTOP_SECURITY_LINK_TARGET:
+        raise ManifestError(f"missing or unexpected security status service link ({DESKTOP_SECURITY_LINK})")
+
+
 def build_manifest(
     rootfs: pathlib.Path,
     *,
@@ -475,6 +536,27 @@ def build_manifest(
             entry["enabled"] = _parse_open_gate_enabled(target)
         components[name] = entry
 
+    security_rules: dict[str, str] = {}
+    if wcos_desktop:
+        security_rules = _desktop_security_rules(rootfs)
+        security_specs = list(DESKTOP_SECURITY_SPECS)
+        known = {name for name, _, _ in security_specs}
+        security_specs.extend(
+            (name, path, True) for name, path in sorted(security_rules.items()) if name not in known
+        )
+        for name, guest_path, _ in security_specs:
+            target = _resolve_in_rootfs(rootfs, guest_path)
+            if not target.exists():
+                raise ManifestError(f"missing required component {name} ({guest_path})")
+            digest, size_bytes, _ = _hash_regular_file(target)
+            components[name] = {
+                "guest_path": guest_path,
+                "present": True,
+                "sha256": digest,
+                "size_bytes": size_bytes,
+            }
+        _check_desktop_security_link(rootfs)
+
     manifest: dict[str, Any] = {
         "components": components,
         "schema_version": SCHEMA_VERSION,
@@ -486,6 +568,9 @@ def build_manifest(
             "wcos_wine": wcos_wine,
         },
     }
+
+    if wcos_desktop:
+        manifest["desktop_security_version"] = DESKTOP_SECURITY_VERSION
 
     if image is not None:
         if image.is_symlink():
@@ -631,6 +716,68 @@ def verify_manifest(
                     errors.append(f"{name}: enabled mismatch ({actual_enabled!r} != {rec.get('enabled')!r})")
             except ManifestError as exc:
                 errors.append(f"{name}: {exc}")
+
+    security_names = {name for name, _, _ in DESKTOP_SECURITY_SPECS}
+    has_security_records = any(
+        isinstance(name, str) and (
+            name in security_names or name.startswith(("security-rule:", "security-module:"))
+        )
+        for name in comps
+    )
+    if "desktop_security_version" in recorded or has_security_records:
+        version = recorded.get("desktop_security_version")
+        if type(version) is not int or version != DESKTOP_SECURITY_VERSION:
+            errors.append(f"unsupported or missing desktop_security_version: {version!r}")
+        elif variant.get("wcos_desktop") is not True:
+            errors.append("desktop security records require a desktop variant")
+        else:
+            security_specs_by_name = {name: path for name, path, _ in DESKTOP_SECURITY_SPECS}
+            actual_rules: dict[str, str] | None
+            try:
+                actual_rules = _desktop_security_rules(rootfs)
+            except (ManifestError, OSError) as exc:
+                actual_rules = None
+                errors.append(str(exc))
+            for name in comps:
+                if isinstance(name, str) and name.startswith("security-rule:") and name not in security_specs_by_name:
+                    relative = name[len("security-rule:"):]
+                    parts = relative.split("/")
+                    if (not relative or "\\" in relative or "\x00" in relative
+                            or any(part in ("", ".", "..") for part in parts)):
+                        errors.append(f"{name}: unsafe security rule path")
+                        continue
+                    security_specs_by_name[name] = DESKTOP_SECURITY_RULES + "/" + relative
+            if actual_rules is not None:
+                for name in sorted(set(actual_rules) - set(security_specs_by_name)):
+                    errors.append(f"{name}: unrecorded security rule ({actual_rules[name]})")
+            for name, guest_path in security_specs_by_name.items():
+                rec = comps.get(name)
+                if not isinstance(rec, dict):
+                    errors.append(f"missing component record: {name}")
+                    continue
+                if rec.get("guest_path") != guest_path:
+                    errors.append(f"{name}: unexpected guest_path {rec.get('guest_path')!r} != {guest_path!r}")
+                    continue
+                if rec.get("present") is not True:
+                    errors.append(f"{name}: required desktop security component is not recorded as present")
+                    continue
+                try:
+                    target = _resolve_in_rootfs(rootfs, guest_path)
+                    if not target.exists():
+                        errors.append(f"{name}: missing in rootfs ({guest_path})")
+                        continue
+                    actual_sha, actual_size, _ = _hash_regular_file(target)
+                except (ManifestError, OSError) as exc:
+                    errors.append(f"{name}: {exc}")
+                    continue
+                if actual_sha != rec.get("sha256"):
+                    errors.append(f"{name}: sha256 mismatch ({actual_sha} != {rec.get('sha256')})")
+                if type(rec.get("size_bytes")) is not int or actual_size != rec.get("size_bytes"):
+                    errors.append(f"{name}: size mismatch ({actual_size} != {rec.get('size_bytes')})")
+            try:
+                _check_desktop_security_link(rootfs)
+            except (ManifestError, OSError) as exc:
+                errors.append(str(exc))
 
     if image is not None:
         rec_img = recorded.get("image")
