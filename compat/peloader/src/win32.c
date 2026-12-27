@@ -124,6 +124,29 @@ static int win32_is_root_boundary(unsigned char c)
              (c >= '0' && c <= '9') || c == '_' || c == '-');
 }
 
+static int win32_is_file_uri_authority_end(const char *base, const char *s)
+{
+    const char *p = s;
+    while (p > base) {
+        unsigned char c = (unsigned char)p[-1];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+            p--;
+        } else {
+            break;
+        }
+    }
+    if (p - base < 7) return 0;
+    const char *f = p - 7;
+    static const char scheme[7] = "file://";
+    for (size_t i = 0; i < 7; i++) {
+        unsigned char a = (unsigned char)f[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+        if (a != (unsigned char)scheme[i]) return 0;
+    }
+    return 1;
+}
+
 static void win32_scrub_text(const char *src, char *out, size_t outsz)
 {
     if (!out || outsz == 0) return;
@@ -134,7 +157,7 @@ static void win32_scrub_text(const char *src, char *out, size_t outsz)
     size_t pos = 0;
     while (*s && pos + 1 < outsz) {
         int matched = 0;
-        if (s == src || win32_is_path_delim((unsigned char)s[-1]) || s[-1] == '(' || s[-1] == '[' || s[-1] == '{' || s[-1] == ':') {
+        if (s == src || win32_is_path_delim((unsigned char)s[-1]) || s[-1] == '(' || s[-1] == '[' || s[-1] == '{' || s[-1] == ':' || win32_is_file_uri_authority_end(src, s)) {
             unsigned char d0 = (unsigned char)s[0];
             if (((d0 >= 'A' && d0 <= 'Z') || (d0 >= 'a' && d0 <= 'z')) && s[1] == ':' &&
                 (s[2] == '\\' || s[2] == '/')) {

@@ -444,12 +444,36 @@ static int is_path_sep_or_delim(unsigned char c)
            c == '\'' || c == '"' || c == ')';
 }
 
+static int is_file_uri_authority_end(const char *base, const char *s)
+{
+    const char *p = s;
+    while (p > base) {
+        unsigned char c = (unsigned char)p[-1];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+            p--;
+        } else {
+            break;
+        }
+    }
+    if (p - base < 7) return 0;
+    const char *f = p - 7;
+    static const char scheme[7] = "file://";
+    for (size_t i = 0; i < 7; i++) {
+        unsigned char a = (unsigned char)f[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+        if (a != (unsigned char)scheme[i]) return 0;
+    }
+    return 1;
+}
+
 static int is_prefix_boundary(const char *base, const char *s)
 {
     if (s == base) return 1;
     unsigned char prev = (unsigned char)s[-1];
     return prev == '/' || prev == '\\' || prev == ' ' || prev == '\t' || prev == '\'' ||
-           prev == '"' || prev == '(' || prev == '[' || prev == '{' || prev == ':';
+           prev == '"' || prev == '(' || prev == '[' || prev == '{' || prev == ':' ||
+           is_file_uri_authority_end(base, s);
 }
 
 static int is_root_boundary(unsigned char c)
