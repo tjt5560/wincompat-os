@@ -661,12 +661,132 @@ def _build_legal_review_checklist(
     return checklist
 
 
+def _collect_firmware_licenses(firmware_root: str | Path) -> dict[str, Any]:
+    """Collect staged firmware license documents for pending human legal review."""
+    import importlib.util
+
+    helper_path = Path(__file__).resolve().parent / "firmware_license_audit.py"
+    spec = importlib.util.spec_from_file_location("_wcos_source_offer_firmware", helper_path)
+    if spec is None or spec.loader is None:
+        raise SourceOfferAuditError("firmware_root", "cannot load firmware audit helpers")
+    fw = importlib.util.module_from_spec(spec)
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(fw)
+    finally:
+        sys.dont_write_bytecode = previous
+
+    tree = None
+    try:
+        raw = os.fspath(firmware_root)
+        tree = fw.Tree(raw)
+        manifest_info, data = tree.read(fw.MANIFEST, fw.MAX_DOC, collect=True)
+        manifest = fw.strict_json(data)
+        if not isinstance(manifest, dict) or manifest.get("schema") != fw.SCHEMA:
+            raise SourceOfferAuditError("firmware_root", "invalid or unsupported firmware manifest")
+
+        def doc_path(value: Any, kind: str) -> str:
+            if value is None or value == "":
+                raise SourceOfferAuditError("firmware_root", f"missing firmware {kind} file")
+            rel = fw.relative(value)
+            if rel == "FIRMWARE_MANIFEST.json" or rel.split("/")[:2] == ["lib", "firmware"]:
+                raise SourceOfferAuditError("firmware_root", f"invalid firmware {kind} file")
+            return fw.LIC + "/" + rel
+
+        whence = doc_path(manifest.get("whence_file"), "WHENCE")
+        categories = manifest.get("categories")
+        if not isinstance(categories, dict) or not categories:
+            raise SourceOfferAuditError("firmware_root", "firmware manifest has no categories")
+        licenses: set[str] = set()
+        for category, entries in categories.items():
+            if category not in fw.ALLOWED or not isinstance(entries, list) or not entries:
+                raise SourceOfferAuditError("firmware_root", "invalid firmware manifest category")
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    raise SourceOfferAuditError("firmware_root", "invalid firmware manifest entry")
+                fw.relative(entry.get("path"))
+                license_path = doc_path(entry.get("license_file"), "license")
+                if license_path == whence:
+                    raise SourceOfferAuditError("firmware_root", "WHENCE cannot also serve as a firmware license")
+                licenses.add(license_path)
+
+        problems: list[Any] = []
+        found = tree.walk(fw.LIC, problems.append)
+        if problems:
+            problem = problems[0]
+            raise SourceOfferAuditError(
+                "firmware_root",
+                _scrub_user_path(f"{problem.code}: {problem.path}: {problem.message}"),
+            )
+
+        files = []
+        for path in sorted(licenses | {whence} | (set(found) - {fw.MANIFEST})):
+            info, content = tree.read(path, fw.MAX_DOC, collect=True)
+            try:
+                text = content.decode("utf-8")
+            except UnicodeDecodeError:
+                raise SourceOfferAuditError(
+                    "firmware_root", f"firmware license document is not UTF-8: {_scrub_user_path(path)}"
+                ) from None
+            if not text.strip():
+                raise SourceOfferAuditError(
+                    "firmware_root", f"empty firmware license document: {_scrub_user_path(path)}"
+                )
+            if "\x00" in text:
+                raise SourceOfferAuditError(
+                    "firmware_root", f"invalid firmware license document: {_scrub_user_path(path)}"
+                )
+            kind = "whence" if path == whence else "license"
+            files.append({
+                "path": _scrub_user_path(path),
+                "kind": kind,
+                "sha256": info["sha256"],
+                "size_bytes": info["size"],
+                "declared": path == whence or path in licenses,
+                "status": "PENDING_HUMAN_SIGNOFF",
+            })
+        current, _ = tree.read(fw.MANIFEST, fw.MAX_DOC)
+        if current != manifest_info:
+            raise SourceOfferAuditError("firmware_root", "firmware manifest changed during the audit")
+        return {
+            "id": "GATE2-FIRMWARE-01",
+            "component": "firmware",
+            "spdx": "NOASSERTION",
+            "category": "firmware_licenses",
+            "automated_check_passed": True,
+            "human_signoff_required": True,
+            "status": "PENDING_HUMAN_SIGNOFF",
+            "review_status": "pending_human_review",
+            "redistribution_approved": False,
+            "evidence": f"{fw.MANIFEST} sha256={manifest_info['sha256']}",
+            "firmware_manifest": {
+                "path": fw.MANIFEST,
+                "sha256": manifest_info["sha256"],
+            },
+            "files": files,
+            "remediation": "Review the staged firmware licenses and WHENCE and complete human legal sign-off before redistribution.",
+        }
+    except fw.AuditError as exc:
+        raise SourceOfferAuditError(
+            "firmware_root", _scrub_user_path(f"{exc.code}: {exc.path}: {exc.message}")
+        ) from None
+    except (OSError, ValueError, UnicodeError, RecursionError) as exc:
+        raise SourceOfferAuditError(
+            "firmware_root", f"cannot read staged firmware license documents: {_scrub_user_path(exc)}"
+        ) from None
+    finally:
+        if tree is not None:
+            tree.close()
+
+
 def run_source_offer_audit(
     repo_root: Path,
     *,
     source_offer_manifest: Path | None = None,
     out_path: Path | None = None,
     checklist_out_path: Path | None = None,
+    firmware_root: str | Path | None = None,
 ) -> dict[str, Any]:
     _check_safe_path(repo_root, "repo_root")
     if not repo_root.is_dir():
@@ -677,6 +797,16 @@ def run_source_offer_audit(
         _check_safe_path(out_path, "out_path")
     if checklist_out_path is not None:
         _check_safe_path(checklist_out_path, "checklist_out_path")
+
+    firmware_item = None
+    if firmware_root is not None:
+        firmware_item = _collect_firmware_licenses(firmware_root)
+        staged = Path(os.path.abspath(os.fspath(firmware_root)))
+        for output in (out_path, checklist_out_path):
+            if output is not None:
+                target = Path(os.path.abspath(os.fspath(output)))
+                if target == staged or staged in target.parents:
+                    raise SourceOfferAuditError("out_path", "output must not be written inside the firmware root")
 
     repo_root = repo_root.resolve()
     redist_doc = _check_redistribution_doc(repo_root)
@@ -704,6 +834,12 @@ def run_source_offer_audit(
     checklist = _build_legal_review_checklist(
         redist_doc, linux_info, wine_info, gtk4_info, manifest_info
     )
+
+    if firmware_item is not None:
+        checklist["items"].append(firmware_item)
+        checklist.pop("checklist_sha256", None)
+        canon = json.dumps(checklist, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        checklist["checklist_sha256"] = _sha256_bytes(canon)
 
     doc: dict[str, Any] = {
         "schema": SCHEMA,
@@ -750,6 +886,11 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional atomic 0600 legal-review checklist JSON output path",
     )
+    ap.add_argument(
+        "--firmware-root",
+        default=None,
+        help="Optional staged root whose firmware licenses and WHENCE are added to the legal-review checklist",
+    )
     ap.add_argument("--json", action="store_true")
     os.umask(0o077)
     args = ap.parse_args(argv)
@@ -768,6 +909,7 @@ def main(argv: list[str] | None = None) -> int:
                 if args.checklist_out is not None
                 else None
             ),
+            **({"firmware_root": args.firmware_root} if args.firmware_root is not None else {}),
         )
     except Exception as exc:
         print(f"PHASE6-SOURCE-OFFER-AUDIT: FAIL ({_scrub_user_path(exc)})", file=sys.stderr)
