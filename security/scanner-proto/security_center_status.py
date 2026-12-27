@@ -89,7 +89,12 @@ def _scrub_user_path(text: object) -> str:
             tok = m.group(0)
             if "%" not in tok:
                 return tok
-            dec = re.sub(r"%([0-9A-Fa-f]{2})", lambda hm: chr(int(hm.group(1), 16)) if 0x21 <= int(hm.group(1), 16) <= 0x7E else hm.group(0), tok)
+            dec = tok
+            for _ in range(3):
+                nxt = re.sub(r"%([0-9A-Fa-f]{2})", lambda hm: chr(int(hm.group(1), 16)) if 0x21 <= int(hm.group(1), 16) <= 0x7E else hm.group(0), dec)
+                if nxt == dec:
+                    break
+                dec = nxt
             sub = _core(dec)
             return sub if sub != dec else tok
         out = re.sub(r"\S+", _pct_tok, out)
@@ -611,7 +616,12 @@ def redact_explanation_text(text: str) -> str:
             tok = m.group(0)
             if "%" not in tok:
                 return tok
-            dec = re.sub(r"%([0-9A-Fa-f]{2})", lambda hm: chr(int(hm.group(1), 16)) if 0x21 <= int(hm.group(1), 16) <= 0x7E else hm.group(0), tok)
+            dec = tok
+            for _ in range(3):
+                nxt = re.sub(r"%([0-9A-Fa-f]{2})", lambda hm: chr(int(hm.group(1), 16)) if 0x21 <= int(hm.group(1), 16) <= 0x7E else hm.group(0), dec)
+                if nxt == dec:
+                    break
+                dec = nxt
             sub = _core(dec)
             return sub if sub != dec else tok
         out = re.sub(r"\S+", _pct_tok, out)

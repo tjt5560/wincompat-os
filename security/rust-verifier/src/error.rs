@@ -326,5 +326,12 @@ mod tests {
         assert!(!enc.contains("%72oot/"));
         assert!(enc.contains("file:///%72ootfs/etc/fstab"));
         assert!(enc.contains("/%72oot-cert.pem"));
+        let dbl = scrub_user_paths("/home%252Falice/x /home%252falice/x %252Fhome%252Falice/x file:///%2572oot/secret.txt %252Frootfs/etc/os-release file:///%2572ootfs/etc/os-release %252Froot-cert.pem 100%2525 ok");
+        assert!(!dbl.to_ascii_lowercase().contains("alice"));
+        assert!(!dbl.contains("%2572oot/"));
+        assert!(dbl.contains("%252Frootfs/etc/os-release"));
+        assert!(dbl.contains("file:///%2572ootfs/etc/os-release"));
+        assert!(dbl.contains("%252Froot-cert.pem"));
+        assert!(dbl.contains("100%2525 ok"));
     }
 }

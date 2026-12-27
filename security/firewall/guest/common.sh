@@ -38,21 +38,29 @@ _fw_scrub_path() {
         tok="${BASH_REMATCH[1]}"
         rest="${BASH_REMATCH[2]}"
         if [[ "$tok" == *%* ]]; then
-          dec=""
-          t="$tok"
-          while [[ "$t" =~ ^([^%]*)%([0-9A-Fa-f]{2})(.*)$ ]]; do
-            dec+="${BASH_REMATCH[1]}"
-            hex="${BASH_REMATCH[2]}"
-            t="${BASH_REMATCH[3]}"
-            val=$((16#$hex))
-            if [ "$val" -ge 33 ] && [ "$val" -le 126 ]; then
-              printf -v ch "\\x$hex"
-              dec+="$ch"
-            else
-              dec+="%$hex"
+          dec="$tok"
+          local _pass nxt
+          for _pass in 1 2 3; do
+            nxt=""
+            t="$dec"
+            while [[ "$t" =~ ^([^%]*)%([0-9A-Fa-f]{2})(.*)$ ]]; do
+              nxt+="${BASH_REMATCH[1]}"
+              hex="${BASH_REMATCH[2]}"
+              t="${BASH_REMATCH[3]}"
+              val=$((16#$hex))
+              if [ "$val" -ge 33 ] && [ "$val" -le 126 ]; then
+                printf -v ch "\\x$hex"
+                nxt+="$ch"
+              else
+                nxt+="%$hex"
+              fi
+            done
+            nxt+="$t"
+            if [ "$nxt" = "$dec" ]; then
+              break
             fi
+            dec="$nxt"
           done
-          dec+="$t"
           sub=$(printf '%s' "$dec" | "$sed_bin" -E "$sed_expr")
           if [ "$sub" != "$dec" ]; then
             res+="$sub"

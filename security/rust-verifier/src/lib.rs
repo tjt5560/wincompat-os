@@ -275,7 +275,14 @@ pub(crate) fn scrub_percent_encoded_tokens(text: &str, scrub: impl Fn(&str) -> S
             }
             if let Some(tok) = rest.get(..end) {
                 if tok.contains('%') {
-                    let dec = decode_pct_ascii(tok);
+                    let mut dec = decode_pct_ascii(tok);
+                    for _ in 0..2 {
+                        let nxt = decode_pct_ascii(&dec);
+                        if nxt == dec {
+                            break;
+                        }
+                        dec = nxt;
+                    }
                     let sub = scrub(&dec);
                     if sub != dec {
                         out.push_str(&sub);
@@ -491,5 +498,12 @@ mod boundary_tests {
         assert!(!enc.contains("%72oot/"));
         assert!(enc.contains("file:///%72ootfs/etc/fstab"));
         assert!(enc.contains("/%72oot-cert.pem"));
+        let dbl = scrub_user_path("/home%252Falice/x /home%252falice/x %252Fhome%252Falice/x file:///%2572oot/secret.txt %252Frootfs/etc/os-release file:///%2572ootfs/etc/os-release %252Froot-cert.pem 100%2525 ok");
+        assert!(!dbl.to_ascii_lowercase().contains("alice"));
+        assert!(!dbl.contains("%2572oot/"));
+        assert!(dbl.contains("%252Frootfs/etc/os-release"));
+        assert!(dbl.contains("file:///%2572ootfs/etc/os-release"));
+        assert!(dbl.contains("%252Froot-cert.pem"));
+        assert!(dbl.contains("100%2525 ok"));
     }
 }
