@@ -279,5 +279,21 @@ mod tests {
             scrub_user_path("non-ascii /root\u{00e9} and /root/\u{00e9}"),
             "non-ascii /<user-dir>\u{00e9} and /<user-dir>/\u{00e9}"
         );
+        assert_eq!(
+            scrub_user_path("file://localhost/root/secret.txt"),
+            "file://localhost/<user-dir>/secret.txt"
+        );
+        assert_eq!(
+            scrub_user_path("file://localhost/home/alice/secret.txt"),
+            "file://localhost/<user-dir>/secret.txt"
+        );
+        assert_eq!(
+            scrub_user_path("file://localhost/rootfs/etc/os-release"),
+            "file://localhost/rootfs/etc/os-release"
+        );
+        assert_eq!(
+            scrub_user_path("file://localhost/root-cert.pem"),
+            "file://localhost/root-cert.pem"
+        );
     }
 }
