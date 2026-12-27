@@ -24,7 +24,7 @@ MAX_THEME_LEN = 64
 _VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
 _USR_MERGE_DIRS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
 _PII_PATH_RE = re.compile(
-    r"""(?:/root(?:/[^/\\\s'"\):]+)?(?![A-Za-z0-9_-])|/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    r"""(?:[/\\]root(?:[/\\][^/\\\s'"\):]+)?(?![A-Za-z0-9_-])|[/\\](?:home|Users|run[/\\]media|media|mnt)[/\\][^/\\\s'"\):]+|[A-Za-z]:[/\\]+Users[/\\]+[^/\\\s'"\):]+)""",
     re.IGNORECASE,
 )
 
@@ -36,7 +36,7 @@ def _scrub_pii(text: str) -> str:
     chars = list(s)
     starts = list(range(len(s)))
     ends = [i + 1 for i in range(len(s))]
-    for _ in range(2):
+    for _ in range(4):
         dec: list[str] = []
         nstarts: list[int] = []
         nends: list[int] = []

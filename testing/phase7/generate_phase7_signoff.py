@@ -25,7 +25,7 @@ DEFAULT_OUT = REPO_ROOT / "docs" / "roadmap" / "PHASE7_SIGNOFF.md"
 MAX_EVIDENCE_BYTES = 2 * 1024 * 1024
 FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
 _USER_PATH_PII_RE = re.compile(
-    r"""(?:/root(?:/[^/\\\s'"\):]+)?(?![A-Za-z0-9_-])|/(?:home|Users|run/media|media|mnt)/[^/\\\s'"\):]+|[A-Za-z]:\\+Users\\+[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""",
+    r"""(?:[/\\]root(?:[/\\][^/\\\s'"\):]+)?(?![A-Za-z0-9_-])|[/\\](?:home|Users|run[/\\]media|media|mnt)[/\\][^/\\\s'"\):]+|[A-Za-z]:[/\\]+Users[/\\]+[^/\\\s'"\):]+)""",
     re.IGNORECASE,
 )
 
@@ -37,7 +37,7 @@ def _scrub_user_path(text: object) -> str:
     chars = list(s)
     starts = list(range(len(s)))
     ends = [i + 1 for i in range(len(s))]
-    for _ in range(2):
+    for _ in range(4):
         dec: list[str] = []
         nstarts: list[int] = []
         nends: list[int] = []
