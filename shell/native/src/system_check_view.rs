@@ -7,8 +7,9 @@ use std::path::Path;
 
 use crate::system_check::{
     load_report_from_path, parse_system_check_report_json, CheckVerdict, ExportTrustAckState,
-    HardwareSubsystem, PreExportPreview, SystemCheckConsentStage, SystemCheckLayoutMetrics,
-    SystemCheckSummary, SystemCheckUiState, PRE_EXPORT_TRUST_NOTICE_TITLE, PRE_EXPORT_TRUST_POINTS,
+    HardwareSubsystem, PreExportPreview, RemediationHint, SystemCheckConsentStage,
+    SystemCheckLayoutMetrics, SystemCheckSummary, SystemCheckUiState,
+    PRE_EXPORT_TRUST_NOTICE_TITLE, PRE_EXPORT_TRUST_POINTS,
 };
 use crate::theme::Theme;
 
@@ -63,6 +64,7 @@ pub struct SystemCheckViewSnapshot {
     pub trust_notice: TrustNoticeView,
     pub export_action: ExportActionView,
     pub exported_summary: Option<String>,
+    pub remediation_hints: Vec<RemediationHint>,
     pub error: Option<String>,
     pub closed: bool,
     pub layout: SystemCheckLayoutMetrics,
@@ -379,6 +381,11 @@ impl SystemCheckViewModel {
             },
             export_action,
             exported_summary: self.exported_summary.clone(),
+            remediation_hints: self
+                .preview
+                .as_ref()
+                .map(|preview| preview.remediation_hints.clone())
+                .unwrap_or_default(),
             error: self.error.clone(),
             closed: self.closed,
             layout: self.layout,

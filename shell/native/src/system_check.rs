@@ -199,6 +199,7 @@ pub struct SystemCheckSummary {
     pub warn_count: usize,
     pub fail_count: usize,
     pub items: Vec<SystemCheckItem>,
+    pub remediation_hints: Vec<RemediationHint>,
 }
 
 /// Build a shell-free argv to invoke `/usr/bin/wcos-system-check --json`.
@@ -232,12 +233,540 @@ pub fn authorized_system_check_argv(
     system_check_run_argv(bin_path, out_dir)
 }
 
+/// A plain-language suggestion produced by the System Check launcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemediationHint {
+    pub subsystem: String,
+    pub severity: String,
+    pub hint: String,
+}
+
+impl RemediationHint {
+    pub fn display_text(&self) -> String {
+        let severity = match self.severity.as_str() {
+            "fail" => "FAIL",
+            "warn" => "WARN",
+            _ => "INFO",
+        };
+        format!("[{}] {}: {}", severity, self.subsystem, self.hint)
+    }
+}
+
+fn safe_text(raw: &str, max: usize) -> String {
+    text::clean(&text::scrub_user_path(raw), max)
+}
+
+fn nested<'a>(val: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    let mut current = val;
+    for key in keys {
+        current = obj_get(current, key)?;
+    }
+    Some(current)
+}
+
+fn worst_verdict(a: CheckVerdict, b: CheckVerdict) -> CheckVerdict {
+    match (a, b) {
+        (CheckVerdict::Fail, _) | (_, CheckVerdict::Fail) => CheckVerdict::Fail,
+        (CheckVerdict::Warn, _) | (_, CheckVerdict::Warn) => CheckVerdict::Warn,
+        _ => CheckVerdict::Pass,
+    }
+}
+
+fn valid_measurement(token: &str) -> bool {
+    let mut chars = token.chars().peekable();
+    if chars.peek() == Some(&'-') {
+        chars.next();
+    }
+    match chars.next() {
+        Some('0') => {}
+        Some('1'..='9') => {
+            while matches!(chars.peek(), Some('0'..='9')) {
+                chars.next();
+            }
+        }
+        _ => return false,
+    }
+    let mut fractional = false;
+    if chars.peek() == Some(&'.') {
+        chars.next();
+        fractional = true;
+        if !matches!(chars.peek(), Some('0'..='9')) {
+            return false;
+        }
+        while matches!(chars.peek(), Some('0'..='9')) {
+            chars.next();
+        }
+    }
+    if matches!(chars.peek(), Some('e' | 'E')) {
+        chars.next();
+        fractional = true;
+        if matches!(chars.peek(), Some('+' | '-')) {
+            chars.next();
+        }
+        if !matches!(chars.peek(), Some('0'..='9')) {
+            return false;
+        }
+        while matches!(chars.peek(), Some('0'..='9')) {
+            chars.next();
+        }
+    }
+    if !fractional || chars.peek().is_some() {
+        return false;
+    }
+    token.parse::<f64>().map(f64::is_finite).unwrap_or(false)
+}
+
+/// The launcher writes fractional disk and temperature measurements, which the
+/// shared integer-only reader refuses. Replace only valid fractional numbers
+/// outside strings; the shared reader still checks the rest of the document,
+/// including duplicate keys. Measurements are not used to determine verdicts.
+fn normalize_launcher_measurements(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut changed = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else if c == '"' {
+            in_string = true;
+            out.push(c);
+        } else if c == '-' || c.is_ascii_digit() {
+            let mut token = String::new();
+            token.push(c);
+            while let Some(&next) = chars.peek() {
+                if next.is_ascii_alphanumeric() || matches!(next, '.' | '+' | '-' | '_') {
+                    token.push(next);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            if token.contains(['.', 'e', 'E']) {
+                if !valid_measurement(&token) {
+                    return None;
+                }
+                out.push('0');
+                changed = true;
+            } else {
+                out.push_str(&token);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    if changed {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn parse_remediation_hints(val: &Value) -> Result<Vec<RemediationHint>, String> {
+    let Some(raw) = obj_get(val, "remediation_hints") else {
+        return Ok(Vec::new());
+    };
+    let rows = val_arr(raw).ok_or_else(|| "remediation_hints must be an array".to_string())?;
+    if rows.len() > MAX_CHECK_ITEMS {
+        return Err(format!(
+            "too many remediation hints (max {MAX_CHECK_ITEMS})"
+        ));
+    }
+    let mut hints = Vec::with_capacity(rows.len());
+    for row in rows {
+        let subsystem = obj_get(row, "subsystem")
+            .and_then(val_str)
+            .ok_or_else(|| "remediation hint missing subsystem".to_string())?;
+        let severity = obj_get(row, "severity")
+            .and_then(val_str)
+            .ok_or_else(|| "remediation hint missing severity".to_string())?;
+        let hint = obj_get(row, "hint")
+            .and_then(val_str)
+            .ok_or_else(|| "remediation hint missing text".to_string())?;
+        let severity = match severity {
+            "info" => "info",
+            "warn" | "warning" => "warn",
+            "fail" | "error" => "fail",
+            _ => return Err("remediation hint has unknown severity".to_string()),
+        };
+        let subsystem = safe_text(subsystem, 48);
+        let hint = safe_text(hint, 600);
+        if subsystem.is_empty() || hint.is_empty() {
+            return Err("remediation hint is empty".to_string());
+        }
+        hints.push(RemediationHint {
+            subsystem,
+            severity: severity.to_string(),
+            hint,
+        });
+    }
+    Ok(hints)
+}
+
+fn check_launcher_privacy(val: &Value) -> Result<(), String> {
+    match val {
+        Value::Obj(entries) => {
+            for (key, value) in entries {
+                let refused = match key.as_str() {
+                    "pii_scrubbed" | "offline_only" => val_bool(value) != Some(true),
+                    "telemetry_enabled" => val_bool(value) != Some(false),
+                    _ => false,
+                };
+                if refused {
+                    return Err(format!("refusing report with invalid {key} flag"));
+                }
+                check_launcher_privacy(value)?;
+            }
+        }
+        Value::Arr(items) => {
+            for item in items {
+                check_launcher_privacy(item)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn launcher_verdict(raw: &str) -> Option<CheckVerdict> {
+    match raw {
+        "skip" | "not_installed" => Some(CheckVerdict::Warn),
+        _ => CheckVerdict::parse_strict(raw),
+    }
+}
+
+fn detail_item(
+    items: &mut Vec<SystemCheckItem>,
+    subsystem: &str,
+    title: &str,
+    verdict: CheckVerdict,
+    detail: String,
+) {
+    items.push(SystemCheckItem {
+        id: format!("{subsystem}-details"),
+        category: "Hardware".to_string(),
+        title: title.to_string(),
+        verdict,
+        detail: safe_text(&detail, 180),
+    });
+}
+
+fn optional_object<'a>(val: &'a Value, key: &str) -> Result<Option<&'a Value>, String> {
+    match obj_get(val, key) {
+        None => Ok(None),
+        Some(v @ Value::Obj(_)) => Ok(Some(v)),
+        Some(_) => Err(format!("{key} must be an object")),
+    }
+}
+
+fn int_value(val: &Value, key: &str) -> Option<i64> {
+    match obj_get(val, key) {
+        Some(Value::Int(Some(n))) => Some(*n),
+        _ => None,
+    }
+}
+
+fn add_launcher_details(val: &Value, items: &mut Vec<SystemCheckItem>) -> Result<(), String> {
+    let Some(details) = optional_object(val, "details")? else {
+        return Ok(());
+    };
+    let hw = nested(details, &["hw_report", "sections", "hwcheck"])
+        .or_else(|| nested(details, &["hw_report", "hwcheck"]));
+    if let Some(hw) = hw {
+        for (key, subsystem, title) in [
+            ("gpus", "gpu", "Graphics hardware"),
+            ("disk", "storage", "Storage space"),
+            ("evdev", "input", "Input devices"),
+            ("firmware", "acpi", "System firmware"),
+        ] {
+            if let Some(section) = optional_object(hw, key)? {
+                let status = obj_get(section, "status")
+                    .and_then(val_str)
+                    .ok_or_else(|| format!("{key} details missing status"))?;
+                let verdict = launcher_verdict(status)
+                    .ok_or_else(|| format!("{key} details have unknown status"))?;
+                let detail = match key {
+                    "gpus" => format!(
+                        "Graphics devices detected: {}",
+                        int_value(section, "count").unwrap_or(0)
+                    ),
+                    "evdev" => format!(
+                        "Input devices detected: {}",
+                        int_value(section, "event_nodes").unwrap_or(0)
+                    ),
+                    "disk" => match verdict {
+                        CheckVerdict::Pass => "Enough storage space is available.".to_string(),
+                        _ => "Storage space needs attention.".to_string(),
+                    },
+                    _ => format!(
+                        "Firmware mode: {}",
+                        obj_get(section, "mode")
+                            .and_then(val_str)
+                            .unwrap_or("unknown")
+                    ),
+                };
+                detail_item(items, subsystem, title, verdict, detail);
+            }
+        }
+    }
+
+    if let Some(peripherals) = optional_object(details, "peripherals")? {
+        if let Some(audio) = optional_object(peripherals, "audio")? {
+            let present = obj_get(audio, "present")
+                .and_then(val_bool)
+                .ok_or_else(|| "audio details missing presence flag".to_string())?;
+            let count = int_value(audio, "card_count").unwrap_or(0);
+            detail_item(
+                items,
+                "audio",
+                "Audio devices",
+                if present {
+                    CheckVerdict::Pass
+                } else {
+                    CheckVerdict::Warn
+                },
+                if present {
+                    format!("Audio devices detected: {count}")
+                } else {
+                    "No audio device was detected.".to_string()
+                },
+            );
+        }
+        if let Some(rfkill) = optional_object(peripherals, "rfkill")? {
+            let hard = int_value(rfkill, "hard_blocked_count").unwrap_or(0);
+            let soft = int_value(rfkill, "soft_blocked_count").unwrap_or(0);
+            if hard > 0 || soft > 0 {
+                detail_item(
+                    items,
+                    "network",
+                    "Wireless radios",
+                    CheckVerdict::Warn,
+                    "One or more wireless radios are blocked.".to_string(),
+                );
+            }
+        }
+    }
+
+    if let Some(modules) = optional_object(details, "modules_and_firmware")? {
+        if let Some(devices) = obj_get(modules, "pci_devices") {
+            let devices =
+                val_arr(devices).ok_or_else(|| "pci_devices must be an array".to_string())?;
+            for (subsystem, title) in [
+                ("gpu", "Graphics drivers"),
+                ("network", "Network drivers"),
+                ("audio", "Audio drivers"),
+                ("storage", "Storage drivers"),
+            ] {
+                let mut total = 0usize;
+                let mut unbound = 0usize;
+                for device in devices {
+                    if !matches!(device, Value::Obj(_)) {
+                        return Err("PCI device must be an object".to_string());
+                    }
+                    if obj_get(device, "subsystem").and_then(val_str) == Some(subsystem) {
+                        total = total.saturating_add(1);
+                        let bound = obj_get(device, "bound")
+                            .and_then(val_bool)
+                            .ok_or_else(|| "PCI device missing driver status".to_string())?;
+                        if !bound {
+                            unbound = unbound.saturating_add(1);
+                        }
+                    }
+                }
+                if total > 0 {
+                    detail_item(
+                        items,
+                        subsystem,
+                        title,
+                        if unbound > 0 {
+                            CheckVerdict::Warn
+                        } else {
+                            CheckVerdict::Pass
+                        },
+                        if unbound > 0 {
+                            format!("{unbound} of {total} devices have no driver.")
+                        } else {
+                            format!("Devices with a driver: {total}.")
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    if let Some(groups) = nested(details, &["dmesg_errors", "by_subsystem"]) {
+        let Value::Obj(groups) = groups else {
+            return Err("kernel log subsystem details must be an object".to_string());
+        };
+        for (key, lines) in groups {
+            let lines =
+                val_arr(lines).ok_or_else(|| "kernel log errors must be an array".to_string())?;
+            let subsystem = match key.as_str() {
+                "gpu" => "gpu",
+                "network" => "network",
+                "audio" => "audio",
+                "power_thermal" => "acpi",
+                _ => continue,
+            };
+            if !lines.is_empty() {
+                detail_item(
+                    items,
+                    subsystem,
+                    "Kernel log",
+                    CheckVerdict::Warn,
+                    format!("Kernel log errors reported: {}", lines.len()),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Adapt the object-shaped `checks` written by `/usr/bin/wcos-system-check`.
+fn adapt_launcher_report(
+    val: &Value,
+    checks: &[(String, Value)],
+) -> Result<SystemCheckSummary, String> {
+    if obj_get(val, "schema").and_then(val_str) != Some("wcos-system-check-v1") {
+        return Err("unsupported system check report schema".to_string());
+    }
+    if obj_get(val, "offline_only").and_then(val_bool) != Some(true) {
+        return Err("offline_only must be true".to_string());
+    }
+    if obj_get(val, "telemetry_enabled").and_then(val_bool) != Some(false) {
+        return Err("telemetry_enabled must be false".to_string());
+    }
+    if obj_get(val, "pii_scrubbed").and_then(val_bool) != Some(true) {
+        return Err("refusing report that is not PII-scrubbed".to_string());
+    }
+    check_launcher_privacy(val)?;
+    if obj_get(val, "items").is_some() {
+        return Err("ambiguous system check report".to_string());
+    }
+    if checks.is_empty() {
+        return Err("system check report contains no checks".to_string());
+    }
+    if checks.len() > MAX_CHECK_ITEMS {
+        return Err(format!("too many check items (max {MAX_CHECK_ITEMS})"));
+    }
+    let path = obj_get(val, "report_path")
+        .or_else(|| obj_get(val, "bundle_dir"))
+        .and_then(val_str)
+        .ok_or_else(|| "missing report_path".to_string())?;
+    let safe_path = validate_safe_local_path(Path::new(path), "report_path")?;
+    let destination = match obj_get(val, "persistence") {
+        None => classify_report_destination(Path::new(&safe_path)),
+        Some(p) => match val_str(p) {
+            Some("usb") => ReportDestination::UsbPartition,
+            Some("desktop") => ReportDestination::Desktop,
+            Some("tmp") => ReportDestination::TempFallback,
+            Some("explicit") => classify_report_destination(Path::new(&safe_path)),
+            _ => return Err("unknown report persistence".to_string()),
+        },
+    };
+
+    let mut items = Vec::new();
+    for (key, row) in checks {
+        if key.trim().is_empty() || !matches!(row, Value::Obj(_)) {
+            return Err("launcher check must be a named object".to_string());
+        }
+        let status = obj_get(row, "status")
+            .and_then(val_str)
+            .ok_or_else(|| "launcher check missing status".to_string())?;
+        let verdict = launcher_verdict(status)
+            .ok_or_else(|| "launcher check has unknown status".to_string())?;
+        let (category, title) = match key.as_str() {
+            "hw_report" => ("Hardware", "Hardware report"),
+            "hw_preflight" => ("Hardware", "Hardware readiness"),
+            "display_caps" => ("Hardware", "Display capabilities"),
+            "sleep_check" => ("ACPI", "Sleep and power"),
+            "modules_and_firmware" => ("Hardware", "Drivers and firmware"),
+            "dmesg_errors" => ("System", "Kernel log"),
+            "compat_check" => ("Compatibility", "Windows app compatibility"),
+            "security_check" => ("Security", "Security"),
+            _ => ("System", key.as_str()),
+        };
+        let mut detail = match obj_get(row, "summary")
+            .or_else(|| obj_get(row, "detail"))
+            .or_else(|| obj_get(row, "error"))
+        {
+            None => String::new(),
+            Some(Value::Str(s)) => safe_text(s, 180),
+            Some(_) => return Err("launcher check summary must be text".to_string()),
+        };
+        if matches!(status, "skip" | "not_installed") {
+            detail = safe_text(&format!("This check did not run. {detail}"), 180);
+        }
+        let id = safe_text(key, 64);
+        items.push(SystemCheckItem {
+            id,
+            category: category.to_string(),
+            title: safe_text(title, 96),
+            verdict,
+            detail,
+        });
+    }
+    add_launcher_details(val, &mut items)?;
+    if items.len() > MAX_CHECK_ITEMS {
+        return Err(format!("too many check items (max {MAX_CHECK_ITEMS})"));
+    }
+
+    let mut overall = match obj_get(val, "overall_status") {
+        None => CheckVerdict::Pass,
+        Some(v) => val_str(v)
+            .and_then(CheckVerdict::parse_strict)
+            .ok_or_else(|| "unknown overall status".to_string())?,
+    };
+    let mut pass_count = 0usize;
+    let mut warn_count = 0usize;
+    let mut fail_count = 0usize;
+    for item in &items {
+        overall = worst_verdict(overall, item.verdict);
+        match item.verdict {
+            CheckVerdict::Pass => pass_count = pass_count.saturating_add(1),
+            CheckVerdict::Warn => warn_count = warn_count.saturating_add(1),
+            CheckVerdict::Fail => fail_count = fail_count.saturating_add(1),
+        }
+    }
+    Ok(SystemCheckSummary {
+        overall,
+        pii_scrubbed: true,
+        report_path: safe_text(&safe_path, 240),
+        destination,
+        pass_count,
+        warn_count,
+        fail_count,
+        items,
+        remediation_hints: parse_remediation_hints(val)?,
+    })
+}
+
 /// Strictly parse a `wcos-system-check` JSON report (fail-closed).
 pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, String> {
     if raw.trim().is_empty() || raw.len() > MAX_REPORT_JSON_BYTES || raw.contains('\0') {
         return Err("system check report exceeds size limit".to_string());
     }
-    let val = json::parse(raw).map_err(|_| "invalid system check report JSON".to_string())?;
+    let val = match json::parse(raw) {
+        Ok(val) => val,
+        Err(_) => {
+            let normalized = normalize_launcher_measurements(raw)
+                .ok_or_else(|| "invalid system check report JSON".to_string())?;
+            let val = json::parse(&normalized)
+                .map_err(|_| "invalid system check report JSON".to_string())?;
+            if !matches!(obj_get(&val, "checks"), Some(Value::Obj(_))) {
+                return Err("invalid system check report JSON".to_string());
+            }
+            val
+        }
+    };
     if obj_get(&val, "telemetry_enabled").and_then(val_bool) == Some(true) {
         return Err("telemetry_enabled must be false".to_string());
     }
@@ -246,6 +775,9 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         .ok_or_else(|| "missing pii_scrubbed flag".to_string())?;
     if !pii_scrubbed {
         return Err("refusing report that is not PII-scrubbed".to_string());
+    }
+    if let Some(Value::Obj(checks)) = obj_get(&val, "checks") {
+        return adapt_launcher_report(&val, checks);
     }
     let report_path_raw = obj_get(&val, "report_path")
         .or_else(|| obj_get(&val, "bundle_dir"))
@@ -322,6 +854,7 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         warn_count,
         fail_count,
         items,
+        remediation_hints: parse_remediation_hints(&val)?,
     })
 }
 
@@ -758,6 +1291,7 @@ pub struct PreExportPreview {
     pub pass_count: usize,
     pub warn_count: usize,
     pub fail_count: usize,
+    pub remediation_hints: Vec<RemediationHint>,
 }
 
 impl PreExportPreview {
@@ -870,6 +1404,15 @@ impl PreExportPreview {
             pass_count: summary.pass_count,
             warn_count: summary.warn_count,
             fail_count: summary.fail_count,
+            remediation_hints: summary
+                .remediation_hints
+                .iter()
+                .map(|h| RemediationHint {
+                    subsystem: safe_text(&h.subsystem, 48),
+                    severity: safe_text(&h.severity, 16),
+                    hint: safe_text(&h.hint, 600),
+                })
+                .collect(),
         })
     }
 
@@ -933,6 +1476,12 @@ impl PreExportPreview {
                 "- {}: [{}] {}",
                 badge.label, badge.badge_label, badge.summary_note
             ));
+        }
+        if !self.remediation_hints.is_empty() {
+            lines.push("How to fix these issues:".to_string());
+            for hint in &self.remediation_hints {
+                lines.push(format!("- {}", hint.display_text()));
+            }
         }
         Ok(lines.join("\n"))
     }

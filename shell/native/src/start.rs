@@ -1183,6 +1183,13 @@ impl StartList {
             (self.open_security)();
             return true;
         }
+        if entry.app.id == "org.wcos.SystemCheck.desktop" {
+            let ok = crate::system_check_window::open_from_start();
+            if !ok {
+                self.say("WCOS System Check couldn't be opened.");
+            }
+            return ok;
+        }
         if entry.app.id == PERSONALIZATION_ID || entry.app.id.starts_with(SETTINGS_SECTION_PREFIX) {
             (self.open_personalization)();
             return true;

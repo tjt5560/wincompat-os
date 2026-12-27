@@ -87,6 +87,11 @@ mod settings;
 mod shortcuts;
 #[allow(dead_code)]
 mod start;
+#[allow(dead_code)]
+mod system_check;
+#[allow(dead_code)]
+mod system_check_view;
+mod system_check_window;
 mod text;
 #[allow(dead_code)]
 mod theme;
@@ -1606,6 +1611,11 @@ fn main() -> glib::ExitCode {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+    if pre_args.len() == 1
+        && pre_args.first().map(String::as_str) == Some(system_check_window::SHOW_SYSTEM_CHECK_FLAG)
+    {
+        return system_check_window::run();
+    }
     if let Err(msg) = validate_cli_args(&pre_args) {
         eprintln!("wcos-shell: {}", scrub_cli_user_path(&msg));
         eprintln!(
