@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "testing" / "ci" / "check_contract_registration.py"
-_spec = importlib.util.spec_from_file_location("wcos_check_contract_registration", SCRIPT)
+SCRIPT = ROOT / "testing" / "ci" / "check_suite_registration.py"
+_spec = importlib.util.spec_from_file_location("wcos_check_suite_registration", SCRIPT)
 assert _spec is not None and _spec.loader is not None
 checker = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(checker)
