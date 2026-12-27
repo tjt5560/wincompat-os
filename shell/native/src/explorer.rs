@@ -262,6 +262,10 @@ fn button(label: &str, tip: &str) -> gtk::Button {
 struct ArchiveScanUi {
     preview: Rc<wcos_shell::files_tabs_archive::ArchiveExtractPreview>,
     list: gtk::ListBox,
+    member_rows: Vec<(gtk::ListBoxRow, usize)>,
+    member_search: gtk::Entry,
+    member_search_status: gtk::Label,
+    clearing_search_selection: Cell<bool>,
     command: gtk::Label,
     status: gtk::Label,
     staged: gtk::Label,
@@ -833,11 +837,51 @@ impl ArchiveScanUi {
         }
     }
 
+    // BEGIN archive member selection
     fn selected(&self) -> Option<usize> {
-        self.list
-            .selected_row()
-            .and_then(|r| usize::try_from(r.index()).ok())
+        let row = self.list.selected_row()?;
+        self.member_rows
+            .iter()
+            .find(|(member, _)| *member == row && member.get_visible())
+            .map(|(_, original)| *original)
     }
+
+    fn filter_members(&self, query: &str) {
+        if self.closed.get() || !self.list.is_sensitive() {
+            return;
+        }
+        let needle = query.trim().to_lowercase();
+        if let Some(row) = self.list.selected_row() {
+            let keep = self
+                .member_rows
+                .iter()
+                .find(|(member, _)| *member == row)
+                .and_then(|(_, original)| self.preview.entries().get(*original))
+                .is_some_and(|entry| archive_member_matches(&entry.name, &needle));
+            if !keep {
+                self.clearing_search_selection.set(true);
+                self.list.unselect_all();
+                self.clearing_search_selection.set(false);
+                self.scan.set_sensitive(false);
+            }
+        }
+        let mut matched = 0usize;
+        for (row, original) in &self.member_rows {
+            let visible = self
+                .preview
+                .entries()
+                .get(*original)
+                .is_some_and(|entry| archive_member_matches(&entry.name, &needle));
+            row.set_visible(visible);
+            if visible {
+                matched = matched.saturating_add(1);
+            }
+        }
+        self.member_search_status
+            .set_visible(matched == 0 && !needle.is_empty());
+        self.refresh();
+    }
+    // END archive member selection
 
     fn show_selection(&self) {
         let item = self.preview.select(self.selected().unwrap_or(usize::MAX));
@@ -878,6 +922,7 @@ impl ArchiveScanUi {
             self.save.set_sensitive(false);
             self.dismiss_save_dialog();
             self.list.set_sensitive(true);
+            self.member_search.set_sensitive(true);
             self.scan.set_sensitive(self.selected().is_some());
             self.cancel.set_sensitive(false);
             return;
@@ -899,6 +944,7 @@ impl ArchiveScanUi {
             self.dismiss_save_dialog();
         }
         self.list.set_sensitive(!busy && !saving);
+        self.member_search.set_sensitive(!busy && !saving);
         let replaceable = !has_files || matches!(state, ArchiveScanState::Clean { .. });
         self.scan
             .set_sensitive(!busy && !saving && replaceable && self.selected().is_some());
@@ -1022,6 +1068,12 @@ impl ArchiveScanUi {
     }
 }
 
+// BEGIN archive member matching
+fn archive_member_matches(name: &str, needle: &str) -> bool {
+    needle.is_empty() || name.to_lowercase().contains(needle)
+}
+// END archive member matching
+
 fn attach_archive_scan(
     explorer: &Rc<Explorer>,
     dialog: &gtk::Window,
@@ -1063,9 +1115,52 @@ fn attach_archive_scan(
     actions.append(&cancel);
     root.append(&actions);
 
+    // BEGIN archive member search controls
+    let member_search = gtk::Entry::new();
+    member_search.set_hexpand(true);
+    member_search.set_focusable(true);
+    member_search.set_can_focus(true);
+    member_search.set_placeholder_text(Some("Member name"));
+    member_search.update_property(&[gtk::accessible::Property::Label(
+        "Search archive members (Ctrl+F)",
+    )]);
+    let member_search_label = archive_save_label("Search archive members (Ctrl+F)");
+    member_search_label.set_mnemonic_widget(Some(&member_search));
+    let member_search_status = archive_save_label(
+        "No archive members match your search. Clear the search to show all members.",
+    );
+    member_search_status.set_visible(false);
+    let member_search_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    member_search_box.append(&member_search_label);
+    member_search_box.append(&member_search);
+    member_search_box.append(&member_search_status);
+    let mut list_container: gtk::Widget = list.clone().upcast();
+    while let Some(parent) = list_container.parent() {
+        if parent == *root.upcast_ref::<gtk::Widget>() {
+            break;
+        }
+        list_container = parent;
+    }
+    root.insert_child_after(&member_search_box, list_container.prev_sibling().as_ref());
+
+    let mut member_rows = Vec::new();
+    for original in 0..preview.entries().len() {
+        if let Some(row) = i32::try_from(original)
+            .ok()
+            .and_then(|i| list.row_at_index(i))
+        {
+            member_rows.push((row, original));
+        }
+    }
+    // END archive member search controls
+
     let ui = Rc::new(ArchiveScanUi {
         preview,
         list: list.clone(),
+        member_rows,
+        member_search: member_search.clone(),
+        member_search_status,
+        clearing_search_selection: Cell::new(false),
         command: command.clone(),
         status: status.clone(),
         staged,
@@ -1091,12 +1186,81 @@ fn attach_archive_scan(
             if ui.closed.get() {
                 return;
             }
+            // Searching only changes the view. Keep any previous extraction
+            // until the user selects another member or cancels it.
+            if ui.clearing_search_selection.get() {
+                if ui.job.borrow().is_none() {
+                    ui.show_selection();
+                }
+                ui.refresh();
+                return;
+            }
             if ui.discard() {
                 ui.show_selection();
             }
             ui.refresh();
         }
     });
+    let weak = Rc::downgrade(&ui);
+    member_search.connect_changed(move |entry| {
+        if let Some(ui) = weak.upgrade() {
+            ui.filter_members(entry.text().as_str());
+        }
+    });
+
+    let find = gtk::EventControllerKey::new();
+    find.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = Rc::downgrade(&ui);
+    find.connect_key_pressed(move |_, key, _, modifiers| {
+        let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
+        let other = modifiers.intersects(
+            gdk::ModifierType::ALT_MASK
+                | gdk::ModifierType::SHIFT_MASK
+                | gdk::ModifierType::SUPER_MASK,
+        );
+        if ctrl && !other && (key == gdk::Key::f || key == gdk::Key::F) {
+            if let Some(ui) = weak.upgrade() {
+                if !ui.closed.get() && ui.member_search.is_sensitive() {
+                    ui.member_search.grab_focus();
+                    ui.member_search.select_region(0, -1);
+                    return glib::Propagation::Stop;
+                }
+            }
+        }
+        glib::Propagation::Proceed
+    });
+    dialog.add_controller(find);
+
+    let navigate = gtk::EventControllerKey::new();
+    let weak = Rc::downgrade(&ui);
+    navigate.connect_key_pressed(move |_, key, _, modifiers| {
+        let modifiers = modifiers
+            & (gdk::ModifierType::CONTROL_MASK
+                | gdk::ModifierType::ALT_MASK
+                | gdk::ModifierType::SHIFT_MASK
+                | gdk::ModifierType::SUPER_MASK);
+        if key == gdk::Key::Down && modifiers.is_empty() {
+            if let Some(ui) = weak.upgrade() {
+                if !ui.closed.get() && ui.list.is_sensitive() {
+                    let target = ui
+                        .selected()
+                        .and_then(|selected| {
+                            ui.member_rows
+                                .iter()
+                                .find(|(_, original)| *original == selected)
+                        })
+                        .or_else(|| ui.member_rows.iter().find(|(row, _)| row.get_visible()));
+                    if let Some((row, _)) = target {
+                        row.grab_focus();
+                    }
+                    return glib::Propagation::Stop;
+                }
+            }
+        }
+        glib::Propagation::Proceed
+    });
+    member_search.add_controller(navigate);
+
     let weak = Rc::downgrade(&ui);
     scan.connect_clicked(move |_| {
         if let Some(ui) = weak.upgrade() {
