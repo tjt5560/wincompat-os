@@ -43,7 +43,7 @@ _PII_PATH_RE = re.compile(
 
 def _scrub_pii(text: str) -> str:
     s = str(text)
-    if "%" not in s:
+    if "%" not in s and "&" not in s:
         return _PII_PATH_RE.sub("/<user-dir>", s)
     chars = list(s)
     starts = list(range(len(s)))
@@ -56,15 +56,59 @@ def _scrub_pii(text: str) -> str:
         n = len(chars)
         changed = False
         while i < n:
-            if i + 2 < n and chars[i] == "%":
-                h = chars[i + 1] + chars[i + 2]
-                if h[0] in "0123456789abcdefABCDEF" and h[1] in "0123456789abcdefABCDEF":
-                    val = int(h, 16)
-                    if 0x20 <= val <= 0x7E:
-                        dec.append(chr(val))
+            if chars[i] == "%":
+                if i + 5 < n and chars[i + 1] in ("u", "U"):
+                    h4 = "".join(chars[i + 2 : i + 6])
+                    if all(c in "0123456789abcdefABCDEF" for c in h4):
+                        val = int(h4, 16)
+                        if 0x20 <= val <= 0x7E:
+                            dec.append(chr(val))
+                            nstarts.append(starts[i])
+                            nends.append(ends[i + 5])
+                            i += 6
+                            changed = True
+                            continue
+                if i + 2 < n:
+                    h = chars[i + 1] + chars[i + 2]
+                    if h[0] in "0123456789abcdefABCDEF" and h[1] in "0123456789abcdefABCDEF":
+                        val = int(h, 16)
+                        if 0x20 <= val <= 0x7E:
+                            dec.append(chr(val))
+                            nstarts.append(starts[i])
+                            nends.append(ends[i + 2])
+                            i += 3
+                            changed = True
+                            continue
+            elif chars[i] == "&":
+                semi = -1
+                limit = min(n, i + 10)
+                for j in range(i + 1, limit):
+                    if chars[j] == ";":
+                        semi = j
+                        break
+                    if chars[j] in ("&", " ", "\t", "\n", "\r"):
+                        break
+                if semi > i + 1:
+                    ent = "".join(chars[i + 1 : semi])
+                    ent_l = ent.lower()
+                    rep = ""
+                    if ent_l == "bsol":
+                        rep = "\\"
+                    elif ent_l == "sol":
+                        rep = "/"
+                    elif ent_l.startswith("#x") and len(ent_l) > 2 and all(c in "0123456789abcdef" for c in ent_l[2:]):
+                        val = int(ent_l[2:], 16)
+                        if 0x20 <= val <= 0x7E:
+                            rep = chr(val)
+                    elif ent_l.startswith("#") and len(ent_l) > 1 and ent_l[1:].isdigit():
+                        val = int(ent_l[1:], 10)
+                        if 0x20 <= val <= 0x7E:
+                            rep = chr(val)
+                    if rep:
+                        dec.append(rep)
                         nstarts.append(starts[i])
-                        nends.append(ends[i + 2])
-                        i += 3
+                        nends.append(ends[semi])
+                        i = semi + 1
                         changed = True
                         continue
             dec.append(chars[i])

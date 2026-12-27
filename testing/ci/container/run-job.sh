@@ -22,13 +22,13 @@ _scrub_pii() {
   elif [ -x /bin/sed ]; then _sed=/bin/sed
   fi
   if [ -n "$_sed" ]; then
-    _s='(/|\\|%2[Ff]|%5[Cc]|%252[Ff]|%255[Cc]|%25252[Ff]|%25255[Cc])'
+    _s='(/|\\|%2[Ff]|%5[Cc]|%252[Ff]|%255[Cc]|%25252[Ff]|%25255[Cc]|%[Uu]002[Ff]|%[Uu]005[Cc]|&#0*47;|&#0*92;|&#[Xx]0*2[Ff];|&#[Xx]0*5[Cc];|&sol;|&bsol;)'
     _r='([Rr]|%72|%52|%2572|%2552|%252572|%252552)[Oo][Oo][Tt]'
     printf '%s' "$1" | "$_sed" -E \
-      -e "s#[A-Za-z]:${_s}+Users${_s}+[^/\\[:space:]\"'):%]+#/<user-dir>#gI" \
-      -e "s#${_s}(home|Users|run${_s}media|media|mnt)${_s}[^/\\[:space:]\"'):%]+#/<user-dir>#gI" \
-      -e "s#${_s}${_r}${_s}[^[:space:]\"'):]+#/<user-dir>#g" \
-      -e "s#${_s}${_r}([^A-Za-z0-9_-]|\$)#/<user-dir>\\3#g"
+      -e "s~[A-Za-z]:${_s}+Users${_s}+[^/\\[:space:]\"'):%&]+~/<user-dir>~gI" \
+      -e "s~${_s}(home|Users|run${_s}media|media|mnt)${_s}[^/\\[:space:]\"'):%&]+~/<user-dir>~gI" \
+      -e "s~${_s}${_r}${_s}[^[:space:]\"'):]+~/<user-dir>~g" \
+      -e "s~${_s}${_r}([^A-Za-z0-9_-]|\$)~/<user-dir>\\3~g"
   else
     printf '%s' "$1"
   fi
