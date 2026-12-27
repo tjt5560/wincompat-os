@@ -11088,3 +11088,21 @@ timeout_sec = 120
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.build-image-verify-staged-firmware-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_build_image_verify_staged_firmware_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.receipts-default-preflight-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_receipts_default_preflight_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
