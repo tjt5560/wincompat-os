@@ -11196,3 +11196,21 @@ timeout_sec = 120
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.system-check-audio-drivers-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_system_check_audio_drivers_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.firmware-license-audit-build-manifest-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_firmware_license_audit_build_manifest_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
