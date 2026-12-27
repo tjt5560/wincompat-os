@@ -287,7 +287,98 @@ def _write_new(path: str, payload: bytes, created: list) -> None:
         os.fsync(f.fileno())
 
 
-def quarantine_file(path: str, store: str, detections: list | None = None,
+def _load_quarantine_receipts():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().with_name("app_receipts.py")
+    spec = importlib.util.spec_from_file_location("_wcos_quarantine_app_receipts", path)
+    if spec is None:
+        raise ImportError("cannot load app receipts module")
+    mod = importlib.util.module_from_spec(spec)
+    with open(path, "rb") as f:
+        source = f.read()
+    exec(compile(source, str(path), "exec"), mod.__dict__)
+    return mod
+
+
+def _warn_receipt_failure() -> None:
+    try:
+        import sys
+        print("quarantine: receipt write failed", file=sys.stderr)
+    except Exception:
+        pass
+
+
+def _write_quarantine_receipt(receipts_store, action: str, success: bool,
+                              store, protected: list) -> None:
+    try:
+        from pathlib import Path
+
+        if not isinstance(receipts_store, (str, Path)):
+            raise ValueError("invalid receipts store")
+        raw = str(receipts_store)
+        if (not raw.startswith("/") or any(ord(c) < 32 or ord(c) == 127 for c in raw)
+                or ".." in Path(raw).parts):
+            raise ValueError("receipts store must be an absolute path")
+        target = os.path.realpath(raw)
+        if os.path.islink(raw):
+            raise ValueError("refusing symlinked receipts store")
+        if isinstance(store, str):
+            directory = os.path.realpath(store)
+            if target == directory or target.startswith(directory.rstrip(os.sep) + os.sep):
+                raise ValueError("receipts store is inside the quarantine store")
+        here = os.path.dirname(os.path.realpath(__file__))
+        for other in [*protected, os.path.join(here, "quarantine.py"),
+                      os.path.join(here, "app_receipts.py")]:
+            if not isinstance(other, (str, Path)):
+                continue
+            other_raw = str(other)
+            if target == os.path.realpath(other_raw):
+                raise ValueError("receipts store overlaps a quarantine file")
+            if (os.path.exists(raw) and os.path.exists(other_raw)
+                    and os.path.samefile(raw, other_raw)):
+                raise ValueError("receipts store overlaps a quarantine file")
+
+        ar = _load_quarantine_receipts()
+        path = Path(raw)
+        for line in ar._read_lines_no_follow(path, max_bytes=ar.DEFAULT_MAX_BYTES):
+            if ar.validate_receipt(ar._strict_json_loads(line.decode("utf-8"))):
+                raise ValueError("receipts store is invalid")
+
+        outcomes = {
+            "quarantine": ("quarantined", "File moved to quarantine", "File quarantine failed"),
+            "restore": ("allowed", "File restored from quarantine", "Quarantine restore failed"),
+            "delete": ("allowed", "Quarantined file permanently deleted",
+                       "Permanent deletion from quarantine failed"),
+        }
+        outcome, summary, failure = outcomes[action]
+        if not success:
+            outcome, summary = "denied", failure
+        receipt = ar.build_receipt(
+            app_id="quarantine",
+            app_name="Quarantine",
+            event_type="file_touch_summary",
+            resource="quarantine-" + action,
+            outcome=outcome,
+            summary=summary,
+        )
+        ar.append_receipt(path, receipt)
+    except Exception:
+        _warn_receipt_failure()
+
+
+def _with_quarantine_receipt(action, operation, receipts_store, store, protected):
+    try:
+        result = operation()
+    except BaseException:
+        _write_quarantine_receipt(receipts_store, action, False, store, protected)
+        raise
+    _write_quarantine_receipt(receipts_store, action, True, store, protected)
+    return result
+
+
+def _quarantine_file(path: str, store: str, detections: list | None = None,
                     expect_sha256: str | None = None) -> dict:
     """Move *path* into *store*. Returns the metadata record (including its 'id').
 
@@ -498,7 +589,7 @@ def _load(store: str, qid: str) -> tuple[dict, str]:
     return meta, os.path.join(store, qid + ".qbin")
 
 
-def restore_file(store: str, qid: str, dest: str | None = None, overwrite: bool = False) -> str:
+def _restore_file(store: str, qid: str, dest: str | None = None, overwrite: bool = False) -> str:
     """Restore item *qid* to its original path (or *dest*). Returns the restored path.
 
     The record's original_path is untrusted (validated, never followed through a symlink, setuid/
@@ -596,10 +687,53 @@ def _rm(p):
             pass
 
 
-def delete_file(store: str, qid: str) -> None:
+def _delete_file(store: str, qid: str) -> None:
     """Permanently delete a quarantined item."""
     _, blob = _load(store, qid)
     for p in (os.path.join(store, qid + ".json"), blob):
         if os.path.lexists(p):
             os.remove(p)
     _fsync_dir(store)
+
+
+def quarantine_file(path: str, store: str, detections: list | None = None,
+                    expect_sha256: str | None = None, *, receipts_store=None) -> dict:
+    if receipts_store is None:
+        return _quarantine_file(path, store, detections, expect_sha256)
+    return _with_quarantine_receipt(
+        "quarantine", lambda: _quarantine_file(path, store, detections, expect_sha256),
+        receipts_store, store, [path])
+
+
+def restore_file(store: str, qid: str, dest: str | None = None, overwrite: bool = False,
+                 *, receipts_store=None) -> str:
+    if receipts_store is None:
+        return _restore_file(store, qid, dest, overwrite)
+    protected = [dest]
+    try:
+        meta, _ = _load(store, qid)
+        protected.append(meta.get("original_path"))
+    except Exception:
+        pass
+    return _with_quarantine_receipt(
+        "restore", lambda: _restore_file(store, qid, dest, overwrite),
+        receipts_store, store, protected)
+
+
+def delete_file(store: str, qid: str, *, receipts_store=None) -> None:
+    if receipts_store is None:
+        return _delete_file(store, qid)
+    protected = []
+    try:
+        meta, _ = _load(store, qid)
+        protected.append(meta.get("original_path"))
+    except Exception:
+        pass
+    return _with_quarantine_receipt(
+        "delete", lambda: _delete_file(store, qid),
+        receipts_store, store, protected)
+
+
+quarantine_file.__doc__ = _quarantine_file.__doc__
+restore_file.__doc__ = _restore_file.__doc__
+delete_file.__doc__ = _delete_file.__doc__
