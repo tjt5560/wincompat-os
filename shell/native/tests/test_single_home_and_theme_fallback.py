@@ -98,9 +98,16 @@ class TestSingleHomeAndThemeFallback(unittest.TestCase):
         search = activity.split(constructor, 1)[1].split(
             "search.grab_focus_without_selecting();", 1)[0]
         self.assertIn(
-            "search.connect_changed(move |entry| apply(entry.text().as_str()));", search)
-        self.assertIn("let visible = app_receipts::matches(receipt, query);", search)
+            "search.connect_changed(move |entry| apply_search(entry.text().as_str()));", search)
+        self.assertIn("let visible = app_receipts::matches(receipt, query)", search)
         self.assertIn("card.set_visible(visible);", search)
+        self.assertIn("let apply = Rc::new(apply);", search)
+        self.assertIn("let apply_search = apply.clone();", search)
+        self.assertEqual(src.count("gtk::ToggleButton::with_label"), 1)
+        self.assertIn("let button = gtk::ToggleButton::with_label(label);", search)
+        self.assertIn("selected_outcome.set(index);", search)
+        self.assertIn("let visible = app_receipts::matches(receipt, query)", search)
+        self.assertIn("&& app_receipts::matches_outcome(receipt, outcome);", search)
         src = src.replace(field, "", 1).replace(constructor, "", 1)
         for forbidden in (
             "gtk::Switch",

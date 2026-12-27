@@ -50,6 +50,7 @@ fn main() {
             let observed = cards.clone();
             let filter_status = Fake::default();
             let status = filter_status.clone();
+            let current_outcome = std::cell::Cell::new(0u32);
             __APPLY__
             for arg in &args[2..] {
                 apply(&unhex(arg));
@@ -219,7 +220,8 @@ class AppActivitySearchContractTest(unittest.TestCase):
             "search.set_can_focus(true);",
             'gtk::accessible::Property::Label(',
             "search_label.set_mnemonic_widget(Some(&search));",
-            "search.connect_changed(move |entry| apply(entry.text().as_str()));",
+            "search.connect_changed(move |entry| apply_search(entry.text().as_str()));",
+            "let apply_search = apply.clone();",
             "search.set_text(&search_query);",
             "apply(&search_query);",
             "search.grab_focus_without_selecting();",

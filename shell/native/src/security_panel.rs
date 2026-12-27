@@ -45,6 +45,7 @@ pub struct SecurityPanel {
     body: gtk::Box,
     client: Rc<SecurityClient>,
     activity_search: std::cell::RefCell<Option<gtk::Entry>>,
+    activity_outcome: std::cell::RefCell<Vec<gtk::ToggleButton>>,
 }
 
 impl SecurityPanel {
@@ -52,7 +53,7 @@ impl SecurityPanel {
         let win = gtk::ApplicationWindow::new(app);
         win.add_css_class("wcos-center");
         win.set_title(Some(TITLE));
-        win.set_default_size(520, 480);
+        win.set_default_size(520, 620);
         win.set_hide_on_close(true);
         win.set_titlebar(Some(&gtk::HeaderBar::new()));
 
@@ -97,6 +98,7 @@ impl SecurityPanel {
             body,
             client: client.clone(),
             activity_search: std::cell::RefCell::new(None),
+            activity_outcome: std::cell::RefCell::new(Vec::new()),
         });
 
         let find = gtk::EventControllerKey::new();
@@ -155,7 +157,7 @@ impl SecurityPanel {
             .and_downcast::<gdk::Monitor>()
         {
             let g = mon.geometry();
-            let (w, h) = crate::geometry::window_size_for_screen(520, 480, g.width(), g.height());
+            let (w, h) = crate::geometry::window_size_for_screen(520, 620, g.width(), g.height());
             self.win.set_default_size(w, h);
         }
         self.win.present();
@@ -180,6 +182,24 @@ impl SecurityPanel {
             while let Some(widget) = focus {
                 if widget == *previous.upcast_ref::<gtk::Widget>() {
                     search_focused = true;
+                    break;
+                }
+                focus = widget.parent();
+            }
+        }
+        let mut previous_outcome = 0u32;
+        let mut outcome_focused = None;
+        for (index, previous) in std::mem::take(&mut *self.activity_outcome.borrow_mut())
+            .into_iter()
+            .enumerate()
+        {
+            if previous.is_active() {
+                previous_outcome = u32::try_from(index).unwrap_or(0);
+            }
+            let mut focus = gtk::prelude::RootExt::focus(&self.win);
+            while let Some(widget) = focus {
+                if widget == *previous.upcast_ref::<gtk::Widget>() {
+                    outcome_focused = Some(index);
                     break;
                 }
                 focus = widget.parent();
@@ -301,6 +321,55 @@ impl SecurityPanel {
                     self.body.append(&search_label);
                     self.body.append(&search);
 
+                    let mut outcome_labels = vec!["All"];
+                    outcome_labels.extend(
+                        app_receipts::OUTCOME_FILTERS
+                            .iter()
+                            .map(|(_, label)| *label),
+                    );
+                    let previous_label = usize::try_from(previous_outcome)
+                        .ok()
+                        .and_then(|i| outcome_labels.get(i))
+                        .copied()
+                        .unwrap_or("All");
+                    let outcome_heading = plain_label(
+                        "wcos-app-note",
+                        &format!("Filter by outcome: {previous_label}"),
+                    );
+                    self.body.append(&outcome_heading);
+                    let outcome_grid = gtk::FlowBox::new();
+                    outcome_grid.set_selection_mode(gtk::SelectionMode::None);
+                    outcome_grid.set_min_children_per_line(2);
+                    outcome_grid.set_max_children_per_line(4);
+                    outcome_grid.set_column_spacing(4);
+                    outcome_grid.set_row_spacing(4);
+                    let mut outcome_buttons: Vec<gtk::ToggleButton> = Vec::new();
+                    for (index, label) in outcome_labels.iter().enumerate() {
+                        let button = gtk::ToggleButton::with_label(label);
+                        button.set_use_underline(false);
+                        button.add_css_class("wcos-security-btn");
+                        button.add_css_class("wcos-action");
+                        button.set_focusable(true);
+                        button.set_can_focus(true);
+                        button.update_property(&[gtk::accessible::Property::Description(
+                            "Filter app activity by outcome",
+                        )]);
+                        if let Some(first) = outcome_buttons.first() {
+                            button.set_group(Some(first));
+                        }
+                        if u32::try_from(index).ok() == Some(previous_outcome) {
+                            button.set_active(true);
+                        }
+                        if button.is_active() {
+                            button.add_css_class("wcos-filter-active");
+                        }
+                        outcome_grid.insert(&button, -1);
+                        outcome_buttons.push(button);
+                    }
+                    self.body.append(&outcome_grid);
+                    let selected_outcome = Rc::new(std::cell::Cell::new(previous_outcome));
+                    let current_outcome = selected_outcome.clone();
+
                     let filter_status = plain_label("wcos-app-note", "");
                     filter_status.set_visible(false);
                     self.body.append(&filter_status);
@@ -318,16 +387,23 @@ impl SecurityPanel {
                     }
                     let apply = move |query: &str| {
                         let mut matched = 0usize;
+                        let outcome = current_outcome.get();
                         for (receipt, card) in &cards {
-                            let visible = app_receipts::matches(receipt, query);
+                            let visible = app_receipts::matches(receipt, query)
+                                && app_receipts::matches_outcome(receipt, outcome);
                             card.set_visible(visible);
                             if visible {
                                 matched = matched.saturating_add(1);
                             }
                         }
-                        if query.trim().is_empty() {
+                        if query.trim().is_empty() && outcome == 0 {
                             filter_status.set_text("");
                             filter_status.set_visible(false);
+                        } else if matched == 0 && outcome != 0 {
+                            filter_status.set_text(
+                                "No app activity matches your filters. Clear the search and choose All to show all activity receipts.",
+                            );
+                            filter_status.set_visible(true);
                         } else if matched == 0 {
                             filter_status.set_text(
                                 "No app activity matches your search. Clear the search to show all activity receipts.",
@@ -344,7 +420,35 @@ impl SecurityPanel {
                     search.set_text(&search_query);
                     search.set_position(search_position);
                     apply(&search_query);
-                    search.connect_changed(move |entry| apply(entry.text().as_str()));
+                    let apply = Rc::new(apply);
+                    let apply_search = apply.clone();
+                    search.connect_changed(move |entry| apply_search(entry.text().as_str()));
+                    for (index, button) in outcome_buttons.iter().enumerate() {
+                        let selected_outcome = selected_outcome.clone();
+                        let weak_search = search.downgrade();
+                        let apply = apply.clone();
+                        let outcome_heading = outcome_heading.clone();
+                        let label = button.label().unwrap_or_default();
+                        let index = u32::try_from(index).unwrap_or(u32::MAX);
+                        button.connect_toggled(move |button| {
+                            if button.is_active() {
+                                button.add_css_class("wcos-filter-active");
+                                outcome_heading.set_text(&format!("Filter by outcome: {label}"));
+                            } else {
+                                button.remove_css_class("wcos-filter-active");
+                            }
+                            if button.is_active() {
+                                selected_outcome.set(index);
+                                if let Some(search) = weak_search.upgrade() {
+                                    apply(search.text().as_str());
+                                }
+                            }
+                        });
+                    }
+                    if let Some(button) = outcome_focused.and_then(|i| outcome_buttons.get(i)) {
+                        button.grab_focus();
+                    }
+                    *self.activity_outcome.borrow_mut() = outcome_buttons;
                     *self.activity_search.borrow_mut() = Some(search.clone());
                     if search_focused {
                         search.grab_focus_without_selecting();
@@ -856,6 +960,29 @@ mod app_receipts {
         pub title: String,
         pub event: String,
         pub summary: String,
+        pub outcome: &'static str,
+    }
+
+    pub const OUTCOME_FILTERS: [(&str, &str); 7] = [
+        ("allowed", "Allowed"),
+        ("clean", "Clean"),
+        ("denied", "Denied"),
+        ("started", "Started"),
+        ("stopped", "Stopped"),
+        ("quarantined", "Moved to quarantine"),
+        ("info", "Information"),
+    ];
+
+    /// Zero shows every outcome. Other indices match one stored outcome exactly.
+    pub fn matches_outcome(receipt: &Receipt, selected: u32) -> bool {
+        if selected == 0 {
+            return true;
+        }
+        usize::try_from(selected)
+            .ok()
+            .and_then(|index| index.checked_sub(1))
+            .and_then(|index| OUTCOME_FILTERS.get(index))
+            .is_some_and(|(key, _)| receipt.outcome == *key)
     }
 
     /// Match a literal, case-insensitive query against the displayed receipt fields.
@@ -1119,6 +1246,11 @@ mod app_receipts {
                 title: format!("{name} ({id})"),
                 event: format!("{event} · {outcome} · {resource} · {time}"),
                 summary,
+                outcome: OUTCOMES
+                    .iter()
+                    .find(|(key, _)| *key == outcome_key)
+                    .map(|(key, _)| *key)
+                    .unwrap_or(""),
             });
         }
         check_visible(&events, &seen_events, truncated)?;
