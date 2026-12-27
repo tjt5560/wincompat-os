@@ -913,6 +913,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.all-9-shell-scrubbers-backslash-and-encoded-pii-negative-contract",
         "compat.shell-and-encoded-root-path-pii-negative-contract",
         "testing.all-45-scrubbers-unicode-and-html-entity-separator-pii-negative-contract",
+        "security.unicode-and-entity-separator-pii-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
