@@ -26,7 +26,7 @@ MAX_FONT_FILE_BYTES = 32 * 1024 * 1024
 _VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
-_USER_PATH_RE = re.compile(r"(?:/root(?:/[^\s'\":,;)\]]*|(?=$|[/\\\s'\"`:;,.)\]>|!?]))|/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)", re.IGNORECASE)
+_USER_PATH_RE = re.compile(r"(?:/root(?:/[^\s'\":,;)\]]*|(?![A-Za-z0-9_-]))|/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)", re.IGNORECASE)
 
 
 def _scrub_pii(text: str) -> str:

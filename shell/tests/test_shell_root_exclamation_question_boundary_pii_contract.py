@@ -114,7 +114,11 @@ class ShellRootExclamationQuestionBoundaryPiiContractTest(unittest.TestCase):
         ):
             src = (REPO / rel).read_text(encoding="utf-8")
             compact = " ".join(src.split())
-            self.assertIn("'!' | '?'", compact, f"{rel} missing '!' | '?' boundary")
+            self.assertIn(
+                "!(c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))",
+                compact,
+                f"{rel} missing generalized non-[A-Za-z0-9_-] boundary",
+            )
             self.assertIn("/root!", src, f"{rel} missing /root! unit test")
             self.assertIn("/ROOT?", src, f"{rel} missing /ROOT? unit test")
 

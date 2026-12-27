@@ -43,26 +43,7 @@ fn scrub_surface_user_path(raw: &str) -> String {
             let next_ch = out.get(after..).and_then(|s| s.chars().next());
             let is_boundary = match next_ch {
                 None => true,
-                Some(c) => {
-                    c == '/'
-                        || c == '\\'
-                        || c.is_whitespace()
-                        || matches!(
-                            c,
-                            '\'' | '"'
-                                | '`'
-                                | ':'
-                                | ';'
-                                | ','
-                                | '.'
-                                | ')'
-                                | ']'
-                                | '>'
-                                | '|'
-                                | '!'
-                                | '?'
-                        )
-                }
+                Some(c) => !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')),
             };
             if is_boundary {
                 final_out.push_str("user");
@@ -271,6 +252,12 @@ mod tests {
         assert_eq!(bare_root, "user");
         assert_eq!(sanitize_surface_name("/root!"), "user!");
         assert_eq!(sanitize_surface_name("/ROOT?"), "user?");
+        for ch in ['}', '&', '=', '#', '@', '%', '+', '*', '~'] {
+            let sample = format!("/root{ch}");
+            let expected = format!("user{ch}");
+            assert_eq!(sanitize_surface_name(&sample), expected);
+        }
+        assert!(sanitize_surface_name("/root-cert.pem").contains("root-cert.pem"));
         let rootfs_cleaned = sanitize_surface_name("/rootfs/etc/os-release");
         assert!(rootfs_cleaned.contains("rootfs"));
     }

@@ -102,15 +102,7 @@ pub fn window_label(title: &str, app_id: &str) -> String {
 fn is_root_path_boundary(next: Option<char>) -> bool {
     match next {
         None => true,
-        Some(c) => {
-            c == '/'
-                || c == '\\'
-                || c.is_whitespace()
-                || matches!(
-                    c,
-                    '\'' | '"' | '`' | ':' | ';' | ',' | '.' | ')' | ']' | '>' | '|' | '!' | '?'
-                )
-        }
+        Some(c) => !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')),
     }
 }
 
@@ -276,12 +268,16 @@ mod tests {
             "paths: /<user-dir>, (/<user-dir>), [/<user-dir>], /<user-dir>., /<user-dir>!, /<user-dir>?"
         );
         assert_eq!(
-            scrub_user_path("mounted /rootfs and /rootfs/etc/os-release and /root-cert.pem"),
-            "mounted /rootfs and /rootfs/etc/os-release and /root-cert.pem"
+            scrub_user_path("punct: /root} /root& /root= /root# /root@ /root% /root+ /root* /root~"),
+            "punct: /<user-dir>} /<user-dir>& /<user-dir>= /<user-dir># /<user-dir>@ /<user-dir>% /<user-dir>+ /<user-dir>* /<user-dir>~"
+        );
+        assert_eq!(
+            scrub_user_path("mounted /rootfs and /rootfs/etc/os-release and /root-cert.pem and /root_dir and /root1"),
+            "mounted /rootfs and /rootfs/etc/os-release and /root-cert.pem and /root_dir and /root1"
         );
         assert_eq!(
             scrub_user_path("non-ascii /root\u{00e9} and /root/\u{00e9}"),
-            "non-ascii /root\u{00e9} and /<user-dir>/\u{00e9}"
+            "non-ascii /<user-dir>\u{00e9} and /<user-dir>/\u{00e9}"
         );
     }
 }
