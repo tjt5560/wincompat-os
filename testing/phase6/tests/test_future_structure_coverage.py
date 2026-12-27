@@ -937,6 +937,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.system-check-desktop-fresh-run-safety-contract",
         "security.security-center-app-permissions-contract",
         "kernel.system-check-ab-driver-readiness-contract",
+        "compat.peloader-shlwapi-path-contract",
+        "shell.security-status-app-permissions-safety-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
