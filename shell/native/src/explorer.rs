@@ -1074,6 +1074,40 @@ fn archive_member_matches(name: &str, needle: &str) -> bool {
 }
 // END archive member matching
 
+// BEGIN archive member sorting
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArchiveMemberSort {
+    Archive,
+    Name,
+    Size,
+}
+
+struct ArchiveMemberSortKey {
+    lowercase: String,
+    name: String,
+    size: u64,
+    original: usize,
+}
+
+fn compare_archive_members(
+    a: &ArchiveMemberSortKey,
+    b: &ArchiveMemberSortKey,
+    sort: ArchiveMemberSort,
+) -> std::cmp::Ordering {
+    let by_name = || {
+        a.lowercase
+            .cmp(&b.lowercase)
+            .then_with(|| a.name.cmp(&b.name))
+    };
+    let primary = match sort {
+        ArchiveMemberSort::Archive => std::cmp::Ordering::Equal,
+        ArchiveMemberSort::Name => by_name(),
+        ArchiveMemberSort::Size => a.size.cmp(&b.size).then_with(by_name),
+    };
+    primary.then_with(|| a.original.cmp(&b.original))
+}
+// END archive member sorting
+
 fn attach_archive_scan(
     explorer: &Rc<Explorer>,
     dialog: &gtk::Window,
@@ -1201,6 +1235,107 @@ fn attach_archive_scan(
             ui.refresh();
         }
     });
+    // BEGIN archive member sort controls
+    let sort_mode = Rc::new(Cell::new(ArchiveMemberSort::Archive));
+    let sort_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let sort_label = archive_save_label("Sort by:");
+    sort_label.set_wrap(false);
+    sort_row.set_margin_top(4);
+    sort_row.set_margin_bottom(4);
+    sort_row.append(&sort_label);
+    let mut sort_buttons: Vec<gtk::ToggleButton> = Vec::new();
+    for (mode, text, description) in [
+        (
+            ArchiveMemberSort::Archive,
+            "Archive order",
+            "Show archive members in their original order",
+        ),
+        (
+            ArchiveMemberSort::Name,
+            "Name",
+            "Sort archive members by name, from A to Z",
+        ),
+        (
+            ArchiveMemberSort::Size,
+            "Size",
+            "Sort archive members by size, smallest first",
+        ),
+    ] {
+        let button = gtk::ToggleButton::with_label(text);
+        button.set_focusable(true);
+        button.set_can_focus(true);
+        button.set_tooltip_text(Some(description));
+        button.update_property(&[gtk::accessible::Property::Description(description)]);
+        if let Some(first) = sort_buttons.first() {
+            button.set_group(Some(first));
+        } else {
+            button.set_active(true);
+            button.add_css_class("wcos-filter-active");
+        }
+        let mode_state = sort_mode.clone();
+        let weak = Rc::downgrade(&ui);
+        button.connect_toggled(move |button| {
+            if !button.is_active() {
+                button.remove_css_class("wcos-filter-active");
+                return;
+            }
+            button.add_css_class("wcos-filter-active");
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if ui.closed.get() {
+                return;
+            }
+            mode_state.set(mode);
+            let previous = ui.list.selected_row();
+            ui.clearing_search_selection.set(true);
+            ui.list.invalidate_sort();
+            if ui.list.selected_row() != previous {
+                ui.list.select_row(previous.as_ref());
+            }
+            ui.clearing_search_selection.set(false);
+            ui.refresh();
+        });
+        sort_row.append(&button);
+        sort_buttons.push(button);
+    }
+    member_search_box.insert_child_after(&sort_row, Some(&member_search));
+
+    // Record the original entry on each row so sorting does not search the
+    // whole list for every comparison.
+    for (row, original) in &ui.member_rows {
+        row.set_widget_name(&format!("archive-member-{original}"));
+    }
+    let sort_keys: Vec<ArchiveMemberSortKey> = ui
+        .preview
+        .entries()
+        .iter()
+        .enumerate()
+        .map(|(original, entry)| ArchiveMemberSortKey {
+            lowercase: entry.name.to_lowercase(),
+            name: entry.name.clone(),
+            size: entry.size,
+            original,
+        })
+        .collect();
+    list.set_sort_func(move |a, b| {
+        let key = |row: &gtk::ListBoxRow| {
+            let name = row.widget_name();
+            let original = name
+                .strip_prefix("archive-member-")?
+                .parse::<usize>()
+                .ok()?;
+            sort_keys.get(original)
+        };
+        match (key(a), key(b)) {
+            (Some(a), Some(b)) => compare_archive_members(a, b, sort_mode.get()).into(),
+            (Some(_), None) => gtk::Ordering::Smaller,
+            (None, Some(_)) => gtk::Ordering::Larger,
+            (None, None) => gtk::Ordering::Equal,
+        }
+    });
+    // END archive member sort controls
+
     let weak = Rc::downgrade(&ui);
     member_search.connect_changed(move |entry| {
         if let Some(ui) = weak.upgrade() {
@@ -1249,7 +1384,12 @@ fn attach_archive_scan(
                                 .iter()
                                 .find(|(_, original)| *original == selected)
                         })
-                        .or_else(|| ui.member_rows.iter().find(|(row, _)| row.get_visible()));
+                        .or_else(|| {
+                            ui.member_rows
+                                .iter()
+                                .filter(|(row, _)| row.get_visible())
+                                .min_by_key(|(row, _)| row.index())
+                        });
                     if let Some((row, _)) = target {
                         row.grab_focus();
                     }
@@ -2478,7 +2618,7 @@ impl Explorer {
             .modal(false)
             .title("Archive extraction preview")
             .default_width(680)
-            .default_height(560)
+            .default_height(610)
             .build();
         dialog.add_css_class("wcos-files");
         let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
