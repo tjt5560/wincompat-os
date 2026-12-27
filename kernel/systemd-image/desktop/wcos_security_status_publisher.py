@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import grp
 import json
 import os
@@ -13,6 +14,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -21,6 +23,8 @@ STATUS_DIR = "run/wcos/security-status"
 STATUS_FILE = STATUS_DIR + "/status.json"
 INTERVAL = 60.0
 TIMEOUT = 60.0
+BROKER_TIMEOUT = 5.0
+SYSTEM_BUS = "unix:path=/run/dbus/system_bus_socket"
 
 
 def check_accounts(root: Path, system: bool = False) -> int:
@@ -119,6 +123,133 @@ def cleanup(root: Path) -> None:
         os.close(fd)
 
 
+def unavailable(reason: str) -> dict:
+    return {"state": "unavailable", "degraded_reason": reason}
+
+
+def map_broker_status(reply) -> dict:
+    """Validate a GetStatus reply and map it to the Security Center input."""
+    from dbus_next import MessageType, Variant
+
+    def require(condition: bool) -> None:
+        if not condition:
+            raise ValueError("malformed broker status")
+
+    if reply is None or reply.message_type == MessageType.ERROR:
+        return unavailable("broker_status_unavailable")
+    try:
+        require(reply.message_type == MessageType.METHOD_RETURN)
+        require(reply.signature == "a{sv}" and len(reply.body) == 1)
+        data = reply.body[0]
+        require(isinstance(data, dict))
+
+        def get(obj: dict, key: str, signature: str):
+            require(isinstance(obj, dict) and key in obj)
+            value = obj[key]
+            require(isinstance(value, Variant) and value.signature == signature)
+            expected = {"s": str, "t": int, "b": bool, "as": list, "aa{sv}": list}[signature]
+            require(type(value.value) is expected)
+            if signature == "t":
+                require(0 <= value.value < 2**64)
+            if signature == "as":
+                require(all(isinstance(item, str) for item in value.value))
+            return value.value
+
+        engine = get(data, "engine", "s")
+        require(engine in ("ready", "starting", "blocked"))
+        get(data, "defs_version", "s")
+        source = get(data, "defs_source", "s")
+        require(source in ("builtin", "signed"))
+        if source == "signed":
+            get(data, "defs_created", "t")
+            get(data, "defs_expires", "t")
+        else:
+            require("defs_created" not in data and "defs_expires" not in data)
+
+        record = get(data, "detection_record", "s")
+        require(record in ("ok", "unavailable"))
+        detections = get(data, "detections", "aa{sv}")
+        require(len(detections) <= 8)
+        for entry in detections:
+            get(entry, "time", "t")
+            names = get(entry, "names", "as")
+            require(len(names) <= 8 and all(len(n) <= 128 and n.isprintable() for n in names))
+            get(entry, "app_id", "s")
+        if record == "ok":
+            get(data, "detections_total", "t")
+        else:
+            require("detections_total" not in data)
+        get(data, "detections_dropped", "b")
+
+        if "not_inspected" in data:
+            entries = get(data, "not_inspected", "aa{sv}")
+            require(len(entries) <= 8)
+            for entry in entries:
+                get(entry, "time", "t")
+                get(entry, "app_id", "s")
+                get(entry, "formats", "as")
+        if "not_inspected_dropped" in data:
+            get(data, "not_inspected_dropped", "b")
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return unavailable("broker_status_invalid")
+
+    if engine == "ready":
+        return {"state": "ready"}
+    if engine == "starting":
+        return {"state": "degraded", "degraded_reason": "broker_starting"}
+    return unavailable("broker_blocked")
+
+
+async def fetch_broker_status(address: str, activate: bool) -> dict:
+    from dbus_next import Message
+    from dbus_next.aio import MessageBus
+    from dbus_next.constants import MessageFlag
+
+    bus = MessageBus(bus_address=address)
+    try:
+        await bus.connect()
+        reply = await bus.call(Message(
+            destination="org.wcos.Security1",
+            path="/org/wcos/Security1",
+            interface="org.wcos.Security1",
+            member="GetStatus",
+            flags=MessageFlag.NONE if activate else MessageFlag.NO_AUTOSTART,
+        ))
+        return map_broker_status(reply)
+    finally:
+        if getattr(bus, "_sock", None) is not None:
+            try:
+                bus.disconnect()
+                await asyncio.wait_for(asyncio.shield(bus.wait_for_disconnect()), 1)
+            except (Exception, asyncio.CancelledError):
+                pass
+        for attr in ("_stream", "_sock"):
+            try:
+                getattr(bus, attr).close()
+            except (AttributeError, OSError):
+                pass
+
+
+def query_worker(args: list[str]) -> int:
+    os.umask(0o077)
+    try:
+        if len(args) != 3 or args[0] not in ("system", "test") or args[2] not in ("0", "1"):
+            return 2
+        if args[0] == "system":
+            if os.geteuid() != 0:
+                return 2
+            address = SYSTEM_BUS
+        else:
+            address = args[1]
+            if not address.startswith("unix:path="):
+                return 2
+        result = asyncio.run(fetch_broker_status(address, args[2] == "1"))
+    except Exception:
+        result = unavailable("broker_status_unavailable")
+    print(json.dumps(result))
+    return 0
+
+
 class Publisher:
     def __init__(self, root: Path, test: bool):
         self.root = root
@@ -126,6 +257,9 @@ class Publisher:
         self.owner = os.geteuid() if test else 0
         self.stop = threading.Event()
         self.seen: set[str] = set()
+        self.test_bus_address: str | None = None
+        self.broker_timeout = BROKER_TIMEOUT
+        self.broker_queried = False
 
     def path(self, absolute: str) -> str:
         if not isinstance(absolute, str) or not absolute.startswith("/") or ".." in Path(absolute).parts:
@@ -163,32 +297,109 @@ class Publisher:
         cmd.append("--output=" + str(self.root / STATUS_FILE))
         return cmd
 
-    def publish(self) -> bool:
-        gid = check_accounts(self.root, system=not self.test)
-        prepare_directory(self.root, gid, self.owner)
-        output = self.root / STATUS_FILE
-        if os.path.lexists(output) and not stat.S_ISREG(os.lstat(output).st_mode):
-            raise ValueError("refusing unsafe status file")
-        proc = subprocess.Popen(
-            self.command(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/nonexistent",
-                 "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"},
-        )
-        deadline = time.monotonic() + TIMEOUT
+    def query_broker(self) -> dict | None:
+        if not self.test and os.geteuid() != 0:
+            raise ValueError("security status publisher must run as root")
+        activate = not self.broker_queried
+        self.broker_queried = True
+        if self.test:
+            if not self.test_bus_address:
+                return unavailable("broker_status_unavailable")
+            mode, address = "test", self.test_bus_address
+        else:
+            mode, address = "system", SYSTEM_BUS
+        cmd = [
+            sys.executable, "-B", "-E", str(Path(__file__).resolve()),
+            "_query-broker", mode, address, "1" if activate else "0",
+        ]
         try:
-            while proc.poll() is None:
-                if self.stop.wait(0.05):
-                    return False
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("security status command timed out")
-            if self.stop.is_set():
-                return False
-            if proc.returncode != 0:
-                raise RuntimeError(f"security status command exited with {proc.returncode}")
+            proc = subprocess.Popen(
+                cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/nonexistent",
+                     "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"},
+            )
+        except OSError:
+            return unavailable("broker_status_unavailable")
+        deadline = time.monotonic() + self.broker_timeout
+        try:
+            while True:
+                if self.stop.is_set():
+                    return None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return unavailable("broker_status_timeout")
+                try:
+                    out, _ = proc.communicate(timeout=min(0.05, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if proc.returncode != 0 or len(out) > 4096:
+                return unavailable("broker_status_unavailable")
+            try:
+                result = json.loads(out)
+            except (ValueError, UnicodeDecodeError):
+                return unavailable("broker_status_invalid")
+            if (not isinstance(result, dict)
+                    or result.get("state") not in ("ready", "degraded", "unavailable")):
+                return unavailable("broker_status_invalid")
+            return result
         finally:
             if proc.poll() is None:
                 proc.kill()
-            proc.wait()
+            proc.communicate()
+
+    def publish(self) -> bool:
+        try:
+            return self._publish()
+        except (OSError, ValueError, RuntimeError, KeyError):
+            # A failed refresh must not leave the previous report visible.
+            cleanup(self.root)
+            raise
+
+    def _publish(self) -> bool:
+        gid = check_accounts(self.root, system=not self.test)
+        directory = prepare_directory(self.root, gid, self.owner)
+        output = self.root / STATUS_FILE
+        if os.path.lexists(output) and not stat.S_ISREG(os.lstat(output).st_mode):
+            raise ValueError("refusing unsafe status file")
+        cmd = self.command()
+        broker = self.query_broker()
+        if broker is None or self.stop.is_set():
+            return False
+        check_path(self.root, directory)
+        fd, temporary = tempfile.mkstemp(
+            prefix=".wcos-security-status-broker-", suffix=".tmp", dir=directory
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                os.fchmod(handle.fileno(), 0o600)
+                json.dump(broker, handle)
+            cmd.append("--broker-status=" + temporary)
+            proc = subprocess.Popen(
+                cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/nonexistent",
+                     "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"},
+            )
+            deadline = time.monotonic() + TIMEOUT
+            try:
+                while proc.poll() is None:
+                    if self.stop.wait(0.05):
+                        return False
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("security status command timed out")
+                if self.stop.is_set():
+                    return False
+                if proc.returncode != 0:
+                    raise RuntimeError(f"security status command exited with {proc.returncode}")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+        finally:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
         st = os.lstat(output)
         if (not stat.S_ISREG(st.st_mode) or st.st_size > 65536
                 or stat.S_IMODE(st.st_mode) != 0o640
@@ -241,11 +452,15 @@ def notify_ready() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments and arguments[0] == "_query-broker":
+        return query_worker(list(arguments[1:]))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("run", "cleanup"))
     parser.add_argument("--test-root", help="use an existing temporary root for host-only testing")
     parser.add_argument("--interval", type=float, default=INTERVAL)
     parser.add_argument("--once", action="store_true", help="publish once and leave the report (testing only)")
+    parser.add_argument("--test-bus-address", help="private Unix D-Bus address (testing only)")
     args = parser.parse_args(argv)
     try:
         test = args.test_root is not None
@@ -262,12 +477,19 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("security status publisher must run as root")
             if args.once or args.interval != INTERVAL:
                 raise ValueError("--once and --interval require --test-root")
+        if args.test_bus_address is not None:
+            if not test:
+                raise ValueError("--test-bus-address requires --test-root")
+            if not args.test_bus_address.startswith("unix:path=") or ";" in args.test_bus_address:
+                raise ValueError("test bus address must be a Unix socket path")
         if not 0 < args.interval < float("inf"):
             raise ValueError("interval must be positive and finite")
         if args.action == "cleanup":
             cleanup(root)
             return 0
-        return Publisher(root, test).run(args.interval, args.once)
+        publisher = Publisher(root, test)
+        publisher.test_bus_address = args.test_bus_address
+        return publisher.run(args.interval, args.once)
     except (OSError, ValueError) as exc:
         print(f"wcos-security-status: {exc}", file=sys.stderr)
         return 1

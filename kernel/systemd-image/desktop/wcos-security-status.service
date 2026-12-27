@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=WCOS Security Center status for the desktop
-After=local-fs.target systemd-tmpfiles-setup.service wcos-data-mount.service
+After=local-fs.target systemd-tmpfiles-setup.service wcos-data-mount.service dbus.service
+Wants=dbus.service
 Before=wcos-desktop.service
 
 [Service]
