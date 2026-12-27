@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-27 (Sunday)
+- 7:26 AM ET · Kernel — Added staging of the archive scan hook and its scanner dependencies to the desktop image (`332bf220`), leaving the launcher's separate scan client unchanged. Eight host-only contract tests passed on a clean local clone; no kernel or image was rebuilt.
 - 7:04 AM ET · Security — Added optional `--output PATH` to `security/scanner-proto/security_center_status.py` (`c023bf4e`), atomically publishing a report of at most 64 KiB for the desktop. It refuses symlinks and input-store overwrites and publishes degraded reports when inputs are degraded. Added standalone contract `security/scanner-proto/tests/test_security_center_status_output_contract.py` (10 tests) and `docs/security/SECURITY_CENTER_STATUS_FILE.md`. Host-only; not installed in the guest.
 - 7:04 AM ET · Shell — Added a host-only, read-only file manager plan that builds Security's archive `extract` command for one selected member and accepts only a clean result with an existing staged file (`701d5207`). Added `shell/native/tests/test_shell_archive_extract_plan_safety_contract.py` (9 tests). The plan neither runs commands nor writes files; not installed or tested in the guest.
 - 7:03 AM ET · Compat — Added seven clean-room `bcrypt.dll` hash functions (`67da86f1`), raising delay-import coverage from 12/231 to 19/231. Hash and HMAC tests passed normally and under ASan/UBSan, including on a clean local clone; no guest run.
