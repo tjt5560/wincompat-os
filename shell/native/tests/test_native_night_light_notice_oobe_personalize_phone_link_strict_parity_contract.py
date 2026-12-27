@@ -101,7 +101,7 @@ class NativeNightLightNoticeOobePersonalizePhoneLinkStrictParityTests(unittest.T
             "s.chars().any(|c| c.is_control())",
             "meta.file_type().is_symlink() || !meta.is_dir()",
             "O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY",
-            "!fmeta.is_file() || (fmeta.len() as usize) > MAX_BOOT_ENTRIES_BYTES",
+            "!fmeta.is_file() || fmeta.len() > MAX_BOOT_ENTRIES_BYTES as u64",
         ):
             self.assertIn(tok, pe, f"personalize.rs missing {tok!r}")
 

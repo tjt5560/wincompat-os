@@ -88,9 +88,13 @@ class TestShellSevenV2Batch3BaremetalStrictParity(unittest.TestCase):
                 f"{mod} missing scrub_user_path() PII scrubber",
             )
         setup_prod = _prod("setup_migration.rs")
-        for tok in ('"/run/media/"', '"/media/"', '"/mnt/"', '"Users/"'):
+        setup_scrub = setup_prod.split("fn scrub_user_path(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("crate::text::scrub_user_path(raw)", setup_scrub)
+        self.assertIn('crate::text::scrub_root_path(&out, "/<user-dir>")', setup_scrub)
+        shared_scrub = _prod("text.rs").split("pub fn scrub_user_path(", 1)[1].split("\n}", 1)[0]
+        for tok in ('"/run/media/"', '"/media/"', '"/mnt/"', '"/Users/"', r'"C:\\Users\\"'):
             self.assertIn(
-                tok, setup_prod, f"setup_migration.rs missing {tok} PII scrub coverage"
+                tok, shared_scrub, f"text.rs missing {tok} PII scrub coverage"
             )
 
     def test_offline_no_unsafe_and_json_rs_byte_identical(self) -> None:

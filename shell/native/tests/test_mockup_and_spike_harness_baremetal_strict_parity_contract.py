@@ -11,6 +11,7 @@ import errno
 import importlib.util
 import os
 import pathlib
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -68,7 +69,22 @@ class TestMockupAndSpikeHarnessBaremetalStrictParity(unittest.TestCase):
                 self.assertIn("<user-path>", scrubbed, f"{mod_name} missing placeholder for {sample!r}")
 
         ss_raw = TARGETS["screenshot.py"].read_text(encoding="utf-8")
-        self.assertIn("/(?:home|Users|run/media|media|mnt)/", ss_raw)
+        ss_patterns = [
+            node.value.args[0].value
+            for node in ast.walk(ast.parse(ss_raw))
+            if isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "_USER_PATH_RE" for t in node.targets)
+            and isinstance(node.value, ast.Call)
+            and node.value.args
+            and isinstance(node.value.args[0], ast.Constant)
+        ]
+        self.assertEqual(len(ss_patterns), 1)
+        ss_pattern = re.compile(ss_patterns[0], re.IGNORECASE)
+        for sample, secret in samples + [(sample.replace("/", "\\"), secret) for sample, secret in samples]:
+            scrubbed = ss_pattern.sub("<user-path>", sample)
+            self.assertNotIn(secret, scrubbed, f"screenshot.py leaked {secret!r}")
+            self.assertIn("<user-path>", scrubbed)
+        self.assertIn("_USER_PATH_RE.sub(", ss_raw)
         self.assertNotIn("{safe_path}", ss_raw)
         self.assertIn("_scrub_pii(safe_path)", ss_raw)
         self.assertIn("_scrub_pii(diff_path)", ss_raw)

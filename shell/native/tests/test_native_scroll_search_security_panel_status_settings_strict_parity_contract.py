@@ -104,7 +104,7 @@ class NativeScrollSearchSecurityPanelStatusSettingsStrictParityTests(unittest.Te
             "meta.file_type().is_symlink() || !meta.is_dir()",
             "O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY",
             "O_NOFOLLOW | O_CLOEXEC | O_NOCTTY",
-            "!fmeta.is_file() || fmeta.len() as usize > MAX_SETTINGS_BYTES",
+            "!fmeta.is_file() || fmeta.len() > MAX_SETTINGS_BYTES as u64",
         ):
             self.assertIn(tok, st, f"settings.rs missing {tok!r}")
 

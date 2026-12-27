@@ -45,7 +45,7 @@ class ShellSystemCheckThemeWallpaperPinnedBaremetalStrictParityTests(unittest.Te
         self.assertIn("SPDX-License-Identifier: MPL-2.0", src)
         self.assertIn("pub fn load_pinned_from_file(path: &std::path::Path) -> Vec<String>", src)
         self.assertIn(".custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)", src)
-        self.assertIn("if !fmeta.is_file() || fmeta.len() as usize > MAX_PINNED_INPUT_BYTES", src)
+        self.assertIn("if !fmeta.is_file() || fmeta.len() > MAX_PINNED_INPUT_BYTES as u64", src)
         self.assertIn("fn baremetal_load_pinned_from_file_toctou_readonly_and_fallback(", src)
 
     def test_four_modules_have_no_vendor_branding_or_online_urls_in_runtime_copy(self) -> None:

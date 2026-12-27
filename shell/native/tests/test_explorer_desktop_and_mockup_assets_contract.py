@@ -167,7 +167,7 @@ class TestExplorerDesktopAndMockupAssetsContract(unittest.TestCase):
         self.assertIn("function sanitizeSettings(raw)", js)
         self.assertIn('["bottom", "top", "left", "right"]', js)
         self.assertIn('["always", "never"]', js)
-        self.assertIn('rel="noreferrer"', js)
+        self.assertIn('a.rel = "noopener noreferrer";', js)
 
         # Neutral alphabetical search provider list; only provider templates contain https://.
         providers_block = re.search(r"const providers = \[(.*?)\];", js, re.DOTALL)
@@ -179,6 +179,10 @@ class TestExplorerDesktopAndMockupAssetsContract(unittest.TestCase):
 
         # Outside the providers array, zero external URLs or CDNs appear anywhere in shell.js.
         outside_providers = js[: providers_block.start()] + js[providers_block.end() :]
+        # Allow only the scheme check that restricts provider links to HTTPS.
+        scheme_check = 'p[2].startsWith("https://")'
+        self.assertEqual(outside_providers.count(scheme_check), 1)
+        outside_providers = outside_providers.replace(scheme_check, "", 1)
         for scheme in ("http://", "https://", "ws://", "wss://", "//cdn"):
             self.assertNotIn(scheme, outside_providers.lower())
 

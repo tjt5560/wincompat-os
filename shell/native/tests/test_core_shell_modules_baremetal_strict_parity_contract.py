@@ -57,7 +57,7 @@ class TestCoreShellModulesBaremetalStrictParity(unittest.TestCase):
             "O_NOFOLLOW_LOCAL | O_NONBLOCK_LOCAL | O_CLOEXEC_LOCAL | O_NOCTTY_LOCAL",
             "(meta.permissions().mode() & 0o444) == 0",
             "(meta.permissions().mode() & 0o222) == 0",
-            "read_bounded_regular_file(&valid, wallpaper::MAX_WALLPAPER_BYTES as usize)",
+            "read_bounded_regular_file(&valid, usize::try_from(wallpaper::MAX_WALLPAPER_BYTES).unwrap_or(usize::MAX),)",
             "baremetal_bounded_regular_reader_and_nested_0o555_config_dir_fail_closed",
         ):
             self.assertIn(marker, text, f"main.rs missing parity marker: {marker}")

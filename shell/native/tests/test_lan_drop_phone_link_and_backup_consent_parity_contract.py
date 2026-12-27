@@ -117,7 +117,8 @@ class TestLanDropPhoneLinkAndBackupConsentParityContract(unittest.TestCase):
 
         for token in (
             "pub fn is_lan_only_bind_address(addr: &str) -> bool",
-            "o == [0, 0, 0, 0] || o == [255, 255, 255, 255] || o[0] == 127 || (224..=239).contains(&o[0])",
+            "let [o0, o1, _, _] = o;",
+            "o == [0, 0, 0, 0] || o == [255, 255, 255, 255] || o0 == 127 || (224..=239).contains(&o0) { return false;",
             'if s == "::" || s == "::1" || s.starts_with(\':\')',
             "let is_ula = (seg0 & 0xfe00) == 0xfc00;",
             "let is_link_local = (seg0 & 0xffc0) == 0xfe80;",

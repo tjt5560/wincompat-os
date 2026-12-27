@@ -65,7 +65,7 @@ class EventsGeometryNoticeReadyBoundaryContractTest(unittest.TestCase):
             "saturating_sub",
             "saturating_add",
             "is_finite()",
-            "(w as i64 * 2) / 3",
+            "(i64::from(w) * 2) / 3",
             "is_control()",
         ):
             self.assertIn(tok, geo, f"missing {tok} in geometry.rs")

@@ -116,7 +116,7 @@ class TestNativeTestHelpersAndToplevelCodegenContract(unittest.TestCase):
         ):
             self.assertIn(needle, src, f"atspi_nodes.py missing {needle!r}")
 
-        self.assertEqual(_imported_roots(ATSPI_PY), {"json", "sys", "pyatspi"})
+        self.assertEqual(_imported_roots(ATSPI_PY), {"json", "re", "sys", "pyatspi"})
 
         # Caller parity with live_shell_test.py
         live_src = LIVE_TEST_PY.read_text(encoding="utf-8")

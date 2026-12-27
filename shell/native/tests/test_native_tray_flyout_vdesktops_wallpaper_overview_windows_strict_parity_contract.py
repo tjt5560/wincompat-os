@@ -70,7 +70,8 @@ class NativeTrayFlyoutVDesktopsWallpaperOverviewWindowsStrictParityTests(unittes
         vd = (SRC / "virtual_desktops.rs").read_text(encoding="utf-8")
         for tok in (
             r"if raw.is_some_and(|s| s.contains('\0'))",
-            "self.desktops[fallback_idx].window_ids.len() >= MAX_WINDOWS_PER_DESKTOP",
+            "let Some(fallback) = self.desktops.get_mut(fallback_idx) else",
+            "if fallback.window_ids.len() >= MAX_WINDOWS_PER_DESKTOP {",
         ):
             self.assertIn(tok, vd, f"virtual_desktops.rs missing {tok!r}")
 

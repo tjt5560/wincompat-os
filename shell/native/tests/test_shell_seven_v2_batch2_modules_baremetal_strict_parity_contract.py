@@ -90,8 +90,12 @@ class TestShellSevenV2Batch2BaremetalStrictParity(unittest.TestCase):
                 f"{mod} missing text::scrub_user_path() PII scrubber",
             )
         notice_prod = _prod("notice.rs")
-        for tok in ('"/run/media/"', '"/media/"', '"/mnt/"', '"Users/"'):
-            self.assertIn(tok, notice_prod, f"notice.rs missing {tok} PII scrub coverage")
+        notice_scrub = notice_prod.split("pub fn scrub_notice_user_path(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("crate::text::scrub_user_path(&cleaned)", notice_scrub)
+        self.assertIn('crate::text::scrub_root_path(&out, "<user-path>")', notice_scrub)
+        shared_scrub = _prod("text.rs").split("pub fn scrub_user_path(", 1)[1].split("\n}", 1)[0]
+        for tok in ('"/run/media/"', '"/media/"', '"/mnt/"', '"/Users/"', r'"C:\\Users\\"'):
+            self.assertIn(tok, shared_scrub, f"text.rs missing {tok} PII scrub coverage")
 
         geom_prod = _prod("geometry.rs")
         self.assertNotIn("std::fs", geom_prod, "geometry.rs must remain pure zero-IO")

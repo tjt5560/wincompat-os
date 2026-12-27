@@ -24,7 +24,7 @@ class ShellClipboardQuickLookTagsSearchProviderBaremetalStrictParityTests(unitte
         self.assertIn("SPDX-License-Identifier: MPL-2.0", src)
         self.assertIn("pub fn load_retention_policy_from_file(path: &std::path::Path) -> RetentionPolicy", src)
         self.assertIn(".custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)", src)
-        self.assertIn("if !fmeta.is_file() || fmeta.len() as usize > MAX_RETENTION_SETTING_BYTES", src)
+        self.assertIn("if !fmeta.is_file() || fmeta.len() > MAX_RETENTION_SETTING_BYTES as u64", src)
         self.assertIn("fn baremetal_load_retention_policy_toctou_readonly_and_fallback(", src)
 
     def test_quick_look_has_toctou_flags_fmeta_and_readonly_non_utf8_test(self) -> None:
