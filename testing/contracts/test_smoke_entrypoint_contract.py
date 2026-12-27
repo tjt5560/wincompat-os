@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -250,6 +251,35 @@ class SmokeEntrypointContractTests(unittest.TestCase):
                 self.assertEqual(result["status"], "skip", json.dumps(result))
                 self.assertIn("make", result["reason"])
 
+
+    def test_cli_creates_private_files_for_child_processes(self):
+        self.prepare_tree()
+        script = self.root / "testing/smoke/run_smoke.py"
+        script.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / "testing/smoke/run_smoke.py", script)
+        (script.parent / "smoke.py").write_text(
+            "import os\n"
+            "from pathlib import Path\n"
+            "Path('child-file').write_text('private')\n"
+            "os.mkdir('child-dir')\n",
+            encoding="utf-8",
+        )
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        fake_make = bindir / "make"
+        fake_make.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_make.chmod(0o755)
+        env = dict(os.environ)
+        env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+        env.pop("PYTHONPATH", None)
+        result = subprocess.run(
+            [sys.executable, "-B", str(script), "smoke", "--only", "example"],
+            cwd=self.root, env=env, capture_output=True, text=True, timeout=30,
+            preexec_fn=lambda: os.umask(0o022),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.root / "child-file").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.root / "child-dir").stat().st_mode & 0o777, 0o700)
 
 if __name__ == "__main__":
     unittest.main()
