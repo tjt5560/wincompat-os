@@ -512,6 +512,95 @@ def summarize_exclusions(
     }
 
 
+def _load_app_permissions():
+    import importlib.util
+
+    path = os.path.join(PROTO_DIR, "app_permissions.py")
+    spec = importlib.util.spec_from_file_location("wcos_security_center_app_permissions", path)
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load app permissions module")
+    mod = importlib.util.module_from_spec(spec)
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = previous
+    return mod
+
+
+def summarize_app_permissions(permissions_store_path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Read an explicitly supplied permissions store without creating or changing it."""
+    reason = "app_permissions_invalid"
+    try:
+        ap = _load_app_permissions()
+        raw_path = os.fspath(permissions_store_path)
+        safe = ap._check_safe_path(raw_path, "permissions_store_path")
+        # load_store() treats a missing file as an empty store; an explicitly
+        # supplied store must exist, so read it directly without following links.
+        try:
+            raw = ap._read_regular_no_follow(safe, ap.MAX_STORE_BYTES)
+        except FileNotFoundError:
+            reason = "app_permissions_missing"
+            raise
+        doc = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=ap._no_duplicate_keys,
+            parse_constant=ap._reject_constant,
+        )
+        if ap.validate_store(doc):
+            raise ValueError("invalid permissions store")
+        if type(doc.get("schema_version")) is not int:
+            raise ValueError("invalid permissions schema version")
+        for app_id, rec in doc["apps"].items():
+            if not isinstance(rec.get("display_name"), str):
+                raise ValueError("invalid application display name")
+            updated = rec.get("updated_unix")
+            if isinstance(updated, bool) or not isinstance(updated, int) or updated < 0:
+                raise ValueError("invalid application timestamp")
+            if "app_id" in rec and rec["app_id"] != app_id:
+                raise ValueError("mismatched application identifier")
+        summary = ap.export_shell_summary(doc)
+        for app in summary["apps"]:
+            app["display_name"] = ap.sanitize_label(app["display_name"])
+        json.dumps(summary, allow_nan=False, ensure_ascii=False).encode("utf-8")
+        granted = [
+            {"app_id": app["app_id"], "capability": cap}
+            for app in summary["apps"]
+            for cap in ap.CAPABILITIES
+            if app["capabilities"][cap] == "allow"
+        ]
+        return {
+            "status": "ok",
+            "read_only": True,
+            "fail_closed": False,
+            "reason": "",
+            "summary": summary,
+            "granted_permissions": granted,
+            "granted_count": len(granted),
+        }
+    except Exception:
+        return {
+            "status": "degraded",
+            "read_only": True,
+            "fail_closed": True,
+            "reason": reason,
+            "summary": {
+                "schema": "wcos-app-permissions-v1",
+                "schema_version": 1,
+                "telemetry_enabled": False,
+                "default_policy": "deny",
+                "capabilities": [
+                    "microphone", "camera", "screen_capture", "network", "documents",
+                    "downloads", "pictures", "removable_drives", "usb_hid", "autostart",
+                ],
+                "apps": [],
+            },
+            "granted_permissions": [],
+            "granted_count": 0,
+        }
+
+
 def build_status(
     *,
     broker_status: dict[str, Any] | None = None,
@@ -525,6 +614,7 @@ def build_status(
     recent_limit: int = DEFAULT_RECENT_LIMIT,
     now_fn: Callable[[], float] = time.time,
     defs_backend: str | None = None,
+    permissions_store_path: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     """Assemble the complete offline Security Center UI v1 local status document."""
     prot = summarize_protection(broker_status=broker_status, broker_status_path=broker_status_path)
@@ -550,6 +640,12 @@ def build_status(
     if excl_sum["status"] == "invalid":
         attention_reasons.append("exclusions_invalid")
 
+    permissions = None
+    if permissions_store_path is not None:
+        permissions = summarize_app_permissions(permissions_store_path)
+        if permissions["status"] != "ok":
+            degraded_reasons.append(permissions["reason"])
+
     if degraded_reasons:
         overall = "degraded"
     elif attention_reasons:
@@ -559,7 +655,7 @@ def build_status(
 
     reasons = sorted(set(degraded_reasons + attention_reasons))
 
-    return {
+    result = {
         "schema": SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
         "generated_at": defs.fmt_ts(now_fn()),
@@ -573,6 +669,9 @@ def build_status(
         "behavioural_alerts": alert_sum,
         "exclusions": excl_sum,
     }
+    if permissions is not None:
+        result["app_permissions"] = permissions
+    return result
 
 
 
@@ -883,6 +982,9 @@ def build_progressive_views(
         },
     }
 
+    if "app_permissions" in status:
+        advanced_view["app_permissions"] = _redact_nested(status["app_permissions"])
+
     return {
         "schema": "wcos-security-progressive-views-v1",
         "simple_view": simple_view,
@@ -974,6 +1076,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--quarantine-dir", help="Path to local quarantine store directory")
     p.add_argument("--alerts-log", help="Path to local behavioural alerts JSONL file")
     p.add_argument("--exclusions-file", help="Path to local JSON file containing exclusions config")
+    p.add_argument("--permissions-store", help="Path to local per-app permissions store (read-only)")
     p.add_argument("--recent-limit", type=int, default=DEFAULT_RECENT_LIMIT, help="Max recent items per list")
     p.add_argument("--pretty", action="store_true", help="Pretty-print JSON output")
     return p.parse_args(argv)
@@ -1009,6 +1112,7 @@ def main(argv: list[str] | None = None) -> int:
             alerts_log_path=args.alerts_log,
             exclusions_path=args.exclusions_file,
             recent_limit=args.recent_limit,
+            permissions_store_path=args.permissions_store,
         )
     except (ValueError, OSError) as exc:
         msg = _scrub_user_path(exc)
