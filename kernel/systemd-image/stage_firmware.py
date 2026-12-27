@@ -117,7 +117,9 @@ def _check_safe_root(path: Path, label: str) -> Path:
             if cand == prefix or cand.startswith(prefix + "/"):
                 raise FirmwareContractError(f"unsafe {label} path refused: {safe_raw}")
     if path.is_symlink():
-        raise FirmwareContractError(f"symlink {label} refused: {safe_raw}")
+        raise FirmwareContractError(
+            f"symlink {label} refused: {safe_raw}. Use the actual directory instead of a symbolic link."
+        )
     cur = path.parent
     while True:
         if cur.is_symlink():
@@ -217,12 +219,46 @@ def _validate_relpath(raw: Any, field: str) -> Path:
     if not isinstance(raw, str) or not raw.strip():
         raise FirmwareContractError(f"{field} must be a non-empty relative path")
     if "\x00" in raw or "\\" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
-        raise FirmwareContractError(f"{field} contains forbidden characters: {raw!r}")
-    if raw.startswith("/"):
-        raise FirmwareContractError(f"{field} must be relative, not absolute: {raw!r}")
-    parts = Path(raw).parts
-    if not parts or any(part in ("", ".", "..") for part in parts):
-        raise FirmwareContractError(f"{field} contains path traversal: {raw!r}")
+        raise FirmwareContractError(
+            f"{field} contains forbidden characters: {raw!r}. "
+            "Use a relative path inside the firmware bundle with forward slashes."
+        )
+    if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
+        raise FirmwareContractError(
+            f"{field} must be relative, not absolute: {raw!r}. "
+            "Give the path relative to the firmware bundle."
+        )
+    # Check the raw components: pathlib silently drops "." and repeated slashes.
+    parts = raw.split("/")
+    if not parts or any(part in (".", "..") for part in parts):
+        raise FirmwareContractError(
+            f"{field} contains path traversal: {raw!r}. "
+            "Remove '.' and '..' so the file stays inside the firmware bundle."
+        )
+    decoded = raw
+    for _ in range(4):
+        nxt = re.sub(r"%([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    if decoded != raw:
+        dparts = decoded.replace("\\", "/").split("/")
+        if (
+            decoded.startswith("/")
+            or re.match(r"^[A-Za-z]:", decoded)
+            or "\\" in decoded
+            or any(part in (".", "..") for part in dparts)
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in decoded)
+        ):
+            raise FirmwareContractError(
+                f"{field} contains encoded path traversal: {raw!r}. "
+                "Use a plain relative path inside the firmware bundle."
+            )
+    if any(part == "" for part in parts):
+        raise FirmwareContractError(
+            f"{field} contains path traversal or an empty path component: {raw!r}. "
+            "Remove repeated or trailing slashes from this path inside the firmware bundle."
+        )
     return Path(*parts)
 
 
@@ -266,11 +302,17 @@ def _scan_no_symlinks_and_collect_blobs(fw_root: Path) -> set[Path]:
         for name in dirnames:
             cand = dp / name
             if cand.is_symlink():
-                raise FirmwareContractError(f"symlink directory refused in firmware bundle: {cand}")
+                raise FirmwareContractError(
+                    f"symlink directory refused in firmware bundle: {cand}. "
+                    "Replace the symbolic link with a real directory inside the bundle."
+                )
         for name in filenames:
             cand = dp / name
             if cand.is_symlink():
-                raise FirmwareContractError(f"symlink file refused in firmware bundle: {cand}")
+                raise FirmwareContractError(
+                    f"symlink file refused in firmware bundle: {cand}. "
+                    "Replace the symbolic link with a copy of the actual file."
+                )
 
     lib_fw = fw_root / "lib" / "firmware"
     if not lib_fw.is_dir():
@@ -285,6 +327,36 @@ def _scan_no_symlinks_and_collect_blobs(fw_root: Path) -> set[Path]:
                 raise FirmwareContractError(f"non-regular file refused in lib/firmware: {cand}")
             found.add(cand.relative_to(lib_fw))
     return found
+
+
+CATEGORY_LABELS = {
+    "gpu": "graphics",
+    "wifi": "Wi-Fi",
+    "bluetooth": "Bluetooth",
+    "sof_audio": "Sound Open Firmware audio",
+    "ethernet": "Ethernet",
+}
+
+
+def _check_documentation_text(path: Path, rel: Path, field: str) -> None:
+    fd = _open_regular_ro(path, field)
+    with os.fdopen(fd, "rb") as fh:
+        data = fh.read(MAX_MANIFEST_BYTES + 1)
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise FirmwareContractError(
+            f"{field} exceeds size limit: {rel}. Supply a smaller plain-text file."
+        )
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise FirmwareContractError(
+            f"{field} is not readable text: {rel}. Supply the original UTF-8 text file."
+        ) from exc
+    if not text.strip() or "\x00" in text:
+        raise FirmwareContractError(
+            f"missing or empty {field}, or invalid text: {rel}. "
+            "Supply a non-empty plain-text file."
+        )
 
 
 def verify_firmware_bundle(fw_dir: Path) -> dict[str, Any]:
@@ -352,7 +424,16 @@ def verify_firmware_bundle(fw_dir: Path) -> dict[str, Any]:
     whence_rel = _validate_relpath(manifest.get("whence_file"), "whence_file")
     whence_abs = _ensure_within(fw_root, whence_rel, "whence_file")
     if not whence_abs.is_file() or whence_abs.stat().st_size == 0:
-        raise FirmwareContractError(f"missing or empty whence_file: {whence_rel}")
+        raise FirmwareContractError(
+            f"missing or empty whence_file: {whence_rel}. "
+            "Include the WHENCE file that records where the firmware came from."
+        )
+    if whence_rel == Path(MANIFEST_NAME) or whence_rel.parts[:2] == ("lib", "firmware"):
+        raise FirmwareContractError(
+            f"whence_file cannot be the firmware manifest or a firmware blob: {whence_rel}. "
+            "Include a separate WHENCE file."
+        )
+    _check_documentation_text(whence_abs, whence_rel, "whence_file")
 
     categories = manifest.get("categories")
     if not isinstance(categories, dict):
@@ -374,7 +455,10 @@ def verify_firmware_bundle(fw_dir: Path) -> dict[str, Any]:
         entries = categories.get(cat)
         if not isinstance(entries, list) or len(entries) == 0:
             kind = "required" if cat in REQUIRED_CATEGORIES else "optional"
-            raise FirmwareContractError(f"{kind} firmware category {cat!r} must be a non-empty list")
+            raise FirmwareContractError(
+                f"{kind} firmware category {cat!r} must be a non-empty list. "
+                f"Add at least one redistributable {CATEGORY_LABELS[cat]} firmware file."
+            )
         category_counts[cat] = len(entries)
 
         for idx, entry in enumerate(entries):
@@ -382,7 +466,10 @@ def verify_firmware_bundle(fw_dir: Path) -> dict[str, Any]:
             if not isinstance(entry, dict):
                 raise FirmwareContractError(f"{prefix} must be a JSON object")
             if entry.get("redistributable") is not True:
-                raise FirmwareContractError(f"{prefix} must declare redistributable: true")
+                raise FirmwareContractError(
+                    f"{prefix} must declare redistributable: true. "
+                    "Only firmware whose licence permits redistribution can be included."
+                )
 
             blob_rel = _validate_relpath(entry.get("path"), f"{prefix}.path")
             if blob_rel.suffix != ".zst":
@@ -408,7 +495,21 @@ def verify_firmware_bundle(fw_dir: Path) -> dict[str, Any]:
             lic_rel = _validate_relpath(entry.get("license_file"), f"{prefix}.license_file")
             lic_abs = _ensure_within(fw_root, lic_rel, f"{prefix}.license_file")
             if not lic_abs.is_file() or lic_abs.stat().st_size == 0:
-                raise FirmwareContractError(f"missing or empty license_file: {lic_rel}")
+                raise FirmwareContractError(
+                    f"missing or empty license_file: {lic_rel}. "
+                    f"Include the licence text for {blob_rel}."
+                )
+            if (
+                lic_rel in (Path(MANIFEST_NAME), whence_rel)
+                or lic_rel.parts[:2] == ("lib", "firmware")
+            ):
+                raise FirmwareContractError(
+                    f"invalid license_file: {lic_rel}. "
+                    f"Include a separate licence text file for {blob_rel}; "
+                    "the manifest, WHENCE, and firmware files are not licence files."
+                )
+            if lic_rel not in license_files:
+                _check_documentation_text(lic_abs, lic_rel, "license_file")
 
             declared_blobs[blob_rel] = {
                 "category": cat,
@@ -421,7 +522,35 @@ def verify_firmware_bundle(fw_dir: Path) -> dict[str, Any]:
     if orphans:
         sample = ", ".join(str(p) for p in sorted(orphans)[:5])
         raise FirmwareContractError(
-            f"unlisted firmware blobs found under lib/firmware ({len(orphans)}): {sample}"
+            f"unlisted firmware blobs found under lib/firmware ({len(orphans)}): {sample}. "
+            "Remove these files or add them to the manifest with a checksum and licence."
+        )
+
+    # Firmware-like files placed outside lib/firmware would otherwise bypass the
+    # manifest. Refuse any such undeclared file.
+    declared_docs = {Path(MANIFEST_NAME), whence_rel, *license_files}
+
+    def _on_walk_err(exc: OSError) -> None:
+        raise FirmwareContractError(f"cannot traverse firmware bundle directory: {exc}") from exc
+
+    misplaced: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(fw_root, followlinks=False, onerror=_on_walk_err):
+        dp = Path(dirpath)
+        if dp == lib_fw:
+            dirnames[:] = []
+            continue
+        for name in filenames:
+            rel = (dp / name).relative_to(fw_root)
+            if rel in declared_docs:
+                continue
+            lower = name.lower()
+            if lower.endswith((".zst", ".xz", ".bin", ".ucode", ".sfi", ".ri", ".fw", ".tplg")):
+                misplaced.append(rel)
+    if misplaced:
+        sample = ", ".join(str(p) for p in sorted(misplaced)[:5])
+        raise FirmwareContractError(
+            f"unlisted firmware blobs found outside lib/firmware ({len(misplaced)}): {sample}. "
+            "Remove these files or place them under lib/firmware and add them to the manifest."
         )
 
     return {
@@ -449,9 +578,39 @@ def stage_firmware_bundle(fw_dir: Path, rootfs_dir: Path) -> dict[str, Any]:
 
     for base in (rootfs_root / "usr", rootfs_root / "usr/lib", dest_fw, rootfs_root / "usr/share", rootfs_root / "usr/share/licenses", dest_lic):
         if base.is_symlink():
-            raise FirmwareContractError(f"symlink destination refused in rootfs: {base}")
+            raise FirmwareContractError(
+                f"symlink destination refused in rootfs: {base}. "
+                "Use a real directory inside the target system."
+            )
         if base.exists() and not base.is_dir():
             raise FirmwareContractError(f"non-directory destination refused in rootfs: {base}")
+
+    # Check every nested destination before creating or copying anything, so a
+    # refused bundle does not leave a partially staged target system.
+    targets = [
+        (dest_fw, Path(rel_str), "staged firmware blob") for rel_str in summary["blobs"]
+    ] + [
+        (dest_lic, rel, "staged firmware license")
+        for rel in [Path(MANIFEST_NAME), Path(summary["whence_file"]), *(Path(p) for p in summary["license_files"])]
+    ]
+    for base, rel, label in targets:
+        cur = base
+        for idx, part in enumerate(rel.parts):
+            cur = cur / part
+            if cur.is_symlink():
+                raise FirmwareContractError(
+                    f"symlink refused in {label}: {cur}. "
+                    "Replace the symbolic link in the target system with a real file or directory."
+                )
+            if os.path.lexists(cur):
+                mode = os.lstat(cur).st_mode
+                last = idx == len(rel.parts) - 1
+                if (last and not stat.S_ISREG(mode)) or (not last and not stat.S_ISDIR(mode)):
+                    expected = "regular file" if last else "directory"
+                    raise FirmwareContractError(
+                        f"conflicting destination in {label}: {cur}. "
+                        f"The target system needs a {expected} at this location."
+                    )
 
     dest_fw.mkdir(parents=True, exist_ok=True, mode=0o755)
     dest_lic.mkdir(parents=True, exist_ok=True, mode=0o755)
