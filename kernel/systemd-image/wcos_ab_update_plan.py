@@ -12,6 +12,9 @@ Manifest (schema wcos-ab-update-manifest-v1):
             active_driver, driver_extension, driver_sha256, driver_store, choice
 Relative artifact paths are resolved against the manifest's directory.
 
+Optional: --build-manifest and --candidate-root verify a candidate desktop root
+against its build manifest. Without these options the plan is unchanged.
+
 Exit codes: 0 = inactive slot can be armed, 1 = blocked plan, 2 = refused input
 or output. Without --output the plan is written to standard output.
 """
@@ -30,6 +33,7 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 CHECKER = HERE / "wcos_ab_rollback.py"
+BUILD_MANIFEST = HERE / "build_manifest.py"
 MANIFEST_SCHEMA = "wcos-ab-update-manifest-v1"
 PLAN_SCHEMA = "wcos-ab-update-plan-v1"
 MAX_MANIFEST_BYTES = 256 * 1024
@@ -174,6 +178,45 @@ def _write_new(path: pathlib.Path, content: str) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _verify_desktop(build_manifest_path: pathlib.Path, candidate_root: pathlib.Path) -> dict:
+    digest = None
+    errors: list[str] = []
+    try:
+        _path(str(build_manifest_path), "build manifest")
+        _path(str(candidate_root), "candidate root")
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location("wcos_ab_update_build_manifest", BUILD_MANIFEST)
+        if spec is None or spec.loader is None:
+            raise RuntimeError("cannot load desktop build manifest verifier")
+        verifier = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = verifier
+        spec.loader.exec_module(verifier)
+        text = AB._read_regular_text(build_manifest_path, "build manifest", verifier.MAX_JSON_BYTES)
+        raw = text.encode("utf-8")
+        digest = hashlib.sha256(raw).hexdigest()
+        data = verifier._strict_json_loads(text, "build manifest")
+        variant = data.get("variant") if isinstance(data, dict) else None
+        if not isinstance(variant, dict) or variant.get("wcos_desktop") is not True:
+            errors.append("build manifest does not describe a desktop image")
+        else:
+            # Verify the same bytes that are recorded in the plan.
+            with tempfile.TemporaryDirectory(prefix="wcos-ab-manifest-") as td:
+                snapshot = pathlib.Path(td).resolve() / "build-manifest.json"
+                with snapshot.open("xb") as fh:
+                    fh.write(raw)
+                errors.extend(verifier.verify_manifest(snapshot, candidate_root))
+            after = AB._read_regular_text(build_manifest_path, "build manifest", verifier.MAX_JSON_BYTES)
+            if after.encode("utf-8") != raw:
+                errors.append("build manifest changed during validation")
+    except (ValueError, OSError, RuntimeError, ImportError, SyntaxError, RecursionError) as exc:
+        errors.append(str(exc) or type(exc).__name__)
+    return {
+        "status": "failed" if errors else "verified",
+        "sha256": digest,
+        "errors": errors,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     ap = argparse.ArgumentParser(
@@ -184,10 +227,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--esp-dir", required=True, help="Local copy or directory of the EFI system partition")
     ap.add_argument("--state-file", required=True, help="Rollback state file to check (may be absent)")
     ap.add_argument("--active-slot", required=True, choices=("a", "b"))
+    ap.add_argument("--build-manifest", default=None, help="Optional desktop build manifest to verify")
+    ap.add_argument("--candidate-root", default=None, help="Candidate desktop root to verify against --build-manifest")
     ap.add_argument("--output", default=None, help="New plan file; existing files are never overwritten")
     args = ap.parse_args(argv)
 
     try:
+        if (args.build_manifest is None) != (args.candidate_root is None):
+            raise ValueError("--build-manifest and --candidate-root must be supplied together")
         manifest_path = _path(args.manifest, "update manifest")
         manifest, raw = _read_manifest(manifest_path)
         esp = _path(args.esp_dir, "esp_dir")
@@ -200,7 +247,12 @@ def main(argv: list[str] | None = None) -> int:
             output = _path(args.output, "plan output")
             if os.path.lexists(output):
                 raise ValueError("plan output already exists; refusing to overwrite it")
-            protected = [esp, store, state, manifest_path, *paths.values(),
+            desktop_inputs = []
+            if args.build_manifest is not None:
+                for value in (args.build_manifest, args.candidate_root):
+                    if value:
+                        desktop_inputs.append(pathlib.Path(os.path.abspath(value)))
+            protected = [esp, store, state, manifest_path, *paths.values(), *desktop_inputs,
                          pathlib.Path("/efi"), pathlib.Path("/boot"), pathlib.Path("/usr/lib/systemd")]
             for item in protected:
                 if _inside(output, item):
@@ -220,6 +272,22 @@ def main(argv: list[str] | None = None) -> int:
                 command.append(f"--{key.replace('_', '-')}={value}")
 
         ready, result, error = _evaluate(command, manifest, args.active_slot)
+        desktop_check = None
+        if args.build_manifest is not None:
+            try:
+                bm = _path(args.build_manifest, "build manifest")
+                candidate = _path(args.candidate_root, "candidate root")
+            except (ValueError, OSError, RuntimeError) as exc:
+                desktop_check = {"status": "failed", "sha256": None, "errors": [str(exc)]}
+            else:
+                desktop_check = _verify_desktop(bm, candidate)
+            if desktop_check["status"] != "verified":
+                failure = "desktop build manifest verification failed: " + "; ".join(desktop_check["errors"])
+                error = failure if ready or not error else f"{error}; {failure}"
+                ready = False
+                result = dict(result)
+                result["choices"] = []
+
         _, after = _read_manifest(manifest_path)
         if after != raw:
             raise ValueError("update manifest changed during validation")
@@ -244,6 +312,8 @@ def main(argv: list[str] | None = None) -> int:
             "error": None if ready else error,
             "note": "Planning only. No slot was armed and no boot entry was changed. Validate again before applying.",
         }
+        if desktop_check is not None:
+            plan["desktop_build_manifest"] = desktop_check
         content = json.dumps(_redact(plan), indent=2, allow_nan=False) + "\n"
         if output is None:
             sys.stdout.write(content)
