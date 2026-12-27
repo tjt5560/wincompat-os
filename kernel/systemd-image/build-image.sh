@@ -1072,6 +1072,17 @@ if [ "$WCOS_DATA" = 1 ]; then
   sudo rm -rf "$DATA_STAGE"
 fi
 
+# BEGIN staged firmware verification
+if [ -n "$FIRMWARE_DIR" ]; then
+  fw_verify_rc=0
+  sudo python3 "$HERE/stage_firmware.py" verify-staged --firmware-dir "$FIRMWARE_DIR" --rootfs "$DIR" || fw_verify_rc=$?
+  if [ "$fw_verify_rc" -ne 0 ]; then
+    echo "error: staged firmware verification failed; stopping before packaging" >&2
+    exit "$fw_verify_rc"
+  fi
+fi
+# END staged firmware verification
+
 sudo rm -f "$ROOT_PART"; sudo truncate -s "${ROOT_MB}M" "$ROOT_PART"
 # Wine variant only: 1% reserved blocks instead of 5% (about 113 MiB more usable by wcos-app)
 if [ "$WCOS_WINE" = 1 ]; then
