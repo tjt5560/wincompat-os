@@ -315,7 +315,7 @@ def inspect_archive_readonly(archive_path: str | Path) -> dict[str, Any]:
     }
 
 
-def extract_and_scan_member(
+def _extract_and_scan_member(
     archive_path: str | Path,
     member_name: str,
     *,
@@ -399,6 +399,122 @@ def extract_and_scan_member(
                 pass
         shutil.rmtree(str(work_dir), ignore_errors=True)
         raise
+
+
+def _load_extraction_receipts():
+    import importlib.util
+
+    here = Path(__file__).resolve().parent
+    path = (INSTALLED_SCANNER.parent if here == INSTALLED_HOOK_DIR else here) / "app_receipts.py"
+    spec = importlib.util.spec_from_file_location("_wcos_archive_app_receipts", path)
+    if spec is None:
+        raise ImportError("cannot load app receipts module")
+    mod = importlib.util.module_from_spec(spec)
+    with open(path, "rb") as f:
+        source = f.read()
+    exec(compile(source, str(path), "exec"), mod.__dict__)
+    return mod
+
+
+def _write_extraction_receipt(store: Any, verdict: Any, *, archive_path: Any,
+                              staged: list[Path], protected: tuple = ()) -> None:
+    """Write one redacted receipt without changing the extraction result."""
+    try:
+        if not isinstance(store, (str, Path)):
+            raise ValueError("invalid receipts store")
+        raw = str(store)
+        if not raw.startswith("/") or any(ord(c) < 32 or ord(c) == 127 for c in raw):
+            raise ValueError("receipts store must be an absolute path")
+        if ".." in Path(raw).parts:
+            raise ValueError("invalid receipts store")
+        path = Path(raw)
+        target = os.path.realpath(raw)
+
+        here = Path(__file__).resolve().parent
+        others = [archive_path, *protected, Path(__file__).resolve(),
+                  here / "app_receipts.py", _scanner_script()]
+        for other in others:
+            if other is None:
+                continue
+            other_raw = os.fspath(other)
+            if target == os.path.realpath(other_raw):
+                raise ValueError("receipts store overlaps an extraction input")
+            if os.path.exists(raw) and os.path.exists(other_raw) and os.path.samefile(raw, other_raw):
+                raise ValueError("receipts store overlaps an extraction input")
+        if os.path.lexists(raw) and os.path.islink(raw):
+            raise ValueError("refusing symlinked receipts store")
+        directories = list(staged)
+        directories.extend(Path(x) for x in protected if x is not None and os.path.isdir(x))
+        for directory in directories:
+            d = os.path.realpath(directory)
+            if target == d or target.startswith(d + os.sep):
+                raise ValueError("receipts store is inside the extracted staging directory")
+
+        ar = _load_extraction_receipts()
+        for line in ar._read_lines_no_follow(path, max_bytes=ar.DEFAULT_MAX_BYTES):
+            if ar.validate_receipt(ar._strict_json_loads(line.decode("utf-8"))):
+                raise ValueError("receipts store is invalid")
+
+        if isinstance(verdict, str) and verdict == "clean":
+            outcome, summary = "clean", "Archive member extracted after a clean scan"
+        elif isinstance(verdict, str) and verdict in ("malicious", "suspicious"):
+            outcome, summary = "denied", "Archive extraction blocked because a threat was detected"
+        elif isinstance(verdict, str) and verdict == "unscannable":
+            outcome, summary = "denied", "Archive extraction blocked because the member could not be scanned"
+        else:
+            outcome, summary = "denied", "Archive extraction failed or was blocked"
+
+        receipt = ar.build_receipt(
+            app_id="archive-scan-hook",
+            app_name="Archive scan hook",
+            event_type="scan_verdict",
+            resource="archive-extract",
+            outcome=outcome,
+            summary=summary,
+        )
+        ar.append_receipt(path, receipt)
+    except Exception:
+        try:
+            print("archive-scan-hook: receipt write failed", file=sys.stderr)
+        except Exception:
+            pass
+
+
+def extract_and_scan_member(
+    archive_path: str | Path,
+    member_name: str,
+    *,
+    staging_root: str | Path,
+    scanner_fn: Callable[[Path], str],
+    receipts_store: str | Path | None = None,
+) -> dict[str, Any]:
+    """Extract and scan one member, optionally writing a redacted receipt."""
+    if receipts_store is None:
+        return _extract_and_scan_member(
+            archive_path, member_name, staging_root=staging_root, scanner_fn=scanner_fn)
+    state: dict[str, Any] = {"verdict": "error", "staged": []}
+
+    def tracked(path: Path) -> str:
+        state["staged"].append(path.parent)
+        verdict = scanner_fn(path)
+        state["verdict"] = verdict
+        return verdict
+
+    try:
+        doc = _extract_and_scan_member(
+            archive_path, member_name, staging_root=staging_root,
+            scanner_fn=tracked if callable(scanner_fn) else scanner_fn)
+    except BaseException:
+        verdict = state["verdict"]
+        if verdict == "clean":
+            verdict = "error"
+        _write_extraction_receipt(receipts_store, verdict, archive_path=archive_path,
+                                  staged=state["staged"])
+        raise
+    verdict = "clean" if doc.get("verdict") == "clean" else "error"
+    _write_extraction_receipt(receipts_store, verdict, archive_path=archive_path,
+                              staged=state["staged"])
+    return doc
 
 
 SCANNER_TIMEOUT_SECONDS = 120
@@ -524,9 +640,13 @@ def _remove_cli_staging(work_dir: Path) -> None:
         raise OSError(errno.EIO, "could not remove blocked staged file")
 
 
-def _run_extract(args: argparse.Namespace) -> int:
+def _run_extract_unrecorded(args: argparse.Namespace) -> int:
     state: dict[str, Any] = {"verdict": "error"}
     staged_dirs: list[Path] = []
+    tracking = getattr(args, "_receipt_tracking", None)
+    if tracking is not None:
+        tracking["state"] = state
+        tracking["staged"] = staged_dirs
     scanner = _cli_scanner(args, state)
 
     def tracked_scan(path: Path) -> str:
@@ -589,6 +709,34 @@ def _run_extract(args: argparse.Namespace) -> int:
             signal.signal(signal.SIGTERM, previous)
 
 
+def _run_extract(args: argparse.Namespace) -> int:
+    store = getattr(args, "receipts_store", None)
+    if store is None:
+        return _run_extract_unrecorded(args)
+    tracking: dict[str, Any] = {"state": {"verdict": "error"}, "staged": []}
+    args._receipt_tracking = tracking
+
+    def record(clean: bool) -> None:
+        verdict = tracking["state"].get("verdict", "error")
+        if clean:
+            verdict = "clean"
+        elif verdict == "clean":
+            verdict = "error"
+        protected = [*(args.rules or []), args.hashes, args.definitions, args.keys]
+        _write_extraction_receipt(store, verdict, archive_path=args.archive,
+                                  staged=tracking["staged"], protected=tuple(protected))
+
+    try:
+        code = _run_extract_unrecorded(args)
+    except BaseException:
+        record(False)
+        raise
+    finally:
+        del args._receipt_tracking
+    record(code == 0)
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="archive_scan_hook.py",
@@ -606,6 +754,8 @@ def main(argv: list[str] | None = None) -> int:
     p_ex.add_argument("--hashes", help="SHA-256 block list (JSON)")
     p_ex.add_argument("--definitions", metavar="STORE", help="use the active signed definition set in STORE")
     p_ex.add_argument("--keys", help="trusted definition-signing keys (with --definitions)")
+    p_ex.add_argument("--receipts-store", metavar="PATH", default=None,
+                      help="write an optional redacted receipt to this absolute path (host-only; disabled by default)")
 
     os.umask(0o077)
     args = parser.parse_args(argv)

@@ -51,6 +51,18 @@ On success, exit status is `0` and standard output is one JSON object:
 
 On failure, standard output is empty and standard error describes the problem. The staged member and its private directory are removed. Other files already in the staging directory are left unchanged. The original archive is not modified, and the command does not quarantine files. The scanner has a time limit of 120 seconds. If cleanup itself fails, the command exits with `2` and reports the cleanup error.
 
+## Optional extraction receipts
+
+Receipts are disabled by default. For host-only use, add `--receipts-store PATH` to `extract`, where `PATH` is an absolute path to a receipt store:
+
+```sh
+python3 -B security/scanner-proto/archive_scan_hook.py extract --staging-root "$STAGING" --receipts-store "$RECEIPTS" -- archive.zip docs/readme.txt
+```
+
+The library function `extract_and_scan_member()` accepts the same path as the optional `receipts_store` argument. Each extraction writes one `wcos-app-receipt-v1` receipt with event type `scan_verdict`. A clean extraction is recorded as `clean`. A detection, an unscannable member, or an error is recorded as `denied`. Receipts contain only fixed descriptions, without file paths or member names. `inspect` does not write receipts.
+
+If the receipt cannot be written, the command prints `archive-scan-hook: receipt write failed` to standard error and keeps the original extraction result and exit status. The hook refuses to write receipts over the archive or scanner inputs, into the extracted member's staging directory, through symlinks, or over an existing file that is not a valid receipt store. The desktop file manager and the default guest image do not enable these receipts.
+
 ## Use from the desktop file manager
 
 1. Run `inspect` and let the user choose one of the listed members.
