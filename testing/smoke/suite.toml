@@ -10710,3 +10710,30 @@ timeout_sec = 120
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.staged-archive-extraction-integration-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/contracts/test_staged_archive_extraction_integration_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.desktop-security-status-staged-broker-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_desktop_security_status_staged_broker_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.broker-scan-receipts-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_broker_scan_receipts_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
