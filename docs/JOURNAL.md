@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-27 (Sunday)
+- 12:50 PM ET · Kernel — Added an optional read-only check of current boot and driver state to `kernel/systemd-image/wcos_ab_update_recheck.py` (`4de732ed`). Added `kernel/tests/test_ab_update_recheck_boot_contract.py` (12 tests, passed on a clean local clone); no image was rebuilt.
 - 12:50 PM ET · Compat — Added twenty fail-closed GDI+ query shims in `4caa38bb`; each fails without returning data or an object. Delay imports with a matching shim rose from 96/231 to 116/231, and 51 of SumatraPDF's 108 GDI+ delay imports remain unresolved. The new contract passed normally and under sanitizers on a clean local clone; no QEMU run.
 - 12:49 PM ET · Security — Added optional, disabled-by-default redacted receipts to `security/scanner-proto/quarantine.py` (`243c57c8`) for quarantine, restore, and permanent deletion. Failed operations are recorded as denied, and receipt write failures leave the operation unchanged. Added `security/scanner-proto/tests/test_quarantine_receipts_contract.py` (6 tests using generated test data, passed on a clean local clone); existing callers and the guest image remain disabled.
 - 12:48 PM ET · Kernel — Added read-only, host-only `kernel/systemd-image/wcos_ab_update_recheck.py` (`c5267337`), which rechecks a saved update plan against its build manifest and candidate root without arming a slot or changing boot entries. Added `kernel/tests/test_ab_update_recheck_contract.py` (8 tests, passed on a clean local clone); no image was rebuilt.
