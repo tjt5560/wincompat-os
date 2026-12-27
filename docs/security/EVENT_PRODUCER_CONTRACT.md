@@ -151,7 +151,20 @@ malformed lines also cause exit code `2`. Receipt write failures take precedence
 summary-based exit codes; the summary and any requested alert output are still written.
 This command is not installed in or enabled for the guest.
 
-## 7. Reference Implementation & Verification
+## 7. Host-Only Receipts Status Check
+
+```sh
+python3 -B security/scanner-proto/event_receipts_status_check.py
+```
+
+This command feeds synthetic events through `event_consumer.py --receipts-store` and reads the
+resulting temporary store with `security_center_status.py --receipts-store`. It confirms that
+redacted network and behavioural receipts appear, that invalid events write nothing, and that
+missing, corrupt, or symlinked stores remain degraded without displaying receipts. It prints a
+JSON result and exits `0` on success or `1` on failure. All data is temporary; the command installs
+and enables nothing in the guest.
+
+## 8. Reference Implementation & Verification
 
 - Consumer & Wine process-map enricher: `security/scanner-proto/event_consumer.py`
 - Mock producer, 10,000-exec attribution workload, and CLI integration tests:
@@ -161,3 +174,5 @@ This command is not installed in or enabled for the guest.
   `security/scanner-proto/tests/test_event_consumer_app_receipts_contract.py`.
 - Host-only command-line contract with synthetic events:
   `security/scanner-proto/tests/test_event_consumer_cli_contract.py`.
+- Host-only receipts status check contract:
+  `security/scanner-proto/tests/test_event_receipts_status_check_contract.py`.
