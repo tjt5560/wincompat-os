@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import os
 import subprocess
 import sys
@@ -164,6 +165,92 @@ class ContractRegistrationTests(unittest.TestCase):
         self.commit(["testing/smoke/suite.toml"])
         self.assertEqual(self.cli().returncode, 2)
         self.assertEqual(self.cli("--rev", "no-such-revision").returncode, 2)
+
+
+    def prepare_ci_fixture(self, registered: bool) -> None:
+        (self.root / "testing" / "ci").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "testing" / "ci" / "check_suite_registration.py",
+                     self.root / "testing" / "ci" / "check_suite_registration.py")
+        shutil.copy2(ROOT / "testing" / "ci" / "container" / "run-job.sh",
+                     self.root / "run-job.sh")
+        self.write("Makefile", "test-ci:\n\t@echo later-step\n")
+        self.write("testing/ci/check_change_ships_test.py", "print('later change gate')\n")
+        self.write("kernel/tests/test_ci_example_contract.py")
+        self.suite(
+            ["python3 -m unittest kernel/tests/test_ci_example_contract.py"] if registered else []
+        )
+        self.commit([
+            "Makefile", "run-job.sh", "testing/ci/check_suite_registration.py",
+            "testing/ci/check_change_ships_test.py",
+            "kernel/tests/test_ci_example_contract.py", "testing/smoke/suite.toml",
+        ])
+
+    def run_ci(self) -> subprocess.CompletedProcess[str]:
+        env = _env()
+        for key in ("WCOS_CI_STEPS", "TMPDIR", "BASE", "PR_BODY", "FUZZ_SECONDS", "WCOS_REQUIRE_DBUS"):
+            env.pop(key, None)
+        bindir = self.root / ".fixture-bin"
+        bindir.mkdir(exist_ok=True)
+        fake_make = bindir / "make"
+        fake_make.write_text("#!/bin/sh\necho later-step\n", encoding="utf-8")
+        fake_make.chmod(0o755)
+        env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+        env["HOME"] = str(self.root)
+        env["WCOS_CI_STEPS"] = str(self.root / "steps.tsv")
+        return subprocess.run(
+            ["bash", str(self.root / "run-job.sh"), "change-gate"],
+            cwd=str(self.root), env=env, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, check=False,
+        )
+
+    def test_ci_change_gate_fails_on_unregistered_contract(self) -> None:
+        self.prepare_ci_fixture(registered=False)
+        # An uncommitted registration must not hide a missing committed one.
+        self.suite(["python3 -m unittest kernel/tests/test_ci_example_contract.py"])
+        proc = self.run_ci()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn(
+            "contract-registration: missing from testing/smoke/suite.toml: "
+            "kernel/tests/test_ci_example_contract.py",
+            proc.stdout,
+        )
+        self.assertIn("run-job: change-gate FAILED at step 'every committed contract is registered'", proc.stdout)
+        self.assertNotIn("later-step", proc.stdout)
+        rows = (self.root / "steps.tsv").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].split("\t")[:3],
+                         ["change-gate", "every committed contract is registered", "1"])
+
+        self.commit(["testing/smoke/suite.toml"])
+        proc = self.run_ci()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("contract-registration: PASS", proc.stdout)
+        self.assertIn("run-job: change-gate PASSED", proc.stdout)
+
+    def test_ci_change_gate_passes_with_registered_contract(self) -> None:
+        self.prepare_ci_fixture(registered=True)
+        proc = self.run_ci()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("contract-registration: PASS", proc.stdout)
+        self.assertIn("later-step", proc.stdout)
+        self.assertIn("run-job: change-gate PASSED", proc.stdout)
+
+    def test_ci_change_gate_fails_closed_without_git_history(self) -> None:
+        self.prepare_ci_fixture(registered=True)
+        shutil.rmtree(self.root / ".git")
+        proc = self.run_ci()
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("contract-registration: ERROR", proc.stderr)
+        self.assertNotIn("later-step", proc.stdout)
+
+    def test_hosted_and_local_ci_use_shared_change_gate(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        gate = workflow.split("\n  change-gate:\n", 1)[1].split("\n  fuzz:\n", 1)[0]
+        self.assertIn("testing/ci/container/run-job.sh change-gate", gate)
+        self.assertNotIn("continue-on-error", gate)
+        local = (ROOT / "testing" / "ci" / "ci_local.sh").read_text(encoding="utf-8")
+        self.assertIn("testing/ci/container/run-job.sh", local)
+        self.assertIn('ALL_JOBS="build-test boot change-gate fuzz tsan rust"', local)
 
 
 if __name__ == "__main__":

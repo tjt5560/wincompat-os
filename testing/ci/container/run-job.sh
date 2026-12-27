@@ -231,6 +231,7 @@ case "$JOB" in
     step "QEMU boot smoke test" kernel/boot/boot-test.sh kernel/boot/work/bzImage-wcos
     ;;
   change-gate)
+    step "every committed contract is registered" python3 testing/ci/check_suite_registration.py --committed
     step "unit tests of the gate itself" make test-ci
     step "every change ships a test" python3 testing/ci/check_change_ships_test.py --base "${BASE:-}"
     ;;
