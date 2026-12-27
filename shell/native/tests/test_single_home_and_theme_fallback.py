@@ -86,6 +86,22 @@ class TestSingleHomeAndThemeFallback(unittest.TestCase):
 
     def test_security_status_is_strictly_read_only_with_zero_settings_controls(self) -> None:
         src = SECURITY_PANEL_RS.read_text(encoding="utf-8")
+        # The only permitted entry is the search field that filters displayed activity.
+        # It changes visibility only and cannot edit settings or stored receipts.
+        field = "activity_search: std::cell::RefCell<Option<gtk::Entry>>,"
+        constructor = "let search = gtk::Entry::new();"
+        self.assertEqual(src.count(field), 1)
+        self.assertEqual(src.count(constructor), 1)
+        activity = src.split("app_receipts::Section::Activity(activity) => {", 1)[1]
+        activity = activity.split("const MAX_SNAPSHOT_BYTES", 1)[0]
+        self.assertIn(constructor, activity)
+        search = activity.split(constructor, 1)[1].split(
+            "search.grab_focus_without_selecting();", 1)[0]
+        self.assertIn(
+            "search.connect_changed(move |entry| apply(entry.text().as_str()));", search)
+        self.assertIn("let visible = app_receipts::matches(receipt, query);", search)
+        self.assertIn("card.set_visible(visible);", search)
+        src = src.replace(field, "", 1).replace(constructor, "", 1)
         for forbidden in (
             "gtk::Switch",
             "gtk::CheckButton",

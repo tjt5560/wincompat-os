@@ -44,6 +44,7 @@ pub struct SecurityPanel {
     scroll: gtk::ScrolledWindow,
     body: gtk::Box,
     client: Rc<SecurityClient>,
+    activity_search: std::cell::RefCell<Option<gtk::Entry>>,
 }
 
 impl SecurityPanel {
@@ -95,7 +96,32 @@ impl SecurityPanel {
             scroll,
             body,
             client: client.clone(),
+            activity_search: std::cell::RefCell::new(None),
         });
+
+        let find = gtk::EventControllerKey::new();
+        find.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak_find = Rc::downgrade(&panel);
+        find.connect_key_pressed(move |_, key, _, modifiers| {
+            let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
+            let other = modifiers.intersects(
+                gdk::ModifierType::ALT_MASK
+                    | gdk::ModifierType::SHIFT_MASK
+                    | gdk::ModifierType::SUPER_MASK,
+            );
+            if ctrl && !other && (key == gdk::Key::f || key == gdk::Key::F) {
+                if let Some(p) = weak_find.upgrade() {
+                    let entry = p.activity_search.borrow().clone();
+                    if let Some(entry) = entry {
+                        entry.grab_focus();
+                        entry.select_region(0, -1);
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        panel.win.add_controller(find);
 
         let weak = Rc::downgrade(&panel);
         client.add_on_change(move |state| {
@@ -143,6 +169,22 @@ impl SecurityPanel {
     }
 
     fn render(&self, state: &ClientState) {
+        let previous_search = self.activity_search.borrow_mut().take();
+        let mut search_query = String::new();
+        let mut search_position = 0;
+        let mut search_focused = false;
+        if let Some(previous) = previous_search {
+            search_query = previous.text().to_string();
+            search_position = previous.position();
+            let mut focus = gtk::prelude::RootExt::focus(&self.win);
+            while let Some(widget) = focus {
+                if widget == *previous.upcast_ref::<gtk::Widget>() {
+                    search_focused = true;
+                    break;
+                }
+                focus = widget.parent();
+            }
+        }
         self.clear_body();
         let dm = DisplayModel::from_state(state, now_unix());
         self.body
@@ -244,6 +286,25 @@ impl SecurityPanel {
                         self.body
                             .append(&plain_label("wcos-app-note", &activity.outcomes));
                     }
+                    let search = gtk::Entry::new();
+                    search.set_placeholder_text(Some("App name, event, or summary"));
+                    search.set_tooltip_text(Some("Search app activity (Ctrl+F)"));
+                    search.set_focusable(true);
+                    search.set_can_focus(true);
+                    search.set_hexpand(true);
+                    search.set_max_length(256);
+                    search.update_property(&[gtk::accessible::Property::Label(
+                        "Search app activity",
+                    )]);
+                    let search_label = plain_label("wcos-app-note", "Search app activity (Ctrl+F)");
+                    search_label.set_mnemonic_widget(Some(&search));
+                    self.body.append(&search_label);
+                    self.body.append(&search);
+
+                    let filter_status = plain_label("wcos-app-note", "");
+                    filter_status.set_visible(false);
+                    self.body.append(&filter_status);
+                    let mut cards = Vec::new();
                     for receipt in activity.receipts {
                         let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
                         card.add_css_class("wcos-tray-card");
@@ -253,6 +314,40 @@ impl SecurityPanel {
                             card.append(&plain_label("wcos-app-note", &receipt.summary));
                         }
                         self.body.append(&card);
+                        cards.push((receipt, card));
+                    }
+                    let apply = move |query: &str| {
+                        let mut matched = 0usize;
+                        for (receipt, card) in &cards {
+                            let visible = app_receipts::matches(receipt, query);
+                            card.set_visible(visible);
+                            if visible {
+                                matched = matched.saturating_add(1);
+                            }
+                        }
+                        if query.trim().is_empty() {
+                            filter_status.set_text("");
+                            filter_status.set_visible(false);
+                        } else if matched == 0 {
+                            filter_status.set_text(
+                                "No app activity matches your search. Clear the search to show all activity receipts.",
+                            );
+                            filter_status.set_visible(true);
+                        } else {
+                            filter_status.set_text(&format!(
+                                "Matching activity receipts: {matched} of {}.",
+                                cards.len()
+                            ));
+                            filter_status.set_visible(true);
+                        }
+                    };
+                    search.set_text(&search_query);
+                    search.set_position(search_position);
+                    apply(&search_query);
+                    search.connect_changed(move |entry| apply(entry.text().as_str()));
+                    *self.activity_search.borrow_mut() = Some(search.clone());
+                    if search_focused {
+                        search.grab_focus_without_selecting();
                     }
                 }
             }
@@ -761,6 +856,15 @@ mod app_receipts {
         pub title: String,
         pub event: String,
         pub summary: String,
+    }
+
+    /// Match a literal, case-insensitive query against the displayed receipt fields.
+    pub fn matches(receipt: &Receipt, query: &str) -> bool {
+        let needle = query.trim().to_lowercase();
+        needle.is_empty()
+            || [&receipt.title, &receipt.event, &receipt.summary]
+                .iter()
+                .any(|field| field.to_lowercase().contains(&needle))
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
