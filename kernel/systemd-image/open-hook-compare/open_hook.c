@@ -55,6 +55,16 @@ static int has_control_chars(const char *s)
     return 0;
 }
 
+static int is_root_ident_char(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+static int is_root_after_boundary(unsigned char c)
+{
+    return c == '\0' || (!is_root_ident_char(c) && c != '-');
+}
+
 static void scrub_user_path(const char *in, char *out, size_t outsz)
 {
     if (!out || outsz == 0) return;
@@ -83,8 +93,9 @@ static void scrub_user_path(const char *in, char *out, size_t outsz)
             }
         }
         if (matched) continue;
-        if (strncasecmp(p, "/root", 5) == 0 && (p == in || p[-1] == ' ' || p[-1] == '\t' || p[-1] == ':') &&
-            (p[5] == '\0' || p[5] == '/')) {
+        if (strncasecmp(p, "/root", 5) == 0 &&
+            (p == in || !is_root_ident_char((unsigned char)p[-1])) &&
+            is_root_after_boundary((unsigned char)p[5])) {
             for (size_t r = 0; r < rep_len && j + 1 < outsz; r++) out[j++] = rep[r];
             p += 5;
             continue;
