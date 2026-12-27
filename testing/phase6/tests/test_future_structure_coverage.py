@@ -954,6 +954,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.scanner-split-contract",
         "compat.peloader-wininet-contract",
         "compat.peloader-oleaut32-contract",
+        "compat.peloader-failclosed-contract",
         "security.event-receipts-status-check-contract",
         "testing.smoke-entrypoint-contract",
         "kernel.desktop-security-status-broker-contract",
