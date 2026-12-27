@@ -9919,3 +9919,11 @@ timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.p7-drv-baremetal-probe-fixtures-and-matrix-crosscheck-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_p7_drv_baremetal_probe_fixtures_and_matrix_crosscheck_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
