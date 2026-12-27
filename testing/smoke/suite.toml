@@ -9639,3 +9639,27 @@ timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.c-scrubbers-root-generalized-boundary-pii-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_compat_c_scrubbers_root_generalized_boundary_pii_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.generalized-root-boundary-pii-negative-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_generalized_root_boundary_pii_negative_contract.py"
+timeout_sec = 60
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.generalized-root-boundary-and-rust-verifier-pii-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_generalized_root_boundary_and_rust_verifier_pii_contract.py"
+timeout_sec = 60
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
