@@ -3967,6 +3967,160 @@ static WINAPI int32_t fc_GdipCloneStringFormat(const void * a0, void **out)
     return FC_GDIP_NOT_IMPLEMENTED;
 }
 
+/* Unavailable GDI+ queries. Structured buffers and existing clip regions are left unchanged. */
+static WINAPI int32_t fc_GdipGetImagePixelFormat(void * a0, int32_t * a1)
+{
+    (void)a0;
+    if (a1) memset(a1, 0, 4);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetImageHorizontalResolution(void * a0, float * a1)
+{
+    (void)a0;
+    if (a1) memset(a1, 0, 4);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetPropertyItem(void * a0, uint32_t a1, uint32_t a2, void * a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetPropertyItemSize(void * a0, uint32_t a1, uint32_t * a2)
+{
+    (void)a0; (void)a1;
+    if (a2) memset(a2, 0, 4);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetImageHeight(void * a0, uint32_t * a1)
+{
+    (void)a0;
+    if (a1) memset(a1, 0, 4);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetImageWidth(void * a0, uint32_t * a1)
+{
+    (void)a0;
+    if (a1) memset(a1, 0, 4);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetFamily(void * a0, void ** a1)
+{
+    (void)a0;
+    if (a1) memset(a1, 0, 8);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetFamilyName(const void * a0, uint16_t * a1, uint16_t a2)
+{
+    (void)a0; (void)a2;
+    if (a1) memset(a1, 0, 64);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetLogFontW(void * a0, void * a1, void * a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetFontHeight(const void * a0, const void * a1, float * a2)
+{
+    (void)a0; (void)a1;
+    if (a2) memset(a2, 0, 4);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetClip(void * a0, void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetRegionHRgn(void * a0, void * a1, void ** a2)
+{
+    (void)a0; (void)a1;
+    if (a2) memset(a2, 0, 8);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetRegionBounds(void * a0, void * a1, float * a2)
+{
+    (void)a0; (void)a1;
+    if (a2) memset(a2, 0, 16);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetStringFormatFlags(const void * a0, int32_t * a1)
+{
+    (void)a0;
+    if (a1) memset(a1, 0, 4);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetImageEncodersSize(uint32_t * a0, uint32_t * a1)
+{
+    if (a0) memset(a0, 0, 4);
+    if (a1) memset(a1, 0, 4);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetImageEncoders(uint32_t a0, uint32_t a1, void * a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipImageGetFrameCount(void * a0, const void * a1, uint32_t * a2)
+{
+    (void)a0; (void)a1;
+    if (a2) memset(a2, 0, 4);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipStringFormatGetGenericDefault(void ** a0)
+{
+    if (a0) memset(a0, 0, 8);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipStringFormatGetGenericTypographic(void ** a0)
+{
+    if (a0) memset(a0, 0, 8);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipGetGenericFontFamilySansSerif(void ** a0)
+{
+    if (a0) memset(a0, 0, 8);
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -4117,6 +4271,26 @@ static const export_entry exports[] = {
     {"gdiplus.dll", "GdipCloneBrush", (void *)fc_GdipCloneBrush},
     {"gdiplus.dll", "GdipCloneImage", (void *)fc_GdipCloneImage},
     {"gdiplus.dll", "GdipCloneStringFormat", (void *)fc_GdipCloneStringFormat},
+    {"gdiplus.dll", "GdipGetImagePixelFormat", (void *)fc_GdipGetImagePixelFormat},
+    {"gdiplus.dll", "GdipGetImageHorizontalResolution", (void *)fc_GdipGetImageHorizontalResolution},
+    {"gdiplus.dll", "GdipGetPropertyItem", (void *)fc_GdipGetPropertyItem},
+    {"gdiplus.dll", "GdipGetPropertyItemSize", (void *)fc_GdipGetPropertyItemSize},
+    {"gdiplus.dll", "GdipGetImageHeight", (void *)fc_GdipGetImageHeight},
+    {"gdiplus.dll", "GdipGetImageWidth", (void *)fc_GdipGetImageWidth},
+    {"gdiplus.dll", "GdipGetFamily", (void *)fc_GdipGetFamily},
+    {"gdiplus.dll", "GdipGetFamilyName", (void *)fc_GdipGetFamilyName},
+    {"gdiplus.dll", "GdipGetLogFontW", (void *)fc_GdipGetLogFontW},
+    {"gdiplus.dll", "GdipGetFontHeight", (void *)fc_GdipGetFontHeight},
+    {"gdiplus.dll", "GdipGetClip", (void *)fc_GdipGetClip},
+    {"gdiplus.dll", "GdipGetRegionHRgn", (void *)fc_GdipGetRegionHRgn},
+    {"gdiplus.dll", "GdipGetRegionBounds", (void *)fc_GdipGetRegionBounds},
+    {"gdiplus.dll", "GdipGetStringFormatFlags", (void *)fc_GdipGetStringFormatFlags},
+    {"gdiplus.dll", "GdipGetImageEncodersSize", (void *)fc_GdipGetImageEncodersSize},
+    {"gdiplus.dll", "GdipGetImageEncoders", (void *)fc_GdipGetImageEncoders},
+    {"gdiplus.dll", "GdipImageGetFrameCount", (void *)fc_GdipImageGetFrameCount},
+    {"gdiplus.dll", "GdipStringFormatGetGenericDefault", (void *)fc_GdipStringFormatGetGenericDefault},
+    {"gdiplus.dll", "GdipStringFormatGetGenericTypographic", (void *)fc_GdipStringFormatGetGenericTypographic},
+    {"gdiplus.dll", "GdipGetGenericFontFamilySansSerif", (void *)fc_GdipGetGenericFontFamilySansSerif},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

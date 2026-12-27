@@ -205,7 +205,7 @@ class TestLaunchScanStandinsAndPeloaderFixtures(unittest.TestCase):
         self.assertIn("__attribute__((ms_abi))", impl)
         self.assertIn("g_exit_code = 3;", impl)
         exports = re.findall(r'\{"([^"]+\.dll)",\s*"([^"]+)",', impl)
-        self.assertEqual(len(exports), 140, f"unexpected export count: {exports}")
+        self.assertEqual(len(exports), 160, f"unexpected export count: {exports}")
         self.assertEqual(len(set(exports)), len(exports), f"duplicate export entries: {exports}")
         export_pairs = set(exports)
         for needed in (
@@ -307,6 +307,26 @@ class TestLaunchScanStandinsAndPeloaderFixtures(unittest.TestCase):
             ("gdiplus.dll", "GdipCloneBrush"),
             ("gdiplus.dll", "GdipCloneImage"),
             ("gdiplus.dll", "GdipCloneStringFormat"),
+            ("gdiplus.dll", "GdipGetImagePixelFormat"),
+            ("gdiplus.dll", "GdipGetImageHorizontalResolution"),
+            ("gdiplus.dll", "GdipGetPropertyItem"),
+            ("gdiplus.dll", "GdipGetPropertyItemSize"),
+            ("gdiplus.dll", "GdipGetImageHeight"),
+            ("gdiplus.dll", "GdipGetImageWidth"),
+            ("gdiplus.dll", "GdipGetFamily"),
+            ("gdiplus.dll", "GdipGetFamilyName"),
+            ("gdiplus.dll", "GdipGetLogFontW"),
+            ("gdiplus.dll", "GdipGetFontHeight"),
+            ("gdiplus.dll", "GdipGetClip"),
+            ("gdiplus.dll", "GdipGetRegionHRgn"),
+            ("gdiplus.dll", "GdipGetRegionBounds"),
+            ("gdiplus.dll", "GdipGetStringFormatFlags"),
+            ("gdiplus.dll", "GdipGetImageEncodersSize"),
+            ("gdiplus.dll", "GdipGetImageEncoders"),
+            ("gdiplus.dll", "GdipImageGetFrameCount"),
+            ("gdiplus.dll", "GdipStringFormatGetGenericDefault"),
+            ("gdiplus.dll", "GdipStringFormatGetGenericTypographic"),
+            ("gdiplus.dll", "GdipGetGenericFontFamilySansSerif"),
         ):
             self.assertIn(needed, export_pairs)
         # `Beep` is deliberately absent so unimpl.c exercises the trap stub.
