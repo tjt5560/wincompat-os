@@ -257,7 +257,8 @@ class TestPreviewMinipcLaunchersAndReleaseNotesContract(unittest.TestCase):
         """Verify kernel/minipc bundle contents, ON-HOLD PowerShell isolation, and QEMU/marker parity."""
         # make-bundle.sh dereferences bzImage-wcos, round-trip verifies zstd, excludes ON-HOLD .ps1
         for tok in (
-            'cp --dereference "$K" "$OUT/bzImage-wcos"',
+            'cp --dereference -- "$K" "$OUT/bzImage-wcos"',
+            '[ ! -L "$OUT/bzImage-wcos" ] || die "bzImage-wcos copy is a symlink"',
             'truncate -s 64M "$OUT/results.tar"',
             "zstd -t -q",
             "sha_roundtrip=",
@@ -265,6 +266,29 @@ class TestPreviewMinipcLaunchersAndReleaseNotesContract(unittest.TestCase):
             "sha256sum -c SHA256SUMS --ignore-missing",
         ):
             self.assertIn(tok, self.minipc["make_bundle"], f"make-bundle.sh missing: {tok}")
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            kernel = base / "real-kernel"
+            kernel.write_bytes(b"synthetic kernel")
+            link = base / "-linked-kernel"
+            link.symlink_to(kernel)
+            out = base / "bundle"
+            out.mkdir()
+            copy_lines = [
+                line for line in self.minipc["make_bundle"].splitlines()
+                if line.startswith('cp --dereference') or line.startswith('[ ! -L "$OUT/bzImage-wcos" ]')
+            ]
+            self.assertEqual(len(copy_lines), 2)
+            res = subprocess.run(
+                ["bash", "-c", 'set -euo pipefail\nK="$1"; OUT="$2"\ndie() { echo "$*" >&2; exit 1; }\n'
+                 + "\n".join(copy_lines), "_", str(link), str(out)],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            copied = out / "bzImage-wcos"
+            self.assertFalse(copied.is_symlink())
+            self.assertTrue(copied.is_file())
+            self.assertEqual(copied.read_bytes(), b"synthetic kernel")
         self.assertNotIn('cp "$HERE/run-wcos.ps1"', self.minipc["make_bundle"])
         self.assertNotIn('cp "$HERE/setup-check.ps1"', self.minipc["make_bundle"])
 

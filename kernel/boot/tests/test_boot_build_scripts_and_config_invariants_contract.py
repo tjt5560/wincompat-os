@@ -235,7 +235,7 @@ class TestBootBuildScriptsAndConfigInvariantsContract(unittest.TestCase):
             '-machine q35,accel="$ACCEL"',
             '-smp "${QEMU_SMP:-4}"',
             "-nographic -no-reboot",
-            'initrd $INITRD sha256',
+            'echo "initrd $(_scrub_path "$INITRD") sha256 $(sha256sum "$INITRD" | cut -d\' \' -f1)" >&2',
             'ACCEL="tcg"; [ -w /dev/kvm ] && ACCEL="kvm"',
         ):
             self.assertIn(tok, self.run_qemu_txt, f"run-qemu.sh missing: {tok}")

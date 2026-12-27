@@ -5,11 +5,13 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import py_compile
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -47,6 +49,35 @@ def _tracked_files() -> list[Path]:
         text=True,
     )
     return [REPO_ROOT / rel for rel in out.splitlines() if rel.strip()]
+
+
+def _doc_repo_path_valid(ref: str) -> bool:
+    """Require source paths to exist; allow absent generated output under ignored work directories."""
+    parts = ref.rstrip("/").split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return False
+    if "work" in parts[1:]:
+        idx = parts.index("work", 1)
+        parent = REPO_ROOT.joinpath(*parts[:idx])
+        if not parent.is_dir():
+            return False
+        generated = "/".join(parts[:idx + 1]) + "/"
+        if (REPO_ROOT / ".git").exists():
+            ignored = subprocess.run(
+                ["git", "check-ignore", "-q", "--", generated],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            return ignored.returncode == 0
+        # Source archives have no Git metadata; read the same ignore files directly.
+        for directory in [REPO_ROOT, *[REPO_ROOT.joinpath(*parts[:i]) for i in range(1, idx + 1)]]:
+            ignore = directory / ".gitignore"
+            if ignore.is_file():
+                relative = "/".join(parts[len(directory.relative_to(REPO_ROOT).parts):idx + 1]) + "/"
+                rules = ignore.read_text(encoding="utf-8").splitlines()
+                if any(rule.strip() in ("work/", relative, "/" + relative) for rule in rules):
+                    return True
+        return False
+    return (REPO_ROOT / ref).exists()
 
 
 class TestBaselineUdevAndOpenHookCompareParityContract(unittest.TestCase):
@@ -111,7 +142,7 @@ class TestBaselineUdevAndOpenHookCompareParityContract(unittest.TestCase):
                 txt,
             ):
                 self.assertTrue(
-                    (REPO_ROOT / ref).exists(),
+                    _doc_repo_path_valid(ref),
                     f"{rel}: broken backticked repo path {ref}",
                 )
 
@@ -142,7 +173,27 @@ class TestBaselineUdevAndOpenHookCompareParityContract(unittest.TestCase):
         for name in ("compare-baselines.py", "measure-hardware-baseline.py", "phase6_constrained_tuning.py"):
             txt = (REPO_ROOT / "kernel/baseline" / name).read_text(encoding="utf-8")
             self.assertIn("re.IGNORECASE", txt, f"{name}: missing case-insensitive PII scrub")
-            self.assertIn("/root(?=/|$)", txt, f"{name}: missing boundary-safe /root scrub")
+            probe = (
+                "import runpy, sys, json\n"
+                "mod = runpy.run_path(sys.argv[1])\n"
+                "print(json.dumps([mod['_redact_user_path'](x) for x in json.loads(sys.argv[2])]))\n"
+            )
+            samples = [
+                ("/root", "/<user-dir>"),
+                ("/root/private-file", "/<user-dir>"),
+                ("see /ROOT, please", "see /<user-dir>, please"),
+                ("file://localhost/root/private-file", "file://localhost/<user-dir>"),
+                ("/rootfs/etc", "/rootfs/etc"),
+                ("/root-backup/etc", "/root-backup/etc"),
+                ("/tmp/rootfs-wine/etc", "/tmp/rootfs-wine/etc"),
+            ]
+            res = subprocess.run(
+                [sys.executable, "-c", probe, str(REPO_ROOT / "kernel/baseline" / name),
+                 json.dumps([raw for raw, _ in samples])],
+                capture_output=True, text=True, timeout=30, check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(json.loads(res.stdout), [expected for _, expected in samples], name)
 
         guest_test = (
             REPO_ROOT / "kernel/systemd-image/open-hook-compare/open-hook-guest-test.sh"
@@ -170,7 +221,13 @@ class TestBaselineUdevAndOpenHookCompareParityContract(unittest.TestCase):
         self.assertIn("p.wait(timeout=10)", guest_bin)
 
         open_hook_c = REPO_ROOT / "kernel/systemd-image/open-hook-compare/open_hook.c"
-        self.assertIn('strncasecmp(p, "/root", 5)', open_hook_c.read_text(encoding="utf-8"))
+        c_text = open_hook_c.read_text(encoding="utf-8")
+        for token in (
+            "(p[0] == '/' || p[0] == '\\\\') &&",
+            'strncasecmp(p + 1, "root", 4) == 0',
+            "is_root_after_boundary((unsigned char)p[5])",
+        ):
+            self.assertIn(token, c_text)
 
         if shutil.which("gcc"):
             with tempfile.TemporaryDirectory() as tmp:

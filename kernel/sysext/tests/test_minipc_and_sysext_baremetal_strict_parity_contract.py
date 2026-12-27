@@ -85,12 +85,12 @@ class TestMinipcShellFailClosed(unittest.TestCase):
         res = _run(["bash", str(MAKE_BUNDLE), "/home/alice_secret/bundle"])
         self.assertEqual(res.returncode, 2)
         self.assertNotIn("alice_secret", res.stderr)
-        self.assertIn("[REDACTED]", res.stderr)
+        self.assertEqual(res.stderr.strip(), "make-bundle: unexpected argument: /<user-dir>/bundle")
 
         res_win = _run(["bash", str(MAKE_BUNDLE), r"C:\Users\bob_secret\bundle"])
         self.assertEqual(res_win.returncode, 2)
         self.assertNotIn("bob_secret", res_win.stderr)
-        self.assertIn("[REDACTED]", res_win.stderr)
+        self.assertEqual(res_win.stderr.strip(), r"make-bundle: unexpected argument: /<user-dir>\bundle")
 
     def test_run_wcos_readonly_results_traversal_symlink_unreadable_and_pii(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wcos-minipc-parity-") as td:

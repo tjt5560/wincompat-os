@@ -87,7 +87,7 @@ class TestRemainingSystemdImageAndOpenHookStaticParity(unittest.TestCase):
 
         sh_p = REPO / "kernel/systemd-image/open-hook-compare/open-hook-guest-test.sh"
         sh_t = sh_p.read_text(encoding="utf-8")
-        self.assertIn("run/media|media|mnt", sh_t)
+        self.assertIn('home|Users|run[/\\\\]media|media|mnt', sh_t)
         self.assertIn("[A-Za-z]:[/\\\\]+Users", sh_t)
         self.assertIn("ST_RDONLY", sh_t)
         self.assertIn("8#222", sh_t)

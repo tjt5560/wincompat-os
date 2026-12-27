@@ -293,18 +293,26 @@ class TestHwReportLiveIsoAndRecoveryParity(unittest.TestCase):
             self.assertEqual(r_rec_dev.returncode, 2)
 
     def test_build_image_and_make_live_iso_dry_run_determinism(self) -> None:
-        bi1 = subprocess.run(
-            ["bash", str(BUILD_IMAGE), "--dry-run"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        bi2 = subprocess.run(
-            ["bash", str(BUILD_IMAGE), "--dry-run"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        with tempfile.TemporaryDirectory(prefix="wcos-dry-run-kernel-") as td:
+            kernel = Path(td).resolve() / "bzImage-wcos"
+            kernel.write_bytes(b"synthetic kernel test input")
+            env = dict(os.environ, KERNEL=str(kernel))
+            bi1 = subprocess.run(
+                ["bash", str(BUILD_IMAGE), "--dry-run"],
+                capture_output=True, text=True, check=False, env=env,
+            )
+            bi2 = subprocess.run(
+                ["bash", str(BUILD_IMAGE), "--dry-run"],
+                capture_output=True, text=True, check=False, env=env,
+            )
+            self.assertIn(f"kernel={kernel}", bi1.stdout)
+            kernel.unlink()
+            missing = subprocess.run(
+                ["bash", str(BUILD_IMAGE), "--dry-run"],
+                capture_output=True, text=True, check=False, env=env,
+            )
+            self.assertEqual(missing.returncode, 1, missing.stdout + missing.stderr)
+            self.assertIn("no kernel at", missing.stdout + missing.stderr)
         self.assertEqual(bi1.returncode, 0, bi1.stderr)
         self.assertEqual(bi1.stdout, bi2.stdout)
         self.assertIn("/usr/bin/wcos-hw-report", bi1.stdout)

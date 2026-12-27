@@ -86,7 +86,7 @@ class TestBootCoreStaticParity(unittest.TestCase):
                 self.assertIn("IFS=$'\\n\\t'", text[:2500])
                 self.assertIn("umask 077", text[:2500])
                 self.assertIn('local p_norm="${p//\\\\//}"', text)
-                self.assertIn("run/media|media|mnt", text)
+                self.assertIn('home|Users|run[/\\\\]media|media|mnt', text)
                 self.assertIn("[A-Za-z]:[/\\\\]+Users", text)
                 self.assertIn("8#444", text)
                 if name in WRITER_SCRIPTS:

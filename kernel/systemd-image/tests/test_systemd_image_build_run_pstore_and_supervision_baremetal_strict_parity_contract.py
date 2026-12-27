@@ -107,10 +107,15 @@ class TestSystemdImageCoreScriptsBaremetalStrictParity(unittest.TestCase):
             raw = root / "gpu.raw"
             raw.write_bytes(b"fake-raw")
             os.chmod(raw, 0o000)
+            kernel = root.resolve() / "bzImage-wcos"
+            kernel.write_bytes(b"synthetic kernel test input")
             try:
-                r = _run(BUILD_IMAGE, "--with-gpu-sysext", str(raw))
+                r = _run(BUILD_IMAGE, "--with-gpu-sysext", str(raw), env={"KERNEL": str(kernel)})
                 self.assertEqual(r.returncode, 2, r.stderr)
                 self.assertIn("unreadable", r.stderr)
+                r = _run(BUILD_IMAGE, "--dry-run", env={"KERNEL": str(root.resolve() / "missing-kernel")})
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("no kernel at", r.stdout + r.stderr)
             finally:
                 os.chmod(raw, 0o600)
 

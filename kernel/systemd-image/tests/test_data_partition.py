@@ -2,11 +2,15 @@
 # SPDX-License-Identifier: MIT
 """Host-side unit tests for DN-0006 (WCOS_DATA=1 app-data partition) build wiring and guest scripts."""
 
+import contextlib
+import hashlib
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -17,19 +21,94 @@ PROBLEM_TXT = ROOT / "shell/session/app-data-problem.txt"
 DATA_UUID = "0fc63daf-0000-4000-8000-00000000da7a"
 
 
+@contextlib.contextmanager
+def _synthetic_build_tree(root):
+    """Isolated source view with synthetic kernel and 7-Zip input pinned only in this copy."""
+    with tempfile.TemporaryDirectory(prefix="wcos-build-inputs-") as td:
+        base = pathlib.Path(td).resolve()
+        expanded = {"", "kernel", "kernel/boot", "kernel/systemd-image",
+                    "kernel/systemd-image/desktop", "compat", "compat/apps"}
+
+        def build(rel):
+            (base / rel).mkdir(parents=True, exist_ok=True)
+            for child in (root / rel).iterdir():
+                r = f"{rel}/{child.name}" if rel else child.name
+                if r in (".git", "kernel/boot/work", "kernel/systemd-image/work", "compat/apps/corpus.toml"):
+                    continue
+                if r in expanded:
+                    build(r)
+                elif child.is_file() and rel.startswith("kernel/systemd-image"):
+                    shutil.copy2(child, base / r)
+                else:
+                    (base / r).symlink_to(child)
+
+        build("")
+        work = base / "kernel/boot/work"
+        (work / "apps").mkdir(parents=True)
+        (work / "bzImage-wcos").write_bytes(b"synthetic kernel test input")
+        data = b"synthetic 7zr test input"
+        (work / "apps/7zr.exe").write_bytes(data)
+        corpus = (root / "compat/apps/corpus.toml").read_text(encoding="utf-8")
+        pin = next(a["sha256"] for a in tomllib.loads(corpus)["app"] if a["id"] == "7zip-7zr-26.06")
+        if corpus.count(pin) != 1:
+            raise AssertionError("expected one 7-Zip pin in corpus.toml")
+        (base / "compat/apps/corpus.toml").write_text(
+            corpus.replace(pin, hashlib.sha256(data).hexdigest()), encoding="utf-8"
+        )
+        yield base
+
+
 def run_build_dry_run(extra_env):
     env = os.environ.copy()
     env.update(extra_env)
-    return subprocess.run(
-        ["bash", str(BUILD), "--dry-run"],
-        capture_output=True,
-        text=True,
-        env=env,
-        cwd=ROOT,
-    )
+    if env.get("WCOS_WINE") == "1":
+        with _synthetic_build_tree(ROOT) as base:
+            env["KERNEL"] = str(base / "kernel/boot/work/bzImage-wcos")
+            return subprocess.run(
+                ["bash", str(base / "kernel/systemd-image/build-image.sh"), "--dry-run"],
+                capture_output=True, text=True, env=env, cwd=ROOT,
+            )
+    with tempfile.TemporaryDirectory(prefix="wcos-kernel-") as td:
+        kernel = pathlib.Path(td).resolve() / "bzImage-wcos"
+        kernel.write_bytes(b"synthetic kernel test input")
+        env["KERNEL"] = str(kernel)
+        return subprocess.run(
+            ["bash", str(BUILD), "--dry-run"],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=ROOT,
+        )
 
 
 class TestDataPartition(unittest.TestCase):
+    def test_dry_run_rejects_missing_kernel_and_unpinned_wine_app(self):
+        with _synthetic_build_tree(ROOT) as base:
+            script = base / "kernel/systemd-image/build-image.sh"
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("WCOS_", "GPU_", "IMG"))}
+            env.pop("KERNEL", None)
+            env.update({"WCOS_WINE": "1", "WCOS_DESKTOP": "1"})
+
+            def run():
+                return subprocess.run(["bash", str(script), "--dry-run"], env=env,
+                                      capture_output=True, text=True, cwd=base)
+
+            app = base / "kernel/boot/work/apps/7zr.exe"
+            app.write_bytes(b"tampered")
+            r = run()
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("7zr.exe sha256 does not match", r.stdout + r.stderr)
+            app.unlink()
+            r = run()
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("7zr.exe", r.stdout + r.stderr)
+            self.assertIn("fetch-apps.sh", r.stdout + r.stderr)
+            (base / "kernel/boot/work/bzImage-wcos").unlink()
+            env.update({"WCOS_WINE": "0", "WCOS_DESKTOP": "0"})
+            r = run()
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("no kernel at", r.stdout + r.stderr)
+
     def test_dry_run_default_keeps_wcos_data_off(self):
         r = run_build_dry_run({"WCOS_WINE": "0", "WCOS_DESKTOP": "0"})
         self.assertEqual(r.returncode, 0, r.stderr)

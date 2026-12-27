@@ -52,8 +52,64 @@ ok("python3, python3-dbus-next, nftables, systemd in base PKGS", all(p in base_p
 ok("build fails when 'import yara' fails in the chroot",
    re.search(r"sudo chroot \"\$DIR\" python3 -c 'import yara' \|\| \{[^}]*exit 1; \}", bi) is not None)
 isec = read(os.path.join(ROOT, "kernel", "boot", "install-security.sh"))
+def security_rules_install():
+    """Run the real installer into a temporary root, replacing only sudo's ownership changes."""
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td).resolve()
+        bindir = base / "bin"
+        bindir.mkdir()
+        dest = base / "rootfs"
+        dest.mkdir()
+        sudo = bindir / "sudo"
+        sudo.write_text(
+            "#!" + sys.executable + "\n"
+            "import os, sys\n"
+            "args = sys.argv[1:]\n"
+            "if not args or args[0] not in ('install', 'rm'):\n"
+            "    sys.exit('unexpected command in test sudo')\n"
+            "if args[0] == 'install':\n"
+            "    cleaned = [args[0]]\n"
+            "    i = 1\n"
+            "    while i < len(args):\n"
+            "        if args[i] in ('-o', '-g'):\n"
+            "            i += 2\n"
+            "        else:\n"
+            "            cleaned.append(args[i]); i += 1\n"
+            "    args = cleaned\n"
+            "os.execvp(args[0], args)\n",
+            encoding="utf-8",
+        )
+        sudo.chmod(0o755)
+        env = dict(os.environ)
+        env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+        lib = dest / "usr/lib/wcos/security"
+        (lib / "rules").mkdir(parents=True)
+        (lib / "rules" / "stale.yar").write_text("stale", encoding="utf-8")
+        r = subprocess.run(
+            ["bash", os.path.join(ROOT, "kernel", "boot", "install-security.sh"), str(dest)],
+            env=env, capture_output=True, text=True, timeout=60, check=False,
+        )
+        if r.returncode:
+            return False, r.stdout + r.stderr
+        src = Path(ROOT) / "security/scanner-proto"
+        expected = {f.relative_to(src / "rules").as_posix(): f.read_bytes()
+                    for f in (src / "rules").rglob("*") if f.is_file()}
+        actual = {f.relative_to(lib / "rules").as_posix(): f.read_bytes()
+                  for f in (lib / "rules").rglob("*") if f.is_file()}
+        modes = all((f.stat().st_mode & 0o777) == 0o644
+                    for f in (lib / "rules").rglob("*") if f.is_file())
+        good = (
+            bool(expected) and actual == expected and modes
+            and (lib / "wcos_scan.py").is_file()
+            and (lib / "wcos_scan.py").read_bytes() == (src / "wcos_scan.py").read_bytes()
+            and 'kernel/boot/install-security.sh" "$DIR"' in bi
+        )
+        return good, f"expected rules={sorted(expected)}, installed rules={sorted(actual)}"
+
+rules_ok, rules_detail = security_rules_install()
 ok("rules installed under /usr/lib/wcos/security/rules (engine default <module dir>/rules/)",
-   'L="$D/usr/lib/wcos/security"' in isec and '"$L/$f"' in isec and "find rules -type f" in isec)
+   rules_ok, rules_detail)
 ok("security/scanner-proto/rules/wcos-test.yar exists", os.path.isfile(os.path.join(ROOT, "security", "scanner-proto", "rules", "wcos-test.yar")))
 ws = read(os.path.join(ROOT, "security", "scanner-proto", "wcos_scan.py"))
 ok("engine default rules path is <module dir>/rules/wcos-test.yar", 'os.path.join(HERE, "rules", "wcos-test.yar")' in ws)

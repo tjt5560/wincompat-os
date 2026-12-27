@@ -117,8 +117,18 @@ class TestMinipcAndBootScriptsBoundaryContract(unittest.TestCase):
             # Wrong arg count
             r = _run(VERIFY_CFG)
             self.assertEqual(r.returncode, 2)
-            r = _run(VERIFY_CFG, str(real_cfg), str(real_cfg))
+            r = _run(VERIFY_CFG, str(real_cfg), str(real_cfg), str(real_cfg))
             self.assertEqual(r.returncode, 2)
+            self.assertIn("usage: verify-config.sh", r.stderr)
+
+            # The optional second argument selects a fragment, which is still verified.
+            r = _run(VERIFY_CFG, str(real_cfg), str(real_cfg))
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertIn("LSM-CHECK: no CONFIG_LSM", r.stdout)
+            valid_cfg = root / "valid.config"
+            valid_cfg.write_text('CONFIG_FOO=y\nCONFIG_LSM="capability"\n', encoding="utf-8")
+            r = _run(VERIFY_CFG, str(valid_cfg), str(valid_cfg))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
             # Symlink, symlinked ancestor, FIFO, traversal, virtual FS, oversize
             for bad in (
@@ -131,6 +141,8 @@ class TestMinipcAndBootScriptsBoundaryContract(unittest.TestCase):
             ):
                 r = _run(VERIFY_CFG, bad)
                 self.assertEqual(r.returncode, 2, f"expected rc=2 for {bad}: {r.stderr}")
+                r = _run(VERIFY_CFG, str(real_cfg), bad)
+                self.assertEqual(r.returncode, 2, f"expected rc=2 for fragment {bad}: {r.stderr}")
 
     def test_run_qemu_refuses_bad_env_symlinks_fifos_traversal_and_virtual(self) -> None:
         with tempfile.TemporaryDirectory() as td:

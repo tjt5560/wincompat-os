@@ -15,7 +15,7 @@ ExecStart=/usr/libexec/wcos/wcos-boot-check
 StandardOutput=journal+console
 TimeoutStartSec=900
 NoNewPrivileges=yes
-PrivateTmp=yes
+PrivateTmp=disconnected
 ProtectHome=yes
 UMask=0077
 

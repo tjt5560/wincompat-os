@@ -50,6 +50,35 @@ PII_PATH_RE = re.compile(
 )
 
 
+def _doc_repo_path_valid(ref: str) -> bool:
+    """Require source paths to exist; allow absent generated output under ignored work directories."""
+    parts = ref.rstrip("/").split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return False
+    if "work" in parts[1:]:
+        idx = parts.index("work", 1)
+        parent = REPO_ROOT.joinpath(*parts[:idx])
+        if not parent.is_dir():
+            return False
+        generated = "/".join(parts[:idx + 1]) + "/"
+        if (REPO_ROOT / ".git").exists():
+            ignored = subprocess.run(
+                ["git", "check-ignore", "-q", "--", generated],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            return ignored.returncode == 0
+        # Source archives have no Git metadata; read the same ignore files directly.
+        for directory in [REPO_ROOT, *[REPO_ROOT.joinpath(*parts[:i]) for i in range(1, idx + 1)]]:
+            ignore = directory / ".gitignore"
+            if ignore.is_file():
+                relative = "/".join(parts[len(directory.relative_to(REPO_ROOT).parts):idx + 1]) + "/"
+                rules = ignore.read_text(encoding="utf-8").splitlines()
+                if any(rule.strip() in ("work/", relative, "/" + relative) for rule in rules):
+                    return True
+        return False
+    return (REPO_ROOT / ref).exists()
+
+
 class TestP7DrvKconfigPreviewAndDocsKernelParityContract(unittest.TestCase):
     def test_kconfig_fragments_spdx_syntax_and_zero_duplicates(self) -> None:
         hw_dir = REPO_ROOT / "kernel/config/hardware"
@@ -176,7 +205,7 @@ class TestP7DrvKconfigPreviewAndDocsKernelParityContract(unittest.TestCase):
                 r"`((?:kernel|compat|security|shell|testing|docs|drivers)/[A-Za-z0-9._/\-]+)`",
                 txt,
             ):
-                self.assertTrue((REPO_ROOT / ref).exists(), f"{rel}: broken repo path {ref}")
+                self.assertTrue(_doc_repo_path_valid(ref), f"{rel}: broken repo path {ref}")
 
         matrix = (REPO_ROOT / "docs/kernel/HARDWARE_DRIVER_MATRIX.md").read_text(encoding="utf-8")
         for frag in EXPECTED_HW_FRAGMENTS:

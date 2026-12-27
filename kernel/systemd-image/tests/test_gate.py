@@ -78,7 +78,38 @@ for up in sorted(glob.glob(os.path.join(G, "*.service"))):
             ok(f"{os.path.basename(up)} (ProtectSystem={ps}) writes {need}: ReadWritePaths declares it",
                covers(declared, need), str(declared))
 ok("the firewall unit's two write paths were checked", checked >= 2, str(checked))
-ok("every guest unit with ProtectSystem declares ReadWritePaths", not others, str(others))
+# These two services only print messages. Giving them writable paths would weaken their sandbox.
+readonly_units = {"wcos-data-problem.service", "wcos-heartbeat.service"}
+for name in sorted(readonly_units):
+    u = unit(os.path.join(G, name))
+    svc = u["Service"]
+    if name == "wcos-heartbeat.service":
+        content_ok = svc.get("ExecStart") == r"""/bin/sh -c 'echo "WCOS-HEARTBEAT: start pid=$$$$"; while :; do sleep 10; done'"""
+    else:
+        helper = [line.strip() for line in read(os.path.join(G, "wcos-data-problem")).splitlines()
+                  if line.strip() and not line.strip().startswith("#")]
+        content_ok = (
+            svc.get("ExecStart") == "/usr/libexec/wcos/wcos-data-problem"
+            and len(helper) == 7
+            and helper[:5] == [
+                "set -euo pipefail",
+                'MSG="${WCOS_DATA_PROBLEM_FILE:-/usr/share/wcos/app-data-problem.txt}"',
+                'if [ -r "$MSG" ]; then',
+                'cat "$MSG"',
+                "else",
+            ]
+            and re.fullmatch(r"printf\s+(?:'[^']*'|\\')+", helper[5]) is not None
+            and helper[6] == "fi"
+        )
+    ok(f"{name} only prints messages and keeps the filesystem read-only",
+       content_ok
+       and svc.get("ProtectSystem") == "strict"
+       and svc.get("CapabilityBoundingSet", None) == ""
+       and not paths(u, "ReadWritePaths")
+       and not any(svc.get(k) for k in ("ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost",
+                                        "StateDirectory", "RuntimeDirectory", "CacheDirectory", "LogsDirectory")))
+missing_writes = [name for name in others if name not in readonly_units]
+ok("every guest unit with ProtectSystem declares ReadWritePaths", not missing_writes, str(missing_writes))
 
 # --- 2. self-test verdict gating -----------------------------------------------------------
 SELF = os.path.join(G, "wcos-selftest")

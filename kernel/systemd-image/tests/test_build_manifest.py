@@ -7,6 +7,7 @@ No root, no disk image build, no QEMU.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 IMG_DIR = pathlib.Path(__file__).resolve().parents[1]
@@ -91,11 +93,53 @@ def _make_fake_pins(base: pathlib.Path, shell_bytes: bytes, explorer_bytes: byte
     return pins, shell_bin, exp_bin
 
 
+@contextlib.contextmanager
+def _synthetic_build_tree(root):
+    """Isolated source view with synthetic kernel and 7-Zip input pinned only in this copy."""
+    with tempfile.TemporaryDirectory(prefix="wcos-build-inputs-") as td:
+        base = pathlib.Path(td).resolve()
+        expanded = {"", "kernel", "kernel/boot", "kernel/systemd-image",
+                    "kernel/systemd-image/desktop", "compat", "compat/apps"}
+
+        def build(rel):
+            (base / rel).mkdir(parents=True, exist_ok=True)
+            for child in (root / rel).iterdir():
+                r = f"{rel}/{child.name}" if rel else child.name
+                if r in (".git", "kernel/boot/work", "kernel/systemd-image/work", "compat/apps/corpus.toml"):
+                    continue
+                if r in expanded:
+                    build(r)
+                elif child.is_file() and rel.startswith("kernel/systemd-image"):
+                    shutil.copy2(child, base / r)
+                else:
+                    (base / r).symlink_to(child)
+
+        build("")
+        work = base / "kernel/boot/work"
+        (work / "apps").mkdir(parents=True)
+        (work / "bzImage-wcos").write_bytes(b"synthetic kernel test input")
+        data = b"synthetic 7zr test input"
+        (work / "apps/7zr.exe").write_bytes(data)
+        corpus = (root / "compat/apps/corpus.toml").read_text(encoding="utf-8")
+        pin = next(a["sha256"] for a in tomllib.loads(corpus)["app"] if a["id"] == "7zip-7zr-26.06")
+        if corpus.count(pin) != 1:
+            raise AssertionError("expected one 7-Zip pin in corpus.toml")
+        (base / "compat/apps/corpus.toml").write_text(
+            corpus.replace(pin, hashlib.sha256(data).hexdigest()), encoding="utf-8"
+        )
+        yield base
+
+
 def _dry_run(**env: str) -> tuple[int, dict[str, str], str]:
-    with tempfile.NamedTemporaryFile(prefix="bzImage-") as k:
+    with contextlib.ExitStack() as stack:
+        k = stack.enter_context(tempfile.NamedTemporaryFile(prefix="bzImage-"))
         base_env = {k_: v for k_, v in os.environ.items() if not k_.startswith(("WCOS_", "GPU_", "IMG"))}
+        script = BUILD_SCRIPT
+        if env.get("WCOS_WINE") == "1":
+            base = stack.enter_context(_synthetic_build_tree(IMG_DIR.parents[1]))
+            script = base / "kernel/systemd-image/build-image.sh"
         res = subprocess.run(
-            ["bash", str(BUILD_SCRIPT), "--dry-run"],
+            ["bash", str(script), "--dry-run"],
             capture_output=True,
             text=True,
             env={**base_env, "KERNEL": k.name, **env},

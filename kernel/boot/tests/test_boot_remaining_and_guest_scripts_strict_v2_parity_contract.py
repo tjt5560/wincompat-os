@@ -48,7 +48,25 @@ class TestBootRemainingAndGuestScriptsStrictV2Parity(unittest.TestCase):
             self.assertTrue(os.access(p, os.X_OK), f"{rel} not executable")
             text = p.read_text(encoding="utf-8")
             self.assertIn("SPDX-License-Identifier: MPL-2.0", text[:300], rel)
-            self.assertIn("s#/root(/|$)#/<user-dir>\\1#g", text, rel)
+            start = text.index("_scrub_path() {")
+            fn_def = text[start:text.index("\n}\n", start) + 3]
+            for raw in ("/root", "/root/private-file", "file://localhost/root/private-file",
+                        "\\root\\private-file", "%2Froot%2Fprivate-file", "/ROOT/private-file"):
+                scrub = subprocess.run(
+                    [("/bin/bash" if rel in BASH_SCRIPTS else "/bin/sh"), "-c", fn_def + '\n_scrub_path "$1"', "_", raw],
+                    capture_output=True, text=True, env=_clean_env(), timeout=10,
+                )
+                self.assertEqual(scrub.returncode, 0, scrub.stderr)
+                self.assertIn("/<user-dir>", scrub.stdout, (rel, raw, scrub.stdout))
+                self.assertNotIn("private-file", scrub.stdout, (rel, raw, scrub.stdout))
+                self.assertNotRegex(scrub.stdout.lower(), r"[/\\]root(?:$|[/\\])")
+            for raw in ("/tmp/rootfs-wine/etc", "/usr/rootfs"):
+                scrub = subprocess.run(
+                    [("/bin/bash" if rel in BASH_SCRIPTS else "/bin/sh"), "-c", fn_def + '\n_scrub_path "$1"', "_", raw],
+                    capture_output=True, text=True, env=_clean_env(), timeout=10,
+                )
+                self.assertEqual(scrub.returncode, 0, scrub.stderr)
+                self.assertEqual(scrub.stdout, raw, rel)
             self.assertIn("isinstance(fl, int)", text, rel)
             self.assertIn("[ ! -L ", text, rel)
             shell_bin = "bash" if rel in BASH_SCRIPTS else "sh"
@@ -117,7 +135,7 @@ class TestBootRemainingAndGuestScriptsStrictV2Parity(unittest.TestCase):
 
             # Direct POSIX _reject_unsafe_path check on guest/wcos-diag.sh
             diag_text = (arch / "guest/wcos-diag.sh").read_text(encoding="utf-8")
-            fn_end = diag_text.index("export HOME=/root")
+            fn_end = diag_text.index('if [ "${HOME+set}" != "set" ]; then HOME=/root; fi')
             r_diag = subprocess.run(
                 ["/bin/sh", "-c", diag_text[:fn_end] + '\n_reject_unsafe_path "OUT" "///proc/self"'],
                 capture_output=True, text=True, env=_clean_env(), timeout=10,

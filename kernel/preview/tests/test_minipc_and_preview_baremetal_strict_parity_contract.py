@@ -76,7 +76,7 @@ class TestMinipcAndPreviewStaticParity(unittest.TestCase):
                 self.assertIsNotNone(m)
                 assert m is not None
                 self.assertEqual(m.group(1), "MPL-2.0")
-                self.assertIn("run/media|media|mnt", text)
+                self.assertIn('home|Users|run[/\\\\]media|media|mnt', text)
                 self.assertIn("[A-Za-z]:[/\\\\]+Users", text)
                 if rel.endswith(".sh"):
                     self.assertIn("set -euo pipefail", text[:3000])
@@ -185,7 +185,7 @@ class TestMinipcAndPreviewCleanArchiveFailClosed(unittest.TestCase):
                 res = _run(["bash", str(mb), r"/mnt/carol\..\bundle"], cwd=export)
                 self.assertEqual(res.returncode, 2, res.stderr)
                 self.assertNotIn("carol", res.stderr)
-                self.assertIn("[REDACTED]", res.stderr)
+                self.assertIn("make-bundle: unexpected argument: /<user-dir>", res.stderr)
 
                 mb_work = export / "kernel/minipc/work"
                 mb_work.mkdir(parents=True, exist_ok=True)

@@ -51,7 +51,25 @@ class TestBootScriptsStrictV2Parity(unittest.TestCase):
             self.assertTrue(os.access(p, os.X_OK), f"{fname} not executable")
             text = p.read_text(encoding="utf-8")
             self.assertIn("SPDX-License-Identifier: MPL-2.0", text[:300], fname)
-            self.assertIn("s#/root(/|$)#/<user-dir>\\1#g", text, fname)
+            start = text.index("_scrub_path() {")
+            fn_def = text[start:text.index("\n}\n", start) + 3]
+            for raw in ("/root", "/root/private-file", "file://localhost/root/private-file",
+                        "\\root\\private-file", "%2Froot%2Fprivate-file", "/ROOT/private-file"):
+                scrub = subprocess.run(
+                    ["/bin/bash", "-c", fn_def + '\n_scrub_path "$1"', "_", raw],
+                    capture_output=True, text=True, env=_clean_env(), timeout=10,
+                )
+                self.assertEqual(scrub.returncode, 0, scrub.stderr)
+                self.assertIn("/<user-dir>", scrub.stdout, (fname, raw, scrub.stdout))
+                self.assertNotIn("private-file", scrub.stdout, (fname, raw, scrub.stdout))
+                self.assertNotRegex(scrub.stdout.lower(), r"[/\\]root(?:$|[/\\])")
+            for raw in ("/tmp/rootfs-wine/etc", "/usr/rootfs"):
+                scrub = subprocess.run(
+                    ["/bin/bash", "-c", fn_def + '\n_scrub_path "$1"', "_", raw],
+                    capture_output=True, text=True, env=_clean_env(), timeout=10,
+                )
+                self.assertEqual(scrub.returncode, 0, scrub.stderr)
+                self.assertEqual(scrub.stdout, raw, fname)
             self.assertIn('while [[ "$p_slash" == //* ]]', text, fname)
             self.assertIn("8#444", text, fname)
             r = subprocess.run(["bash", "-n", str(p)], capture_output=True, text=True, timeout=10)

@@ -66,7 +66,7 @@ class TestSystemdImageShellStaticParity(unittest.TestCase):
                 assert m is not None
                 self.assertEqual(m.group(1), "MPL-2.0")
                 self.assertIn("set -euo pipefail", text[:3000])
-                self.assertIn("run/media|media|mnt", text)
+                self.assertIn('home|Users|run[/\\\\]media|media|mnt', text)
                 self.assertIn("[A-Za-z]:[/\\\\]+Users", text)
                 self.assertIn("ST_RDONLY", text)
                 self.assertIn("0o444", text)

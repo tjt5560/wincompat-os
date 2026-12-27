@@ -83,7 +83,7 @@ class TestStaticAndHelperParity(unittest.TestCase):
                 self.assertIsNotNone(m)
                 assert m is not None
                 self.assertEqual(m.group(1), "MPL-2.0")
-                self.assertIn("run/media|media|mnt", text)
+                self.assertIn('home|Users|run[/\\\\]media|media|mnt', text)
                 self.assertIn("[A-Za-z]:[/\\\\]+Users[/\\\\]+", text)
                 self.assertIn("0o444", text)
                 self.assertIn('replace("\\\\", "/")', text)

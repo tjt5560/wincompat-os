@@ -425,7 +425,9 @@ else
   TOTAL_MB=$(( 1 + ESP_MB + ROOT_MB + 1 ))
 fi
 [ "$TOTAL_MB" -le 3072 ] || { echo "image would be ${TOTAL_MB} MB (> 3 GB limit)"; exit 1; }
-if [ -z "$STAGE_SYSEXT_ONLY" ]; then
+# Staging-only modes copy userspace files and exit before building an image.
+if [ -z "$STAGE_SYSEXT_ONLY" ] && [ -z "$STAGE_HARDWARE_MODULES_ONLY" ] && [ -z "$STAGE_FIRMWARE_ONLY" ] \
+   && [ -z "$STAGE_HW_REPORT_ONLY" ] && [ -z "$STAGE_SYSTEM_CHECK_ONLY" ]; then
   [ -e "$KERNEL" ] || { echo "no kernel at $KERNEL (run kernel/boot/build-kernel.sh)"; exit 1; }
 fi
 PKGS="systemd,systemd-sysv,udev,systemd-boot-efi,systemd-boot,dbus,util-linux,mount,procps,kmod,iproute2,e2fsprogs,fdisk,dosfstools,mtools,nftables,python3,python3-dbus-next,dbus-daemon"

@@ -53,7 +53,7 @@ class TestWineBootGuestInitAndTestsUnit(unittest.TestCase):
         res = subprocess.run(["bash", "-n", str(WINE_BOOT_TEST)], capture_output=True, text=True, check=False)
         self.assertEqual(res.returncode, 0, f"bash -n failed for wine-boot-test.sh: {res.stderr}")
         self.assertIn("SPDX-License-Identifier: MPL-2.0", self.wine_boot)
-        self.assertIn("set -uo pipefail", self.wine_boot)
+        self.assertIn("set -euo pipefail", self.wine_boot.splitlines())
 
         for script in (WINE_TESTS, GUEST_INIT):
             sh_res = subprocess.run(["sh", "-n", str(script)], capture_output=True, text=True, check=False)
@@ -92,7 +92,6 @@ class TestWineBootGuestInitAndTestsUnit(unittest.TestCase):
     def test_guest_init_privilege_drop_and_binfmt_allowlist(self) -> None:
         """Verify wcos-guest-init mounts, unprivileged setpriv drop, binfmt FIFO allowlist, and poweroff."""
         for tok in (
-            "APP_USER=wcos-app; APP_HOME=/var/lib/wcos-app",
             "mount -t proc proc /proc",
             "mount -t sysfs sys /sys",
             "mount -t tmpfs tmpfs /tmp",
@@ -109,12 +108,26 @@ class TestWineBootGuestInitAndTestsUnit(unittest.TestCase):
             "poweroff -f",
         ):
             self.assertIn(tok, self.guest_init, f"wcos-guest-init missing: {tok}")
+        start = self.guest_init.index("\nAPP_USER=") + 1
+        end = self.guest_init.index('_reject_unsafe_path "APP_HOME"', start)
+        block = self.guest_init[start:end]
+        for env, expected in (
+            ({}, "/var/lib/wcos-app"),
+            ({"WCOS_APP_HOME": "/var/lib/custom-app"}, "/var/lib/custom-app"),
+            ({"WCOS_APP_HOME": ""}, ""),
+        ):
+            with self.subTest(env=env):
+                res = subprocess.run(
+                    ["sh", "-c", block + '\nprintf "%s\\n%s" "$APP_USER" "$APP_HOME"'],
+                    env={"PATH": "/usr/bin:/bin", **env}, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(res.stdout, "wcos-app\n" + expected)
+        self.assertLess(end, self.guest_init.index('setpriv --reuid="$APP_USER"'))
 
     def test_wine_tests_prefix_template_and_marker_contract(self) -> None:
         """Verify wcos-wine-tests.sh non-root contract, fail-closed disk/wineboot checks, and template logic."""
         for tok in (
-            'HOME="${HOME:-/var/lib/wcos-app}"',
-            'WINEPREFIX="${WINEPREFIX:-$HOME/.wine}"',
             'WINEDLLOVERRIDES="mscoree,mshtml="',
             'PHASE1-NONROOT: uid $U PASS',
             'PHASE1-NONROOT: uid 0 FAIL',
@@ -128,6 +141,23 @@ class TestWineBootGuestInitAndTestsUnit(unittest.TestCase):
             'echo "WCOS-WINE: done"',
         ):
             self.assertIn(tok, self.wine_tests, f"wcos-wine-tests.sh missing: {tok}")
+        start = self.wine_tests.index('if [ "${HOME+set}"')
+        end = self.wine_tests.index('_reject_unsafe_path "HOME"', start)
+        block = self.wine_tests[start:end]
+        for env, expected in (
+            ({}, ("/var/lib/wcos-app", "/var/lib/wcos-app/.wine")),
+            ({"HOME": "/var/lib/custom"}, ("/var/lib/custom", "/var/lib/custom/.wine")),
+            ({"HOME": "/var/lib/custom", "WINEPREFIX": "/var/lib/prefix"}, ("/var/lib/custom", "/var/lib/prefix")),
+            ({"HOME": "", "WINEPREFIX": ""}, ("", "")),
+        ):
+            with self.subTest(env=env):
+                res = subprocess.run(
+                    ["sh", "-c", block + '\nprintf "%s\\n%s" "$HOME" "$WINEPREFIX"'],
+                    env={"PATH": "/usr/bin:/bin", **env}, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(res.stdout, "\n".join(expected))
+        self.assertIn('_reject_unsafe_path "WINEPREFIX" "$WINEPREFIX"', self.wine_tests[end:])
 
     def test_zero_network_invariants_and_ast_check(self) -> None:
         """Verify zero external network calls in all 3 scripts and zero network imports in this test."""
