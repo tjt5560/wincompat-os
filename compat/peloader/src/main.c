@@ -602,26 +602,36 @@ static void scrub_user_path(const char *src, char *dst, size_t dst_cap)
         char dec[512];
         char scrubbed[512];
         if (has_pct && tok_len < sizeof(dec)) {
-            size_t di = 0;
-            int changed = 0;
-            for (size_t k = 0; k < tok_len && di + 1 < sizeof(dec); ) {
-                if (tok_start[k] == '%' && k + 2 < tok_len) {
-                    int hi = main_pct_hex_val((unsigned char)tok_start[k + 1]);
-                    int lo = main_pct_hex_val((unsigned char)tok_start[k + 2]);
-                    if (hi >= 0 && lo >= 0) {
-                        int val = (hi << 4) | lo;
-                        if (val >= 0x20 && val <= 0x7E) {
-                            dec[di++] = (char)val;
-                            k += 3;
-                            changed = 1;
-                            continue;
+            memcpy(dec, tok_start, tok_len);
+            dec[tok_len] = '\0';
+            int any_changed = 0;
+            for (int pass = 0; pass < 3; pass++) {
+                char next_dec[512];
+                size_t cur_len = strlen(dec);
+                size_t di = 0;
+                int pass_changed = 0;
+                for (size_t k = 0; k < cur_len && di + 1 < sizeof(next_dec); ) {
+                    if (dec[k] == '%' && k + 2 < cur_len) {
+                        int hi = main_pct_hex_val((unsigned char)dec[k + 1]);
+                        int lo = main_pct_hex_val((unsigned char)dec[k + 2]);
+                        if (hi >= 0 && lo >= 0) {
+                            int val = (hi << 4) | lo;
+                            if (val >= 0x20 && val <= 0x7E) {
+                                next_dec[di++] = (char)val;
+                                k += 3;
+                                pass_changed = 1;
+                                continue;
+                            }
                         }
                     }
+                    next_dec[di++] = dec[k++];
                 }
-                dec[di++] = tok_start[k++];
+                next_dec[di] = '\0';
+                if (!pass_changed) break;
+                memcpy(dec, next_dec, di + 1);
+                any_changed = 1;
             }
-            dec[di] = '\0';
-            if (changed) {
+            if (any_changed) {
                 scrub_user_path_raw(dec, scrubbed, sizeof(scrubbed));
                 if (strcmp(dec, scrubbed) != 0) {
                     emit = scrubbed;

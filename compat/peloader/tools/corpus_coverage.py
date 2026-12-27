@@ -35,11 +35,16 @@ def _scrub_pct_tokens(text: str, scrub_fn) -> str:
         tok = m.group(0)
         if "%" not in tok:
             return tok
-        decoded = re.sub(
-            r"%([0-9A-Fa-f]{2})",
-            lambda h: chr(int(h.group(1), 16)) if 0x20 <= int(h.group(1), 16) <= 0x7E else h.group(0),
-            tok,
-        )
+        decoded = tok
+        for _ in range(3):
+            next_dec = re.sub(
+                r"%([0-9A-Fa-f]{2})",
+                lambda h: chr(int(h.group(1), 16)) if 0x20 <= int(h.group(1), 16) <= 0x7E else h.group(0),
+                decoded,
+            )
+            if next_dec == decoded:
+                break
+            decoded = next_dec
         if decoded == tok:
             return tok
         scrubbed = scrub_fn(decoded)
