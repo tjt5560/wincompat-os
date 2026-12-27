@@ -28,8 +28,10 @@ import lzma
 import os
 import posixpath
 import re
+import signal
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -240,7 +242,11 @@ def inspect_archive_readonly(archive_path: str | Path) -> dict[str, Any]:
     total_uncompressed = 0
 
     with fobj:
-        is_zip = zipfile.is_zipfile(fobj)
+        # A tar archive can contain a ZIP file near its end. Prefer the outer
+        # tar format so that the embedded ZIP is not mistaken for the archive.
+        is_tar_outer = tarfile.is_tarfile(fobj)
+        fobj.seek(0)
+        is_zip = False if is_tar_outer else zipfile.is_zipfile(fobj)
         fobj.seek(0)
         if is_zip:
             fmt = "zip"
@@ -395,6 +401,194 @@ def extract_and_scan_member(
         raise
 
 
+SCANNER_TIMEOUT_SECONDS = 120
+INSTALLED_HOOK_DIR = Path("/usr/libexec/wcos")
+INSTALLED_SCANNER = Path("/usr/lib/wcos/security/wcos_scan.py")
+
+
+def _scanner_script() -> Path:
+    here = Path(__file__).resolve().parent
+    # The file named wcos_scan.py in /usr/libexec/wcos is the launcher's D-Bus
+    # client, not the file scanner.
+    if here == INSTALLED_HOOK_DIR:
+        return INSTALLED_SCANNER
+    return here / "wcos_scan.py"
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key in scanner output")
+        out[key] = value
+    return out
+
+
+def _reject_json_constant(value: str) -> Any:
+    raise ValueError("non-finite number in scanner output")
+
+
+def _cli_scanner(args: argparse.Namespace, state: dict[str, Any]) -> Callable[[Path], str]:
+    def scan(path: Path) -> str:
+        state["verdict"] = "error"
+        scanner = _scanner_script()
+        if not scanner.is_file():
+            raise OSError(errno.ENOENT, "file scanner is not installed")
+        absolute = os.path.abspath(str(path))
+        with open(absolute, "rb") as f:
+            original = f.read(MAX_MEMBER_BYTES + 1)
+        digest = hashlib.sha256(original).hexdigest()
+
+        cmd = [sys.executable, "-B", "-E", str(scanner), "scan", "--json",
+               "--store=" + str(path.parent / ".scanner-store")]
+        for rule in args.rules or []:
+            cmd.append("--rules=" + rule)
+        if args.hashes is not None:
+            cmd.append("--hashes=" + args.hashes)
+        if args.definitions is not None:
+            cmd.append("--definitions=" + args.definitions)
+            if args.keys is not None:
+                cmd.append("--keys=" + args.keys)
+        cmd.extend(["--", absolute])
+        try:
+            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, encoding="utf-8", timeout=SCANNER_TIMEOUT_SECONDS,
+                                  check=False)
+        except subprocess.TimeoutExpired:
+            raise ValueError("scanner timed out") from None
+
+        try:
+            doc = json.loads(proc.stdout, object_pairs_hook=_unique_json_object,
+                             parse_constant=_reject_json_constant)
+        except (ValueError, RecursionError):
+            detail = proc.stderr.strip()
+            raise ValueError("scanner returned no valid result" + (f": {detail}" if detail else "")) from None
+        if not isinstance(doc, dict) or type(doc.get("schema_version")) is not int or doc["schema_version"] != 1:
+            raise ValueError("scanner returned an invalid result")
+        results = doc.get("results")
+        summary = doc.get("summary")
+        if not isinstance(results, list) or len(results) != 1 or not isinstance(results[0], dict):
+            raise ValueError("scanner must return exactly one file result")
+        if not isinstance(summary, dict):
+            raise ValueError("scanner returned an invalid summary")
+        result = results[0]
+        verdict = result.get("verdict")
+        if result.get("path") != absolute:
+            raise ValueError("scanner result does not match the staged file")
+        if verdict == "error":
+            raise ValueError(f"scanner error: {result.get('reason', 'unknown error')}")
+        if result.get("sha256") != digest:
+            raise ValueError("scanner result does not match the staged file content")
+        st = os.lstat(absolute)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("staged file changed during scanning")
+        with open(absolute, "rb") as f:
+            if hashlib.sha256(f.read(MAX_MEMBER_BYTES + 1)).hexdigest() != digest:
+                raise ValueError("staged file changed during scanning")
+        if sorted(os.listdir(path.parent)) != [path.name]:
+            raise ValueError("unexpected files remain in the staging directory")
+
+        detections = result.get("detections")
+        if not isinstance(detections, list):
+            raise ValueError("scanner returned an invalid detection list")
+        if verdict == "malicious" and proc.returncode == 1 and detections:
+            state["verdict"] = "malicious"
+            return "malicious"
+        if verdict == "unscannable" and proc.returncode == 3 and not detections:
+            state["verdict"] = "unscannable"
+            return "unscannable"
+        if verdict == "clean" and proc.returncode == 0 and not detections:
+            engines = summary.get("engines")
+            if (not isinstance(engines, list) or not engines
+                    or type(summary.get("files_scanned")) is not int or summary["files_scanned"] != 1
+                    or type(summary.get("detected")) is not int or summary["detected"] != 0
+                    or type(summary.get("unscannable")) is not int or summary["unscannable"] != 0):
+                raise ValueError("scanner returned an inconsistent clean summary")
+            archive = result.get("archive", {})
+            if not isinstance(archive, dict):
+                raise ValueError("scanner returned an invalid archive result")
+            if result.get("not_inspected") or archive.get("problems"):
+                state["verdict"] = "unscannable"
+                return "unscannable"
+            state["verdict"] = "clean"
+            return "clean"
+        raise ValueError("scanner returned an inconsistent or unknown verdict")
+
+    return scan
+
+
+def _remove_cli_staging(work_dir: Path) -> None:
+    if os.path.lexists(str(work_dir)):
+        shutil.rmtree(str(work_dir), ignore_errors=True)
+    if os.path.lexists(str(work_dir)):
+        raise OSError(errno.EIO, "could not remove blocked staged file")
+
+
+def _run_extract(args: argparse.Namespace) -> int:
+    state: dict[str, Any] = {"verdict": "error"}
+    staged_dirs: list[Path] = []
+    scanner = _cli_scanner(args, state)
+
+    def tracked_scan(path: Path) -> str:
+        staged_dirs.append(path.parent)
+        return scanner(path)
+
+    def terminated(signum: int, frame: Any) -> None:
+        raise InterruptedError("extraction interrupted")
+
+    previous = None
+    installed = False
+    try:
+        try:
+            previous = signal.signal(signal.SIGTERM, terminated)
+            installed = True
+        except ValueError:
+            # main() may be called from a non-main thread by an embedding caller.
+            pass
+        if args.keys is not None and args.definitions is None:
+            raise ValueError("--keys requires --definitions")
+        if args.definitions is not None and (args.rules or args.hashes is not None):
+            raise ValueError("--definitions cannot be combined with --rules or --hashes")
+        for label in ("hashes", "definitions", "keys"):
+            value = getattr(args, label)
+            if value is not None:
+                _parse_cli_path(value)
+        doc = extract_and_scan_member(
+            _parse_cli_path(args.archive),
+            args.member,
+            staging_root=_parse_cli_path(args.staging_root),
+            scanner_fn=tracked_scan,
+        )
+        if doc.get("verdict") != "clean" or state["verdict"] != "clean":
+            raise PermissionError("archive member was not reported clean")
+        doc["extracted_path"] = os.path.abspath(doc["extracted_path"])
+        doc["telemetry_enabled"] = False
+        output = json.dumps(doc, indent=2, sort_keys=True, allow_nan=False)
+        sys.stdout.write(output + "\n")
+        sys.stdout.flush()
+        return 0
+    except (Exception, KeyboardInterrupt) as exc:
+        try:
+            for work_dir in staged_dirs:
+                _remove_cli_staging(work_dir)
+        except OSError as cleanup_exc:
+            print(f"archive-scan-hook: {_scrub_user_path(cleanup_exc)}", file=sys.stderr)
+            return 2
+        verdict = state["verdict"]
+        if isinstance(exc, PermissionError) and verdict == "malicious":
+            code = 1
+        elif isinstance(exc, PermissionError) and verdict == "unscannable":
+            code = 3
+        else:
+            code = 2
+        message = "extraction interrupted" if isinstance(exc, KeyboardInterrupt) else str(exc)
+        print(f"archive-scan-hook: {_scrub_user_path(message)}", file=sys.stderr)
+        return code
+    finally:
+        if installed:
+            signal.signal(signal.SIGTERM, previous)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="archive_scan_hook.py",
@@ -404,8 +598,19 @@ def main(argv: list[str] | None = None) -> int:
     p_ls = sub.add_parser("inspect", help="Inspect .zip/.tar archive read-only with zip-slip/bomb checks.")
     p_ls.add_argument("archive", type=str)
 
+    p_ex = sub.add_parser("extract", help="Extract one member and keep it only if the offline scan is clean.")
+    p_ex.add_argument("archive", type=str)
+    p_ex.add_argument("member", type=str, help="member name as listed by inspect")
+    p_ex.add_argument("--staging-root", required=True, help="directory in which to create a private staging directory")
+    p_ex.add_argument("--rules", action="append", help="YARA rule file or directory (repeatable)")
+    p_ex.add_argument("--hashes", help="SHA-256 block list (JSON)")
+    p_ex.add_argument("--definitions", metavar="STORE", help="use the active signed definition set in STORE")
+    p_ex.add_argument("--keys", help="trusted definition-signing keys (with --definitions)")
+
     os.umask(0o077)
     args = parser.parse_args(argv)
+    if args.cmd == "extract":
+        return _run_extract(args)
     if args.cmd == "inspect":
         try:
             doc = inspect_archive_readonly(_parse_cli_path(args.archive))
