@@ -3793,6 +3793,180 @@ static WINAPI int32_t fc_GdipDisposeImageAttributes(void *object)
     return FC_GDIP_NOT_IMPLEMENTED;
 }
 
+/* Unavailable GDI+ object creation and cloning. */
+static WINAPI int32_t fc_GdipCreateImageAttributes(void **out)
+{
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateBitmapFromScan0(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint8_t * a4, void **out)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateBitmapFromGraphics(int32_t a0, int32_t a1, void * a2, void **out)
+{
+    (void)a0; (void)a1; (void)a2;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateBitmapFromGdiDib(const void * a0, void * a1, void **out)
+{
+    (void)a0; (void)a1;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateBitmapFromHBITMAP(void * a0, void * a1, void **out)
+{
+    (void)a0; (void)a1;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateBitmapFromStream(void * a0, void **out)
+{
+    (void)a0;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreatePath(int32_t a0, void **out)
+{
+    (void)a0;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateFont(const void * a0, float a1, int32_t a2, int32_t a3, void **out)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateFontFamilyFromName(const uint16_t * a0, void * a1, void **out)
+{
+    (void)a0; (void)a1;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateFontFromDC(void * a0, void **out)
+{
+    (void)a0;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateFontFromLogfontA(void * a0, const void * a1, void **out)
+{
+    (void)a0; (void)a1;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateStringFormat(int32_t a0, uint16_t a1, void **out)
+{
+    (void)a0; (void)a1;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateRegion(void **out)
+{
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateMatrix(void **out)
+{
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateSolidFill(uint32_t a0, void **out)
+{
+    (void)a0;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreatePen1(uint32_t a0, float a1, int32_t a2, void **out)
+{
+    (void)a0; (void)a1; (void)a2;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreatePen2(void * a0, float a1, int32_t a2, void **out)
+{
+    (void)a0; (void)a1; (void)a2;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateHatchBrush(int32_t a0, uint32_t a1, uint32_t a2, void **out)
+{
+    (void)a0; (void)a1; (void)a2;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCreateFromHDC(void * a0, void **out)
+{
+    (void)a0;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCloneBrush(void * a0, void **out)
+{
+    (void)a0;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCloneImage(void * a0, void **out)
+{
+    (void)a0;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCloneStringFormat(const void * a0, void **out)
+{
+    (void)a0;
+    if (out) *out = NULL;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -3921,6 +4095,28 @@ static const export_entry exports[] = {
     {"gdiplus.dll", "GdipDeleteStringFormat", (void *)fc_GdipDeleteStringFormat},
     {"gdiplus.dll", "GdipDisposeImage", (void *)fc_GdipDisposeImage},
     {"gdiplus.dll", "GdipDisposeImageAttributes", (void *)fc_GdipDisposeImageAttributes},
+    {"gdiplus.dll", "GdipCreateImageAttributes", (void *)fc_GdipCreateImageAttributes},
+    {"gdiplus.dll", "GdipCreateBitmapFromScan0", (void *)fc_GdipCreateBitmapFromScan0},
+    {"gdiplus.dll", "GdipCreateBitmapFromGraphics", (void *)fc_GdipCreateBitmapFromGraphics},
+    {"gdiplus.dll", "GdipCreateBitmapFromGdiDib", (void *)fc_GdipCreateBitmapFromGdiDib},
+    {"gdiplus.dll", "GdipCreateBitmapFromHBITMAP", (void *)fc_GdipCreateBitmapFromHBITMAP},
+    {"gdiplus.dll", "GdipCreateBitmapFromStream", (void *)fc_GdipCreateBitmapFromStream},
+    {"gdiplus.dll", "GdipCreatePath", (void *)fc_GdipCreatePath},
+    {"gdiplus.dll", "GdipCreateFont", (void *)fc_GdipCreateFont},
+    {"gdiplus.dll", "GdipCreateFontFamilyFromName", (void *)fc_GdipCreateFontFamilyFromName},
+    {"gdiplus.dll", "GdipCreateFontFromDC", (void *)fc_GdipCreateFontFromDC},
+    {"gdiplus.dll", "GdipCreateFontFromLogfontA", (void *)fc_GdipCreateFontFromLogfontA},
+    {"gdiplus.dll", "GdipCreateStringFormat", (void *)fc_GdipCreateStringFormat},
+    {"gdiplus.dll", "GdipCreateRegion", (void *)fc_GdipCreateRegion},
+    {"gdiplus.dll", "GdipCreateMatrix", (void *)fc_GdipCreateMatrix},
+    {"gdiplus.dll", "GdipCreateSolidFill", (void *)fc_GdipCreateSolidFill},
+    {"gdiplus.dll", "GdipCreatePen1", (void *)fc_GdipCreatePen1},
+    {"gdiplus.dll", "GdipCreatePen2", (void *)fc_GdipCreatePen2},
+    {"gdiplus.dll", "GdipCreateHatchBrush", (void *)fc_GdipCreateHatchBrush},
+    {"gdiplus.dll", "GdipCreateFromHDC", (void *)fc_GdipCreateFromHDC},
+    {"gdiplus.dll", "GdipCloneBrush", (void *)fc_GdipCloneBrush},
+    {"gdiplus.dll", "GdipCloneImage", (void *)fc_GdipCloneImage},
+    {"gdiplus.dll", "GdipCloneStringFormat", (void *)fc_GdipCloneStringFormat},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

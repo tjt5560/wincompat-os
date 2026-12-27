@@ -205,7 +205,7 @@ class TestLaunchScanStandinsAndPeloaderFixtures(unittest.TestCase):
         self.assertIn("__attribute__((ms_abi))", impl)
         self.assertIn("g_exit_code = 3;", impl)
         exports = re.findall(r'\{"([^"]+\.dll)",\s*"([^"]+)",', impl)
-        self.assertEqual(len(exports), 118, f"unexpected export count: {exports}")
+        self.assertEqual(len(exports), 140, f"unexpected export count: {exports}")
         self.assertEqual(len(set(exports)), len(exports), f"duplicate export entries: {exports}")
         export_pairs = set(exports)
         for needed in (
@@ -285,6 +285,28 @@ class TestLaunchScanStandinsAndPeloaderFixtures(unittest.TestCase):
             ("gdiplus.dll", "GdipDeleteStringFormat"),
             ("gdiplus.dll", "GdipDisposeImage"),
             ("gdiplus.dll", "GdipDisposeImageAttributes"),
+            ("gdiplus.dll", "GdipCreateImageAttributes"),
+            ("gdiplus.dll", "GdipCreateBitmapFromScan0"),
+            ("gdiplus.dll", "GdipCreateBitmapFromGraphics"),
+            ("gdiplus.dll", "GdipCreateBitmapFromGdiDib"),
+            ("gdiplus.dll", "GdipCreateBitmapFromHBITMAP"),
+            ("gdiplus.dll", "GdipCreateBitmapFromStream"),
+            ("gdiplus.dll", "GdipCreatePath"),
+            ("gdiplus.dll", "GdipCreateFont"),
+            ("gdiplus.dll", "GdipCreateFontFamilyFromName"),
+            ("gdiplus.dll", "GdipCreateFontFromDC"),
+            ("gdiplus.dll", "GdipCreateFontFromLogfontA"),
+            ("gdiplus.dll", "GdipCreateStringFormat"),
+            ("gdiplus.dll", "GdipCreateRegion"),
+            ("gdiplus.dll", "GdipCreateMatrix"),
+            ("gdiplus.dll", "GdipCreateSolidFill"),
+            ("gdiplus.dll", "GdipCreatePen1"),
+            ("gdiplus.dll", "GdipCreatePen2"),
+            ("gdiplus.dll", "GdipCreateHatchBrush"),
+            ("gdiplus.dll", "GdipCreateFromHDC"),
+            ("gdiplus.dll", "GdipCloneBrush"),
+            ("gdiplus.dll", "GdipCloneImage"),
+            ("gdiplus.dll", "GdipCloneStringFormat"),
         ):
             self.assertIn(needed, export_pairs)
         # `Beep` is deliberately absent so unimpl.c exercises the trap stub.

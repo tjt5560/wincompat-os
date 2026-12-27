@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 118-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 140-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,7 +74,7 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 118-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 140-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **File, console and event shims:** `GetCommandLineW` returns the command line as UTF-16.
@@ -162,7 +162,18 @@ Startup and the delete and dispose calls return GDI+ status 6 (`NotImplemented`)
 `GdiplusShutdown` and `GdipFree` return no value. All fifteen set the last error to 50 (`ERROR_NOT_SUPPORTED`).
 Startup clears a non-null token and the two callbacks in a non-null output structure. Nothing is allocated,
 freed or drawn, and cleanup calls leave their objects untouched. These imports count as resolved because they bind
-to a shim, but they do not provide GDI+ functionality. Other GDI+ functions remain unresolved.
+to a shim, but they do not provide GDI+ functionality.
+
+**Unavailable GDI+ creation and cloning shims:** `gdiplus.dll` also provides fail-closed shims for
+`GdipCreateImageAttributes`, `GdipCreateBitmapFromScan0`, `GdipCreateBitmapFromGraphics`,
+`GdipCreateBitmapFromGdiDib`, `GdipCreateBitmapFromHBITMAP`, `GdipCreateBitmapFromStream`, `GdipCreatePath`,
+`GdipCreateFont`, `GdipCreateFontFamilyFromName`, `GdipCreateFontFromDC`, `GdipCreateFontFromLogfontA`,
+`GdipCreateStringFormat`, `GdipCreateRegion`, `GdipCreateMatrix`, `GdipCreateSolidFill`, `GdipCreatePen1`,
+`GdipCreatePen2`, `GdipCreateHatchBrush`, `GdipCreateFromHDC`, `GdipCloneBrush`, `GdipCloneImage`,
+`GdipCloneStringFormat`. All 22 return GDI+ status 6 (`NotImplemented`), set the last error to 50
+(`ERROR_NOT_SUPPORTED`), and clear a non-null output pointer. They do not inspect their input objects, allocate
+memory or create objects. They count as resolved because they bind to a shim, but they do not provide GDI+
+functionality. Other GDI+ functions remain unresolved.
 
 **Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), SEH/unwind tables, DLL loading,
 resources, or threads, so normal CRT programs don't run. Delay imports are bound at load time through the same resolver as ordinary imports; unresolved delay imports

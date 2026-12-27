@@ -9,21 +9,22 @@ make -C compat/peloader && python3 compat/peloader/tools/corpus_coverage.py --wr
 ```
 
 This is a static report of what each binary asks of the platform. "implemented" counts imports
-that the 118-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
+that the 140-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
 The apps themselves are verified by the Wine guest checks (`kernel/boot/guest/wcos-wine-tests.sh`
 and `docs/compat/COMPATIBILITY_STATUS.md`).
 The ten `wininet.dll` shims are fail-closed: every call returns failure with error 12163 (disconnected).
 The eight shims for `comdlg32.dll`, `userenv.dll`, `powrprof.dll`, `virtdisk.dll` and `mpr.dll` are also fail-closed: every call fails as unsupported.
 The seven shims for `QISearch`, `urlmon.dll` and `uiautomationcore.dll` are also fail-closed: every call fails without returning an object or sending an event.
 The fifteen `gdiplus.dll` lifecycle and cleanup shims are also fail-closed: every call fails without allocating, freeing or drawing.
+The twenty-two `gdiplus.dll` creation and cloning shims are also fail-closed: every call fails and returns no object.
 
 ## Summary
 
 - Entries parsed: 25/25 (skipped: 0, parse errors: 0)
-- Total ordinary imports: 15176 (771 resolved by M0 shim); total delay imports: 231
-- Delay imports with a matching M0 shim: 74/231 (static match; the loader binds delay imports at load time for x86-64 images and rejects unresolved ones unless --lenient is used)
+- Total ordinary imports: 15176 (782 resolved by M0 shim); total delay imports: 231
+- Delay imports with a matching M0 shim: 96/231 (static match; the loader binds delay imports at load time for x86-64 images and rejects unresolved ones unless --lenient is used)
 - Unique imported DLLs: 113
-- Unique imported Win32 APIs: 10721 (119 resolved by M0 shim)
+- Unique imported Win32 APIs: 10721 (141 resolved by M0 shim)
 
 ## Per-binary import and directory summary
 
@@ -42,7 +43,7 @@ The fifteen `gdiplus.dll` lifecycle and cleanup shims are also fail-closed: ever
 | `psftp-0.85` | PuTTY SFTP client (psftp.exe, x64) | psftp.exe | PE32+ | 36/157 (22.9%) | 0 | 0 | - | none |
 | `sumatrapdf-3.6.1-x64` | SumatraPDF portable PDF reader (SumatraPDF.exe, x64) | SumatraPDF.exe | PE32+ | 52/595 (8.7%) | 139 | 0 | 0 | none |
 | `age-1.4.0-x64` | age file encryption tool (age.exe, x64, Go) | age.exe | PE32+ | 12/48 (25.0%) | 0 | 0 | - | none |
-| `windirstat-2.9.3-x64` | WinDirStat portable (WinDirStat.exe, x64) | WinDirStat.exe | PE32+ | 55/578 (9.5%) | 24 | 0 | 2 | none |
+| `windirstat-2.9.3-x64` | WinDirStat portable (WinDirStat.exe, x64) | WinDirStat.exe | PE32+ | 66/578 (11.4%) | 24 | 0 | 2 | none |
 | `syncthing-2.2.0-x64` | Syncthing (syncthing.exe, x64, Go) | syncthing.exe | PE32+ | 28/139 (20.1%) | 0 | 9 | 2 | none |
 | `notepadpp-x64-8.9.9.1` | Notepad++ portable, x64 (whole folder) | notepad++.exe | PE32+ | 59/633 (9.3%) | 0 | 0 | 0 | none |
 | `notepadpp-x86-8.9.9.1` | Notepad++ portable, 32-bit (whole folder) | notepad++.exe | PE32 | 59/627 (9.4%) | 0 | 0 | 0 | none |
