@@ -919,6 +919,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.unicode-and-entity-separator-path-pii-negative-contract",
         "testing.phase6.exit4-feedback-intake-unit",
         "kernel.p7-drv-baremetal-probe-fixtures-and-matrix-crosscheck-contract",
+        "shell.system-check-pre-export-preview-contract",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
