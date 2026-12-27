@@ -68,29 +68,29 @@ _USER_PATH_RE = re.compile(
 
 
 def _scrub_pct_tokens(text: str, scrub_fn) -> str:
-    if "%" not in text:
+    if "%" not in text and "\\" not in text:
         return text
 
     def _dec(m):
         tok = m.group(0)
-        if "%" not in tok:
+        if "%" not in tok and "\\" not in tok:
             return tok
         decoded = tok
-        for _ in range(3):
-            next_dec = re.sub(
-                r"%([0-9A-Fa-f]{2})",
-                lambda h: chr(int(h.group(1), 16)) if 0x20 <= int(h.group(1), 16) <= 0x7E else h.group(0),
-                decoded,
-            )
-            if next_dec == decoded:
-                break
-            decoded = next_dec
-        if decoded == tok:
-            return tok
-        scrubbed = scrub_fn(decoded)
-        if scrubbed != decoded:
-            return scrubbed
-        if "\\" in decoded:
+        if "%" in tok:
+            for _ in range(3):
+                next_dec = re.sub(
+                    r"%([0-9A-Fa-f]{2})",
+                    lambda h: chr(int(h.group(1), 16)) if 0x20 <= int(h.group(1), 16) <= 0x7E else h.group(0),
+                    decoded,
+                )
+                if next_dec == decoded:
+                    break
+                decoded = next_dec
+        if decoded != tok:
+            scrubbed = scrub_fn(decoded)
+            if scrubbed != decoded:
+                return scrubbed
+        if "\\" in decoded and not (len(decoded) >= 2 and decoded[0].isalpha() and decoded[1] == ":"):
             norm = decoded.replace("\\", "/")
             scrubbed_norm = scrub_fn(norm)
             if scrubbed_norm != norm:

@@ -230,7 +230,7 @@ static int win32_is_pct_tok_delim(unsigned char c)
 static void win32_scrub_text(const char *src, char *dst, size_t dst_cap)
 {
     win32_scrub_text_raw(src, dst, dst_cap);
-    if (!dst || dst_cap == 0 || !strchr(dst, '%')) return;
+    if (!dst || dst_cap == 0 || (!strchr(dst, '%') && !strchr(dst, '\\'))) return;
 
     char inbuf[2048];
     size_t in_len = strlen(dst);
@@ -245,9 +245,9 @@ static void win32_scrub_text(const char *src, char *dst, size_t dst_cap)
             continue;
         }
         const char *tok_start = p;
-        int has_pct = 0;
+        int has_special = 0;
         while (*p && !win32_is_pct_tok_delim((unsigned char)*p)) {
-            if (*p == '%') has_pct = 1;
+            if (*p == '%' || *p == '\\') has_special = 1;
             p++;
         }
         size_t tok_len = (size_t)(p - tok_start);
@@ -255,7 +255,7 @@ static void win32_scrub_text(const char *src, char *dst, size_t dst_cap)
         size_t emit_len = tok_len;
         char dec[512];
         char scrubbed[512];
-        if (has_pct && tok_len < sizeof(dec)) {
+        if (has_special && tok_len < sizeof(dec)) {
             memcpy(dec, tok_start, tok_len);
             dec[tok_len] = '\0';
             int any_changed = 0;
@@ -285,12 +285,20 @@ static void win32_scrub_text(const char *src, char *dst, size_t dst_cap)
                 memcpy(dec, next_dec, di + 1);
                 any_changed = 1;
             }
+            int matched = 0;
             if (any_changed) {
                 win32_scrub_text_raw(dec, scrubbed, sizeof(scrubbed));
                 if (strcmp(dec, scrubbed) != 0) {
                     emit = scrubbed;
                     emit_len = strlen(scrubbed);
-                } else if (strchr(dec, '\\') != NULL) {
+                    matched = 1;
+                }
+            }
+            if (!matched && strchr(dec, '\\') != NULL) {
+                int is_win_drive = ((((unsigned char)dec[0] >= 'A' && (unsigned char)dec[0] <= 'Z') ||
+                                     ((unsigned char)dec[0] >= 'a' && (unsigned char)dec[0] <= 'z')) &&
+                                    dec[1] == ':');
+                if (!is_win_drive) {
                     char norm[512];
                     size_t nlen = strlen(dec);
                     for (size_t k = 0; k < nlen && k + 1 < sizeof(norm); k++) {
