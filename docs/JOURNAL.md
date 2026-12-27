@@ -49,6 +49,8 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 - 4:08 AM ET · Shell — Added the host-testable System Check window view model (`48137265`), showing six subsystem badges and the trust notice, with export enabled only after acknowledgement. Offline Rust library tests passed (322/322); no GTK window was rendered, and the shell parser still expects an array of checks while the actual launcher writes an object.
 
+- 4:37 AM ET · Kernel — Added an A/B update check that stages a verified NVIDIA driver for the new kernel before arming the inactive slot, and preserves each slot's driver on rollback (`a5cfba00`). A new contract uses synthetic extensions; no guest boot or image rebuild was performed.
+
 ## 2026-12-26 (Saturday)
 - 11:52 PM ET · Compat — Completed the 23:50 EST host-only double-encoded path PII-scrubbing wave (`370e633a`, zero QEMU, zero network): upgraded token-level percent-decode-on-match wrappers to bounded 3-pass printable-ASCII decoding across all 3 Compat C scrubbers (`compat/peloader/src/win32.c`, `compat/peloader/src/main.c`, `compat/apps/helpers/wcos-wintext.c`) and all 35 Compat Python scrubbers (including `compat/apps/compat_report.py` `redact_text` and `compat/apps/crash_explainer.py` `scrub_pii`), redacting double-encoded user paths and `file:///%2572oot/...` URIs while preserving `/rootfs`, `/root-cert.pem`, their double-encoded forms, and `100%2525 ok` unchanged, backed by standalone contract `compat/peloader/tests/test_compat_double_encoded_path_pii_negative_contract.py`.
 
