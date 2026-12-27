@@ -13,12 +13,17 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import importlib.util
+import ipaddress
 import json
+import logging
 import math
 import os
 import posixpath
 import re
 import stat
+import sys
+from pathlib import Path
 from typing import BinaryIO
 
 import behavioural_cli as bcli
@@ -257,6 +262,67 @@ def parse_producer_line(raw: bytes, max_line_bytes: int = bcli.MAX_LINE_BYTES) -
     return parse_producer_record(obj)
 
 
+_NETWORK_KEYS = ("dst_addr", "dst_port", "proto")
+
+
+def _load_app_receipts():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_receipts.py")
+    spec = importlib.util.spec_from_file_location("wcos_event_consumer_app_receipts", path)
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load app receipts module")
+    mod = importlib.util.module_from_spec(spec)
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = previous
+    return mod
+
+
+def _receipt_record(raw_obj: dict) -> tuple[dict, dict | None]:
+    """Validate a record and the optional documented network metadata."""
+    if not isinstance(raw_obj, dict):
+        return parse_producer_record(raw_obj), None
+    present = [key for key in _NETWORK_KEYS if key in raw_obj]
+    base = {key: value for key, value in raw_obj.items() if key not in _NETWORK_KEYS}
+    rec = parse_producer_record(base)
+    if not present:
+        return rec, None
+    if rec["kind"] != "connect" or rec["source"] != "bpf_lsm":
+        raise ValueError("network metadata is only valid for bpf_lsm connect events")
+    if len(present) != len(_NETWORK_KEYS):
+        raise ValueError("connect metadata requires dst_addr, dst_port, and proto")
+    addr = raw_obj["dst_addr"]
+    port = raw_obj["dst_port"]
+    proto = raw_obj["proto"]
+    if not isinstance(addr, str) or "%" in addr:
+        raise ValueError("dst_addr must be an IP address")
+    try:
+        ipaddress.ip_address(addr)
+    except ValueError:
+        raise ValueError("dst_addr must be an IP address") from None
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError("dst_port must be an integer between 1 and 65535")
+    if not isinstance(proto, str) or proto not in ("tcp", "udp"):
+        raise ValueError("proto must be tcp or udp")
+    return rec, {"proto": proto, "port": port}
+
+
+def _receipt_app(ar, app_id: str) -> tuple[str, str]:
+    value = app_id or "unknown"
+    if value.startswith("wine:"):
+        value = "wine." + value[5:]
+    value = value.strip().lower()
+    if ar.scrub_text(value, max_len=ar.MAX_LABEL_LEN) != value:
+        value = "unknown"
+    try:
+        aid = ar.normalize_app_id(value)
+    except ValueError:
+        aid = "unknown"
+    return aid, aid
+
+
 class EventConsumer:
     """Consumes wcos.security.event.v1 records, maintains WineProcessMap, and feeds BehaviouralEvaluator."""
 
@@ -264,15 +330,92 @@ class EventConsumer:
         self,
         evaluator: br.BehaviouralEvaluator | None = None,
         max_wine_entries: int = 1024,
+        *,
+        receipts_store: str | os.PathLike | None = None,
     ):
         self.evaluator = evaluator or br.BehaviouralEvaluator()
         self.wine_map = WineProcessMap(max_entries=max_wine_entries)
         self.stats: collections.Counter = collections.Counter()
         self.total_ring_drops = 0
+        self.receipts_store = None
+        self._receipts_module = None
+        if receipts_store is not None:
+            path = os.fspath(receipts_store)
+            if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
+                raise ValueError("invalid receipts_store path")
+            self.receipts_store = path
+            self.stats["receipts_written"] = 0
+            self.stats["receipt_write_failures"] = 0
+            self.last_receipt_error = ""
+
+    def _record_receipt(
+        self, rec: dict, wine: WineProcessInfo | None, *,
+        event_type: str, resource: str, summary: str, alert: dict | None = None,
+    ) -> None:
+        if self.receipts_store is None or rec["ts"] < 0:
+            return
+        try:
+            if self._receipts_module is None:
+                self._receipts_module = _load_app_receipts()
+            ar = self._receipts_module
+            if wine is not None:
+                app_id = wine.app_id()
+            elif alert is not None and alert.get("app_id"):
+                app_id = alert["app_id"]
+            else:
+                app_id = rec["app_id"] or "unknown"
+            aid, name = _receipt_app(ar, app_id)
+            receipt = ar.build_receipt(
+                app_id=aid,
+                app_name=name,
+                event_type=event_type,
+                resource=resource,
+                outcome="info",
+                summary=summary,
+                timestamp_unix=int(rec["ts"]),
+            )
+            ar.append_receipt(Path(self.receipts_store), receipt)
+            self.stats["receipts_written"] += 1
+        except Exception:
+            self.stats["receipt_write_failures"] += 1
+            self.last_receipt_error = "receipt_write_failed"
+            try:
+                logging.getLogger(__name__).warning(
+                    "app receipt write failed (receipt_write_failures=%d)",
+                    self.stats["receipt_write_failures"],
+                )
+            except Exception:
+                pass
+
+    def _record_alerts(self, rec: dict, wine: WineProcessInfo | None, alerts: list[dict]) -> None:
+        if self.receipts_store is None:
+            return
+        for alert in alerts:
+            try:
+                rule = alert.get("rule_id", "")
+                severity = alert.get("severity", "")
+                if not isinstance(rule, str) or not re.fullmatch(r"WCOS-BEH-[0-9]{3}", rule):
+                    rule = "unknown"
+                if not isinstance(severity, str) or severity not in ("low", "medium", "high", "critical"):
+                    severity = "unknown"
+            except Exception:
+                rule = "unknown"
+                severity = "unknown"
+            self._record_receipt(
+                rec, wine,
+                event_type="file_touch_summary",
+                resource=rec["kind"],
+                summary=f"Behavioural alert {rule} (severity: {severity})",
+                alert=alert if isinstance(alert, dict) else None,
+            )
 
     def consume_record(self, raw_obj: dict) -> tuple[br.ProcessEvent | None, list[dict]]:
         """Validate and consume one producer dict; returns (adapted ProcessEvent or None, alert dicts)."""
-        rec = parse_producer_record(raw_obj)
+        network = None
+        if self.receipts_store is None:
+            rec = parse_producer_record(raw_obj)
+        else:
+            rec, network = _receipt_record(raw_obj)
         self.stats["records"] += 1
         self.stats[f"source:{rec['source']}"] += 1
         self.stats[f"kind:{rec['kind']}"] += 1
@@ -302,6 +445,14 @@ class EventConsumer:
             if wine is not None:
                 self.stats["wine_attributed"] += 1
 
+        if kind == "connect" and self.receipts_store is not None:
+            summary = "Network connection attempt"
+            if network is not None:
+                summary += f" ({network['proto'].upper()}, destination redacted)"
+            self._record_receipt(
+                rec, wine, event_type="network_egress", resource="network", summary=summary,
+            )
+            return None, []
         if kind in ("fork", "connect"):
             return None, []
 
@@ -332,6 +483,7 @@ class EventConsumer:
                 ev_map["wine_pe_path"] = wine.pe_path
                 d["evidence"] = ev_map
             alert_dicts.append(d)
+        self._record_alerts(rec, wine, alert_dicts)
         return pe, alert_dicts
 
     def consume_jsonl_stream(
@@ -349,6 +501,21 @@ class EventConsumer:
             raise ValueError("max_lines must be between 1 and 10000000")
         malformed = 0
         alerts_emitted = 0
+        if self.receipts_store is not None:
+            for output in (events_out_path, alerts_out_path):
+                if output is None:
+                    continue
+                same = (
+                    os.path.abspath(output) == os.path.abspath(self.receipts_store)
+                    or os.path.realpath(output) == os.path.realpath(self.receipts_store)
+                )
+                if not same:
+                    try:
+                        same = os.path.samefile(output, self.receipts_store)
+                    except OSError:
+                        pass
+                if same:
+                    raise ValueError("receipts_store must be different from stream output files")
         if events_out_path is not None:
             _assert_writable_parent(events_out_path)
         if alerts_out_path is not None:
@@ -385,7 +552,7 @@ class EventConsumer:
             if al_fh is not None:
                 al_fh.close()
 
-        return {
+        summary = {
             "records": self.stats["records"],
             "malformed_lines": malformed,
             "alerts_emitted": alerts_emitted,
@@ -395,3 +562,8 @@ class EventConsumer:
             "wine_attributed": self.stats["wine_attributed"],
             "wine_inherited": self.stats["wine_inherited"],
         }
+        if self.receipts_store is not None:
+            summary["receipts_written"] = self.stats["receipts_written"]
+            summary["receipt_write_failures"] = self.stats["receipt_write_failures"]
+            summary["last_receipt_error"] = self.last_receipt_error
+        return summary

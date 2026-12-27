@@ -100,9 +100,38 @@ Enrichment rules implemented in `security/scanner-proto/event_consumer.py`:
    - Alerts emitted for a Wine process carry `wine` attribution (`prefix`, `wineserver_pid`,
      `pe_path`) alongside standard `BehaviouralAlert` fields when serialized by the consumer.
 
-## 5. Reference Implementation & Verification
+## 5. Optional App Activity Receipts
+
+`EventConsumer(receipts_store=PATH)` appends receipts to the existing `wcos-app-receipt-v1`
+store through `security/scanner-proto/app_receipts.py`. Without this argument, the consumer
+writes no receipts and accepts the same records as before.
+
+- Each validated `connect` event writes one `network_egress` receipt. A `bpf_lsm` connect event
+  may include all three of `dst_addr` (IPv4 or IPv6), `dst_port` (1–65535), and `proto`
+  (`tcp` or `udp`). These fields are accepted only when receipts are enabled. A connect event
+  without them remains valid and writes a generic receipt.
+- Each behavioural alert writes one `file_touch_summary` receipt whose summary identifies it as
+  a behavioural alert, with its rule ID and severity. Other events without alerts write no receipt.
+- Both receipt types use outcome `info`, because these events do not establish that an action was
+  allowed or blocked. Receipts omit file paths, destination addresses and ports, and alert evidence.
+  Wine IDs such as `wine:tool.exe` become `wine.tool.exe`. App IDs containing private data or
+  unsupported characters are recorded as `unknown`.
+- Invalid records raise `ValueError` before writing a receipt. Events with a negative timestamp
+  also write no receipt, while their original processing and alerts are preserved.
+- A failed receipt write increments `stats["receipt_write_failures"]`, sets `last_receipt_error`
+  to `receipt_write_failed`, and logs a warning without the event or path. The consumer still
+  returns the original event and alerts. `consume_jsonl_stream()` includes `receipts_written`,
+  `receipt_write_failures`, and `last_receipt_error` only when receipts are enabled; these counts
+  are cumulative for the consumer. The stream refuses to use the receipts store as its event or
+  alert output file.
+
+This integration is host-only and opt-in. It does not change the guest status files.
+
+## 6. Reference Implementation & Verification
 
 - Consumer & Wine process-map enricher: `security/scanner-proto/event_consumer.py`
 - Mock producer, 10,000-exec attribution workload, and CLI integration tests:
   `security/scanner-proto/tests/test_event_consumer.py` (wired into
   `security/scanner-proto/tests/smoke.sh`).
+- Optional receipts contract with synthetic events:
+  `security/scanner-proto/tests/test_event_consumer_app_receipts_contract.py`.
