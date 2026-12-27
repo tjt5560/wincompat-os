@@ -106,6 +106,63 @@ impl ArchiveScanJob {
         s.result.clone()
     }
 
+    /// Return a clean staged file, its containing folder, and this job's private directory.
+    /// This only checks the staged result; it does not open or launch the file.
+    pub fn reveal_target(&self) -> Result<ArchiveReveal, String> {
+        let state = self.state();
+        let mut s = self.shared.lock();
+        let ArchiveScanState::Clean { path, size } = state else {
+            return Err("only a clean staged file can be shown in its folder".into());
+        };
+        if s.cancelled
+            || s.result
+                != (ArchiveScanState::Clean {
+                    path: path.clone(),
+                    size,
+                })
+        {
+            return Err("only a clean staged file can be shown in its folder".into());
+        }
+        let checked = (|| -> Result<ArchiveReveal, String> {
+            let root = s
+                .directory
+                .clone()
+                .ok_or_else(|| "the staged file is missing".to_string())?;
+            let folder = path
+                .parent()
+                .ok_or_else(|| "the staged file has no folder".to_string())?
+                .to_path_buf();
+            let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if folder.parent() != Some(root.as_path())
+                || name
+                    .strip_prefix("wcos-arc-")
+                    .is_none_or(|suffix| suffix.is_empty())
+            {
+                return Err("the staged file is outside its private staging directory".into());
+            }
+            let _ = super::validate_safe_absolute_file_path(&path)?;
+            let _ = staging_entries(&folder)?;
+            let meta = require_regular_file(&path)?;
+            if meta.len() != size {
+                return Err("the staged file is missing or has changed".into());
+            }
+            Ok(ArchiveReveal {
+                path: path.clone(),
+                folder,
+                root,
+            })
+        })();
+        if let Err(reason) = &checked {
+            let reason = match cleanup(&mut s) {
+                Ok(()) => reason.clone(),
+                Err(e) => e,
+            };
+            s.result = ArchiveScanState::Blocked(reason.clone());
+            return Err(reason);
+        }
+        checked
+    }
+
     pub fn command(&self) -> Option<String> {
         self.shared.lock().command.clone()
     }
@@ -122,6 +179,14 @@ impl ArchiveScanJob {
     pub fn has_staged_files(&self) -> bool {
         self.shared.lock().directory.is_some()
     }
+}
+
+/// Locations of a clean staged file that Files may reveal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchiveReveal {
+    pub path: PathBuf,
+    pub folder: PathBuf,
+    pub root: PathBuf,
 }
 
 impl Drop for ArchiveScanJob {

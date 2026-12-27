@@ -134,6 +134,7 @@ pub struct Explorer {
     /// Paths whose move to the Recycle Bin failed because the disk is full.
     trash_full: RefCell<Vec<PathBuf>>,
     show_hidden: Cell<bool>,
+    revealed_archive_file: RefCell<Option<PathBuf>>,
     menu_point: Cell<Option<(i32, i32)>>,
     name_items: RefCell<Vec<glib::object::WeakRef<gtk::ListItem>>>,
 }
@@ -268,10 +269,156 @@ struct ArchiveScanUi {
     cancel: gtk::Button,
     job: RefCell<Option<wcos_shell::files_tabs_archive::archive_extract::ArchiveScanJob>>,
     closed: Cell<bool>,
+    explorer: std::rc::Weak<Explorer>,
+    reveal: gtk::Button,
+    revealed: RefCell<Option<RevealedArchive>>,
     rendered: RefCell<Option<wcos_shell::files_tabs_archive::archive_extract::ArchiveScanState>>,
 }
 
+struct RevealedArchive {
+    root: PathBuf,
+    previous: Place,
+}
+
 impl ArchiveScanUi {
+    fn show_in_folder(&self) {
+        if self.closed.get() {
+            return;
+        }
+        let target = {
+            let job = self.job.borrow();
+            match job.as_ref() {
+                Some(job) => job.reveal_target(),
+                None => Err("only a clean staged file can be shown in its folder".into()),
+            }
+        };
+        let target = match target {
+            Ok(t) => t,
+            Err(reason) => {
+                self.leave_removed_folder(true);
+                self.refresh();
+                if !matches!(
+                    self.job.borrow().as_ref().map(|j| j.state()),
+                    Some(
+                        wcos_shell::files_tabs_archive::archive_extract::ArchiveScanState::Blocked(
+                            _
+                        )
+                    )
+                ) {
+                    self.status.set_text(&Self::blocked(&reason));
+                }
+                return;
+            }
+        };
+        let Some(explorer) = self.explorer.upgrade() else {
+            return;
+        };
+        let current = explorer.place.borrow().clone();
+        let previous = {
+            let revealed = self.revealed.borrow();
+            match revealed.as_ref() {
+                Some(r) if matches!(&current, Place::Folder(p) if p.starts_with(&r.root)) => {
+                    r.previous.clone()
+                }
+                _ => current,
+            }
+        };
+        *explorer.revealed_archive_file.borrow_mut() = Some(target.path.clone());
+        explorer.go(Place::Folder(target.folder), true);
+        *self.revealed.borrow_mut() = Some(RevealedArchive {
+            root: target.root,
+            previous,
+        });
+        let position = (0..explorer.selection.n_items()).find(|pos| {
+            explorer
+                .row_at(*pos)
+                .is_some_and(|r| r.path == target.path && !r.is_dir)
+        });
+        match position {
+            Some(pos) => {
+                explorer.selection.select_item(pos, true);
+                explorer
+                    .view
+                    .scroll_to(pos, None, gtk::ListScrollFlags::NONE, None);
+                explorer.say(&format!(
+                    "Showing temporary staged file \"{}\". It has not been opened.",
+                    clean(
+                        &target
+                            .path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        200
+                    )
+                ));
+            }
+            None => {
+                explorer.say("The staged file could not be shown in this folder.");
+                self.status
+                    .set_text("Blocked: the staged file could not be shown in Files.");
+                if let Some(job) = self.job.borrow().as_ref() {
+                    job.cancel();
+                }
+                self.leave_removed_folder(true);
+                self.refresh();
+                return;
+            }
+        }
+        explorer.win.present();
+    }
+
+    /// Leave the temporary folder once its staged file is no longer available.
+    fn leave_removed_folder(&self, force: bool) {
+        use wcos_shell::files_tabs_archive::archive_extract::ArchiveScanState;
+        if self.revealed.borrow().is_none() {
+            return;
+        }
+        if !force {
+            let clean = self
+                .job
+                .borrow()
+                .as_ref()
+                .is_some_and(|j| matches!(j.state(), ArchiveScanState::Clean { .. }));
+            if clean {
+                return;
+            }
+        }
+        let Some(revealed) = self.revealed.borrow_mut().take() else {
+            return;
+        };
+        let Some(explorer) = self.explorer.upgrade() else {
+            return;
+        };
+        let inside =
+            |place: &Place| matches!(place, Place::Folder(p) if p.starts_with(&revealed.root));
+        let clear_hidden = explorer
+            .revealed_archive_file
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| p.starts_with(&revealed.root));
+        if clear_hidden {
+            *explorer.revealed_archive_file.borrow_mut() = None;
+        }
+        explorer.history.borrow_mut().retain(|p| !inside(p));
+        explorer.future.borrow_mut().retain(|p| !inside(p));
+        let current = explorer.place.borrow().clone();
+        if inside(&current) {
+            let destination = match revealed.previous {
+                Place::Folder(ref p) if !p.is_dir() => Place::Folder(explorer.home.clone()),
+                other => other,
+            };
+            explorer.go(destination, false);
+            explorer.say("The temporary staged file was removed.");
+        } else {
+            explorer
+                .back
+                .set_sensitive(!explorer.history.borrow().is_empty());
+            explorer
+                .forward
+                .set_sensitive(!explorer.future.borrow().is_empty());
+        }
+    }
+
     fn selected(&self) -> Option<usize> {
         self.list
             .selected_row()
@@ -304,12 +451,14 @@ impl ArchiveScanUi {
         if self.closed.get() {
             return;
         }
+        self.leave_removed_folder(false);
         let current = {
             let job = self.job.borrow();
             job.as_ref()
                 .map(|j| (j.state(), j.command(), j.has_staged_files()))
         };
         let Some((state, command, has_files)) = current else {
+            self.reveal.set_sensitive(false);
             self.list.set_sensitive(true);
             self.scan.set_sensitive(self.selected().is_some());
             self.cancel.set_sensitive(false);
@@ -324,6 +473,8 @@ impl ArchiveScanUi {
             state,
             ArchiveScanState::Running | ArchiveScanState::Cancelling
         );
+        self.reveal
+            .set_sensitive(matches!(state, ArchiveScanState::Clean { .. }));
         self.list.set_sensitive(!busy);
         let replaceable = !has_files || matches!(state, ArchiveScanState::Clean { .. });
         self.scan
@@ -393,6 +544,8 @@ impl ArchiveScanUi {
         }
         *job = None;
         *self.rendered.borrow_mut() = None;
+        drop(job);
+        self.leave_removed_folder(true);
         true
     }
 
@@ -434,6 +587,7 @@ impl ArchiveScanUi {
                 }
             }
         }
+        self.leave_removed_folder(true);
         self.closed.set(true);
         self.staged.set_text("");
         self.staged.set_visible(false);
@@ -442,7 +596,7 @@ impl ArchiveScanUi {
 }
 
 fn attach_archive_scan(
-    parent: &gtk::ApplicationWindow,
+    explorer: &Rc<Explorer>,
     dialog: &gtk::Window,
     root: &gtk::Box,
     preview: Rc<wcos_shell::files_tabs_archive::ArchiveExtractPreview>,
@@ -450,6 +604,7 @@ fn attach_archive_scan(
     command: &gtk::Label,
     status: &gtk::Label,
 ) {
+    let parent = &explorer.win;
     let staged = gtk::Label::new(None);
     staged.set_use_markup(false);
     staged.set_xalign(0.0);
@@ -462,8 +617,11 @@ fn attach_archive_scan(
     let scan = gtk::Button::with_label("Scan and extract");
     scan.add_css_class("wcos-action");
     let cancel = gtk::Button::with_label("Cancel extraction");
+    let reveal = gtk::Button::with_label("Show in folder");
+    reveal.set_sensitive(false);
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     actions.append(&scan);
+    actions.append(&reveal);
     actions.append(&cancel);
     root.append(&actions);
 
@@ -477,6 +635,9 @@ fn attach_archive_scan(
         cancel: cancel.clone(),
         job: RefCell::new(None),
         closed: Cell::new(false),
+        explorer: Rc::downgrade(explorer),
+        reveal: reveal.clone(),
+        revealed: RefCell::new(None),
         rendered: RefCell::new(None),
     });
 
@@ -505,6 +666,13 @@ fn attach_archive_scan(
                 job.cancel();
             }
             ui.refresh();
+        }
+    });
+
+    let weak = Rc::downgrade(&ui);
+    reveal.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.show_in_folder();
         }
     });
 
@@ -748,6 +916,7 @@ impl Explorer {
             asking: RefCell::new(None),
             trash_full: RefCell::new(Vec::new()),
             show_hidden: Cell::new(false),
+            revealed_archive_file: RefCell::new(None),
             menu_point: Cell::new(None),
             name_items: RefCell::new(Vec::new()),
         });
@@ -1047,7 +1216,10 @@ impl Explorer {
                 match fsops::list_dir(dir) {
                     Ok(entries) => {
                         for e in entries {
-                            if e.is_hidden() && !self.show_hidden.get() {
+                            if e.is_hidden()
+                                && !self.show_hidden.get()
+                                && self.revealed_archive_file.borrow().as_ref() != Some(&e.path)
+                            {
                                 continue;
                             }
                             rows.push(row_from_entry(e));
@@ -1758,7 +1930,7 @@ impl Explorer {
                     show(None);
                 }
                 attach_archive_scan(
-                    &self.win,
+                    self,
                     &dialog,
                     &root,
                     preview.clone(),
