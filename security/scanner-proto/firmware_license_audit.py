@@ -239,7 +239,142 @@ class Tree:
         return found
 
 
-def audit(raw):
+def load_build_manifest(raw):
+    if (not isinstance(raw, str) or not raw.strip() or "\\" in raw
+            or any(ord(c) < 32 or ord(c) == 127 for c in raw)
+            or ".." in raw.split("/") or raw.endswith("/")):
+        raise AuditError("invalid_build_manifest", "", "invalid build manifest path")
+    path = Path(os.path.abspath(raw))
+    if path == Path("/"):
+        raise AuditError("invalid_build_manifest", "", "invalid build manifest path")
+    if path.parent == Path("/"):
+        parent = Tree.__new__(Tree)
+        parent.fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    else:
+        parent = Tree(str(path.parent))
+    try:
+        info, data = parent.read(path.name, MAX_DOC, collect=True)
+    finally:
+        parent.close()
+    return info, strict_json(data)
+
+
+def cross_check(raw, report, build_manifest, declared):
+    check = {"result": "fail", "sha256": None, "recorded_count": 0, "matched_count": 0}
+    report["build_manifest"] = check
+    issues = report["issues"]
+    failed = []
+
+    def fail(code, path, message):
+        item = {"code": code, "path": path, "message": message}
+        if item not in issues:
+            issues.append(item)
+        failed.append(True)
+        check["result"] = "fail"
+
+    try:
+        info, doc = load_build_manifest(build_manifest)
+        if not isinstance(doc, dict):
+            raise ValueError("build manifest is not an object")
+    except AuditError as exc:
+        code = "symlink" if exc.code == "symlink" else "invalid_build_manifest"
+        fail(code, "", "cannot read build manifest: " + exc.message)
+        return
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        fail("invalid_build_manifest", "", "build manifest is missing, unreadable, or invalid")
+        return
+
+    check["sha256"] = info["sha256"]
+    section = doc.get("firmware")
+    if section is None or section == {} or (
+            isinstance(section, dict) and "files" in section and section["files"] == {}):
+        fail("missing_build_firmware", "", "build manifest has no firmware records")
+        return
+    if (not isinstance(section, dict) or set(section) != {"version", "files"}
+            or type(section.get("version")) is not int or section["version"] != 1
+            or not isinstance(section.get("files"), dict)):
+        fail("invalid_build_firmware", "", "build manifest firmware records are invalid or unsupported")
+        return
+
+    files = section["files"]
+    check["recorded_count"] = len(files)
+    if "/" + MANIFEST not in files:
+        fail("missing_build_firmware", MANIFEST, "build manifest does not record FIRMWARE_MANIFEST.json")
+
+    previous = {}
+    entries = [report["manifest"], report["whence"]]
+    for item in report["firmware"]:
+        entries.extend((item, item.get("license"), item.get("whence")))
+    entries.extend(report["unlisted_firmware"])
+    entries.extend(report["unlisted_license_files"])
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("path"):
+            previous[entry["path"]] = entry
+
+    try:
+        tree = Tree(raw)
+    except (AuditError, OSError, ValueError):
+        fail("invalid_root", "", "cannot open staged root")
+        return
+    try:
+        recorded = set()
+        for guest in sorted(files):
+            rec = files[guest]
+            try:
+                prefix = next((p for p in ("/" + FW, "/" + LIC) if guest.startswith(p + "/")), None)
+                if prefix is None:
+                    raise AuditError("unsafe_path", guest, "unexpected path in build manifest firmware records")
+                relative(guest[len(prefix) + 1:])
+            except AuditError:
+                fail("unsafe_path", guest, "unsafe or unexpected path in build manifest firmware records")
+                continue
+            rel = guest[1:]
+            recorded.add(rel)
+            if (not isinstance(rec, dict) or set(rec) != {"sha256", "size_bytes"}
+                    or not isinstance(rec.get("sha256"), str) or not SHA256.fullmatch(rec["sha256"])
+                    or type(rec.get("size_bytes")) is not int or rec["size_bytes"] < 0):
+                fail("invalid_build_firmware", rel, "invalid firmware record in build manifest")
+                continue
+            ok = True
+            if rel not in declared:
+                fail("build_extra_record", rel, "build manifest records a file not declared by FIRMWARE_MANIFEST.json")
+                ok = False
+            try:
+                actual, _ = tree.read(rel)
+            except AuditError as exc:
+                code = "build_missing_file" if exc.code == "missing_file" else exc.code
+                fail(code, rel, "cannot read file recorded by build manifest: " + exc.message)
+                continue
+            except OSError:
+                fail("io_error", rel, "cannot read file recorded by build manifest")
+                continue
+            if actual["sha256"] != rec["sha256"]:
+                fail("build_hash_mismatch", rel, "file SHA-256 does not match the build manifest")
+                ok = False
+            if actual["size"] != rec["size_bytes"]:
+                fail("build_size_mismatch", rel, "file size does not match the build manifest")
+                ok = False
+            earlier = previous.get(rel)
+            if earlier is not None and earlier.get("sha256") is not None and (
+                    earlier["sha256"] != actual["sha256"] or earlier.get("size") != actual["size"]):
+                fail("build_changed_file", rel, "file changed during the firmware audit")
+                ok = False
+            if ok:
+                check["matched_count"] += 1
+
+        for rel in sorted(declared - recorded):
+            fail("build_missing_record", rel, "staged firmware inventory file is not recorded by the build manifest")
+        extras = {item["path"] for item in report["unlisted_firmware"] + report["unlisted_license_files"]}
+        for rel in sorted(extras - declared):
+            fail("build_extra_file", rel, "staged file is extra to the declared firmware inventory")
+    finally:
+        tree.close()
+
+    if not failed:
+        check["result"] = "pass"
+
+
+def audit(raw, build_manifest=None):
     issues = []
 
     def record(exc):
@@ -265,6 +400,8 @@ def audit(raw):
     except (AuditError, OSError, ValueError) as exc:
         record(exc if isinstance(exc, AuditError) else AuditError("invalid_root", "", "cannot open staged root"))
         report["result"] = "error"
+        if build_manifest is not None:
+            report["build_manifest"] = {"result": "fail", "sha256": None, "recorded_count": 0, "matched_count": 0}
         return redact(report)
 
     declared_fw = set()
@@ -456,6 +593,8 @@ def audit(raw):
     finally:
         tree.close()
 
+    if build_manifest is not None:
+        cross_check(raw, report, build_manifest, declared_fw | declared_docs)
     if issues:
         report["result"] = "fail"
     elif report["unlisted_firmware"] or report["unlisted_license_files"]:
@@ -468,8 +607,10 @@ def audit(raw):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", help="staged root to inspect without changing it")
+    parser.add_argument("--build-manifest", metavar="PATH",
+                        help="cross-check the inventory against firmware records in this build manifest")
     args = parser.parse_args(argv)
-    report = audit(args.root)
+    report = audit(args.root, args.build_manifest)
     print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     return {"pass": 0, "needs_review": 0, "fail": 1, "error": 2}[report["result"]]
 
