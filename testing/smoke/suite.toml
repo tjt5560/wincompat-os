@@ -9911,3 +9911,11 @@ timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.phase6.exit4-feedback-intake-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_exit4_feedback_intake.py"
+timeout_sec = 60
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
