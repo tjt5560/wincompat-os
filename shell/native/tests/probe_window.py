@@ -14,10 +14,7 @@ import sys
 MAX_TEXT_BYTES = 256
 MAX_RETITLE_SECS = 3600.0
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
-_USER_PATH_RE = re.compile(
-    r"(?:/root(?:/[^\s'\":,;)\]]*|(?![A-Za-z0-9_-]))|/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)",
-    re.IGNORECASE,
-)
+_USER_PATH_RE = re.compile(r"(?:[A-Za-z]:\\Users\\[^\\\s'\":,)]+|[/\\]root(?:[/\\][^\s'\":,;)\]]*|(?![A-Za-z0-9_-]))|[/\\](?:home|Users|run[/\\]media|media|mnt)[/\\][^/\\\s'\":,)]+)", re.IGNORECASE)
 
 
 def _scrub_pii(text: str) -> str:

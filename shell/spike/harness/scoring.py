@@ -44,10 +44,7 @@ BANDS = {
 }
 
 
-_PII_PATH_RE = re.compile(
-    r"(?:/root(?:/[^\s'\":,;)\]]*|(?![A-Za-z0-9_-]))|/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)",
-    re.IGNORECASE,
-)
+_PII_PATH_RE = re.compile(r"(?:[A-Za-z]:\\Users\\[^\\\s'\":,)]+|[/\\]root(?:[/\\][^\s'\":,;)\]]*|(?![A-Za-z0-9_-]))|[/\\](?:home|Users|run[/\\]media|media|mnt)[/\\][^/\\\s'\":,)]+)", re.IGNORECASE)
 
 
 def _scrub_pii(text: str) -> str:

@@ -78,6 +78,21 @@ fn scroll_decode_percent_with_spans(raw: &str) -> (String, Vec<usize>) {
     (decoded, orig_starts)
 }
 
+fn scroll_match_unix_user_prefix(rest: &str) -> Option<usize> {
+    if !matches!(rest.as_bytes().first(), Some(b'/') | Some(b'\\')) {
+        return None;
+    }
+    let tail = rest.get(1..)?;
+    for mid in ["home", "Users", "run/media", "run\\media", "media", "mnt"] {
+        if let Some(after) = tail.strip_prefix(mid) {
+            if matches!(after.as_bytes().first(), Some(b'/') | Some(b'\\')) {
+                return Some(1usize.saturating_add(mid.len()).saturating_add(1));
+            }
+        }
+    }
+    None
+}
+
 fn scrub_surface_user_path_percent_aware(raw: &str) -> String {
     let (decoded, orig_starts) = scroll_decode_percent_with_spans(raw);
     let mut spans: Vec<(usize, usize)> = Vec::new();
@@ -87,31 +102,35 @@ fn scrub_surface_user_path_percent_aware(raw: &str) -> String {
         let Some(rest) = decoded.get(i..) else {
             break;
         };
-        if let Some(prefix) = [
-            "/home/",
-            "/Users/",
-            "/run/media/",
-            "/media/",
-            "C:\\Users\\",
-            "c:\\Users\\",
-        ]
-        .iter()
-        .find(|p| rest.starts_with(*p))
+        if let Some(prefix) = ["C:\\Users\\", "c:\\Users\\"]
+            .iter()
+            .find(|p| rest.starts_with(*p))
         {
             let after = i.saturating_add(prefix.len());
-            let sep = if prefix.contains('\\') { '\\' } else { '/' };
             let end = decoded
                 .get(after..)
-                .and_then(|s| s.find(|c: char| c == sep || c == '/' || c.is_whitespace()))
+                .and_then(|s| s.find(|c: char| c == '\\' || c == '/' || c.is_whitespace()))
                 .map(|off| after.saturating_add(off))
                 .unwrap_or(decoded.len());
             spans.push((i, end));
             i = end;
             continue;
         }
-        let is_root = dec_bytes
-            .get(i..i.saturating_add(5))
-            .is_some_and(|w| w.eq_ignore_ascii_case(b"/root"));
+        if let Some(pfx_len) = scroll_match_unix_user_prefix(rest) {
+            let after = i.saturating_add(pfx_len);
+            let end = decoded
+                .get(after..)
+                .and_then(|s| s.find(|c: char| c == '\\' || c == '/' || c.is_whitespace()))
+                .map(|off| after.saturating_add(off))
+                .unwrap_or(decoded.len());
+            spans.push((i, end));
+            i = end;
+            continue;
+        }
+        let is_root = matches!(dec_bytes.get(i), Some(b'/') | Some(b'\\'))
+            && dec_bytes
+                .get(i.saturating_add(1)..i.saturating_add(5))
+                .is_some_and(|w| w.eq_ignore_ascii_case(b"root"));
         if is_root {
             let after = i.saturating_add(5);
             let next_ch = decoded.get(after..).and_then(|s| s.chars().next());
@@ -155,7 +174,7 @@ fn scrub_surface_user_path_percent_aware(raw: &str) -> String {
 
 /// Strip control, whitespace, and BiDi override characters from a surface label.
 fn scrub_surface_user_path(raw: &str) -> String {
-    if raw.contains('%') {
+    if raw.contains('%') || raw.contains('\\') {
         return scrub_surface_user_path_percent_aware(raw);
     }
     let mut out = raw.to_string();
@@ -431,6 +450,15 @@ mod tests {
             "%252Froot-cert.pem"
         );
         assert_eq!(scrub_surface_user_path("100%2525 ok"), "100%2525 ok");
+        assert!(!scrub_surface_user_path("/home%5Calice/x").contains("alice"));
+        assert!(!scrub_surface_user_path("/home%5calice/x").contains("alice"));
+        assert!(!scrub_surface_user_path("%5Chome%5Calice%5Cx").contains("alice"));
+        assert!(!scrub_surface_user_path("file:///%5Croot%5Csecret.txt")
+            .to_lowercase()
+            .contains("%5croot"));
+        assert!(!scrub_surface_user_path("/home%255Calice/x").contains("alice"));
+        assert_eq!(scrub_surface_user_path("/%5Crootfs"), "/%5Crootfs");
+        assert_eq!(scrub_surface_user_path("/rootfs%5Cetc"), "/rootfs%5Cetc");
         assert!(sanitize_surface_name("%2Froot-cert.pem").contains("%2Froot-cert.pem"));
         let rootfs_cleaned = sanitize_surface_name("/rootfs/etc/os-release");
         assert!(rootfs_cleaned.contains("rootfs"));

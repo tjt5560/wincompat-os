@@ -206,15 +206,30 @@ fn report_decode_percent_with_spans(raw: &str) -> (String, Vec<usize>) {
     (decoded, orig_starts)
 }
 
+fn report_match_unix_user_prefix(rest: &str) -> Option<usize> {
+    if !matches!(rest.as_bytes().first(), Some(b'/') | Some(b'\\')) {
+        return None;
+    }
+    let tail = rest.get(1..)?;
+    for mid in [
+        "home",
+        "Users",
+        "root",
+        "workspace",
+        "run/media",
+        "run\\media",
+        "media",
+    ] {
+        if let Some(after) = tail.strip_prefix(mid) {
+            if matches!(after.as_bytes().first(), Some(b'/') | Some(b'\\')) {
+                return Some(1usize.saturating_add(mid.len()).saturating_add(1));
+            }
+        }
+    }
+    None
+}
+
 fn redact_unix_paths_percent_aware(s: &str) -> String {
-    const PREFIXES: &[&str] = &[
-        "/home/",
-        "/Users/",
-        "/root/",
-        "/workspace/",
-        "/run/media/",
-        "/media/",
-    ];
     let (decoded, orig_starts) = report_decode_percent_with_spans(s);
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let dec_bytes = decoded.as_bytes();
@@ -223,9 +238,34 @@ fn redact_unix_paths_percent_aware(s: &str) -> String {
         let Some(rest) = decoded.get(i..) else {
             break;
         };
-        let is_root = dec_bytes
-            .get(i..i.saturating_add(5))
-            .is_some_and(|w| w.eq_ignore_ascii_case(b"/root"));
+        if dec_bytes.get(i).is_some_and(|b| b.is_ascii_alphabetic())
+            && dec_bytes.get(i.saturating_add(1)) == Some(&b':')
+            && matches!(dec_bytes.get(i.saturating_add(2)), Some(b'\\') | Some(b'/'))
+            && dec_bytes
+                .get(i.saturating_add(3)..i.saturating_add(8))
+                .is_some_and(|w| w.eq_ignore_ascii_case(b"users"))
+            && matches!(dec_bytes.get(i.saturating_add(8)), Some(b'\\') | Some(b'/'))
+        {
+            let mut end = i.saturating_add(9);
+            while end < decoded.len() {
+                let Some(ch) = decoded.get(end..).and_then(|tail| tail.chars().next()) else {
+                    break;
+                };
+                if is_path_stop(ch) {
+                    break;
+                }
+                end = end.saturating_add(ch.len_utf8());
+            }
+            if end > i.saturating_add(9) {
+                spans.push((i, end));
+                i = end;
+                continue;
+            }
+        }
+        let is_root = matches!(dec_bytes.get(i), Some(b'/') | Some(b'\\'))
+            && dec_bytes
+                .get(i.saturating_add(1)..i.saturating_add(5))
+                .is_some_and(|w| w.eq_ignore_ascii_case(b"root"));
         if is_root {
             let after = i.saturating_add(5);
             let next_ch = decoded.get(after..).and_then(|tail| tail.chars().next());
@@ -252,8 +292,8 @@ fn redact_unix_paths_percent_aware(s: &str) -> String {
                 continue;
             }
         }
-        if let Some(prefix) = PREFIXES.iter().find(|p| rest.starts_with(*p)) {
-            let mut end = i.saturating_add(prefix.len());
+        if let Some(pfx_len) = report_match_unix_user_prefix(rest) {
+            let mut end = i.saturating_add(pfx_len);
             while end < decoded.len() {
                 let Some(ch) = decoded.get(end..).and_then(|tail| tail.chars().next()) else {
                     break;
@@ -263,7 +303,7 @@ fn redact_unix_paths_percent_aware(s: &str) -> String {
                 }
                 end = end.saturating_add(ch.len_utf8());
             }
-            if end > i.saturating_add(prefix.len()) {
+            if end > i.saturating_add(pfx_len) {
                 spans.push((i, end));
                 i = end;
                 continue;
@@ -298,7 +338,7 @@ fn redact_unix_paths_percent_aware(s: &str) -> String {
 }
 
 fn redact_unix_paths(s: &str) -> String {
-    if s.contains('%') {
+    if s.contains('%') || s.contains('\\') {
         return redact_unix_paths_percent_aware(s);
     }
     const PREFIXES: &[&str] = &[
@@ -1295,6 +1335,24 @@ mod tests {
         assert!(
             dbl_out.contains("100%2525 ok"),
             "100%2525 ok mangled: {dbl_out}"
+        );
+        let bsl = "bsl /home%5Calice/x and /home%5calice/x and %5Chome%5Calice%5Cx and file:///%5Croot%5Csecret.txt and /home%255Calice/x and C:%5CUsers%5Calice%5Cx; keep /rootfs and /root-cert.pem and /%5Crootfs and /rootfs%5Cetc";
+        let bsl_out = redact_comment(bsl);
+        assert!(
+            !bsl_out.to_lowercase().contains("alice"),
+            "encoded-backslash home leaked: {bsl_out}"
+        );
+        assert!(
+            !bsl_out.to_lowercase().contains("secret.txt"),
+            "encoded-backslash root leaked: {bsl_out}"
+        );
+        assert!(
+            bsl_out.contains("/%5Crootfs"),
+            "/%5Crootfs mangled: {bsl_out}"
+        );
+        assert!(
+            bsl_out.contains("/rootfs%5Cetc"),
+            "/rootfs%5Cetc mangled: {bsl_out}"
         );
     }
 }
