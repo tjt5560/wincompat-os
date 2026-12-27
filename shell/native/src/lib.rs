@@ -72,6 +72,8 @@ pub mod security_status;
 pub mod settings;
 #[path = "system_check.rs"]
 pub mod system_check;
+#[path = "system_check_view.rs"]
+pub mod system_check_view;
 #[path = "text.rs"]
 pub mod text;
 #[path = "theme.rs"]
