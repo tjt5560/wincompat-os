@@ -78,25 +78,36 @@ def _scrub_pii(text: str) -> str:
     s = str(text)
     if "%" not in s:
         return _PII_PATH_RE.sub("/<user-dir>", s)
-    dec: list[str] = []
-    starts: list[int] = []
-    ends: list[int] = []
-    i = 0
-    n = len(s)
-    while i < n:
-        if i + 2 < n and s[i] == "%":
-            h = s[i + 1 : i + 3]
-            if all(c in "0123456789abcdefABCDEF" for c in h):
-                dec.append(chr(int(h, 16)))
-                starts.append(i)
-                ends.append(i + 3)
-                i += 3
-                continue
-        dec.append(s[i])
-        starts.append(i)
-        ends.append(i + 1)
-        i += 1
-    decoded = "".join(dec)
+    chars = list(s)
+    starts = list(range(len(s)))
+    ends = [i + 1 for i in range(len(s))]
+    for _ in range(2):
+        dec: list[str] = []
+        nstarts: list[int] = []
+        nends: list[int] = []
+        i = 0
+        n = len(chars)
+        changed = False
+        while i < n:
+            if i + 2 < n and chars[i] == "%":
+                h = chars[i + 1] + chars[i + 2]
+                if h[0] in "0123456789abcdefABCDEF" and h[1] in "0123456789abcdefABCDEF":
+                    val = int(h, 16)
+                    if 0x20 <= val <= 0x7E:
+                        dec.append(chr(val))
+                        nstarts.append(starts[i])
+                        nends.append(ends[i + 2])
+                        i += 3
+                        changed = True
+                        continue
+            dec.append(chars[i])
+            nstarts.append(starts[i])
+            nends.append(ends[i])
+            i += 1
+        chars, starts, ends = dec, nstarts, nends
+        if not changed:
+            break
+    decoded = "".join(chars)
     out: list[str] = []
     last = 0
     for m in _PII_PATH_RE.finditer(decoded):
