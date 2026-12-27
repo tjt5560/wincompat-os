@@ -385,6 +385,8 @@ pub struct SystemCheckSummary {
     pub warn_count: usize,
     pub fail_count: usize,
     pub items: Vec<SystemCheckItem>,
+    /// Indices of checks that were skipped or not installed.
+    pub skipped_items: Vec<usize>,
     pub remediation_hints: Vec<RemediationHint>,
 }
 
@@ -860,6 +862,7 @@ fn adapt_launcher_report(
     };
 
     let mut items = Vec::new();
+    let mut skipped_items = Vec::new();
     for (key, row) in checks {
         if key.trim().is_empty() || !matches!(row, Value::Obj(_)) {
             return Err("launcher check must be a named object".to_string());
@@ -889,6 +892,7 @@ fn adapt_launcher_report(
             Some(_) => return Err("launcher check summary must be text".to_string()),
         };
         if matches!(status, "skip" | "not_installed") {
+            skipped_items.push(items.len());
             detail = safe_text(&format!("This check did not run. {detail}"), 180);
         }
         let id = safe_text(key, 64);
@@ -901,6 +905,23 @@ fn adapt_launcher_report(
         });
     }
     add_launcher_details(val, &mut items)?;
+    // Hardware detail sections can also report that a check did not run.
+    if let Some(hw) = nested(val, &["details", "hw_report", "sections", "hwcheck"])
+        .or_else(|| nested(val, &["details", "hw_report", "hwcheck"]))
+    {
+        let mut index = checks.len();
+        for key in ["gpus", "disk", "evdev", "firmware"] {
+            if let Some(section) = optional_object(hw, key)? {
+                if matches!(
+                    obj_get(section, "status").and_then(val_str),
+                    Some("skip" | "not_installed")
+                ) {
+                    skipped_items.push(index);
+                }
+                index = index.saturating_add(1);
+            }
+        }
+    }
     if items.len() > MAX_CHECK_ITEMS {
         return Err(format!("too many check items (max {MAX_CHECK_ITEMS})"));
     }
@@ -936,6 +957,7 @@ fn adapt_launcher_report(
         warn_count,
         fail_count,
         items,
+        skipped_items,
         remediation_hints: parse_remediation_hints(val)?,
     })
 }
@@ -1052,6 +1074,7 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         warn_count,
         fail_count,
         items,
+        skipped_items: Vec::new(),
         remediation_hints: parse_remediation_hints(&val)?,
     })
 }

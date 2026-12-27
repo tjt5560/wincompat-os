@@ -74,6 +74,10 @@ pub struct SystemCheckViewSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckViewModel {
     preview: Option<PreExportPreview>,
+    comparison_source: Option<SystemCheckSummary>,
+    comparison: Option<SystemCheckComparison>,
+    comparison_message: String,
+    report_revision: u64,
     selected: HardwareSubsystem,
     exported_summary: Option<String>,
     error: Option<String>,
@@ -85,6 +89,10 @@ impl Default for SystemCheckViewModel {
     fn default() -> Self {
         Self {
             preview: None,
+            comparison_source: None,
+            comparison: None,
+            comparison_message: String::new(),
+            report_revision: 0,
             selected: HardwareSubsystem::Gpu,
             exported_summary: None,
             error: None,
@@ -121,6 +129,10 @@ fn require_consent(consent: SystemCheckConsentStage) -> Result<(), String> {
 impl SystemCheckViewModel {
     fn clear_report(&mut self) {
         self.preview = None;
+        self.comparison_source = None;
+        self.comparison = None;
+        self.comparison_message.clear();
+        self.report_revision = self.report_revision.wrapping_add(1);
         self.selected = HardwareSubsystem::Gpu;
         self.exported_summary = None;
         self.error = None;
@@ -128,14 +140,18 @@ impl SystemCheckViewModel {
 
     /// Every load replaces the previous report and starts without acknowledgement.
     /// A failed load also clears the previous report so it cannot be exported later.
-    fn replace_report(&mut self, result: Result<PreExportPreview, String>) -> Result<(), String> {
+    fn replace_report(
+        &mut self,
+        result: Result<(PreExportPreview, SystemCheckSummary), String>,
+    ) -> Result<(), String> {
         self.clear_report();
         if self.closed {
             return Err("The System Check window is closed.".to_string());
         }
         match result {
-            Ok(preview) => {
+            Ok((preview, summary)) => {
                 self.preview = Some(preview);
+                self.comparison_source = Some(summary);
                 Ok(())
             }
             Err(_) => {
@@ -152,15 +168,16 @@ impl SystemCheckViewModel {
         consent: SystemCheckConsentStage,
         summary: &SystemCheckSummary,
     ) -> Result<(), String> {
-        let result =
-            require_consent(consent).and_then(|()| PreExportPreview::from_summary(summary));
+        let result = require_consent(consent)
+            .and_then(|()| PreExportPreview::from_summary(summary))
+            .map(|preview| (preview, summary.clone()));
         self.replace_report(result)
     }
 
     pub fn load_json(&mut self, consent: SystemCheckConsentStage, raw: &str) -> Result<(), String> {
         let result = require_consent(consent)
             .and_then(|()| parse_system_check_report_json(raw))
-            .and_then(|summary| PreExportPreview::from_summary(&summary));
+            .and_then(preview_with_summary);
         self.replace_report(result)
     }
 
@@ -171,7 +188,7 @@ impl SystemCheckViewModel {
     ) -> Result<(), String> {
         let result = require_consent(consent)
             .and_then(|()| load_report_from_path(path))
-            .and_then(|summary| PreExportPreview::from_summary(&summary));
+            .and_then(preview_with_summary);
         self.replace_report(result)
     }
 
@@ -179,7 +196,12 @@ impl SystemCheckViewModel {
         let result = if ui.running {
             Err("System Check is still running.".to_string())
         } else {
-            ui.build_pre_export_preview()
+            ui.build_pre_export_preview().and_then(|preview| {
+                ui.summary
+                    .clone()
+                    .map(|summary| (preview, summary))
+                    .ok_or_else(|| "no System Check report available to preview".to_string())
+            })
         };
         self.replace_report(result)
     }
@@ -396,6 +418,186 @@ impl SystemCheckViewModel {
             closed: self.closed,
             layout: self.layout,
         }
+    }
+}
+
+fn preview_with_summary(
+    summary: SystemCheckSummary,
+) -> Result<(PreExportPreview, SystemCheckSummary), String> {
+    PreExportPreview::from_summary(&summary).map(|preview| (preview, summary))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComparisonRow {
+    pub label: String,
+    pub saved: &'static str,
+    pub current: &'static str,
+    pub change: &'static str,
+}
+
+impl ComparisonRow {
+    pub fn display_text(&self) -> String {
+        format!(
+            "{}: saved {}, current {} — {}",
+            self.label, self.saved, self.current, self.change
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemCheckComparison {
+    pub overall: ComparisonRow,
+    pub checks: Vec<ComparisonRow>,
+}
+
+fn comparison_row(
+    label: String,
+    saved: Option<CheckVerdict>,
+    current: Option<CheckVerdict>,
+) -> ComparisonRow {
+    let word = |v: Option<CheckVerdict>| v.map(verdict_word).unwrap_or("Unknown");
+    let change = match (saved, current) {
+        (Some(a), Some(b)) if a == b => "Unchanged",
+        (Some(_), Some(_)) => "Changed",
+        _ => "Unknown",
+    };
+    ComparisonRow {
+        label,
+        saved: word(saved),
+        current: word(current),
+        change,
+    }
+}
+
+fn comparison_key(item: &crate::system_check::SystemCheckItem) -> (String, String) {
+    // Several hardware details can share an identifier, so distinguish them by title.
+    if item.id.ends_with("-details") {
+        (item.id.clone(), item.title.clone())
+    } else {
+        (item.id.clone(), String::new())
+    }
+}
+
+fn comparison_verdict(
+    summary: &SystemCheckSummary,
+    key: &(String, String),
+) -> Option<CheckVerdict> {
+    let mut matches = summary
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| comparison_key(item) == *key);
+    let (index, item) = matches.next()?;
+    if matches.next().is_some() || summary.skipped_items.contains(&index) {
+        return None;
+    }
+    Some(item.verdict)
+}
+
+fn comparison_overall(summary: &SystemCheckSummary) -> Option<CheckVerdict> {
+    if summary.overall == CheckVerdict::Fail {
+        return Some(CheckVerdict::Fail);
+    }
+    if summary.items.is_empty() || !summary.skipped_items.is_empty() {
+        return None;
+    }
+    Some(summary.overall)
+}
+
+fn compare_summaries(
+    saved: &SystemCheckSummary,
+    current: &SystemCheckSummary,
+) -> SystemCheckComparison {
+    let mut keys = Vec::new();
+    let mut checks = Vec::new();
+    for item in current.items.iter().chain(saved.items.iter()) {
+        let key = comparison_key(item);
+        if keys.contains(&key) {
+            continue;
+        }
+        let title = crate::text::clean(&crate::text::scrub_user_path(&item.title), 96);
+        let id = crate::text::clean(&crate::text::scrub_user_path(&item.id), 64);
+        let label = if title == id || title.trim().is_empty() {
+            id
+        } else {
+            format!("{title} ({id})")
+        };
+        checks.push(comparison_row(
+            label,
+            comparison_verdict(saved, &key),
+            comparison_verdict(current, &key),
+        ));
+        keys.push(key);
+    }
+    SystemCheckComparison {
+        overall: comparison_row(
+            "Overall status".to_string(),
+            comparison_overall(saved),
+            comparison_overall(current),
+        ),
+        checks,
+    }
+}
+
+impl SystemCheckViewModel {
+    pub fn can_compare(&self, consent: SystemCheckConsentStage) -> bool {
+        consent == SystemCheckConsentStage::Confirmed
+            && !self.closed
+            && self.preview.is_some()
+            && self.comparison_source.is_some()
+    }
+
+    pub fn report_revision(&self) -> u64 {
+        self.report_revision
+    }
+
+    pub fn comparison(&self) -> Option<&SystemCheckComparison> {
+        self.comparison.as_ref()
+    }
+
+    pub fn comparison_message(&self) -> &str {
+        &self.comparison_message
+    }
+
+    /// Compare a local saved report without replacing the current report or
+    /// changing its export consent. `None` means the user cancelled.
+    pub fn compare_saved(
+        &mut self,
+        consent: SystemCheckConsentStage,
+        path: Option<&Path>,
+    ) -> Result<(), String> {
+        require_consent(consent)?;
+        if !self.can_compare(consent) {
+            return Err("No System Check report is available to compare.".to_string());
+        }
+        let Some(path) = path else {
+            return Ok(());
+        };
+        let loaded = load_report_from_path(path).and_then(|saved| {
+            PreExportPreview::from_summary(&saved)?;
+            Ok(saved)
+        });
+        match loaded {
+            Ok(saved) => {
+                let Some(current) = self.comparison_source.as_ref() else {
+                    return Err("No System Check report is available to compare.".to_string());
+                };
+                self.comparison = Some(compare_summaries(&saved, current));
+                self.comparison_message.clear();
+                Ok(())
+            }
+            Err(_) => {
+                self.comparison = None;
+                let message = "The chosen file could not be read as a System Check report. The current report is unchanged.".to_string();
+                self.comparison_message = message.clone();
+                Err(message)
+            }
+        }
+    }
+
+    pub fn hide_comparison(&mut self) {
+        self.comparison = None;
+        self.comparison_message.clear();
     }
 }
 

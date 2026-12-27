@@ -2,13 +2,13 @@
 //! GTK window for WCOS System Check. Nothing is read or run until the user
 //! confirms the Privacy & Trust notice. No network access.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -165,6 +165,7 @@ struct State {
     view: SystemCheckViewModel,
     running: bool,
     message: String,
+    source_directory: Option<PathBuf>,
 }
 
 struct Widgets {
@@ -188,6 +189,10 @@ struct Widgets {
     path: gtk::Entry,
     run: gtk::Button,
     open: gtk::Button,
+    compare: gtk::Button,
+    comparison: gtk::Box,
+    hide_comparison: gtk::Button,
+    chooser: RefCell<Option<Rc<CompareChooser>>>,
     state: RefCell<State>,
 }
 
@@ -335,6 +340,55 @@ impl Widgets {
         }
         self.hints.set_visible(!snap.remediation_hints.is_empty());
 
+        self.compare
+            .set_sensitive(state.view.can_compare(state.consent) && !state.running);
+        clear(&self.comparison);
+        self.comparison.set_visible(false);
+        if confirmed && state.view.can_compare(state.consent) {
+            if let Some(comparison) = state.view.comparison() {
+                self.comparison
+                    .append(&heading("Comparison with saved report (read-only)"));
+                let grid = gtk::Grid::new();
+                grid.set_column_spacing(16);
+                grid.set_row_spacing(6);
+                for (column, title) in ["Check", "Saved report", "Current report", "Result"]
+                    .iter()
+                    .enumerate()
+                {
+                    let cell = label(title);
+                    cell.add_css_class("heading");
+                    if column == 0 {
+                        cell.set_hexpand(true);
+                    }
+                    grid.attach(&cell, i32::try_from(column).unwrap_or(0), 0, 1, 1);
+                }
+                for (index, row) in std::iter::once(&comparison.overall)
+                    .chain(comparison.checks.iter())
+                    .enumerate()
+                {
+                    let line = i32::try_from(index.saturating_add(1)).unwrap_or(i32::MAX);
+                    for (column, value) in [row.label.as_str(), row.saved, row.current, row.change]
+                        .iter()
+                        .enumerate()
+                    {
+                        let cell = label(value);
+                        cell.set_selectable(true);
+                        grid.attach(&cell, i32::try_from(column).unwrap_or(0), line, 1, 1);
+                    }
+                }
+                self.comparison.append(&grid);
+                self.comparison.append(&label(
+                    "Unknown means a check is missing, was skipped, or could not be compared.",
+                ));
+                self.comparison.append(&self.hide_comparison);
+                self.comparison.set_visible(true);
+            } else if !state.view.comparison_message().is_empty() {
+                self.comparison
+                    .append(&label(state.view.comparison_message()));
+                self.comparison.set_visible(true);
+            }
+        }
+
         let has_report = snap.overall.is_some();
         self.trust.set_visible(has_report);
         self.trust_status.set_text(snap.trust_notice.status);
@@ -387,6 +441,7 @@ impl Widgets {
                 return;
             }
             // Clear the previous report and its export acknowledgement immediately.
+            state.source_directory = None;
             let _ = state
                 .view
                 .load_json(SystemCheckConsentStage::AwaitingConfirmation, "");
@@ -451,17 +506,437 @@ impl Widgets {
             let consent = state.consent;
             let path = self.path.text().to_string();
             let result = state.view.load_file(consent, Path::new(path.trim()));
+            state.source_directory = if result.is_ok() {
+                Path::new(path.trim()).parent().map(Path::to_path_buf)
+            } else {
+                None
+            };
             state.message = result.err().unwrap_or_default();
         }
         self.render();
     }
 }
 
+// BEGIN System Check comparison chooser
+fn local_directory_entries(dir: &Path) -> Result<Vec<(PathBuf, bool)>, String> {
+    if !dir.is_absolute()
+        || dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        || ["/dev", "/proc", "/sys"]
+            .iter()
+            .any(|root| dir.starts_with(root))
+    {
+        return Err("Enter the full path of a local folder.".to_string());
+    }
+    for ancestor in dir.ancestors() {
+        let meta = fs::symlink_metadata(ancestor)
+            .map_err(|_| "This folder could not be opened.".to_string())?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err("Choose a local folder that is not a symbolic link.".to_string());
+        }
+    }
+    let entries = fs::read_dir(dir).map_err(|_| "This folder could not be opened.".to_string())?;
+    let mut out = Vec::new();
+    for entry in entries.flatten().take(2048) {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let json = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+        if kind.is_dir() || (kind.is_file() && json) {
+            out.push((path, kind.is_dir()));
+        }
+        if out.len() >= 256 {
+            break;
+        }
+    }
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(out)
+}
+
+struct CompareChooser {
+    ui: Weak<Widgets>,
+    dialog: gtk::Window,
+    folder: gtk::Entry,
+    file: gtk::Entry,
+    list: gtk::ListBox,
+    status: gtk::Label,
+    entries: RefCell<Vec<(PathBuf, bool)>>,
+    directory: RefCell<PathBuf>,
+    revision: u64,
+    done: Cell<bool>,
+}
+
+impl CompareChooser {
+    fn entry(&self, row: &gtk::ListBoxRow) -> Option<(PathBuf, bool)> {
+        let index = usize::try_from(row.index()).ok()?;
+        self.entries.borrow().get(index).cloned()
+    }
+
+    fn browse(&self, dir: &Path) {
+        {
+            let Some(ui) = self.ui.upgrade() else {
+                return;
+            };
+            let state = ui.state.borrow();
+            if state.running
+                || !state.view.can_compare(state.consent)
+                || state.view.report_revision() != self.revision
+            {
+                return;
+            }
+        }
+        self.list.remove_all();
+        self.entries.borrow_mut().clear();
+        self.file.set_text("");
+        match local_directory_entries(dir) {
+            Ok(entries) => {
+                *self.directory.borrow_mut() = dir.to_path_buf();
+                self.folder.set_text(&dir.to_string_lossy());
+                for (path, is_dir) in &entries {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let text = if *is_dir { format!("{name}/") } else { name };
+                    let row = gtk::ListBoxRow::new();
+                    row.set_child(Some(&label(&text)));
+                    self.list.append(&row);
+                }
+                self.status.set_text(if entries.is_empty() {
+                    "No folders or JSON reports here. Choose another folder or enter a report path."
+                } else {
+                    "Select a report, or open a folder with Enter."
+                });
+                *self.entries.borrow_mut() = entries;
+            }
+            Err(message) => self.status.set_text(&message),
+        }
+    }
+
+    fn finish(&self, chosen: Option<PathBuf>) {
+        if self.done.replace(true) {
+            return;
+        }
+        self.dialog.destroy();
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        ui.chooser.borrow_mut().take();
+        {
+            let mut state = ui.state.borrow_mut();
+            let consent = state.consent;
+            if state.running || state.view.report_revision() != self.revision {
+                return;
+            }
+            if let Some(path) = chosen {
+                let _ = state.view.compare_saved(consent, Some(&path));
+            } else {
+                let _ = state.view.compare_saved(consent, None);
+            }
+        }
+        ui.render();
+        ui.window.present();
+        let compared = ui.state.borrow().view.comparison().is_some();
+        if compared && ui.hide_comparison.parent().is_some() {
+            ui.hide_comparison.grab_focus();
+        } else {
+            ui.compare.grab_focus();
+        }
+    }
+
+    fn submit(&self) {
+        let path = self.file.text().to_string();
+        if path.trim().is_empty() {
+            self.status
+                .set_text("Choose a saved report or enter its full path.");
+            self.file.grab_focus();
+            return;
+        }
+        self.finish(Some(PathBuf::from(path.trim())));
+    }
+}
+
+impl Widgets {
+    fn choose_comparison(self: &Rc<Self>) {
+        let (revision, initial) = {
+            let state = self.state.borrow();
+            if state.running || !state.view.can_compare(state.consent) {
+                return;
+            }
+            let mut initial = state.source_directory.clone();
+            // Reports are usually stored as wcos-system-check-<time>/report.json.
+            if let Some(dir) = initial.as_ref() {
+                if dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("wcos-system-check-"))
+                {
+                    initial = dir.parent().map(Path::to_path_buf);
+                }
+            }
+            let initial = initial
+                .or_else(|| {
+                    std::env::var_os("HOME").map(PathBuf::from).map(|home| {
+                        let desktop = home.join("Desktop");
+                        if desktop.is_dir() {
+                            desktop
+                        } else {
+                            home
+                        }
+                    })
+                })
+                .unwrap_or_else(|| PathBuf::from("/"));
+            (state.view.report_revision(), initial)
+        };
+        if let Some(existing) = self.chooser.borrow().as_ref() {
+            existing.dialog.present();
+            return;
+        }
+
+        let dialog = gtk::Window::builder()
+            .transient_for(&self.window)
+            .modal(true)
+            .destroy_with_parent(true)
+            .title("Compare with saved report")
+            .default_width(640)
+            .default_height(520)
+            .build();
+        dialog.add_css_class("wcos-system-check");
+        let root = vertical(10);
+        root.set_margin_top(16);
+        root.set_margin_bottom(16);
+        root.set_margin_start(16);
+        root.set_margin_end(16);
+        root.append(&label(
+            "Choose an earlier saved report on this PC. Both reports remain unchanged.",
+        ));
+
+        let folder_label = label("Folder");
+        let folder = gtk::Entry::new();
+        folder.set_hexpand(true);
+        folder_label.set_mnemonic_widget(Some(&folder));
+        folder.update_property(&[gtk::accessible::Property::Label("Folder")]);
+        let browse = button("Open folder");
+        let parent = button("Parent folder");
+        let folder_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        folder_row.append(&folder);
+        folder_row.append(&browse);
+        folder_row.append(&parent);
+        root.append(&folder_label);
+        root.append(&folder_row);
+
+        let list = gtk::ListBox::new();
+        list.set_selection_mode(gtk::SelectionMode::Single);
+        list.add_css_class("wcos-compare-list");
+        list.set_activate_on_single_click(false);
+        list.update_property(&[gtk::accessible::Property::Label(
+            "Local folders and saved reports",
+        )]);
+        let scroll = gtk::ScrolledWindow::new();
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_vexpand(true);
+        scroll.set_child(Some(&list));
+        root.append(&scroll);
+
+        let status = label("");
+        root.append(&status);
+        let file_label = label("Earlier saved report");
+        let file = gtk::Entry::new();
+        file.set_placeholder_text(Some("Full path to report.json"));
+        file_label.set_mnemonic_widget(Some(&file));
+        file.update_property(&[gtk::accessible::Property::Label(
+            "Full path to earlier saved report",
+        )]);
+        root.append(&file_label);
+        root.append(&file);
+
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        actions.set_halign(gtk::Align::End);
+        let cancel = button("Cancel");
+        let accept = button("Compare");
+        actions.append(&cancel);
+        actions.append(&accept);
+        root.append(&actions);
+        dialog.set_child(Some(&root));
+
+        let chooser = Rc::new(CompareChooser {
+            ui: Rc::downgrade(self),
+            dialog: dialog.clone(),
+            folder: folder.clone(),
+            file: file.clone(),
+            list: list.clone(),
+            status,
+            entries: RefCell::new(Vec::new()),
+            directory: RefCell::new(initial.clone()),
+            revision,
+            done: Cell::new(false),
+        });
+
+        {
+            let weak = Rc::downgrade(&chooser);
+            browse.connect_clicked(move |_| {
+                let Some(c) = weak.upgrade() else {
+                    return;
+                };
+                let path = PathBuf::from(c.folder.text().trim());
+                c.browse(&path);
+            });
+        }
+        {
+            let weak = Rc::downgrade(&chooser);
+            folder.connect_activate(move |entry| {
+                let Some(c) = weak.upgrade() else {
+                    return;
+                };
+                c.browse(Path::new(entry.text().trim()));
+            });
+        }
+        {
+            let weak = Rc::downgrade(&chooser);
+            parent.connect_clicked(move |_| {
+                let Some(c) = weak.upgrade() else {
+                    return;
+                };
+                let path = c.directory.borrow().parent().map(Path::to_path_buf);
+                if let Some(path) = path {
+                    c.browse(&path);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&chooser);
+            list.connect_row_selected(move |_, row| {
+                let Some(c) = weak.upgrade() else {
+                    return;
+                };
+                if let Some((path, is_dir)) = row.and_then(|row| c.entry(row)) {
+                    if is_dir {
+                        c.file.set_text("");
+                    } else {
+                        c.file.set_text(&path.to_string_lossy());
+                    }
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&chooser);
+            list.connect_row_activated(move |_, row| {
+                let Some(c) = weak.upgrade() else {
+                    return;
+                };
+                if let Some((path, is_dir)) = c.entry(row) {
+                    if is_dir {
+                        c.browse(&path);
+                        if let Some(first) = c.list.row_at_index(0) {
+                            first.grab_focus();
+                        }
+                    } else {
+                        c.finish(Some(path));
+                    }
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&chooser);
+            file.connect_activate(move |_| {
+                if let Some(c) = weak.upgrade() {
+                    c.submit();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&chooser);
+            accept.connect_clicked(move |_| {
+                if let Some(c) = weak.upgrade() {
+                    c.submit();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&chooser);
+            cancel.connect_clicked(move |_| {
+                if let Some(c) = weak.upgrade() {
+                    c.finish(None);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&chooser);
+            dialog.connect_close_request(move |_| {
+                let Some(c) = weak.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                c.finish(None);
+                glib::Propagation::Stop
+            });
+        }
+        {
+            let weak = Rc::downgrade(&chooser);
+            let keys = gtk::EventControllerKey::new();
+            keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+            keys.connect_key_pressed(move |_, key, _, modifiers| {
+                let Some(c) = weak.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                if key == gtk::gdk::Key::Escape {
+                    c.finish(None);
+                    return glib::Propagation::Stop;
+                }
+                if key == gtk::gdk::Key::Down && modifiers.is_empty() && c.folder_or_file_focused()
+                {
+                    if let Some(first) = c.list.row_at_index(0) {
+                        first.grab_focus();
+                        return glib::Propagation::Stop;
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+            dialog.add_controller(keys);
+        }
+
+        *self.chooser.borrow_mut() = Some(chooser.clone());
+        chooser.browse(&initial);
+        dialog.present();
+        if let Some(first) = list.row_at_index(0) {
+            first.grab_focus();
+        } else {
+            file.grab_focus();
+        }
+    }
+}
+
+impl CompareChooser {
+    fn folder_or_file_focused(&self) -> bool {
+        let Some(focus) = gtk::prelude::GtkWindowExt::focus(&self.dialog) else {
+            return false;
+        };
+        focus == *self.folder.upcast_ref::<gtk::Widget>()
+            || focus.is_ancestor(&self.folder)
+            || focus == *self.file.upcast_ref::<gtk::Widget>()
+            || focus.is_ancestor(&self.file)
+    }
+}
+// END System Check comparison chooser
+
 fn build_window(app: &gtk::Application, requested_run: bool) {
     let theme = crate::load_settings().theme;
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&format!(
-        "{}\nwindow.wcos-system-check {{ background-color: @wcos_base; color: @wcos_text; font-family: Inter, \"Noto Sans\", \"DejaVu Sans\", sans-serif; font-size: 14px; }}\nwindow.wcos-system-check button:disabled {{ opacity: 0.45; }}\n",
+        "{}\nwindow.wcos-system-check {{ background-color: @wcos_base; color: @wcos_text; font-family: Inter, \"Noto Sans\", \"DejaVu Sans\", sans-serif; font-size: 14px; }}\nwindow.wcos-system-check button:disabled {{ opacity: 0.45; }}\nwindow.wcos-system-check list.wcos-compare-list {{ background-color: @wcos_raised; color: @wcos_text; border: 1px solid @wcos_line; }}\nwindow.wcos-system-check list.wcos-compare-list row {{ padding: 6px 10px; color: @wcos_text; }}\nwindow.wcos-system-check list.wcos-compare-list row:selected {{ background-color: alpha(@wcos_accent, 0.22); }}\nwindow.wcos-system-check list.wcos-compare-list row:focus-visible {{ outline: 2px solid @wcos_accent; outline-offset: -2px; }}\n",
         theme.css()
     ));
     if let Some(display) = gtk::gdk::Display::default() {
@@ -518,9 +993,20 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
     let location = label("");
     let run = button("Run System Check");
     run.set_halign(gtk::Align::Start);
+    let compare = button("Compare with saved report");
+    compare.set_halign(gtk::Align::Start);
+    compare.set_focusable(true);
+    compare.set_can_focus(true);
     results.append(&run);
+    results.append(&compare);
     results.append(&headline);
     results.append(&location);
+    let hide_comparison = button("Hide comparison");
+    hide_comparison.set_halign(gtk::Align::Start);
+    let comparison = vertical(8);
+    comparison.add_css_class("wcos-tray-card");
+    comparison.set_visible(false);
+    results.append(&comparison);
     let badges = gtk::Grid::new();
     badges.set_column_homogeneous(true);
     badges.set_column_spacing(10);
@@ -604,6 +1090,10 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
         path: path.clone(),
         run: run.clone(),
         open: open.clone(),
+        compare: compare.clone(),
+        comparison,
+        hide_comparison: hide_comparison.clone(),
+        chooser: RefCell::new(None),
         state: RefCell::new(State {
             view,
             ..State::default()
@@ -639,6 +1129,24 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
     {
         let me = ui.clone();
         open.connect_clicked(move |_| me.open_saved());
+    }
+    {
+        let weak = Rc::downgrade(&ui);
+        compare.connect_clicked(move |_| {
+            if let Some(me) = weak.upgrade() {
+                me.choose_comparison();
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(&ui);
+        hide_comparison.connect_clicked(move |_| {
+            if let Some(me) = weak.upgrade() {
+                me.state.borrow_mut().view.hide_comparison();
+                me.render();
+                me.compare.grab_focus();
+            }
+        });
     }
     {
         let me = ui.clone();
@@ -690,6 +1198,11 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
     {
         let me = ui.clone();
         window.connect_close_request(move |_| {
+            let chooser = me.chooser.borrow_mut().take();
+            if let Some(chooser) = chooser {
+                chooser.done.set(true);
+                chooser.dialog.destroy();
+            }
             let _ = me
                 .state
                 .borrow_mut()
