@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 68-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 73-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,7 +74,7 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 68-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 73-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **File, console and event shims:** `GetCommandLineW` returns the command line as UTF-16.
@@ -115,6 +115,12 @@ Both draw only to 32-bit uncompressed memory bitmaps created with `gdi32.dll` `C
 and `SelectObject`, and released with `DeleteDC` and `DeleteObject`. Top-down and bottom-up bitmaps are supported.
 Destination drawing is clipped to the bitmap. Invalid handles, malformed meshes, unsupported blend flags and source
 rectangles outside the source bitmap return failure. There is still no display device context.
+
+**SHLWAPI registry and URL shims:** `SHGetValueW`, `SHSetValueW`, `SHDeleteValueW` and `SHDeleteKeyW` use a private
+in-memory registry under the predefined root keys. Key and value names are case-insensitive, setting a value creates
+missing subkeys, and deleting a key removes its descendants. The registry is limited to 64 MiB, is cleared for each
+program run, and is not shared with Wine or written to disk. `UrlEscapeW` percent-encodes URLs with the documented
+escape flags. SHLWAPI ordinal 219 is `QISearch`, a separate COM interface lookup function, and remains unresolved.
 
 **Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), SEH/unwind tables, DLL loading,
 resources, or threads, so normal CRT programs don't run. Delay imports are bound at load time through the same resolver as ordinary imports; unresolved delay imports

@@ -66,7 +66,7 @@ class TestShlwapiPathContract(unittest.TestCase):
         data = bytearray(image.read_bytes())
         for old, new in ((b"KERNEL32.dll", b"SHLWAPI.dll"),
                          (b"lstrlenA", b"PathFindFileNameA"),
-                         (b"GetCurrentProcessId", b"SHDeleteKeyW")):
+                         (b"GetCurrentProcessId", b"SHDeleteKeyA")):
             idx = data.find(old + b"\0")
             self.assertNotEqual(idx, -1)
             data[idx:idx + len(new) + 1] = new + b"\0"
@@ -76,7 +76,7 @@ class TestShlwapiPathContract(unittest.TestCase):
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         cov = json.loads(p.stdout)["coverage"]
-        self.assertEqual(cov["resolver_exports"], 68)
+        self.assertEqual(cov["resolver_exports"], 73)
         self.assertEqual(cov["delay_total"], 2)
         self.assertEqual(cov["delay_implemented"], 1)
 

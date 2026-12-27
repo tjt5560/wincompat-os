@@ -226,7 +226,7 @@ static void test_delay(void)
     }
 
     /* Unsupported SHLWAPI functions remain unresolved and reject strict loads. */
-    put_str(&s, 0x1642, "SHDeleteKeyW");
+    put_str(&s, 0x1642, "SHDeleteKeyA");
     CHECK(pe_parse(&img, s.buf, sizeof s.buf, err, sizeof err) == 0);
     rc = pe_load(&img, &o, &l, err, sizeof err);
     CHECK(rc != 0);
@@ -458,7 +458,7 @@ int main(void)
     CHECK(GetModule("shlwapi") == m);
     CHECK(GetModuleW(wide("ShlWapi.dll")) == m);
     CHECK(GetProc(m, "PathAppendW") == (void *)(uintptr_t)Append);
-    CHECK(GetProc(m, "SHDeleteKeyW") == NULL);
+    CHECK(GetProc(m, "SHDeleteKeyA") == NULL);
     CHECK(win32_resolve("kernel32.dll", "PathAppendW", 0, 0) == NULL);
     CHECK(win32_resolve("shlwapi.dll", "pathappendw", 0, 0) == NULL);
     CHECK(win32_resolve("shlwapi.dll", NULL, 219, 1) == NULL);

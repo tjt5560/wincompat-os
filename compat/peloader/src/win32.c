@@ -840,6 +840,7 @@ static int g_cleanup_registered;
 
 static void bc_release_all(void);
 static void gd_release_all(void);
+static void reg_release_all(void);
 static void wcos_release_objects(void)
 {
     for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++) {
@@ -848,6 +849,7 @@ static void wcos_release_objects(void)
     }
     bc_release_all();
     gd_release_all();
+    reg_release_all();
 }
 
 static void wcos_cleanup_at_exit(void)
@@ -2518,6 +2520,474 @@ static WINAPI BOOL mi_AlphaBlend(HANDLE hdc_dst, int xdst, int ydst, int wdst, i
     return 1;
 }
 
+/* Private in-memory registry for the diagnostic loader. Nothing is written to disk
+ * or shared with Wine. All entries are released at the start and end of each run. */
+#define REG_FILE_NOT_FOUND 2
+#define REG_ACCESS_DENIED 5
+#define REG_MORE_DATA 234
+#define REG_MAX_BYTES (64U * 1024U * 1024U)
+
+typedef struct reg_value {
+    struct reg_value *next;
+    uint16_t *name;
+    DWORD type, size;
+    uint8_t *data;
+} reg_value;
+
+typedef struct reg_key {
+    struct reg_key *parent, *child, *next;
+    uint16_t *name;
+    DWORD root;
+    reg_value *values;
+} reg_key;
+
+static reg_key *g_reg_roots;
+static size_t g_reg_bytes;
+static const uint16_t reg_empty[1] = {0};
+
+static void reg_free_value(reg_value *v)
+{
+    free(v->name);
+    free(v->data);
+    free(v);
+}
+
+static size_t reg_len(const uint16_t *s);
+
+static size_t reg_key_cost(reg_key *top)
+{
+    size_t total = 0;
+    reg_key *k = top;
+    for (;;) {
+        total += sizeof *k + (reg_len(k->name) + 1) * sizeof(uint16_t);
+        for (const reg_value *v = k->values; v; v = v->next)
+            total += sizeof *v + (reg_len(v->name) + 1) * sizeof(uint16_t) + v->size;
+        if (k->child) { k = k->child; continue; }
+        while (k != top && !k->next) k = k->parent;
+        if (k == top) break;
+        k = k->next;
+    }
+    return total;
+}
+
+/* Frees a detached subtree iteratively so deep key paths cannot exhaust the stack. */
+static void reg_free_key(reg_key *k)
+{
+    reg_key *pending = k;
+    k->next = NULL;
+    while (pending) {
+        reg_key *cur = pending;
+        pending = cur->next;
+        while (cur->child) {
+            reg_key *c = cur->child;
+            cur->child = c->next;
+            c->next = pending;
+            pending = c;
+        }
+        while (cur->values) {
+            reg_value *v = cur->values;
+            cur->values = v->next;
+            reg_free_value(v);
+        }
+        free(cur->name);
+        free(cur);
+    }
+}
+
+static void reg_release_all(void)
+{
+    while (g_reg_roots) {
+        reg_key *k = g_reg_roots;
+        g_reg_roots = k->next;
+        reg_free_key(k);
+    }
+    g_reg_bytes = 0;
+}
+
+static size_t reg_len(const uint16_t *s)
+{
+    size_t n = 0;
+    if (s) while (s[n]) n++;
+    return n;
+}
+
+static uint16_t *reg_dup(const uint16_t *s, size_t n)
+{
+    uint16_t *p = malloc((n + 1) * sizeof *p);
+    if (!p) return NULL;
+    if (n) memcpy(p, s, n * sizeof *p);
+    p[n] = 0;
+    return p;
+}
+
+static int reg_equal(const uint16_t *a, const uint16_t *b, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        if (!a[i] || shl_search_fold(a[i]) != shl_search_fold(b[i])) return 0;
+    return a[n] == 0;
+}
+
+static int32_t reg_root_id(HANDLE h, DWORD *id)
+{
+    uintptr_t v = (uintptr_t)h;
+    uintptr_t hi = v >> 32;
+    uint32_t lo = (uint32_t)v;
+    if (hi != 0 && hi != 0xffffffffU) return ERROR_INVALID_HANDLE;
+    switch (lo) {
+    case 0x80000000U: /* HKEY_CLASSES_ROOT */
+    case 0x80000001U: /* HKEY_CURRENT_USER */
+    case 0x80000002U: /* HKEY_LOCAL_MACHINE */
+    case 0x80000003U: /* HKEY_USERS */
+    case 0x80000005U: /* HKEY_CURRENT_CONFIG */
+    case 0x80000007U: /* HKEY_CURRENT_USER_LOCAL_SETTINGS */
+        *id = lo;
+        return 0;
+    default:
+        return ERROR_INVALID_HANDLE;
+    }
+}
+
+static void reg_unlink_key(reg_key *k)
+{
+    reg_key **p = k->parent ? &k->parent->child : &g_reg_roots;
+    while (*p && *p != k) p = &(*p)->next;
+    if (*p) *p = k->next;
+}
+
+/* Finds a key below a predefined root. If create is set, missing keys are created
+ * and *created receives the topmost new key so a later failure can roll back. */
+static int32_t reg_find(HANDLE h, const uint16_t *sub, int create, reg_key **out, reg_key **created)
+{
+    DWORD id;
+    int32_t rc = reg_root_id(h, &id);
+    if (created) *created = NULL;
+    if (rc) return rc;
+    if (!sub) sub = reg_empty;
+
+    size_t len = 0;
+    for (;;) {
+        size_t start = len;
+        while (sub[len] && sub[len] != '\\') {
+            len++;
+            if (len - start > 255) return ERROR_INVALID_PARAMETER;
+        }
+        if (len == start && sub[len] == '\\') return ERROR_INVALID_PARAMETER;
+        if (!sub[len]) break;
+        len++;
+        if (len > 16384) return ERROR_INVALID_PARAMETER;
+    }
+
+    reg_key *k = g_reg_roots;
+    while (k && k->root != id) k = k->next;
+    if (!k) {
+        if (!create) return REG_FILE_NOT_FOUND;
+        if (!wcos_register_cleanup()) return ERROR_NOT_ENOUGH_MEMORY;
+        k = calloc(1, sizeof *k);
+        if (!k) return ERROR_NOT_ENOUGH_MEMORY;
+        k->name = reg_dup(reg_empty, 0);
+        if (!k->name) { free(k); return ERROR_NOT_ENOUGH_MEMORY; }
+        k->root = id;
+        k->next = g_reg_roots;
+        g_reg_roots = k;
+        g_reg_bytes += sizeof *k + sizeof(uint16_t);
+    }
+
+    for (size_t pos = 0; pos < len;) {
+        size_t n = 0;
+        while (sub[pos + n] && sub[pos + n] != '\\') n++;
+        reg_key *c = k->child;
+        while (c && !reg_equal(c->name, sub + pos, n)) c = c->next;
+        if (!c) {
+            if (!create) return REG_FILE_NOT_FOUND;
+            size_t cost = sizeof *c + (n + 1) * sizeof(uint16_t);
+            c = cost <= REG_MAX_BYTES - g_reg_bytes ? calloc(1, sizeof *c) : NULL;
+            if (c) {
+                c->name = reg_dup(sub + pos, n);
+                if (!c->name) { free(c); c = NULL; }
+            }
+            if (!c) {
+                if (created && *created) {
+                    reg_key *top = *created;
+                    g_reg_bytes -= reg_key_cost(top);
+                    reg_unlink_key(top);
+                    reg_free_key(top);
+                    *created = NULL;
+                }
+                return ERROR_NOT_ENOUGH_MEMORY;
+            }
+            c->parent = k;
+            c->next = k->child;
+            k->child = c;
+            g_reg_bytes += cost;
+            if (created && !*created) *created = c;
+        }
+        k = c;
+        pos += n;
+        if (pos < len && sub[pos] == '\\') pos++;
+    }
+    *out = k;
+    return 0;
+}
+
+static reg_value *reg_find_value(reg_key *k, const uint16_t *name)
+{
+    if (!name) name = reg_empty;
+    size_t n = reg_len(name);
+    for (reg_value *v = k->values; v; v = v->next)
+        if (reg_equal(v->name, name, n)) return v;
+    return NULL;
+}
+
+static WINAPI int32_t shl_SHSetValueW(HANDLE h, const uint16_t *sub, const uint16_t *name,
+                                      DWORD type, const void *data, DWORD size)
+{
+    if (!data && size) return ERROR_INVALID_PARAMETER;
+    if (!name) name = reg_empty;
+    size_t nlen = 0;
+    while (name[nlen]) {
+        if (++nlen > 16383) return ERROR_INVALID_PARAMETER;
+    }
+    if (size > REG_MAX_BYTES) return ERROR_NOT_ENOUGH_MEMORY;
+
+    uint8_t *copy = NULL;
+    if (size) {
+        copy = malloc(size);
+        if (!copy) return ERROR_NOT_ENOUGH_MEMORY;
+        memcpy(copy, data, size);
+    }
+    reg_key *k = NULL, *created = NULL;
+    int32_t rc = reg_find(h, sub, 1, &k, &created);
+    if (rc) { free(copy); return rc; }
+
+    reg_value *v = reg_find_value(k, name);
+    if (v) {
+        size_t base = g_reg_bytes - v->size;
+        if (size > REG_MAX_BYTES - base) { free(copy); return ERROR_NOT_ENOUGH_MEMORY; }
+        free(v->data);
+        v->data = copy;
+        v->size = size;
+        v->type = type;
+        g_reg_bytes = base + size;
+        return 0;
+    }
+
+    size_t cost = sizeof(reg_value) + (nlen + 1) * sizeof(uint16_t) + size;
+    if (cost <= REG_MAX_BYTES - g_reg_bytes) v = calloc(1, sizeof *v);
+    if (v) {
+        v->name = reg_dup(name, nlen);
+        if (!v->name) { free(v); v = NULL; }
+    }
+    if (!v) {
+        free(copy);
+        if (created) {
+            g_reg_bytes -= reg_key_cost(created);
+            reg_unlink_key(created);
+            reg_free_key(created);
+        }
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    v->type = type;
+    v->size = size;
+    v->data = copy;
+    v->next = k->values;
+    k->values = v;
+    g_reg_bytes += cost;
+    return 0;
+}
+
+static WINAPI int32_t shl_SHGetValueW(HANDLE h, const uint16_t *sub, const uint16_t *name,
+                                      DWORD *type, void *data, DWORD *size)
+{
+    if (data && !size) return ERROR_INVALID_PARAMETER;
+    reg_key *k = NULL;
+    int32_t rc = reg_find(h, sub, 0, &k, NULL);
+    if (rc) return rc;
+    reg_value *v = reg_find_value(k, name);
+    if (!v) return REG_FILE_NOT_FOUND;
+    DWORD capacity = size ? *size : 0;
+    if (type) *type = v->type;
+    if (size) *size = v->size;
+    if (!data) return 0;
+    if (capacity < v->size) return REG_MORE_DATA;
+    if (v->size) memcpy(data, v->data, v->size);
+    return 0;
+}
+
+static WINAPI int32_t shl_SHDeleteValueW(HANDLE h, const uint16_t *sub, const uint16_t *name)
+{
+    reg_key *k = NULL;
+    int32_t rc = reg_find(h, sub, 0, &k, NULL);
+    if (rc) return rc;
+    reg_value *v = reg_find_value(k, name);
+    if (!v) return REG_FILE_NOT_FOUND;
+    reg_value **p = &k->values;
+    while (*p != v) p = &(*p)->next;
+    *p = v->next;
+    g_reg_bytes -= sizeof *v + (reg_len(v->name) + 1) * sizeof(uint16_t) + v->size;
+    reg_free_value(v);
+    return 0;
+}
+
+static WINAPI int32_t shl_SHDeleteKeyW(HANDLE h, const uint16_t *sub)
+{
+    DWORD id;
+    int32_t rc = reg_root_id(h, &id);
+    if (rc) return rc;
+    if (!sub || !*sub) return REG_ACCESS_DENIED;
+    reg_key *k = NULL;
+    rc = reg_find(h, sub, 0, &k, NULL);
+    if (rc) return rc;
+    if (!k->parent) return REG_ACCESS_DENIED;
+    g_reg_bytes -= reg_key_cost(k);
+    reg_unlink_key(k);
+    reg_free_key(k);
+    return 0;
+}
+
+/* URL escaping. */
+#define URL_E_POINTER ((int32_t)0x80004003U)
+#define URL_E_INVALIDARG ((int32_t)0x80070057U)
+#define URL_E_OUTOFMEMORY ((int32_t)0x8007000EU)
+#define URL_PERCENT 0x00001000U
+#define URL_SEGMENT 0x00002000U
+#define URL_UTF8 0x00040000U
+#define URL_COMPONENT 0x00080000U
+#define URL_KEEP_EXTRA 0x02000000U
+#define URL_SPACES 0x04000000U
+#define URL_MAX_INPUT 2084U
+
+static int url_alpha(uint16_t c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+static int url_digit(uint16_t c) { return c >= '0' && c <= '9'; }
+
+static void url_emit(uint16_t *out, size_t *n, uint16_t c, int escape)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    if (escape) {
+        out[(*n)++] = '%';
+        out[(*n)++] = (uint16_t)hex[(c >> 4) & 15];
+        out[(*n)++] = (uint16_t)hex[c & 15];
+    } else {
+        out[(*n)++] = c;
+    }
+}
+
+/* End of the server portion, including its trailing slash, or zero if there is none. */
+static size_t url_server_end(const uint16_t *s, size_t len)
+{
+    if (!len || !url_alpha(s[0])) return 0;
+    size_t i = 1;
+    while (i < len && (url_alpha(s[i]) || url_digit(s[i]) || s[i] == '+' || s[i] == '-' || s[i] == '.')) i++;
+    if (i + 2 >= len || s[i] != ':' || s[i + 1] != '/' || s[i + 2] != '/') return 0;
+    i += 3;
+    while (i < len && s[i] != '/' && s[i] != '?' && s[i] != '#') i++;
+    if (i < len && s[i] == '/') i++;
+    return i;
+}
+
+static WINAPI int32_t shl_UrlEscapeW(const uint16_t *url, uint16_t *escaped, DWORD *count, DWORD flags)
+{
+    if (!url || !count) return URL_E_POINTER;
+    const DWORD known = URL_PERCENT | URL_SEGMENT | URL_UTF8 | URL_COMPONENT | URL_KEEP_EXTRA | URL_SPACES;
+    if (flags & ~known) return URL_E_INVALIDARG;
+    if ((flags & URL_SPACES) && (flags & (URL_PERCENT | URL_SEGMENT))) return URL_E_INVALIDARG;
+    if ((flags & URL_SEGMENT) && (flags & URL_KEEP_EXTRA)) return URL_E_INVALIDARG;
+
+    size_t len = 0;
+    while (url[len]) {
+        if (++len > URL_MAX_INPUT) return URL_E_INVALIDARG;
+    }
+    /* A UTF-16 unit needs at most 9 characters when encoded as UTF-8. */
+    uint16_t *tmp = malloc((len * 9 + 1) * sizeof *tmp);
+    if (!tmp) return URL_E_OUTOFMEMORY;
+    size_t n = 0;
+    size_t server = url_server_end(url, len);
+    int extra = 0;
+
+    for (size_t i = 0; i < len; i++) {
+        uint16_t c = url[i];
+        if (c == '?' || c == '#') extra = 1;
+
+        if (flags & URL_SPACES) {
+            url_emit(tmp, &n, c, c == ' ' && !(extra && (flags & URL_KEEP_EXTRA)));
+            continue;
+        }
+        if (extra && !(flags & (URL_SEGMENT | URL_COMPONENT))) {
+            tmp[n++] = c;
+            continue;
+        }
+        if (c >= 0x80 && (flags & URL_UTF8)) {
+            uint32_t cp = c;
+            if (c >= 0xD800 && c <= 0xDBFF) {
+                if (i + 1 >= len || url[i + 1] < 0xDC00 || url[i + 1] > 0xDFFF) {
+                    free(tmp);
+                    return URL_E_INVALIDARG;
+                }
+                cp = 0x10000U + (((uint32_t)c - 0xD800U) << 10) + ((uint32_t)url[++i] - 0xDC00U);
+            } else if (c >= 0xDC00 && c <= 0xDFFF) {
+                free(tmp);
+                return URL_E_INVALIDARG;
+            }
+            uint8_t b[4];
+            size_t m;
+            if (cp < 0x800) {
+                b[0] = (uint8_t)(0xC0 | (cp >> 6));
+                b[1] = (uint8_t)(0x80 | (cp & 0x3F));
+                m = 2;
+            } else if (cp < 0x10000) {
+                b[0] = (uint8_t)(0xE0 | (cp >> 12));
+                b[1] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F));
+                b[2] = (uint8_t)(0x80 | (cp & 0x3F));
+                m = 3;
+            } else {
+                b[0] = (uint8_t)(0xF0 | (cp >> 18));
+                b[1] = (uint8_t)(0x80 | ((cp >> 12) & 0x3F));
+                b[2] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F));
+                b[3] = (uint8_t)(0x80 | (cp & 0x3F));
+                m = 4;
+            }
+            for (size_t j = 0; j < m; j++) url_emit(tmp, &n, b[j], 1);
+            continue;
+        }
+
+        int esc = 0;
+        if (flags & URL_COMPONENT) {
+            if (c < 0x80)
+                esc = !(url_alpha(c) || url_digit(c) || c == '-' || c == '.' || c == '_' || c == '~');
+        } else {
+            if (c <= 0x20 || c == 0x7F) esc = 1;
+            switch (c) {
+            case '^': case '&': case '`': case '{': case '}': case '|':
+            case ']': case '[': case '"': case '<': case '>': case '\\':
+                esc = 1;
+                break;
+            case '%':
+                esc = (flags & URL_PERCENT) && ((flags & URL_SEGMENT) || i >= server);
+                break;
+            case '#': case '?': case '/':
+                esc = (flags & URL_SEGMENT) != 0;
+                break;
+            default:
+                break;
+            }
+        }
+        url_emit(tmp, &n, c, esc);
+    }
+    tmp[n] = 0;
+    DWORD capacity = *count;
+    if (!escaped || capacity < n + 1) {
+        *count = (DWORD)(n + 1);
+        free(tmp);
+        return URL_E_POINTER;
+    }
+    memcpy(escaped, tmp, (n + 1) * sizeof *tmp);
+    *count = (DWORD)n;
+    free(tmp);
+    return 0;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -2596,6 +3066,11 @@ static const export_entry exports[] = {
     {"gdi32.dll", "SelectObject", (void *)gd_SelectObject},
     {"gdi32.dll", "DeleteDC", (void *)gd_DeleteDC},
     {"gdi32.dll", "DeleteObject", (void *)gd_DeleteObject},
+    {"shlwapi.dll", "SHGetValueW", (void *)shl_SHGetValueW},
+    {"shlwapi.dll", "SHSetValueW", (void *)shl_SHSetValueW},
+    {"shlwapi.dll", "SHDeleteValueW", (void *)shl_SHDeleteValueW},
+    {"shlwapi.dll", "SHDeleteKeyW", (void *)shl_SHDeleteKeyW},
+    {"shlwapi.dll", "UrlEscapeW", (void *)shl_UrlEscapeW},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)
