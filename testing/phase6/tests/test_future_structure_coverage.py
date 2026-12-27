@@ -923,6 +923,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.peloader-kernel32-api-batch-contract",
         "security.source-offer-and-dynamic-linking-contract",
         "security.source-offer-audit-unit",
+        "testing.ci.contract-registration-unit",
         "compat.peloader-and-wcos-hung-strict-v2-parity-contract",
         "compat.launcher-remaining-and-child-start-strict-v2-parity-contract",
         "compat.compat-repo-wide-strict-v2-closure-contract",
