@@ -13,7 +13,7 @@ import subprocess
 import unittest
 
 REPO = Path(__file__).resolve().parents[2]
-BARE_ROOT_LEAK_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])/root(?=/|$|[\s'\"\\,;:])")
+BARE_ROOT_LEAK_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])/root(?=/|$|[\s'\"\\,;:.)\]])")
 FUNC_DEF_RE = re.compile(r"(?ms)^([A-Za-z_][A-Za-z0-9_]*scrub[A-Za-z0-9_]*)\s*\(\)\s*\{.*?\n\}")
 
 
@@ -50,6 +50,13 @@ class TestKernelShellScriptsBareRootSpacePiiScrubNegativeContract(unittest.TestC
             "failed on /ROOT during preflight",
             "cannot open '/root': permission denied",
             "bad dir=/root, aborting",
+            "/root.",
+            "failed inside /root.",
+            "failed inside /ROOT.",
+            "(/root)",
+            "(/ROOT)",
+            "/root]",
+            "[/ROOT]",
             "/root/SecretRootAcct/file.bin",
             "/ROOT/SecretRootAcct/file.bin",
             "/Home/MixedCaseUser/file.bin",
@@ -74,7 +81,8 @@ class TestKernelShellScriptsBareRootSpacePiiScrubNegativeContract(unittest.TestC
                 f'  printf "%s\\n" "$({func_name} "$s")"\n'
                 "done\n"
             )
-            all_inputs = [*samples, "/rootfs/etc/fstab"]
+            preserved = ("/rootfs", "/rootfs/etc/fstab", "/root-cert.pem", "verify (/root-cert.pem) on /rootfs.")
+            all_inputs = [*samples, *preserved]
             res = subprocess.run(
                 [shell_bin, "-c", driver, "wcos-scrub-test", *all_inputs],
                 capture_output=True,
@@ -87,18 +95,19 @@ class TestKernelShellScriptsBareRootSpacePiiScrubNegativeContract(unittest.TestC
             outputs = res.stdout.splitlines()
             self.assertEqual(len(outputs), len(all_inputs), msg=f"{rel}: output count mismatch: {outputs!r}")
 
-            for sample, cleaned in zip(samples, outputs[:-1]):
+            for sample, cleaned in zip(samples, outputs[: len(samples)]):
                 self.assertIsNone(
                     BARE_ROOT_LEAK_RE.search(cleaned),
                     msg=f"{rel}: bare /root leaked for {sample!r} -> {cleaned!r}",
                 )
                 for token in ("SecretRootAcct", "MixedCaseUser", "WinSecretUser"):
                     self.assertNotIn(token, cleaned, msg=f"{rel}: {token} leaked in {cleaned!r}")
-            self.assertEqual(
-                outputs[-1],
-                "/rootfs/etc/fstab",
-                msg=f"{rel}: /rootfs was mangled to {outputs[-1]!r}",
-            )
+            for expected, got in zip(preserved, outputs[len(samples) :]):
+                self.assertEqual(
+                    got,
+                    expected,
+                    msg=f"{rel}: preserved path {expected!r} was mangled to {got!r}",
+                )
 
 
 if __name__ == "__main__":

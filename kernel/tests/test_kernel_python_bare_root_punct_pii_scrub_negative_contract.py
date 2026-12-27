@@ -33,6 +33,7 @@ MODULES = (
     "kernel/systemd-image/stage_firmware.py",
     "kernel/systemd-image/stall-watch.py",
     "kernel/systemd-image/wcos-hwcheck.py",
+    "kernel/systemd-image/wcos_ab_rollback.py",
     "kernel/systemd-image/wcos_display_caps.py",
     "kernel/systemd-image/wcos_file_history.py",
     "kernel/systemd-image/wcos_hw_report.py",
@@ -61,6 +62,7 @@ def _load_module(rel: str):
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load {rel}")
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
     spec.loader.exec_module(mod)
     return mod
 
@@ -75,7 +77,7 @@ def _find_scrubber(mod, rel: str):
 
 class TestKernelPythonBareRootPunctPiiScrubNegativeContract(unittest.TestCase):
     def test_all_21_modules_redact_period_paren_bracket_bare_root_and_preserve_rootfs_and_root_cert(self) -> None:
-        self.assertEqual(len(MODULES), 21)
+        self.assertEqual(len(MODULES), 22)
         leak_samples = (
             "/root.",
             "Failed inside /root.",

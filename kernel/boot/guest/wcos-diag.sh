@@ -18,7 +18,7 @@ _scrub_path() {
     _sp_s="$(printf '%s' "$_sp_s" | "$_sp_sed" -E \
       -e 's#[A-Za-z]:[/\\]+Users[/\\]+[^/\\[:space:]:",;'\'']+#/<user-dir>#gI' \
       -e 's#(/(home|Users|run/media|media|mnt)/)[^/\\[:space:]:",;'\'']+#/<user-dir>#gI' \
-      -e 's#(^|[[:space:]:",;='\''(])/root(/[^/\\[:space:]:",;'\'')]*)?(/|[[:space:]:",;'\'')]|$)#\1/<user-dir>\3#gI')"
+      -e 's#(^|[[:space:]:",;='\''(\[])/root(/[^/\\[:space:]:",;'\'')]*)?([]/[:space:]:",;'\'').]|$)#\1/<user-dir>\3#gI')"
   fi
   if [ -n "$_sp_tr" ]; then
     _sp_s="$(printf '%s' "$_sp_s" | "$_sp_tr" '\000-\037\177' ' ')"
