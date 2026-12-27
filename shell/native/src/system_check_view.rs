@@ -547,6 +547,7 @@ enum DeviceKind {
     Usb,
     Pci,
     Audio,
+    Webcam,
 }
 
 fn audio_comparison_rows(
@@ -577,6 +578,31 @@ fn audio_comparison_rows(
     )
 }
 
+fn webcam_comparison_rows(
+    saved: &SystemCheckSummary,
+    current: &SystemCheckSummary,
+) -> Vec<ComparisonRow> {
+    let convert = |summary: &SystemCheckSummary| {
+        summary.webcam_drivers.as_ref().map(|devices| {
+            devices
+                .iter()
+                .map(|device| crate::system_check::UsbInterfaceDriver {
+                    vendor: format!("{:02}{}", device.video.len(), device.video),
+                    product: device.video.clone(),
+                    interface: String::new(),
+                    interface_class: String::new(),
+                    driver: device.driver.clone(),
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    device_comparison_rows(
+        convert(saved).as_deref(),
+        convert(current).as_deref(),
+        DeviceKind::Webcam,
+    )
+}
+
 fn device_comparison_rows(
     saved: Option<&[crate::system_check::UsbInterfaceDriver]>,
     current: Option<&[crate::system_check::UsbInterfaceDriver]>,
@@ -603,6 +629,7 @@ fn device_comparison_rows(
             DeviceKind::Usb => ("USB interface drivers", "No USB interfaces"),
             DeviceKind::Pci => ("PCI device drivers", "No PCI devices"),
             DeviceKind::Audio => ("Audio card drivers", "No audio cards"),
+            DeviceKind::Webcam => ("Webcam drivers", "No webcams detected"),
         };
         let value = |known| Cow::Borrowed(if known { empty } else { "Unknown" });
         push(
@@ -625,6 +652,7 @@ fn device_comparison_rows(
             }
             DeviceKind::Pci => format!("PCI {interface}, vendor {vendor}, device {product}"),
             DeviceKind::Audio => format!("Audio card {product}"),
+            DeviceKind::Webcam => format!("Webcam {product}"),
         };
         let ambiguous = keys.iter().any(|other| {
             *other != *key && other.0 == *vendor && other.1 == *product && other.2 == *interface
@@ -746,6 +774,7 @@ fn compare_summaries(
     checks.extend(usb_comparison_rows(saved, current));
     checks.extend(pci_comparison_rows(saved, current));
     checks.extend(audio_comparison_rows(saved, current));
+    checks.extend(webcam_comparison_rows(saved, current));
     SystemCheckComparison {
         overall: comparison_row(
             "Overall status".to_string(),
