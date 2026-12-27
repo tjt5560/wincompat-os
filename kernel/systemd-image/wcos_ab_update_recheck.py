@@ -5,8 +5,9 @@
 
 Confirms that the supplied build manifest matches the plan and verifies the
 candidate desktop root again. It never arms a slot or changes boot entries.
-This command checks only the saved plan and desktop files; boot and driver
-state still need to be checked separately before applying an update.
+Optionally, --manifest, --esp-dir, --state-file, and --active-slot together
+also rerun the read-only check of the current boot and driver state. Without
+them, boot and driver state still need to be checked separately.
 
 Exit codes: 0 = recheck passed, 1 = recheck failed, 2 = invalid input.
 """
@@ -128,8 +129,101 @@ def recheck(plan_path: pathlib.Path, build_path: pathlib.Path, candidate: pathli
         "build_manifest_sha256": actual,
         "armed": False,
         "advisory": True,
+        "boot_and_driver_checked": False,
         "note": "Read-only recheck. No slot was armed and no boot entry was changed. Check boot and driver state before applying.",
     }
+
+
+def _load_planner():
+    try:
+        spec = importlib.util.spec_from_file_location("wcos_ab_update_recheck_planner", HERE / "wcos_ab_update_plan.py")
+        if spec is None or spec.loader is None:
+            raise RuntimeError("cannot load A/B update planner")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        return module
+    except (ImportError, SyntaxError) as exc:
+        raise RuntimeError(f"cannot load A/B update planner: {exc}") from exc
+
+
+def recheck_boot(plan_path: pathlib.Path, build_path: pathlib.Path, candidate: pathlib.Path,
+                 manifest: str, esp_dir: str, state_file: str, active_slot: str) -> dict:
+    result = recheck(plan_path, build_path, candidate)
+    plan_raw = _read(plan_path, "saved plan", MAX_PLAN_BYTES)
+    if hashlib.sha256(plan_raw).hexdigest() != result["plan_sha256"]:
+        raise RecheckError("saved plan changed during recheck")
+    plan = _json(plan_raw, "saved plan")
+    _check_plan(plan)
+
+    planner = _load_planner()
+    manifest_path = planner._path(manifest, "update manifest")
+    esp = planner._path(esp_dir, "esp_dir")
+    state = planner._path(state_file, "state_file")
+    if active_slot not in ("a", "b"):
+        raise ValueError("active slot must be a or b")
+
+    raw = planner.AB._read_regular_text(manifest_path, "update manifest", planner.MAX_MANIFEST_BYTES).encode("utf-8")
+    digest = hashlib.sha256(raw).hexdigest()
+    expected = plan.get("manifest_sha256")
+    if not isinstance(expected, str) or not SHA256_RE.fullmatch(expected):
+        raise RecheckError("saved plan has no valid update manifest SHA-256")
+    if digest != expected:
+        raise RecheckError("update manifest SHA-256 does not match the saved plan")
+    update, parsed_raw = planner._read_manifest(manifest_path)
+    if parsed_raw != raw:
+        raise RecheckError("update manifest changed during recheck")
+
+    if active_slot != plan["active_slot"]:
+        raise RecheckError("current active slot differs from the saved plan")
+
+    paths = {key: planner._path(update[key], key, manifest_path.parent)
+             for key in planner.PATH_FIELDS if key in update}
+    command = [
+        sys.executable, "-B", str(planner.CHECKER),
+        f"--esp-dir={esp}", f"--state-file={state}",
+        f"--active-slot={active_slot}", "--cmdline=", "--json",
+        "check-update", f"--new-kernel-release={update['new_kernel_release']}",
+    ]
+    for key in planner.OPTIONAL_FIELDS:
+        if key in update:
+            value = str(paths[key]) if key in paths else update[key]
+            command.append(f"--{key.replace('_', '-')}={value}")
+
+    ready, current, error = planner._evaluate(command, update, active_slot)
+    if not ready:
+        raise RecheckError("update is now blocked: " + (error or "update check failed"))
+
+    compared = {
+        "active_slot": current.get("from_slot"),
+        "inactive_slot": current.get("to_slot"),
+        "new_kernel_release": current.get("new_kernel_release"),
+        "previous_driver": current.get("previous_driver"),
+        "driver": current.get("driver"),
+        "extension": current.get("extension"),
+        "driver_sha256": current.get("driver_sha256"),
+        "proposed_entry": current.get("to_entry"),
+    }
+    compared = planner._redact(compared)
+    for key, value in compared.items():
+        if key not in plan or plan[key] != value:
+            raise RecheckError(f"current {key} differs from the saved plan")
+
+    after = planner.AB._read_regular_text(manifest_path, "update manifest", planner.MAX_MANIFEST_BYTES).encode("utf-8")
+    if after != raw:
+        raise RecheckError("update manifest changed during recheck")
+    if _read(plan_path, "saved plan", MAX_PLAN_BYTES) != plan_raw:
+        raise RecheckError("saved plan changed during recheck")
+    if hashlib.sha256(_read(build_path, "build manifest", V.MAX_JSON_BYTES)).hexdigest() != result["build_manifest_sha256"]:
+        raise RecheckError("build manifest changed during recheck")
+
+    result.update({
+        "boot_and_driver_checked": True,
+        "manifest_sha256": digest,
+        "boot_and_driver": compared,
+        "note": "Read-only recheck. Boot and driver state were checked. No slot was armed and no boot entry was changed.",
+    })
+    return result
 
 
 def _clean(value: str) -> str:
@@ -146,12 +240,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--plan", required=True, help="Saved update plan (JSON)")
     ap.add_argument("--build-manifest", required=True, help="Desktop build manifest (JSON)")
     ap.add_argument("--candidate-root", required=True, help="Candidate desktop root directory")
+    ap.add_argument("--manifest", default=None, help="Original update manifest (JSON)")
+    ap.add_argument("--esp-dir", default=None, help="Current local copy of the EFI system partition")
+    ap.add_argument("--state-file", default=None, help="Current rollback state file (may be absent)")
+    ap.add_argument("--active-slot", default=None, choices=("a", "b"), help="Current active slot")
     args = ap.parse_args(argv)
     try:
         plan = _path(args.plan, "saved plan")
         build = _path(args.build_manifest, "build manifest")
         candidate = _path(args.candidate_root, "candidate root")
-        result = recheck(plan, build, candidate)
+        boot = (args.manifest, args.esp_dir, args.state_file, args.active_slot)
+        if all(value is None for value in boot):
+            result = recheck(plan, build, candidate)
+        elif any(value is None for value in boot):
+            raise ValueError("--manifest, --esp-dir, --state-file, and --active-slot must be supplied together")
+        else:
+            result = recheck_boot(plan, build, candidate, *boot)
     except RecheckError as exc:
         print(f"AB-UPDATE-RECHECK: FAIL - {_clean(str(exc))}", file=sys.stderr)
         return 1
