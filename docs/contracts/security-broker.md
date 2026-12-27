@@ -164,7 +164,9 @@ its imports is missing, and `engine_worker.py` is started as a separate program,
 `wcos_dbus`, `wcos_broker`, `wcos_scan`, `engine_worker`, `ipc`, `sandbox`, `archive_scan`, `quarantine`, `definitions`,
 `crash_rollback`, `amsi_stub`, `behavioural_rules`, `behavioural_cli`
 
-The same folder may also hold separate programs the broker doesn't use: `wcos_update_check`, `wcos_update_install`, `wcos_open_gate`, `security_center_status`, `app_permissions`, `app_receipts`.
+The same folder may also hold separate programs that the broker doesn't need to start: `wcos_update_check`, `wcos_update_install`, `wcos_open_gate`, `security_center_status`, `app_permissions`, `app_receipts`.
+
+`app_receipts` is an optional module. The broker loads it only when the configuration key `receipts_store` is set to an absolute path (default: empty, disabled). It then writes redacted scan receipts; see [optional broker scan receipts](../security/PHASE7_PERMISSIONS_SANDBOX_RECEIPTS_SPEC.md#optional-broker-scan-receipts). A missing module or a failed write does not change the scan result or `GetStatus()`.
 
 Also needed: the `rules/` folder beside them, `/etc/wcos/security/broker.json`, the systemd unit, the bus activation file
 and the bus policy. From Debian: `python3` and `python3-dbus-next` (required), and `python3-yara` (without it only

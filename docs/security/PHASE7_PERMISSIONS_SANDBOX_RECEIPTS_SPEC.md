@@ -53,3 +53,13 @@ Clean-room specification for Phase 7 security and privacy features **`P7-09`**, 
     5. `file_touch_summary`: rolled-up directory-level counts when an app writes outside its own data directory.
   - **Privacy redaction:** every receipt passes through the same PII/secret redactor used by `privacy_indicators.py` and `security_center_status.py` before being written to disk.
 - **Exit criteria:** Append-only bounded ring-buffer writer, retention/clear CLI, PII-redaction unit tests, and read-only view in Security Center / Shell Settings.
+
+### Optional broker scan receipts
+
+The broker configuration key `receipts_store` is an absolute path. It is empty or absent by default, which disables recording. Set it to enable one `scan_verdict` receipt for each caller-initiated `Scan`, `ScanPath`, `ScanMemfd` or `ScanBuffer` request, and for each scan request on the private scan-on-open socket. Reloading the configuration with SIGHUP can enable or disable it. The guest configuration does not enable it.
+
+The broker loads `app_receipts.py` only when recording is enabled. Each receipt uses the app ID derived from the caller's process credentials and cgroup, never an ID supplied by the caller. Sensitive derived IDs are recorded as `unknown`. Receipts contain no file paths, caller context, file contents or detection details.
+
+A fully clean scan is recorded as `clean`. Detections, unscannable files, errors and rejected requests are recorded as `denied`. Administrator exclusions and scans with some contents not inspected are recorded as `info`. Internal self-checks and status requests write no receipts. If writing fails, the broker logs a generic warning and returns the original scan result; a damaged receipt store is left unchanged. `GetStatus()` is unchanged.
+
+Before enabling this in a guest, confirm that `app_receipts.py` is installed beside the broker and that the broker service can write to the chosen receipts directory.

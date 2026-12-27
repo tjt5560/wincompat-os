@@ -14,8 +14,8 @@ Design invariants:
   — never keystrokes, audio, video, or raw file contents.
 - Mandatory PII & token redaction on every string field before writing to disk.
 - Per-app query, retention pruning (default 7 days), and one-click clear.
-- Zero network I/O, zero telemetry, standalone (not imported by ``wcos_dbus``
-  or ``engine_worker``).
+- Zero network I/O, zero telemetry. ``wcos_dbus`` loads this module only when
+  ``receipts_store`` is enabled; ``engine_worker`` does not import it.
 """
 
 from __future__ import annotations

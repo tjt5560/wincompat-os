@@ -30,9 +30,11 @@ import argparse
 import asyncio
 import collections
 import concurrent.futures
+import contextvars
 import fcntl
 import hashlib
 import importlib
+import importlib.util
 import re
 import errno
 import json
@@ -168,6 +170,7 @@ class Config:
         "status_gids": list,       # groups that may call GetStatus (DN-0001); absent: only root
         "status_dir": str,         # folder of the saved detection record; default /var/lib/wcos-sec
         "gate_socket": str,        # optional private AF_UNIX socket for wcos_open_gate (DN-0005); "" = off
+        "receipts_store": str,     # optional absolute path for redacted scan receipts; "" = off
     }
 
     def __init__(self, **kw):
@@ -193,6 +196,7 @@ class Config:
         self.status_gids: set = set()
         self.status_dir: str = STATUS_DIR
         self.gate_socket: str = ""
+        self.receipts_store: str = ""
         for k, v in kw.items():
             self._set(k, v)
 
@@ -228,6 +232,11 @@ class Config:
                 if not v.startswith("/") or "\x00" in v:
                     raise ValueError("config key 'gate_socket' must be empty or an absolute path")
                 _check_safe_path(v, "gate_socket", check_symlinks=False)
+        elif k == "receipts_store":
+            if v:
+                if not v.startswith("/") or "\x00" in v:
+                    raise ValueError("config key 'receipts_store' must be empty or an absolute path")
+                _check_safe_path(v, "receipts_store")
         elif k == "compiled_pack_dir":
             if v:
                 if not v.startswith("/") or "\x00" in v:
@@ -1113,6 +1122,51 @@ def amsi_enrich_verdict(v: dict, app_id: str) -> dict:
     return {**v, "amsi_result": res_code, "allowed": allowed, "app_id": app_id}
 
 
+_SCAN_RECEIPT = contextvars.ContextVar("wcos_scan_receipt", default=None)
+_BROKER_RECEIPT_LOCK = threading.Lock()
+
+
+def _load_broker_app_receipts():
+    path = os.path.join(HERE, "app_receipts.py")
+    spec = importlib.util.spec_from_file_location("_wcos_broker_app_receipts", path)
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load app receipts module")
+    mod = importlib.util.module_from_spec(spec)
+    # Compile from source so enabling receipts does not write bytecode beside the broker.
+    with open(path, "rb") as f:
+        source = f.read()
+    exec(compile(source, path, "exec"), mod.__dict__)
+    return mod
+
+
+def _remember_receipt_app(app_id: str) -> None:
+    ctx = _SCAN_RECEIPT.get()
+    if ctx is not None:
+        ctx["app_id"] = app_id
+        ctx["derived"] = True
+
+
+def _receipt_outcome(v) -> tuple:
+    """Map a broker verdict to a receipt outcome and a fixed summary without caller data."""
+    if not isinstance(v, dict):
+        return "denied", "Scan failed or could not be completed"
+    verdict = v.get("verdict")
+    if verdict == "malicious" or verdict == "suspicious":
+        return "denied", "Scan detected a threat"
+    if verdict == "clean":
+        if v.get("detections") or v.get("allowed") is False:
+            return "denied", "Scan failed or could not be completed"
+        reason = v.get("reason_code", "")
+        if reason == "excluded":
+            return "info", "Scan skipped because of an administrator exclusion"
+        if reason:
+            return "denied", "Scan failed or could not be completed"
+        if v.get("not_inspected"):
+            return "info", "Scan completed with some contents not inspected"
+        return "clean", "Scan found no threats"
+    return "denied", "Scan failed or could not be completed"
+
+
 # ----------------------------------------------------------------------------- service
 
 class SecurityService:
@@ -1140,6 +1194,8 @@ class SecurityService:
         self.bus = self.loop = None
         self.last_context: dict | None = None      # for tests: the context after the allow-list
         self.proc_root = PROC_ROOT                 # tests point this at a fake /proc tree
+        self._receipts_module = None
+        self.receipt_write_failures = 0
         self.last_scan: dict | None = None         # for tests: the last Scan record (derived app_id, ...)
         # Engine load state. 'ready' for the classic start() (engine loaded before the name is claimed);
         # start(background_engine=True) claims the name first and loads the engine on the worker thread:
@@ -1380,18 +1436,21 @@ class SecurityService:
         loop = asyncio.get_running_loop()
         try:
             cred = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
-            _pid, uid, _gid = struct.unpack("3i", cred)
+            pid, uid, _gid = struct.unpack("3i", cred)
             if uid not in (0, self.cfg.broker_uid):
                 conn.close()
                 return
-            await loop.run_in_executor(self.gate_pool, self._serve_gate_request_sync, conn)
+            if getattr(self.cfg, "receipts_store", ""):
+                await loop.run_in_executor(self.gate_pool, self._serve_gate_request_sync, conn, pid, True)
+            else:
+                await loop.run_in_executor(self.gate_pool, self._serve_gate_request_sync, conn)
         except Exception:
             try:
                 conn.close()
             except OSError:
                 pass
 
-    def _serve_gate_request_sync(self, conn: socket.socket) -> None:
+    def _serve_gate_request_sync(self, conn: socket.socket, peer_pid=None, record_receipt: bool = False) -> None:
         fds = []
         try:
             conn.setblocking(True)
@@ -1402,7 +1461,20 @@ class SecurityService:
                 return
             fd = fds[0]
             is_bg = bool(obj.get("bg"))
-            res = self._gate_scan_fd_sync(fd, is_bg)
+            if record_receipt:
+                try:
+                    app_id, _reason = lookup_app_id(peer_pid, self.proc_root)
+                except Exception:
+                    app_id = UNKNOWN
+                ctx = {"method": "gate-scan", "app_id": app_id, "derived": True, "pid": peer_pid}
+                try:
+                    res = self._gate_scan_fd_sync(fd, is_bg)
+                except Exception:
+                    self._write_scan_receipt(ctx, None)
+                    raise
+                self._write_scan_receipt(ctx, res)
+            else:
+                res = self._gate_scan_fd_sync(fd, is_bg)
             ipc.send_msg(conn, res)
         except (OSError, ipc.IpcError):
             pass
@@ -2012,9 +2084,94 @@ class SecurityService:
                 pass
         msg.unix_fds = []
 
+    def _begin_scan_receipt(self, handler):
+        store = getattr(self.cfg, "receipts_store", "")
+        if not store:
+            return None
+        for name, h in (("Scan", self._scan), ("ScanPath", self._scan_path),
+                        ("ScanMemfd", self._scan_memfd), ("ScanBuffer", self._scan_buffer)):
+            if handler == h:
+                return {"method": name, "app_id": UNKNOWN, "derived": False, "pid": None}
+        return None
+
+    def _write_scan_receipt(self, ctx: dict, verdict=None) -> None:
+        """Append one receipt. Never changes the scan result or the broker status."""
+        try:
+            store = getattr(self.cfg, "receipts_store", "")
+            if not store:
+                return
+            with _BROKER_RECEIPT_LOCK:
+                if self._receipts_module is None:
+                    self._receipts_module = _load_broker_app_receipts()
+                ar = self._receipts_module
+                app_id = ctx["app_id"]
+                if not ctx["derived"]:
+                    try:
+                        app_id, _reason = lookup_app_id(ctx["pid"], self.proc_root)
+                    except Exception:
+                        app_id = UNKNOWN
+                if not isinstance(app_id, str) or ar.scrub_text(app_id, max_len=ar.MAX_LABEL_LEN) != app_id:
+                    app_id = UNKNOWN
+                try:
+                    aid = ar.normalize_app_id(app_id)
+                except ValueError:
+                    aid = UNKNOWN
+
+                target = os.path.realpath(store)
+                protected = [self.config_path, self.cfg.hashes, self.cfg.alerts_log_path,
+                             self.alerts_log_path, self.record.path, self.cfg.gate_socket, *self.cfg.rules]
+                for other in protected:
+                    if not other:
+                        continue
+                    if target == os.path.realpath(other):
+                        raise ValueError("receipts store overlaps another broker file")
+                    if os.path.exists(store) and os.path.exists(other) and os.path.samefile(store, other):
+                        raise ValueError("receipts store overlaps another broker file")
+
+                path = ar.Path(store)
+                # Preserve a damaged store so the Security Center continues to report it as degraded.
+                for line in ar._read_lines_no_follow(path, max_bytes=ar.DEFAULT_MAX_BYTES):
+                    if ar.validate_receipt(ar._strict_json_loads(line.decode("utf-8"))):
+                        raise ValueError("receipts store is invalid")
+
+                outcome, summary = _receipt_outcome(verdict)
+                receipt = ar.build_receipt(
+                    app_id=aid,
+                    app_name=aid,
+                    event_type="scan_verdict",
+                    resource=ctx["method"],
+                    outcome=outcome,
+                    summary=summary,
+                )
+                ar.append_receipt(path, receipt)
+        except Exception:
+            self.receipt_write_failures = getattr(self, "receipt_write_failures", 0) + 1
+            try:
+                wb.log("RECEIPT write failed")
+            except Exception:
+                pass
+
+    def _finish_scan_receipt(self, ctx: dict, reply) -> None:
+        try:
+            verdict = None
+            if reply is not None and reply.message_type == MessageType.METHOD_RETURN:
+                verdict = {k: v.value for k, v in reply.body[0].items()}
+            self._write_scan_receipt(ctx, verdict)
+        except Exception:
+            pass
+
     async def _dispatch(self, msg, handler) -> None:
+        receipt_ctx = None
+        receipt_token = None
         try:
             try:
+                if getattr(self.cfg, "receipts_store", ""):
+                    try:
+                        receipt_ctx = self._begin_scan_receipt(handler)
+                        if receipt_ctx is not None:
+                            receipt_token = _SCAN_RECEIPT.set(receipt_ctx)
+                    except Exception:
+                        receipt_ctx = None
                 if handler == self._get_status:
                     uid, gids, pid = await self._peer(msg.sender)
                     if not (uid == 0 or gids & self.cfg.status_gids):
@@ -2022,6 +2179,8 @@ class SecurityService:
                         raise ScanError("AccessDenied", "caller may not read the status")
                 elif handler is not self._introspect:
                     uid, gids, pid = await self._peer(msg.sender)
+                    if receipt_ctx is not None:
+                        receipt_ctx["pid"] = pid
                     if not (uid == self.cfg.broker_uid or uid in self.cfg.allow_uids or gids & self.cfg.allow_gids):
                         self.stats["denied"] += 1
                         raise ScanError("AccessDenied", "caller is not on the allow-list")
@@ -2036,9 +2195,17 @@ class SecurityService:
             except Exception as e:      # never leak a traceback to the caller
                 print(f"wcos-dbus: internal error: {type(e).__name__}: {e}"[:300], file=sys.stderr)
                 reply = Message.new_error(msg, DBUS_ERR + "Failed", "internal error")
+            except asyncio.CancelledError:
+                if receipt_ctx is not None:
+                    self._finish_scan_receipt(receipt_ctx, None)
+                raise
+            if receipt_ctx is not None:
+                self._finish_scan_receipt(receipt_ctx, reply)
             if self.bus is not None and not (msg.flags & MessageFlag.NO_REPLY_EXPECTED):
                 self.bus.send(reply)
         finally:
+            if receipt_token is not None:
+                _SCAN_RECEIPT.reset(receipt_token)
             self._close_fds(msg)
 
     async def _peer(self, sender: str):
@@ -2097,6 +2264,7 @@ class SecurityService:
             app_id, app_reason = lookup_app_id(pid, self.proc_root)
         except Exception:
             app_id, app_reason = UNKNOWN, "error"
+        _remember_receipt_app(app_id)
         ctx = sanitize_context(ctx)
         self.last_context = ctx
         label = ctx.get("exe_path") or "fd"
@@ -2162,6 +2330,7 @@ class SecurityService:
             app_id, app_reason = lookup_app_id(pid, self.proc_root)
         except Exception:
             app_id, app_reason = UNKNOWN, "error"
+        _remember_receipt_app(app_id)
         ctx = sanitize_amsi_context(raw_ctx)
         self.last_context = ctx
         label = f"amsi:{ctx.get('content_name') or ctx.get('exe_path') or 'memfd'}"[:256]
@@ -2190,6 +2359,7 @@ class SecurityService:
             app_id, app_reason = lookup_app_id(pid, self.proc_root)
         except Exception:
             app_id, app_reason = UNKNOWN, "error"
+        _remember_receipt_app(app_id)
         ctx = sanitize_amsi_context(raw_ctx)
         self.last_context = ctx
         label = f"amsi:{ctx.get('content_name') or ctx.get('exe_path') or 'buffer'}"[:256]
