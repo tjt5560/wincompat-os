@@ -149,8 +149,16 @@ static void scrub_user_path_once(const char *in, char *out, size_t outsz)
             strncasecmp(p + 1, "root", 4) == 0 &&
             (p == in || !is_root_ident_char((unsigned char)p[-1]) || is_file_localhost_prefix(in, p)) &&
             is_root_after_boundary((unsigned char)p[5])) {
+            const char *q = p + 5;
+            if (*q == '/' || *q == '\\') {
+                q++;
+                while (*q && *q != '/' && *q != '\\' && *q != ' ' && *q != '\t' &&
+                       *q != ':' && *q != '"' && *q != '\'' && *q != ',' && *q != ';') {
+                    q++;
+                }
+            }
             for (size_t r = 0; r < rep_len && j + 1 < outsz; r++) out[j++] = rep[r];
-            p += 5;
+            p = q;
             continue;
         }
         if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' &&

@@ -65,6 +65,7 @@ REDACT_USER_CASES = (
 REDACT_ROOT_CASES = (
     r"/root\secret.txt",
     r"\root\secret.txt",
+    r"file:///root\secret.txt",
     r"file:///\root\secret.txt",
     r"file://localhost\root\secret.txt",
 )
@@ -133,6 +134,11 @@ class TestKernelLiteralBackslashUserPathPiiScrubNegativeContract(unittest.TestCa
                     ROOT_LEAK_RE.search(cleaned),
                     msg=f"{rel}: /root leaked for {sample!r} -> {cleaned!r}",
                 )
+                self.assertNotIn(
+                    "secret.txt",
+                    cleaned.lower(),
+                    msg=f"{rel}: trailing filename leaked for {sample!r} -> {cleaned!r}",
+                )
             for sample in PRESERVE_CASES:
                 cleaned = scrub(sample)
                 self.assertEqual(
@@ -178,6 +184,11 @@ class TestKernelLiteralBackslashUserPathPiiScrubNegativeContract(unittest.TestCa
                 self.assertIsNone(
                     ROOT_LEAK_RE.search(cleaned),
                     msg=f"{rel}: /root leaked for {sample!r} -> {cleaned!r}",
+                )
+                self.assertNotIn(
+                    "secret.txt",
+                    cleaned.lower(),
+                    msg=f"{rel}: trailing filename leaked for {sample!r} -> {cleaned!r}",
                 )
             for expected, got in zip(PRESERVE_CASES, outputs[n_user + n_root :]):
                 self.assertEqual(
@@ -244,6 +255,11 @@ int main(int argc, char **argv)
                 self.assertIsNone(
                     ROOT_LEAK_RE.search(cleaned),
                     msg=f"open_hook.c leaked /root for {sample!r} -> {cleaned!r}",
+                )
+                self.assertNotIn(
+                    "secret.txt",
+                    cleaned.lower(),
+                    msg=f"open_hook.c leaked trailing filename for {sample!r} -> {cleaned!r}",
                 )
             for expected, got in zip(PRESERVE_CASES, outputs[n_user + n_root :]):
                 self.assertEqual(
