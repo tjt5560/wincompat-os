@@ -10836,3 +10836,21 @@ timeout_sec = 120
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.staged-archive-show-saved-copy-integration-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/contracts/test_staged_archive_show_saved_copy_integration_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.ab-update-build-manifest-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_ab_update_build_manifest_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
