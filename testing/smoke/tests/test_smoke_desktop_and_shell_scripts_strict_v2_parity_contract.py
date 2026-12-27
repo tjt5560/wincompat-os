@@ -109,7 +109,6 @@ class SmokeDesktopAndShellScriptsStrictV2ParityContractTest(unittest.TestCase):
 
     def test_03_desktop_reference_sh_stripped_path_rootfs_boundary_and_clean_archive(self) -> None:
         src = (REPO / "testing/smoke/desktop_reference.sh").read_text(encoding="utf-8")
-        self.assertIn("/root(/|$)", src)
         start = src.index("_scrub_pii() {")
         end = src.index("\n}", start) + 2
         fn = src[start:end]
@@ -124,6 +123,19 @@ class SmokeDesktopAndShellScriptsStrictV2ParityContractTest(unittest.TestCase):
         self.assertIn("/rootfs-wine/ok", r.stdout)
         self.assertNotIn("alice", r.stdout)
         self.assertNotIn("/root/priv", r.stdout)
+        for boundary_sample, expected_output in (
+            ("/root", "/<user-dir>"),
+            ("/root: x", "/<user-dir>: x"),
+            ("%2Froot%2Fpriv", "/<user-dir>"),
+            ("/rootfs /root-name", "/rootfs /root-name"),
+        ):
+            boundary = subprocess.run(
+                ["/bin/bash", "-c", fn + '\n_scrub_pii "$1"', "_", boundary_sample],
+                env={"PATH": "", "HOME": "/nonexistent"},
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(boundary.returncode, 0, boundary.stderr)
+            self.assertEqual(boundary.stdout, expected_output)
 
         with tempfile.TemporaryDirectory(prefix="wcos-dref-") as td:
             root = pathlib.Path(td)

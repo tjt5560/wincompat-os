@@ -75,6 +75,18 @@ class ContractRegistrationTests(unittest.TestCase):
             timeout=30, check=False,
         )
 
+    def test_main_sets_private_umask(self) -> None:
+        import contextlib
+        import io
+
+        previous = os.umask(0o022)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                checker.main(["--root", str(ROOT), "--committed"])
+            self.assertEqual(os.umask(0o077), 0o077)
+        finally:
+            os.umask(previous)
+
     def test_current_repository_contracts_are_registered(self) -> None:
         result = checker.run_check(ROOT, committed=True)
         self.assertEqual(result["missing"], [])

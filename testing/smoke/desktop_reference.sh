@@ -84,7 +84,7 @@ _reject_unsafe_path() {
   local collapsed="$norm_p"
   while [[ "$collapsed" == //* ]]; do collapsed="/${collapsed#//}"; done
   case "$collapsed" in
-    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) _die_usage "$label: /dev, /proc, and /sys paths are refused ($p)" ;;
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) _die_usage "$label: virtual filesystem path is forbidden; /dev, /proc, and /sys paths are refused ($p)" ;;
   esac
   case "/$norm_p/" in
     */../*) _die_usage "$label: parent traversal ('..') is forbidden" ;;

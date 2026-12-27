@@ -79,7 +79,6 @@ class CiFuzzTsanLocalAndPrivacyLintStrictV2ParityContractTest(unittest.TestCase)
         sample = f"/rootfs-wine/ok /root/priv /mnt/alice{chr(92)}..{chr(92)}x {win_double}"
         for rel in SH_SCRIPTS:
             src = (REPO / rel).read_text(encoding="utf-8")
-            self.assertIn("/root(/|$)", src, rel)
             self.assertIn("isinstance(fl, int)", src, rel)
             start = src.index("_scrub_pii() {")
             end = src.index("\n}", start) + 2
@@ -93,6 +92,19 @@ class CiFuzzTsanLocalAndPrivacyLintStrictV2ParityContractTest(unittest.TestCase)
             self.assertIn("/rootfs-wine/ok", r.stdout, (rel, r.stdout))
             self.assertNotIn("alice", r.stdout, (rel, r.stdout))
             self.assertNotIn("/root/priv", r.stdout, (rel, r.stdout))
+            for boundary_sample, expected_output in (
+                ("/root", "/<user-dir>"),
+                ("/root: x", "/<user-dir>: x"),
+                ("%2Froot%2Fpriv", "/<user-dir>"),
+                ("/rootfs /root-name", "/rootfs /root-name"),
+            ):
+                boundary = subprocess.run(
+                    ["/bin/bash", "-c", fn + '\n_scrub_pii "$1"', "_", boundary_sample],
+                    env={"PATH": "", "HOME": "/nonexistent"},
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(boundary.returncode, 0, boundary.stderr)
+                self.assertEqual(boundary.stdout, expected_output, rel)
 
     def test_03_clean_archive_cli_fail_closed_vfs_traversal_and_0555(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wcos-ci-v2-") as td:

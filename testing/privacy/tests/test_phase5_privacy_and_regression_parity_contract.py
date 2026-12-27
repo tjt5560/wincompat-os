@@ -36,7 +36,7 @@ FORBIDDEN_HOST_PATTERNS = (
     re.compile(r"/workspace/" + "wincompat-os", re.IGNORECASE),
     # Match real Windows user paths (excluding Wine guest C:\users\wcos-app\)
     re.compile(r"C:\\Users\\(?!wcos-app\\)", re.IGNORECASE),
-    re.compile(r"C:/Users/(?!wcos-app/)", re.IGNORECASE),
+    re.compile("C:" + "/Users/" + r"(?!wcos-app/)", re.IGNORECASE),
 )
 
 

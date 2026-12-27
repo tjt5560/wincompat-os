@@ -230,8 +230,13 @@ class WcosSystemCheckE2EContractTest(unittest.TestCase):
             root = Path(td)
             fake_rootfs = root / "rootfs"
             fake_rootfs.mkdir()
+            stage_kernel = root / "staging-kernel"
+            stage_kernel.write_bytes(b"synthetic kernel")
+            stage_env = os.environ.copy()
+            stage_env["KERNEL"] = str(stage_kernel)
             stage_res = subprocess.run(
                 [str(BUILD_IMAGE), "--stage-system-check-only", str(fake_rootfs)],
+                env=stage_env,
                 capture_output=True,
                 text=True,
                 check=False,

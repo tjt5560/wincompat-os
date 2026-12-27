@@ -18,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -134,14 +135,46 @@ class DecisionsReviewsResearchAndEvidenceManifestsParityContract(unittest.TestCa
         self._assert_md_docs_clean(docs)
 
     def test_testing_evidence_sha256_manifests_cryptographic_integrity(self) -> None:
-        actual_manifests = sorted(p.name for p in EVIDENCE_DIR.glob("*.sha256"))
-        for expected in EXPECTED_EVIDENCE_MANIFESTS:
+        # Historical run evidence is intentionally git-ignored. A clean checkout
+        # has no evidence directory; a present directory must still be complete.
+        if not EVIDENCE_DIR.exists() and not EVIDENCE_DIR.is_symlink():
+            self.skipTest("local git-ignored testing/evidence/ is not present")
+        self._verify_evidence_manifests(EVIDENCE_DIR, EXPECTED_EVIDENCE_MANIFESTS, 141)
+
+    def test_synthetic_evidence_manifests_detect_tampering_and_missing_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            evidence = Path(td)
+            bundle = evidence / "synthetic-run"
+            bundle.mkdir()
+            target = bundle / "report.txt"
+            target.write_bytes(b"synthetic evidence\n")
+            manifest = evidence / "synthetic-run.sha256"
+            digest = hashlib.sha256(target.read_bytes()).hexdigest()
+            manifest.write_text(f"{digest}  report.txt\n", encoding="utf-8")
+            expected = ("synthetic-run.sha256",)
+            self._verify_evidence_manifests(evidence, expected, 1)
+
+            target.write_bytes(b"changed evidence\n")
+            with self.assertRaisesRegex(AssertionError, "SHA-256 mismatch"):
+                self._verify_evidence_manifests(evidence, expected, 1)
+
+            target.unlink()
+            with self.assertRaisesRegex(AssertionError, "Missing evidence file"):
+                self._verify_evidence_manifests(evidence, expected, 1)
+
+            manifest.unlink()
+            with self.assertRaisesRegex(AssertionError, "Missing evidence manifest"):
+                self._verify_evidence_manifests(evidence, expected, 1)
+
+    def _verify_evidence_manifests(self, evidence_dir: Path, expected_manifests: tuple[str, ...], minimum: int) -> None:
+        actual_manifests = sorted(p.name for p in evidence_dir.glob("*.sha256"))
+        for expected in expected_manifests:
             self.assertIn(expected, actual_manifests, f"Missing evidence manifest: {expected}")
 
         total_verified = 0
         for manifest_name in actual_manifests:
-            manifest = EVIDENCE_DIR / manifest_name
-            bundle_dir = EVIDENCE_DIR / manifest.stem
+            manifest = evidence_dir / manifest_name
+            bundle_dir = evidence_dir / manifest.stem
             self.assertTrue(bundle_dir.is_dir(), f"Missing evidence bundle dir for {manifest_name}")
 
             lines = [l.strip() for l in manifest.read_text(encoding="utf-8").splitlines() if l.strip()]
@@ -154,12 +187,12 @@ class DecisionsReviewsResearchAndEvidenceManifestsParityContract(unittest.TestCa
                 self.assertRegex(digest, HEX64_RE, f"Invalid SHA-256 digest in {manifest_name}:{lineno}")
 
                 target = (
-                    (EVIDENCE_DIR / rel).resolve()
+                    (evidence_dir / rel).resolve()
                     if rel.startswith(manifest.stem + "/")
                     else (bundle_dir / rel).resolve()
                 )
                 self.assertTrue(
-                    str(target).startswith(str(EVIDENCE_DIR.resolve()) + os.sep),
+                    str(target).startswith(str(evidence_dir.resolve()) + os.sep),
                     f"Manifest path escapes testing/evidence/: {manifest_name}:{lineno} -> {rel}",
                 )
                 self.assertTrue(target.is_file(), f"Missing evidence file {rel} referenced by {manifest_name}:{lineno}")
@@ -171,7 +204,7 @@ class DecisionsReviewsResearchAndEvidenceManifestsParityContract(unittest.TestCa
                 )
                 total_verified += 1
 
-        self.assertGreaterEqual(total_verified, 141, "Expected >=141 verified evidence SHA-256 digests")
+        self.assertGreaterEqual(total_verified, minimum, f"Expected >={minimum} verified evidence SHA-256 digests")
 
 
 if __name__ == "__main__":

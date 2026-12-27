@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import os
 import posixpath
 import shlex
 import subprocess
@@ -188,6 +189,7 @@ def run_check(root: Path, rev: str = "HEAD", committed: bool = False) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=ROOT, help="repository root")
     parser.add_argument("--rev", default="HEAD", help="git revision whose committed files are checked")

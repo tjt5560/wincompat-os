@@ -48,6 +48,16 @@ EXPECTED_HW_REPORT_FILES: tuple[tuple[str, Path, int], ...] = (
 
 
 class LiveIsoRuntimeStagingManifestStrictParityContractTest(unittest.TestCase):
+    def _synthetic_kernel_env(self, td: Path) -> dict[str, str]:
+        # Keep the synthetic kernel outside the staged root filesystem.
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        kernel = Path(holder.name) / "bzImage-wcos"
+        kernel.write_bytes(b"synthetic kernel")
+        env = os.environ.copy()
+        env["KERNEL"] = str(kernel)
+        return env
+
     def _assert_staged_files(
         self,
         root: Path,
@@ -74,6 +84,7 @@ class LiveIsoRuntimeStagingManifestStrictParityContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             res = subprocess.run(
                 ["bash", str(BUILD_IMAGE), "--stage-system-check-only", td],
+                env=self._synthetic_kernel_env(Path(td)),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -87,6 +98,7 @@ class LiveIsoRuntimeStagingManifestStrictParityContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             res = subprocess.run(
                 ["bash", str(BUILD_IMAGE), "--stage-hw-report-only", td],
+                env=self._synthetic_kernel_env(Path(td)),
                 capture_output=True,
                 text=True,
                 check=False,

@@ -7371,6 +7371,7 @@ timeout = 30
 [[test]]
 name = "shell.shell-error-scrubbing-and-fail-closed-io-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_error_scrubbing_and_fail_closed_io_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -7379,6 +7380,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.compat-clean-archive-and-readonly-live-usb-e2e-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_clean_archive_and_readonly_live_usb_e2e_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -7387,6 +7389,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.minipc-and-preview-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/preview/tests/test_minipc_and_preview_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7395,6 +7398,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.smoke-desktop-and-shell-harness-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_smoke_desktop_and_shell_harness_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -7403,6 +7407,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.systemd-image-shell-scripts-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_systemd_image_shell_scripts_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7411,6 +7416,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.firewall-and-guest-scripts-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/firewall/tests/test_firewall_and_guest_scripts_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -7419,6 +7425,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.session-and-state-load-baremetal-fail-closed-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_session_and_state_load_baremetal_fail_closed_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -7427,6 +7434,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.launcher-desktop-and-gate-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_launcher_desktop_and_gate_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -7435,6 +7443,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.systemd-image-remaining-and-open-hook-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_systemd_image_remaining_and_open_hook_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7443,6 +7452,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.smoke-guest-and-reference-scripts-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_smoke_guest_and_reference_scripts_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -7451,6 +7461,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.hwcheck-ab-hwreport-sleep-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_hwcheck_ab_hwreport_sleep_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7459,6 +7470,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.shell-seven-modules-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_seven_modules_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -7467,6 +7479,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.apps-core-and-scripts-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_apps_core_and_scripts_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -7475,6 +7488,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.boot-scripts-strict-v2-baremetal-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_boot_scripts_strict_v2_baremetal_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7483,6 +7497,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.systemd-image-helpers-and-wrappers-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_systemd_image_helpers_and_wrappers_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7491,6 +7506,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.core-scanner-runtime-and-trust-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_core_scanner_runtime_and_trust_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -7499,6 +7515,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.ci-appdb-docs-hooks-and-shell-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_ci_appdb_docs_hooks_and_shell_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -7507,6 +7524,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.launcher-six-modules-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_launcher_six_modules_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -7515,6 +7533,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.boot-remaining-and-guest-scripts-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_boot_remaining_and_guest_scripts_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7523,6 +7542,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.offline-quarantine-sandbox-audit-status-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_offline_quarantine_sandbox_audit_status_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -7531,6 +7551,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.shell-seven-v2-modules-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_seven_v2_modules_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -7539,6 +7560,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.ci-fuzz-tsan-local-and-privacy-lint-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_ci_fuzz_tsan_local_and_privacy_lint_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -7547,6 +7569,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.baseline-config-and-sysext-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/baseline/tests/test_baseline_config_and_sysext_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7555,6 +7578,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.shell-seven-v2-batch2-modules-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_seven_v2_batch2_modules_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -7563,6 +7587,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.smoke-core-signoff-quiet-and-trend-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_smoke_core_signoff_quiet_and_trend_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -7571,6 +7596,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.apps-six-modules-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_apps_six_modules_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -7579,6 +7605,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.env-dbus-defs-update-extras-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_env_dbus_defs_update_extras_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -7587,6 +7614,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.ci-phase5-6-7-and-preview-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/phase7/tests/test_ci_phase5_6_7_and_preview_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -7595,6 +7623,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.minipc-and-preview-scripts-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/preview/tests/test_minipc_and_preview_scripts_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7603,6 +7632,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.shell-seven-v2-batch3-modules-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_seven_v2_batch3_modules_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -7611,6 +7641,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.apps-batch2-six-modules-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_apps_batch2_six_modules_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -7619,6 +7650,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.systemd-image-remaining-six-scripts-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_systemd_image_remaining_six_scripts_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7627,6 +7659,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.systemd-image-six-scripts-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_systemd_image_six_scripts_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7635,6 +7668,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.ab-amsi-perms-receipts-archive-behavioural-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_ab_amsi_perms_receipts_archive_behavioural_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -7643,6 +7677,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.smoke-desktop-and-shell-scripts-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_smoke_desktop_and_shell_scripts_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -7651,6 +7686,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.apps-batch3-six-modules-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_apps_batch3_six_modules_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -7659,6 +7695,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.systemd-image-py-and-open-hook-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_systemd_image_py_and_open_hook_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7667,6 +7704,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.archive-crash-disposable-engine-event-guest-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_archive_crash_disposable_engine_event_guest_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -7675,6 +7713,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.shell-seven-v2-batch4-modules-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_seven_v2_batch4_modules_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -7683,6 +7722,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.smoke-guest-seven-scripts-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_smoke_guest_seven_scripts_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -7691,6 +7731,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.ticker-and-systemd-units-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_ticker_and_systemd_units_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7699,6 +7740,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.defs-ipc-license-liveusb-nearby-phone-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_defs_ipc_license_liveusb_nearby_phone_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -7707,6 +7749,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.apps-final-five-modules-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_apps_final_five_modules_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -7715,6 +7758,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.kconfig-baremetal-integrity-and-merge-conflict-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/config/tests/test_kconfig_baremetal_integrity_and_merge_conflict_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7723,6 +7767,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.shell-seven-v2-batch5-modules-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_seven_v2_batch5_modules_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -7731,6 +7776,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.strict-v2-and-baremetal-contract-inventory-registration"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_strict_v2_and_baremetal_contract_inventory_registration.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -7739,6 +7785,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.sysext-and-minipc-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/sysext/tests/test_sysext_and_minipc_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7747,6 +7794,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.installer-phase5-and-firewall-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_installer_phase5_and_firewall_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -7755,6 +7803,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.shell-seven-v2-batch6-modules-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_seven_v2_batch6_modules_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -7763,6 +7812,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.suite-toml-and-smoke-offline-hygiene-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_suite_toml_and_smoke_offline_hygiene_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -7771,6 +7821,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.peloader-and-wcos-hung-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_peloader_and_wcos_hung_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -7779,6 +7830,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.kernel-repo-wide-strict-v2-closure-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_kernel_repo_wide_strict_v2_closure_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7787,6 +7839,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.launcher-remaining-and-child-start-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_launcher_remaining_and_child_start_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -7795,6 +7848,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.shell-seven-v2-batch7-modules-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_seven_v2_batch7_modules_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -7803,6 +7857,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.firewall-guest-scripts-and-fwprobe-strict-v2-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/firewall/tests/test_firewall_guest_scripts_and_fwprobe_strict_v2_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -7811,6 +7866,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.testing-repo-wide-strict-v2-closure-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_testing_repo_wide_strict_v2_closure_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -7819,6 +7875,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.compat-repo-wide-strict-v2-closure-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_repo_wide_strict_v2_closure_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -7827,6 +7884,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.kconfig-hardware-matrix-and-verity-sig-integrity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/config/tests/test_kconfig_hardware_matrix_and_verity_sig_integrity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7835,6 +7893,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.shell-seven-v2-batch8-modules-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_seven_v2_batch8_modules_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -7843,6 +7902,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.security-repo-wide-strict-v2-closure-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_repo_wide_strict_v2_closure_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -7851,6 +7911,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.makefile-workflows-and-suite-toml-ci-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_makefile_workflows_and_suite_toml_ci_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -7859,6 +7920,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.cross-component-security-policy-and-zero-telemetry-audit-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_cross_component_security_policy_and_zero_telemetry_audit_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -7867,6 +7929,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.preview-release-bundle-and-launcher-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/preview/tests/test_preview_release_bundle_and_launcher_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7875,6 +7938,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.corpus-appdb-docs-and-launcher-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_corpus_appdb_docs_and_launcher_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -7883,6 +7947,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.shell-seven-v2-batch9-modules-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_seven_v2_batch9_modules_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -7891,6 +7956,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.phase6-phase7-signoff-evidence-and-privacy-reproducibility-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/phase7/tests/test_phase6_phase7_signoff_evidence_and_privacy_reproducibility_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -7899,6 +7965,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.boot-initramfs-live-iso-and-docs-kernel-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_boot_initramfs_live_iso_and_docs_kernel_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7907,6 +7974,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.firewall-quarantine-and-archive-scan-fail-closed-boundary-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/firewall/tests/test_firewall_quarantine_and_archive_scan_fail_closed_boundary_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -7915,6 +7983,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.peloader-and-launcher-boundary-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_peloader_and_launcher_boundary_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -7923,6 +7992,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.shell-eight-v2-batch10-modules-baremetal-strict-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_eight_v2_batch10_modules_baremetal_strict_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -7931,6 +8001,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.hooks-contracts-appdb-phase5-and-preview-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/contracts/test_hooks_contracts_appdb_phase5_and_preview_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -7939,6 +8010,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.desktop-gate-installer-and-manifests-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_desktop_gate_installer_and_manifests_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -7947,6 +8019,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.minipc-and-sysext-launcher-bundle-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/minipc/tests/test_minipc_and_sysext_launcher_bundle_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -7955,6 +8028,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.shell-session-and-docs-shell-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_shell_session_and_docs_shell_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -7963,6 +8037,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.dbus-systemd-and-rules-policy-hardening-integrity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_dbus_systemd_and_rules_policy_hardening_integrity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -7971,6 +8046,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.regression-rust-docs-and-smoke-subdirs-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_regression_rust_docs_and_smoke_subdirs_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -7979,6 +8055,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.cargo-mockup-and-spike-offline-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_cargo_mockup_and_spike_offline_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -7987,6 +8064,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.helpers-fixtures-guest-hung-and-peloader-tools-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_helpers_fixtures_guest_hung_and_peloader_tools_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -7995,6 +8073,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.baseline-udev-and-open-hook-compare-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_baseline_udev_and_open_hook_compare_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8003,6 +8082,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.rust-verifier-guest-and-firewall-examples-offline-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_rust_verifier_guest_and_firewall_examples_offline_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8011,6 +8091,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.ci-container-phase6-phase7-and-privacy-gates-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_ci_container_phase6_phase7_and_privacy_gates_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8019,6 +8100,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.launcher-entrypoints-and-peloader-src-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_launcher_entrypoints_and_peloader_src_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8027,6 +8109,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.boot-and-systemd-image-subdirs-offline-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_boot_and_systemd_image_subdirs_offline_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8035,6 +8118,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.native-manifest-notices-and-session-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_shell_native_manifest_notices_and_session_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8043,6 +8127,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.core-modules-firewall-and-docs-security-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_core_modules_firewall_and_docs_security_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8051,6 +8136,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.makefile-workflows-ci-devex-and-tools-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_makefile_workflows_ci_devex_and_tools_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8059,6 +8145,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.docs-compat-and-apps-cross-reference-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_docs_compat_and_apps_cross_reference_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8067,6 +8154,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.p7-drv-kconfig-preview-and-docs-kernel-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/config/tests/test_p7_drv_kconfig_preview_and_docs_kernel_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8075,6 +8163,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.desktop-assets-launchers-labwc-graphics-and-design-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_desktop_assets_launchers_labwc_graphics_and_design_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8083,6 +8172,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.release-gate-contracts-gitleaks-and-legal-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_release_gate_contracts_gitleaks_and_legal_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8091,6 +8181,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.sysext-m1-spec-and-phase1-closeout-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/sysext/tests/test_sysext_m1_spec_and_phase1_closeout_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8099,6 +8190,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.license-cleanroom-allowlist-and-spec-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_license_cleanroom_allowlist_and_spec_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8107,6 +8199,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.shell-m1-spec-design-notes-and-native-src-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_shell_m1_spec_design_notes_and_native_src_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8115,6 +8208,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.top-level-adr-roadmap-and-testing-docs-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/docs/test_top_level_adr_roadmap_and_testing_docs_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8123,6 +8217,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.m1-spec-and-compat-tests-spdx-syntax-and-hygiene-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_m1_spec_and_compat_tests_spdx_syntax_and_hygiene_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8131,6 +8226,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.rust-verifier-tree-and-security-references-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_rust_verifier_tree_and_security_references_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8139,6 +8235,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.decisions-reviews-research-and-evidence-manifests-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/docs/test_decisions_reviews_research_and_evidence_manifests_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8147,6 +8244,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.apps-runtime-and-launcher-python-parity-and-hygiene-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_apps_runtime_and_launcher_python_parity_and_hygiene_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8155,6 +8253,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.minipc-and-pc-runner-docs-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/minipc/tests/test_minipc_and_pc_runner_docs_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8163,6 +8262,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.docs-shell-ux-lessons-and-shell-tests-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_docs_shell_ux_lessons_and_shell_tests_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8171,6 +8271,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.regression-contracts-ci-and-hooks-docs-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/docs/test_regression_contracts_ci_and_hooks_docs_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8179,6 +8280,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.docs-compat-and-peloader-readme-spdx-and-hygiene-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/tests/test_docs_compat_and_peloader_readme_spdx_and_hygiene_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8187,6 +8289,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.boot-baseline-and-systemd-image-docs-spdx-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_boot_baseline_and_systemd_image_docs_spdx_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8195,6 +8298,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.docs-security-firewall-readme-and-legal-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/firewall/tests/test_docs_security_firewall_readme_and_legal_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8203,6 +8307,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.shell-spike-mockup-and-design-spdx-and-hygiene-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_shell_spike_mockup_and_design_spdx_and_hygiene_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8211,6 +8316,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.apps-manifests-and-peloader-fixtures-provenance-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/tests/test_apps_manifests_and_peloader_fixtures_provenance_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8219,6 +8325,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.systemd-image-subdirs-pins-json-and-udev-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_systemd_image_subdirs_pins_json_and_udev_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8227,6 +8334,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.scanner-docs-verdict-schema-golden-nft-and-gitignore-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_scanner_docs_verdict_schema_golden_nft_and_gitignore_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8235,6 +8343,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.session-readme-app-data-and-protocol-xml-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_session_readme_app_data_and_protocol_xml_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8243,6 +8352,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.requirements-corpus-and-phase7-signoff-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_requirements_corpus_and_phase7_signoff_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8251,6 +8361,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.compat-json-corpus-terms-and-triage-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_json_corpus_terms_and_triage_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8259,6 +8370,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.sysext-minipc-and-systemd-image-python-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_sysext_minipc_and_systemd_image_python_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8267,6 +8379,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.gitignore-fuzz-corpus-and-golden-nft-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/rust-verifier/tests/test_gitignore_fuzz_corpus_and_golden_nft_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8275,6 +8388,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.wallpapers-metadata-and-theme-references-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_wallpapers_metadata_and_theme_references_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8283,6 +8397,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.root-gitignore-makefile-ci-and-ops-docs-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_root_gitignore_makefile_ci_and_ops_docs_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8291,6 +8406,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.baseline-and-boot-guest-spdx-offline-nonroot-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/baseline/tests/test_baseline_and_boot_guest_spdx_offline_nonroot_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8299,6 +8415,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.dbus-rules-and-systemd-units-spdx-schema-and-sandbox-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_dbus_rules_and_systemd_units_spdx_schema_and_sandbox_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8307,6 +8424,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.hooks-rust-deny-and-preview-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_hooks_rust_deny_and_preview_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8315,6 +8433,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.launcher-guest-units-and-hung-c-hardening-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_launcher_guest_units_and_hung_c_hardening_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8323,6 +8442,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.cargo-vendor-and-native-test-helpers-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_cargo_vendor_and_native_test_helpers_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8331,6 +8451,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.smoke-subdirs-and-testing-docs-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_smoke_subdirs_and_testing_docs_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8339,6 +8460,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.peloader-src-tools-and-apps-helpers-hygiene-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_peloader_src_tools_and_apps_helpers_hygiene_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8347,6 +8469,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.minipc-and-boot-scripts-spdx-offline-nonroot-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_minipc_and_boot_scripts_spdx_offline_nonroot_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8355,6 +8478,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.firewall-guest-examples-and-rust-verifier-tools-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/firewall/tests/test_firewall_guest_examples_and_rust_verifier_tools_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8363,6 +8487,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.build-rs-docs-and-session-labwc-applications-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_build_rs_docs_and_session_labwc_applications_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8371,6 +8496,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.appdb-container-and-contracts-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_appdb_container_and_contracts_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8379,6 +8505,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.desktop-gate-installer-and-fixtures-hardening-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_desktop_gate_installer_and_fixtures_hardening_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8387,6 +8514,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.config-fragments-and-preview-scripts-spdx-merge-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/config/tests/test_config_fragments_and_preview_scripts_spdx_merge_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8395,6 +8523,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.scanner-guest-suites-spdx-units-and-offline-privacy-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_scanner_guest_suites_spdx_units_and_offline_privacy_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8403,6 +8532,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.mockup-and-spike-offline-self-containment-and-hygiene-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/spike/tests/test_mockup_and_spike_offline_self_containment_and_hygiene_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8411,6 +8541,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.baseline-and-sysext-spdx-offline-nonroot-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/baseline/tests/test_baseline_and_sysext_spdx_offline_nonroot_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8419,6 +8550,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.phase5-privacy-and-regression-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/privacy/tests/test_phase5_privacy_and_regression_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8427,6 +8559,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.manifests-and-peloader-fixtures-hygiene-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_manifests_and_peloader_fixtures_hygiene_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8435,6 +8568,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.specs-packaging-and-guest-sec3-selfcheck-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_specs_packaging_and_guest_sec3_selfcheck_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8443,6 +8577,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.spike-sources-protocols-and-mockup-baseline-pngs-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/spike/tests/test_spike_sources_protocols_and_mockup_baseline_pngs_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8451,6 +8586,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.docs-compat-spdx-links-corpus-and-offline-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/tests/test_docs_compat_spdx_links_corpus_and_offline_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8459,6 +8595,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.smoke-runners-and-phase6-phase7-scripts-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_smoke_runners_and_phase6_phase7_scripts_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8467,6 +8604,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.kernel-drivers-graphics-docs-and-hw-sysext-cross-check-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/config/tests/test_kernel_drivers_graphics_docs_and_hw_sysext_cross_check_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8475,6 +8613,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.docs-security-and-contracts-spdx-links-and-defaults-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_docs_security_and_contracts_spdx_links_and_defaults_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8483,6 +8622,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.docs-shell-and-spike-results-artifacts-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/spike/tests/test_docs_shell_and_spike_results_artifacts_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8491,6 +8631,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.pc-runner-hooks-preview-rust-deny-and-tooling-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_pc_runner_hooks_preview_rust_deny_and_tooling_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8499,6 +8640,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.m1-spec-apps-scripts-and-launcher-entrypoints-hygiene-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_m1_spec_apps_scripts_and_launcher_entrypoints_hygiene_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8507,6 +8649,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.boot-guest-and-systemd-image-runners-spdx-offline-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_boot_guest_and_systemd_image_runners_spdx_offline_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8515,6 +8658,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.scanner-proto-modules-and-rust-fuzz-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_scanner_proto_modules_and_rust_fuzz_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8523,6 +8667,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.design-wallpapers-session-docs-and-ux-lessons-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/session/tests/test_design_wallpapers_session_docs_and_ux_lessons_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8531,6 +8676,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.apps-top-level-modules-data-and-adr0002-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_apps_top_level_modules_data_and_adr0002_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8539,6 +8685,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.kernel-specs-preview-and-adrs-0001-0004-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/preview/tests/test_kernel_specs_preview_and_adrs_0001_0004_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8547,6 +8694,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.root-governance-ci-and-decisions-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_root_governance_ci_and_decisions_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8555,6 +8703,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.m1-spec-adr0003-and-native-cargo-offline-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_m1_spec_adr0003_and_native_cargo_offline_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8563,6 +8712,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.rust-verifier-config-design-adr0005-and-design-notes-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/rust-verifier/tests/test_rust_verifier_config_design_adr0005_and_design_notes_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8571,6 +8721,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.docs-governance-research-and-roadmap-parity-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_docs_governance_research_and_roadmap_parity_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8579,6 +8730,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.peloader-fail-closed-negative-edge-cases-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_peloader_fail_closed_negative_edge_cases_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8587,6 +8739,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.kconfig-deterministic-merge-and-security-collision-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/config/tests/test_kconfig_deterministic_merge_and_security_collision_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8595,6 +8748,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.theme-accessibility-wcag-wallpaper-and-config-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_theme_accessibility_wcag_wallpaper_and_config_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8603,6 +8757,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.archive-scan-and-firewall-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_archive_scan_and_firewall_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8611,6 +8766,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.file-manager-modules-safety-traversal-and-panic-free-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_file_manager_modules_safety_traversal_and_panic_free_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8619,6 +8775,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.change-ships-test-and-pc-queue-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_change_ships_test_and_pc_queue_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8627,6 +8784,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.compat-gate-and-prefix-undo-fail-closed-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_gate_and_prefix_undo_fail_closed_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8635,6 +8793,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.ab-rollback-and-verity-sig-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_ab_rollback_and_verity_sig_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8643,6 +8802,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.definitions-and-ab-slot-policy-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_definitions_and_ab_slot_policy_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8651,6 +8811,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.app-installer-and-setup-manifest-fail-closed-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_app_installer_and_setup_manifest_fail_closed_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8659,6 +8820,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.privacy-lint-and-commit-guard-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_privacy_lint_and_commit_guard_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8667,6 +8829,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.gpu-sysext-and-file-history-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_gpu_sysext_and_file_history_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8675,6 +8838,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.security-and-oobe-modules-safety-sanitization-and-panic-free-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_security_and_oobe_modules_safety_sanitization_and_panic_free_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8683,6 +8847,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.quarantine-and-open-gate-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_quarantine_and_open_gate_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8691,6 +8856,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.image-contents-and-docs-consistency-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_image_contents_and_docs_consistency_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8699,6 +8865,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.firstboot-migrate-and-profile-bridge-fail-closed-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_firstboot_migrate_and_profile_bridge_fail_closed_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8707,6 +8874,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.live-persistence-and-system-check-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_live_persistence_and_system_check_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8715,6 +8883,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.installer-verify-and-security-gate-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_installer_verify_and_security_gate_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8723,6 +8892,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.system-check-hwcheck-compat-and-phone-link-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_system_check_hwcheck_compat_and_phone_link_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8731,6 +8901,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.rust-check-and-hypothesis-check-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_rust_check_and_hypothesis_check_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8739,6 +8910,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.hwcheck-hw-report-and-sleep-check-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_hwcheck_hw_report_and_sleep_check_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8747,6 +8919,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.apps-audio-tiling-capture-clipboard-color-picker-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_apps_audio_tiling_capture_clipboard_color_picker_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8755,6 +8928,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.compat-report-and-system-check-fail-closed-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_report_and_system_check_fail_closed_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8763,6 +8937,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.app-permissions-and-receipts-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_app_permissions_and_receipts_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8771,6 +8946,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.smoke-and-trend-report-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_smoke_and_trend_report_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8779,6 +8955,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.crash-explainer-and-feedback-triage-fail-closed-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_crash_explainer_and_feedback_triage_fail_closed_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8787,6 +8964,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.display-caps-build-manifest-and-stage-firmware-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_display_caps_build_manifest_and_stage_firmware_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8795,6 +8973,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.zones-corners-night-light-pinned-quick-look-search-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_zones_corners_night_light_pinned_quick_look_search_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8803,6 +8982,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.behavioural-and-precompiled-rules-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_behavioural_and_precompiled_rules_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8811,6 +8991,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.appdb-phase7-signoff-and-corpus-signoff-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_appdb_phase7_signoff_and_corpus_signoff_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -8819,6 +9000,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.desktops-overview-windows-shortcuts-controller-files-polish-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_desktops_overview_windows_shortcuts_controller_files_polish_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8827,6 +9009,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.desktop-metadata-compat-profile-and-gen-compat-center-fail-closed-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_desktop_metadata_compat_profile_and_gen_compat_center_fail_closed_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8835,6 +9018,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.host-watch-status-gids-and-stall-watch-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_host_watch_status_gids_and_stall_watch_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8843,6 +9027,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.crash-rollback-disposable-sandbox-and-nearby-drop-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_crash_rollback_disposable_sandbox_and_nearby_drop_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8851,6 +9036,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.address-center-explorer-geometry-notice-ready-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_address_center_explorer_geometry_notice_ready_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8859,6 +9045,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.compat-cli-demo-smoke-plan-and-wcos-d3d-fail-closed-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_cli_demo_smoke_plan_and_wcos_d3d_fail_closed_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8867,6 +9054,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.verify-config-make-bundle-and-hwcheck-test-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_verify_config_make_bundle_and_hwcheck_test_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8875,6 +9063,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.amsi-stub-event-consumer-and-guest-session-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_amsi_stub_event_consumer_and_guest_session_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8883,6 +9072,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.launcher-hardening"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_launcher_hardening.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8891,6 +9081,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.systemd-image.bless-unit"
 cmd = "python3 -W error::ResourceWarning kernel/systemd-image/tests/test_bless.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["0 failed"]
@@ -8899,6 +9090,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.scroll-timing-toplevels-tray-and-tray-flyout-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_scroll_timing_toplevels_tray_and_tray_flyout_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8907,6 +9099,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.phase5-compat-preflight-wcos-scan-and-corpus-coverage-fail-closed-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_phase5_compat_preflight_wcos_scan_and_corpus_coverage_fail_closed_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8915,6 +9108,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.boot-test-run-qemu-and-wine-boot-test-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_boot_test_run_qemu_and_wine_boot_test_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8923,6 +9117,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.license-inventory-phone-link-and-privacy-indicators-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_license_inventory_phone_link_and_privacy_indicators_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8931,6 +9126,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.guest-desktop-installer-gate-and-watch-opens-fail-closed-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_guest_desktop_installer_gate_and_watch_opens_fail_closed_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8939,6 +9135,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.build-initramfs-build-rootfs-and-install-guest-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_build_initramfs_build_rootfs_and_install_guest_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8947,6 +9144,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.phase5-security-verify-wcos-broker-and-sandbox-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_phase5_security_verify_wcos_broker_and_sandbox_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8955,6 +9153,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.mockup-and-spike-harness-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_mockup_and_spike_harness_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8963,6 +9162,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.fetch-apps-and-overlay-boot-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/tests/test_fetch_apps_and_overlay_boot_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -8971,6 +9171,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.build-kernel-wine-template-and-fetch-distro-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_build_kernel_wine_template_and_fetch_distro_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -8979,6 +9180,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.firewall-guest-scripts-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/tests/test_firewall_guest_scripts_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -8987,6 +9189,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.session-and-live-probe-helpers-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_session_and_live_probe_helpers_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -8995,6 +9198,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.installer-preflight-live-compat-and-firstboot-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_installer_preflight_live_compat_and_firstboot_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9003,6 +9207,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.batch-rename-tabs-search-local-snippets-explorer-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_batch_rename_tabs_search_local_snippets_explorer_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9011,6 +9216,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.phase3-phase4-and-phase5-signoff-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_phase3_phase4_and_phase5_signoff_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9019,6 +9225,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.baseline-compare-measure-and-phase6-tuning-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_baseline_compare_measure_and_phase6_tuning_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9027,6 +9234,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.live-usb-trust-offline-bundle-and-secret-leak-audit-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_live_usb_trust_offline_bundle_and_secret_leak_audit_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9035,6 +9243,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.events-launch-lib-main-registry-start-text-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_events_launch_lib_main_registry_start_text_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9043,6 +9252,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.phase6-and-phase7-exits-and-signoff-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/phase7/tests/test_phase6_and_phase7_exits_and_signoff_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9051,6 +9261,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.controller-launch-shader-cache-and-wayland-readiness-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_controller_launch_shader_cache_and_wayland_readiness_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9059,6 +9270,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.preview-check-relnotes-package-and-verify-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_preview_check_relnotes_package_and_verify_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9067,6 +9279,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.ab-slot-policy-release-audit-and-preflight-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_ab_slot_policy_release_audit_and_preflight_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9075,6 +9288,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.fsops-oobe-privacy-security-and-migration-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_fsops_oobe_privacy_security_and_migration_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9083,6 +9297,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.ship-test-pc-queue-and-docs-consistency-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_ship_test_pc_queue_and_docs_consistency_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9091,6 +9306,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.gpu-tiers-tester-bundle-and-triage-bridge-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_gpu_tiers_tester_bundle_and_triage_bridge_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9099,6 +9315,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.config-verity-hwmerge-and-gpu-sysext-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_config_verity_hwmerge_and_gpu_sysext_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9107,6 +9324,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.center-status-env-preflight-and-system-check-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_center_status_env_preflight_and_system_check_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9115,6 +9333,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.npp-desktop-installer-gate-and-corpus-coverage-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_npp_desktop_installer_gate_and_corpus_coverage_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9123,6 +9342,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.gpu-timing-build-image-and-run-uefi-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_gpu_timing_build_image_and_run_uefi_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9131,6 +9351,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.ipc-engine-worker-and-wcos-dbus-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_ipc_engine_worker_and_wcos_dbus_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9139,6 +9360,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.palette-personalize-settings-theme-wallpaper-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_palette_personalize_settings_theme_wallpaper_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9147,6 +9369,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.appdb-commit-guard-and-preview-image-contents-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_appdb_commit_guard_and_preview_image_contents_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9155,6 +9378,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.ab-rollback-late-efi-and-power-loss-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_ab_rollback_late_efi_and_power_loss_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9163,6 +9387,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.smoke-trend-report-and-privacy-lint-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_smoke_trend_report_and_privacy_lint_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9171,6 +9396,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.app-installer-compat-gate-and-compat-profile-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_app_installer_compat_gate_and_compat_profile_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9179,6 +9405,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.wcos-update-check-install-and-defs-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_wcos_update_check_install_and_defs_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9187,6 +9414,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.mockup-and-spike-harness-pii-scrubbing-and-edge-cases-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_mockup_and_spike_harness_pii_scrubbing_and_edge_cases_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9195,6 +9423,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.compat-cli-report-and-system-check-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_cli_report_and_system_check_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9203,6 +9432,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.ensure-pkgs-install-security-and-install-desktop-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_ensure_pkgs_install_security_and_install_desktop_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9211,6 +9441,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.pstore-service-supervision-systemd-boot-and-virtio-gpu-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_pstore_service_supervision_systemd_boot_and_virtio_gpu_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9219,6 +9450,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.wcos-scan-and-guest-status-update-privacy-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_wcos_scan_and_guest_status_update_privacy_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9227,6 +9459,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.ci-local-fuzz-and-tsan-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_ci_local_fuzz_and_tsan_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9235,6 +9468,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.mockup-web-and-spike-sources-safety-and-hygiene-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_mockup_web_and_spike_sources_safety_and_hygiene_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9243,6 +9477,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.guest-diag-wine-minipc-and-open-hook-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_guest_diag_wine_minipc_and_open_hook_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9251,6 +9486,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.test-scripts-hygiene-and-isolation-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_test_scripts_hygiene_and_isolation_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9259,6 +9495,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.data-partition-and-guest-desktop-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_data_partition_and_guest_desktop_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9267,6 +9504,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.manifest-firmware-hwcheck-and-ab-rollback-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_manifest_firmware_hwcheck_and_ab_rollback_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9275,6 +9513,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.fw-policy-wcos-fw-and-guest-boot-build-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/firewall/tests/test_fw_policy_wcos_fw_and_guest_boot_build_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9283,6 +9522,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.crash-explainer-desktop-metadata-feedback-triage-and-prefix-undo-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_crash_explainer_desktop_metadata_feedback_triage_and_prefix_undo_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9291,6 +9531,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.firstboot-installer-live-and-phase5-preflight-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_firstboot_installer_live_and_phase5_preflight_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9299,6 +9540,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.watch-gids-and-display-caps-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_watch_gids_and_display_caps_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9307,6 +9549,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.installer-verify-gate-amsi-and-archive-hook-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_installer_verify_gate_amsi_and_archive_hook_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9315,6 +9558,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.native-zero-prod-panics-and-slice-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_native_zero_prod_panics_and_slice_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9323,6 +9567,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.desktop-screenshot-window-explorer-and-shell-quiet-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_desktop_screenshot_window_explorer_and_shell_quiet_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9331,6 +9576,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.profile-bridge-d3d-firstboot-and-wcos-scan-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_profile_bridge_d3d_firstboot_and_wcos_scan_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9339,6 +9585,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.native-split-at-indexing-and-narrowing-cast-audit-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_native_split_at_indexing_and_narrowing_cast_audit_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9347,6 +9594,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.network-quiet-and-shell-smoke-scripts-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_network_quiet_and_shell_smoke_scripts_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9355,6 +9603,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.history-hwreport-persistence-sleep-and-syschk-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_history_hwreport_persistence_sleep_and_syschk_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9363,6 +9612,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.ab-slot-app-perms-receipts-and-archive-scan-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_ab_slot_app_perms_receipts_and_archive_scan_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9371,6 +9621,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.config-hardening-and-tests-hygiene-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_kernel_config_hardening_and_tests_hygiene_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9379,6 +9630,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.behavioural-crash-defs-and-sandbox-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_behavioural_crash_defs_and_sandbox_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9387,6 +9639,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.signoff-and-data-partition-smoke-scripts-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_signoff_and_data_partition_smoke_scripts_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9395,6 +9648,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.app-installer-compat-cli-gate-profile-and-report-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_app_installer_compat_cli_gate_profile_and_report_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9403,6 +9657,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.shell-scripts-fail-closed-and-quoting-audit-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_kernel_shell_scripts_fail_closed_and_quoting_audit_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9411,6 +9666,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.hypothesis-pc-queue-and-phase7-signoff-pii-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_hypothesis_pc_queue_and_phase7_signoff_pii_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9419,6 +9675,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.root-pii-scrubbers-demo-gen-setup-npp-and-crash-explainer-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_root_pii_scrubbers_demo_gen_setup_npp_and_crash_explainer_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9427,6 +9684,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.broker-worker-quarantine-sandbox-and-gate-root-pii-fail-closed-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_broker_worker_quarantine_sandbox_and_gate_root_pii_fail_closed_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9435,6 +9693,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.ci-docs-and-phase-exits-root-pii-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_ci_docs_and_phase_exits_root_pii_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9443,6 +9702,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.launcher-scripts-and-wintext-root-pii-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_launcher_scripts_and_wintext_root_pii_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9451,6 +9711,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.systemd-image-bare-root-pii-scrub-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_systemd_image_bare_root_pii_scrub_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9459,6 +9720,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.trust-bundle-indicators-audit-and-dbus-root-pii-fail-closed-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_trust_bundle_indicators_audit_and_dbus_root_pii_fail_closed_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9467,6 +9729,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.shell-scripts-root-pii-scrub-fail-closed-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_shell_scripts_root_pii_scrub_fail_closed_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9475,6 +9738,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.apps-bare-root-pii-scrub-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_apps_bare_root_pii_scrub_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9483,6 +9747,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.baseline-config-preview-sysext-and-systemd-bare-root-space-pii-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_kernel_baseline_config_preview_sysext_and_systemd_bare_root_space_pii_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9491,6 +9756,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.nearby-phone-broker-and-guest-phase4-root-pii-fail-closed-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_nearby_phone_broker_and_guest_phase4_root_pii_fail_closed_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9499,6 +9765,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.report-and-shell-scripts-root-pii-scrub-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_report_and_shell_scripts_root_pii_scrub_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9507,6 +9774,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.shell-scripts-bare-root-space-pii-scrub-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_kernel_shell_scripts_bare_root_space_pii_scrub_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9515,6 +9783,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.rootfs-preservation-and-explanation-scrub-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_rootfs_preservation_and_explanation_scrub_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9523,6 +9792,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.modules-space-terminated-bare-root-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_testing_modules_space_terminated_bare_root_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9531,6 +9801,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.rootfs-preservation-and-shell-root-punctuation-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_testing_rootfs_preservation_and_shell_root_punctuation_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9539,6 +9810,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.python-bare-root-punct-pii-scrub-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_kernel_python_bare_root_punct_pii_scrub_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9547,6 +9819,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.all-scrubbers-rootfs-and-period-root-pii-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_all_scrubbers_rootfs_and_period_root_pii_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9555,6 +9828,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.root-boundary-and-punctuation-pii-scrub-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_root_boundary_and_punctuation_pii_scrub_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9563,6 +9837,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.scrub-user-path-root-pii-and-rootfs-preservation-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_scrub_user_path_root_pii_and_rootfs_preservation_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9571,6 +9846,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.native-tests-root-pii-and-rootfs-preservation-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_native_tests_root_pii_and_rootfs_preservation_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9579,6 +9855,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.all-29-python-scrubbers-period-root-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_testing_all_29_python_scrubbers_period_root_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9587,6 +9864,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.shell-scripts-root-punctuation-pii-scrub-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_shell_scripts_root_punctuation_pii_scrub_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9595,6 +9873,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.firewall-and-stub-vendored-crate-root-punct-pii-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/firewall/tests/test_firewall_and_stub_vendored_crate_root_punct_pii_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9603,6 +9882,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.suite-lint-and-testing-root-bang-question-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_suite_lint_and_testing_root_bang_question_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9611,6 +9891,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.root-excl-question-and-parity-pii-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_root_excl_question_and_parity_pii_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9619,6 +9900,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.all-42-scrubbers-exclaim-question-root-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_all_42_scrubbers_exclaim_question_root_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9627,6 +9909,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.root-exclamation-question-boundary-pii-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_root_exclamation_question_boundary_pii_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9635,6 +9918,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.open-hook-c-bare-root-boundary-pii-scrub-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_open_hook_c_bare_root_boundary_pii_scrub_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9643,6 +9927,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.c-scrubbers-root-generalized-boundary-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_compat_c_scrubbers_root_generalized_boundary_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9651,6 +9936,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.generalized-root-boundary-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_generalized_root_boundary_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9659,6 +9945,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.generalized-root-boundary-and-rust-verifier-pii-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_generalized_root_boundary_and_rust_verifier_pii_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9667,6 +9954,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.file-localhost-root-and-home-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_file_localhost_root_and_home_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9675,6 +9963,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.file-localhost-root-uri-pii-scrub-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_kernel_file_localhost_root_uri_pii_scrub_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9683,6 +9972,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.file-uri-localhost-root-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_compat_file_uri_localhost_root_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9691,6 +9981,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.file-localhost-root-pii-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_file_localhost_root_pii_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9699,6 +9990,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.all-36-python-scrubbers-percent-encoded-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_testing_all_36_python_scrubbers_percent_encoded_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9707,6 +9999,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.percent-encoded-user-path-pii-scrub-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_kernel_percent_encoded_user_path_pii_scrub_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9715,6 +10008,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.percent-encoded-path-pii-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_percent_encoded_path_pii_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9723,6 +10017,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.percent-encoded-path-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_compat_percent_encoded_path_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9731,6 +10026,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.percent-encoded-path-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_percent_encoded_path_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9739,6 +10035,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.all-36-python-scrubbers-double-encoded-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_testing_all_36_python_scrubbers_double_encoded_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9747,6 +10044,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.double-encoded-user-path-pii-scrub-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_kernel_double_encoded_user_path_pii_scrub_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9755,6 +10053,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.double-encoded-path-pii-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_double_encoded_path_pii_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9763,6 +10062,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.double-encoded-path-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_compat_double_encoded_path_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9771,6 +10071,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.double-encoded-path-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_double_encoded_path_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9779,6 +10080,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.all-36-python-scrubbers-encoded-backslash-and-triple-encoded-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_testing_all_36_python_scrubbers_encoded_backslash_and_triple_encoded_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9787,6 +10089,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.encoded-backslash-path-pii-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_encoded_backslash_path_pii_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9795,6 +10098,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.encoded-backslash-path-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_compat_encoded_backslash_path_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9803,6 +10107,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.encoded-backslash-user-path-pii-scrub-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_kernel_encoded_backslash_user_path_pii_scrub_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9811,6 +10116,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.encoded-backslash-path-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_encoded_backslash_path_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9819,6 +10125,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.literal-backslash-path-pii-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_literal_backslash_path_pii_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9827,6 +10134,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.literal-backslash-path-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_compat_literal_backslash_path_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9835,6 +10143,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.literal-backslash-user-path-pii-scrub-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_kernel_literal_backslash_user_path_pii_scrub_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9843,6 +10152,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.literal-backslash-path-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_literal_backslash_path_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9851,6 +10161,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.all-36-python-scrubbers-literal-backslash-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_testing_all_36_python_scrubbers_literal_backslash_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9859,6 +10170,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.all-9-shell-scrubbers-backslash-and-encoded-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_testing_all_9_shell_scrubbers_backslash_and_encoded_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9867,6 +10179,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.shell-and-encoded-root-path-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_compat_shell_and_encoded_root_path_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9875,6 +10188,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.all-45-scrubbers-unicode-and-html-entity-separator-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_testing_all_45_scrubbers_unicode_and_html_entity_separator_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9883,6 +10197,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.unicode-and-entity-separator-pii-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_unicode_and_entity_separator_pii_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9891,6 +10206,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.u-and-html-entity-separator-pii-scrub-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_kernel_u_and_html_entity_separator_pii_scrub_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9899,6 +10215,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.unicode-and-entity-separator-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_compat_unicode_and_entity_separator_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9907,6 +10224,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.unicode-and-entity-separator-path-pii-negative-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/tests/test_shell_unicode_and_entity_separator_path_pii_negative_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9915,6 +10233,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.phase6.exit4-feedback-intake-unit"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_exit4_feedback_intake.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9923,6 +10242,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.p7-drv-baremetal-probe-fixtures-and-matrix-crosscheck-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_p7_drv_baremetal_probe_fixtures_and_matrix_crosscheck_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9931,6 +10251,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.system-check-pre-export-preview-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_system_check_pre_export_preview_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9939,6 +10260,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.peloader-kernel32-api-batch-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_peloader_kernel32_api_batch_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -9947,6 +10269,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.source-offer-and-dynamic-linking-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_source_offer_and_dynamic_linking_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9955,6 +10278,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.source-offer-audit-unit"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_source_offer_audit.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9963,6 +10287,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "testing.ci.contract-registration-unit"
 cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_contract_registration.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
@@ -9971,6 +10296,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.p7-drv-firmware-staging-categories-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_p7_drv_firmware_staging_categories_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -9979,6 +10305,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.source-bundle-manifest-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_source_bundle_manifest_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -9987,6 +10314,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.system-check-view-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_system_check_view_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -9995,6 +10323,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.peloader-delay-import-binding-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_peloader_delay_import_binding_contract.py"
+timeout = 120
 timeout_sec = 120
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -10003,6 +10332,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.source-bundle-manifest-unit"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_source_bundle_manifest.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -10011,6 +10341,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.system-check-launcher-window-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_system_check_launcher_window_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -10019,6 +10350,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.source-bundle-layout-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_source_bundle_layout_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -10027,6 +10359,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.source-bundle-layout-unit"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_source_bundle_layout.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -10035,6 +10368,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.peloader-kernel32-io-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_peloader_kernel32_io_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -10043,6 +10377,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.ab-nvidia-driver-update-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_ab_nvidia_driver_update_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -10051,6 +10386,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.system-check-desktop-fresh-run-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_system_check_desktop_fresh_run_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
@@ -10059,6 +10395,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "security.security-center-app-permissions-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_center_app_permissions_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
@@ -10067,6 +10404,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "kernel.system-check-ab-driver-readiness-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_system_check_ab_driver_readiness_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
@@ -10075,6 +10413,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "compat.peloader-shlwapi-path-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_peloader_shlwapi_path_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
@@ -10083,6 +10422,7 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback"]
 [[test]]
 name = "shell.security-status-app-permissions-safety-contract"
 cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_security_status_app_permissions_safety_contract.py"
+timeout = 60
 timeout_sec = 60
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
