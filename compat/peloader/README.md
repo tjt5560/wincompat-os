@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 14-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 35-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,11 +74,12 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 14-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 35-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), SEH/unwind tables, DLL loading,
-resources, or threads, so normal CRT programs don't run. Exports, delay imports and the TLS directory are
-parsed and reported but not acted on: TLS callbacks are never run and delay imports are never bound.
+resources, or threads, so normal CRT programs don't run. Delay imports are bound at load time through the same resolver as ordinary imports; unresolved delay imports
+reject the image unless `--lenient` binds them to a trap stub. Malformed delay-import tables are always rejected.
+Exports and the TLS directory are parsed and reported but not acted on: TLS callbacks are never run.
 Images with SectionAlignment below the page size are mapped RWX. It is a test/diagnostic tool;
 the product loader comes from Wine (ADR-0002).

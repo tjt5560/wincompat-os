@@ -168,6 +168,7 @@ typedef struct {
     long relocs_applied;
     long imports_bound;
     long imports_unresolved;
+    long delay_imports_bound; /* included in imports_bound; includes lenient trap stubs */
 } pe_loaded;
 
 int pe_load(const pe_image *img, const pe_load_opts *opts, pe_loaded *out, char *err, size_t errlen);

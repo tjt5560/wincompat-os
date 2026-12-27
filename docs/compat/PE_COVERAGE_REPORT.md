@@ -16,6 +16,7 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 
 - Entries parsed: 25/25 (skipped: 0, parse errors: 0)
 - Total ordinary imports: 15176 (536 resolved by M0 shim); total delay imports: 231
+- Delay imports with a matching M0 shim: 1/231 (static match; the loader binds delay imports at load time for x86-64 images and rejects unresolved ones unless --lenient is used)
 - Unique imported DLLs: 113
 - Unique imported Win32 APIs: 10721 (33 resolved by M0 shim)
 

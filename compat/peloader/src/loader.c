@@ -81,6 +81,8 @@ typedef struct {
     char *err;
     size_t errlen;
     int bad;
+    const pe_image *img;
+    int delay;
 } import_ctx;
 
 static int bind_import(const pe_import *imp, void *vctx)
@@ -105,12 +107,12 @@ static int bind_import(const pe_import *imp, void *vctx)
         sdll[di] = '\0';
         if (!c->o->quiet) {
             if (imp->by_ordinal)
-                fprintf(stderr, "wcos-peload: unresolved import %s!#%u\n", sdll, imp->hint_or_ordinal);
+                fprintf(stderr, "wcos-peload: unresolved %simport %s!#%u\n", c->delay ? "delay " : "", sdll, imp->hint_or_ordinal);
             else {
                 for (const unsigned char *q = (const unsigned char *)imp->name; *q && ni + 1 < sizeof sname; q++)
                     sname[ni++] = (*q < 0x20 || *q >= 0x7f) ? '?' : (char)*q;
                 sname[ni] = '\0';
-                fprintf(stderr, "wcos-peload: unresolved import %s!%s\n", sdll, sname);
+                fprintf(stderr, "wcos-peload: unresolved %simport %s!%s\n", c->delay ? "delay " : "", sdll, sname);
             }
         }
         if (!c->o->lenient) { c->bad = 1; return 0; } /* keep going to list them all */
@@ -130,6 +132,31 @@ static int bind_import(const pe_import *imp, void *vctx)
     memcpy(c->l->base + imp->iat_rva, &v, 8);
     c->l->imports_bound++;
     return 0;
+}
+
+static int bind_delay_import(const pe_import *imp, void *vctx)
+{
+    import_ctx *c = vctx;
+    if (!c || !c->l || !c->img || !imp) {
+        if (c) { lfail(c->err, c->errlen, "malformed delay import entry"); c->bad = 2; }
+        return 1;
+    }
+    /* Every delay-load slot, including an unresolved strict-mode one, must lie
+     * inside a mapped section and outside the image headers. */
+    const pe_section *s = pe_section_for_rva(c->img, imp->iat_rva);
+    uint32_t vsz = s ? (s->virtual_size ? s->virtual_size : s->raw_size) : 0;
+    if (!s || imp->iat_rva < c->img->size_of_headers ||
+        (uint64_t)imp->iat_rva + 8 > (uint64_t)s->virtual_address + vsz ||
+        (uint64_t)imp->iat_rva + 8 > c->img->size_of_image ||
+        (uint64_t)imp->iat_rva + 8 > c->l->size) {
+        lfail(c->err, c->errlen, "delay import IAT slot 0x%x outside image sections", imp->iat_rva);
+        c->bad = 2;
+        return 1;
+    }
+    long before = c->l->imports_bound;
+    int rc = bind_import(imp, c);
+    if (c->l->imports_bound != before) c->l->delay_imports_bound++;
+    return rc;
 }
 
 static int prot_for(uint32_t ch)
@@ -210,8 +237,20 @@ int pe_load(const pe_image *img, const pe_load_opts *o, pe_loaded *l, char *err,
         if (pe_foreach_reloc(img, apply_reloc, &rc, err, errlen) < 0 || rc.bad) goto fail;
     }
 
-    import_ctx ic = {l, o, err, errlen, 0};
+    import_ctx ic = {.l = l, .o = o, .err = err, .errlen = errlen, .img = img};
     if (pe_foreach_import(img, bind_import, &ic, err, errlen) < 0) goto fail;
+    if (ic.bad == 2) goto fail;
+    /* Bind delay-load imports eagerly through the same resolver, after relocations
+     * and before final page protections. Malformed tables fail even in lenient mode. */
+    ic.delay = 1;
+    if (img->ndirs > PE_DIR_DELAY_IMPORT) {
+        const pe_dir *dd = &img->dirs[PE_DIR_DELAY_IMPORT];
+        if ((dd->rva == 0) != (dd->size == 0)) {
+            lfail(err, errlen, "inconsistent delay import directory");
+            goto fail;
+        }
+    }
+    if (pe_foreach_delay_import(img, bind_delay_import, &ic, err, errlen) < 0) goto fail;
     if (ic.bad == 2) goto fail;
     if (ic.bad) {
         lfail(err, errlen, "%ld unresolved import(s); rerun with --lenient to bind them to a trap stub", l->imports_unresolved);
@@ -277,4 +316,5 @@ void pe_unload(pe_loaded *l)
     l->relocs_applied = 0;
     l->imports_bound = 0;
     l->imports_unresolved = 0;
+    l->delay_imports_bound = 0;
 }

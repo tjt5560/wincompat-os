@@ -377,6 +377,7 @@ def collect(peload, work_dir, corpus_path, all_images=False):
         "total_imports": sum(r["imports"] for r in ok_rows),
         "total_implemented": sum(r["implemented"] for r in ok_rows),
         "total_delay_imports": sum(r["delay_imports"] for r in ok_rows),
+        "total_delay_implemented": sum(r["delay_implemented"] for r in ok_rows),
         "unique_dlls": len(dll_stats),
         "unique_apis": len(api_stats),
         "unique_apis_implemented": sum(1 for v in api_stats.values() if v["implemented"]),
@@ -422,6 +423,9 @@ def render_report(rows, summary):
             summary["parsed"], summary["total_entries"], summary["skipped"], summary["parse_errors"]),
         "- Total ordinary imports: %d (%d resolved by M0 shim); total delay imports: %d" % (
             summary["total_imports"], summary["total_implemented"], summary["total_delay_imports"]),
+        "- Delay imports with a matching M0 shim: %d/%d (static match; the loader binds delay imports at load time "
+        "for x86-64 images and rejects unresolved ones unless --lenient is used)" % (
+            summary["total_delay_implemented"], summary["total_delay_imports"]),
         "- Unique imported DLLs: %d" % summary["unique_dlls"],
         "- Unique imported Win32 APIs: %d (%d resolved by M0 shim)" % (
             summary["unique_apis"], summary["unique_apis_implemented"]),

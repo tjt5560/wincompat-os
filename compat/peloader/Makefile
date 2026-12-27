@@ -29,6 +29,10 @@ $(B)/test_win32_k32_batch: $(SRC) tests/test_win32_k32_batch.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -Werror -Isrc -o $@ $(SRC) tests/test_win32_k32_batch.c
 $(B)/test_win32_k32_batch_asan: $(SRC) tests/test_win32_k32_batch.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -Werror $(SAN) -Isrc -o $@ $(SRC) tests/test_win32_k32_batch.c
+$(B)/test_delay_binding: $(SRC) tests/test_delay_binding.c $(HDR) | $(B)
+	$(CC) $(CFLAGS) -Werror -Isrc -o $@ $(SRC) tests/test_delay_binding.c
+$(B)/test_delay_binding_asan: $(SRC) tests/test_delay_binding.c $(HDR) | $(B)
+	$(CC) $(CFLAGS) -Werror $(SAN) -Isrc -o $@ $(SRC) tests/test_delay_binding.c
 # synthetic images for the CLI tests and as extra fuzz seeds (regenerated every run)
 synth: $(B)/test_pe_dirs
 	rm -rf $(B)/synth && mkdir -p $(B)/synth && $(B)/test_pe_dirs --emit $(B)/synth
@@ -65,13 +69,15 @@ fuzz-hour:
 	  echo "fuzz-hour: $(FUZZ_JOBS) jobs x $(FUZZ_JOB_SECONDS) s, exit $$rc, crash artifacts: $$(ls crash-* oom-* timeout-* 2>/dev/null | wc -l)"; exit $$rc; \
 	else echo "SKIP fuzz-hour: clang not installed"; fi
 
-test: $(B)/test_pe $(B)/test_pe_asan $(B)/test_pe_dirs $(B)/test_pe_dirs_asan $(B)/test_win32_k32_batch $(B)/test_win32_k32_batch_asan $(B)/wcos-peload synth
+test: $(B)/test_pe $(B)/test_pe_asan $(B)/test_pe_dirs $(B)/test_pe_dirs_asan $(B)/test_win32_k32_batch $(B)/test_win32_k32_batch_asan $(B)/test_delay_binding $(B)/test_delay_binding_asan $(B)/wcos-peload synth
 	$(B)/test_pe fixtures/bin
 	ASAN_OPTIONS=detect_leaks=0 $(B)/test_pe_asan fixtures/bin
 	$(B)/test_pe_dirs
 	ASAN_OPTIONS=detect_leaks=0 $(B)/test_pe_dirs_asan
 	$(B)/test_win32_k32_batch
 	ASAN_OPTIONS=detect_leaks=0 $(B)/test_win32_k32_batch_asan
+	$(B)/test_delay_binding
+	ASAN_OPTIONS=detect_leaks=0 $(B)/test_delay_binding_asan
 	./tests/cli_tests.sh $(B)/wcos-peload fixtures/bin $(B)/synth
 	python3 tests/test_corpus_coverage.py
 
