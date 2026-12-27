@@ -40,6 +40,7 @@ FORBIDDEN_NET_MODULES = frozenset(
 # Explicit, pinned allowlist for modules that legitimately use opt-in HTTPS or local AF_UNIX / QMP sockets.
 ALLOWED_NET_IMPORTS: dict[str, frozenset[str]] = {
     "compat/apps/desktop/guest_npp.py": frozenset({"socket"}),
+    "kernel/systemd-image/desktop/wcos_security_status_publisher.py": frozenset({"socket"}),
     "kernel/systemd-image/host-watch.py": frozenset({"socket"}),
     "kernel/systemd-image/stall-watch.py": frozenset({"socket"}),
     "security/scanner-proto/engine_worker.py": frozenset({"socket"}),
@@ -118,6 +119,51 @@ class SubprocessAndOfflineModuleHygieneContractTests(unittest.TestCase):
             if unexpected:
                 violations.append(f"{rel}: {unexpected}")
         self.assertEqual(violations, [], f"Unexpected network imports in offline tools: {violations}")
+
+    def test_status_publisher_socket_is_local_systemd_notification(self) -> None:
+        rel = "kernel/systemd-image/desktop/wcos_security_status_publisher.py"
+        tree = ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"), filename=rel)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] == "socket":
+                        self.assertEqual((alias.name, alias.asname), ("socket", None))
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                self.assertNotEqual(node.module.split(".")[0], "socket")
+
+        functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+        self.assertIn("notify_ready", functions)
+        notify = functions["notify_ready"]
+        local_nodes = set(ast.walk(notify))
+        attributes = {
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "socket"
+        }
+        self.assertTrue(attributes)
+        for node in attributes:
+            self.assertIn(node, local_nodes, f"socket use outside notify_ready: line {node.lineno}")
+        self.assertEqual(
+            {n.attr for n in attributes},
+            {"socket", "AF_UNIX", "SOCK_DGRAM"},
+        )
+        attribute_bases = {n.value for n in attributes}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id == "socket":
+                self.assertIn(node, attribute_bases, f"indirect socket use: line {node.lineno}")
+
+        calls = [
+            n for n in ast.walk(notify)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and isinstance(n.func.value, ast.Name) and n.func.value.id == "socket"
+            and n.func.attr == "socket"
+        ]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(
+            [ast.unparse(arg) for arg in calls[0].args],
+            ["socket.AF_UNIX", "socket.SOCK_DGRAM"],
+        )
+        self.assertEqual(calls[0].keywords, [])
+        self.assertIn("os.environ.get('NOTIFY_SOCKET')", ast.unparse(notify))
 
     def test_self_zero_network_imports(self) -> None:
         tree = ast.parse(Path(__file__).read_text(encoding="utf-8"), filename=str(Path(__file__)))
