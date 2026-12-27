@@ -66,4 +66,20 @@ python3 security/scanner-proto/release_security_audit.py \
   --out /tmp/wcos-phase6-release-audit.json
 ```
 
+### Corresponding-source bundle manifest
+
+Generate a draft packaging plan outside the repository, then verify it against the current tree:
+
+```bash
+python3 -B security/scanner-proto/source_bundle_manifest.py \
+  --out /tmp/wcos-source-bundle-manifest.json
+
+python3 -B security/scanner-proto/source_bundle_manifest.py \
+  --verify /tmp/wcos-source-bundle-manifest.json
+```
+
+The generator reads the Linux release-packaging default from `kernel/preview/package-vm-preview.sh` and the previously recorded Wine and GTK 4 versions from `kernel/systemd-image/WINE_IN_SYSTEMD_IMAGE.md` and `kernel/systemd-image/DESKTOP_PACKAGES.md`. It lists licence files, repository configuration and build files, and a draft three-year written offer, and validates the result with `security/scanner-proto/source_offer_audit.py`. Repeat `--source-archive COMPONENT=PATH` (`linux-kernel`, `wine`, or `gtk4`) to record the SHA-256 of a local source archive. Without that option, archive hashes remain unset.
+
+Wine and GTK 4 versions are recorded inventory values, not locks in the image build. A maintainer must compare all versions with the final release image, collect the sources, and complete the distributor contact in the written offer. The manifest remains a draft with `"public_release_human_review_still_required": true`; generating it does not package sources or create signing keys.
+
 **Remaining human legal gate (honest status):** Automated verification confirms clean vendored-crate licensing and in-tree documentation, and explicitly sets `"public_release_human_review_still_required": true`. Before broad public binary ISO redistribution, a human maintainer must package the GPL-2.0-only (Linux) and LGPL-2.1-or-later (Wine, GTK 4) corresponding-source or written-offer bundle and verify dynamic-linking compliance on the final release image.
