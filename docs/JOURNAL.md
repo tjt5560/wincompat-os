@@ -23,6 +23,8 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 ## 2026-12-26 (Saturday)
 
+- 11:15 PM ET · Security — Closed the percent-encoded user-path PII gap (`/home%2F<user>/x`, `/home%2f<user>/x`, `%2Fhome%2F<user>/x`, `file:///%72oot/secret.txt`) across all 49 Security Python scrubbers (51 functions), both shell scrubbers (`install-extras.sh`, `firewall/guest/common.sh`), and `security/rust-verifier/src/{lib,error}.rs` via per-token ASCII percent-decode-on-match while preserving `/rootfs`, `/root-cert.pem`, and their encoded forms verbatim, with standalone negative contract `security/scanner-proto/tests/test_security_percent_encoded_path_pii_contract.py` (12cfc4c4).
+
 - 12:11 AM ET · Testing — Registered `security.security-repo-wide-strict-v2-closure-contract` (`7a797754`), added `MPL-2.0` SPDX headers to `Makefile` and `.github/workflows/ci.yml`, added executable CI/smoke parity contract `testing/ci/tests/test_makefile_workflows_and_suite_toml_ci_parity_contract.py` (`testing/smoke/suite.toml` 808 -> 810 entries, 0 `PYTHONPATH=` workarounds), and refreshed `docs/roadmap/PHASE7_SIGNOFF.md` (5/5 exits PASS, strict SPDX).
 
 ### 2026-12-26 00:12 EST — Team: Shell — Strict v2 bare-metal parity batch 9 (`763fd268`)
