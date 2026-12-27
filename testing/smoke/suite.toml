@@ -10063,3 +10063,11 @@ timeout_sec = 60
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.system-check-ab-driver-readiness-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_system_check_ab_driver_readiness_contract.py"
+timeout_sec = 60
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
