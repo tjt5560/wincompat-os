@@ -3187,3 +3187,4 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
 - 12:02 PM ET · Testing — Registered Compat's GDI+ creation and cloning contract (1,139 entries). On an offline clone it returned `Ran 2 tests in 6.287s`, `OK`.
 - 12:48 PM ET · Testing — Registered Shell's app activity search safety contract (1,140 entries). On an offline clone it returned `Ran 5 tests in 1.127s`, `OK`.
 - 12:49 PM ET · Testing — Registered Kernel's update plan recheck contract and Security's quarantine receipts contract (1,142 entries). On offline clones they returned `Ran 8 tests in 6.435s`, `OK`, and `Ran 6 tests in 0.303s`, `OK`.
+- 12:51 PM ET · Testing — Added and registered a host-only integration contract for staged archive extraction receipts, and registered Kernel and Compat contracts (1,145 entries). The new integration contract returned `Ran 4 tests in 6.297s`, `OK`, on an offline clone.
