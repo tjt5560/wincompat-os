@@ -483,9 +483,12 @@ class LocalService(Base):
     def test_directory_as_fd_is_skipped(self):
         self.start()
         fd = os.open(self.tmp, os.O_RDONLY)
-        rep = wb.client_request(self.sock_path, "scan", fd=fd)
-        os.close(fd)
-        self.assertEqual(rep["result"]["verdict"], "skipped")
+        try:
+            with self.assertRaises(ipc.IpcError) as ctx:
+                wb.client_request(self.sock_path, "scan", fd=fd)
+            self.assertIn("directory", str(ctx.exception).lower())
+        finally:
+            os.close(fd)
 
 
 class Cli(Base):

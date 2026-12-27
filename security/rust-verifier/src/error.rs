@@ -103,14 +103,39 @@ pub fn scrub_user_paths(raw: &str) -> String {
         }
         if matched_posix.is_none()
             && rest
-                .get(..6)
-                .is_some_and(|s| s.eq_ignore_ascii_case("/root/"))
+                .get(..5)
+                .is_some_and(|s| s.eq_ignore_ascii_case("/root"))
             && (i == 0
-                || bytes
-                    .get(i.saturating_sub(1))
-                    .is_none_or(|&b| is_path_sep_or_delim(b, b'/')))
+                || bytes.get(i.saturating_sub(1)).is_none_or(|&b| {
+                    !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+                }))
         {
-            matched_posix = Some("/root/");
+            match bytes.get(i.saturating_add(5)) {
+                Some(&b'/') => {
+                    out.push_str("/<user-dir>");
+                    i = i.saturating_add(6);
+                    while let Some(&b) = bytes.get(i) {
+                        if is_path_sep_or_delim(b, b'/') {
+                            break;
+                        }
+                        i = i.saturating_add(1);
+                    }
+                    continue;
+                }
+                None => {
+                    out.push_str("/<user-dir>");
+                    i = i.saturating_add(5);
+                    continue;
+                }
+                Some(&next_b)
+                    if !(next_b.is_ascii_alphanumeric() || matches!(next_b, b'_' | b'-')) =>
+                {
+                    out.push_str("/<user-dir>");
+                    i = i.saturating_add(5);
+                    continue;
+                }
+                _ => {}
+            }
         }
         if let Some(prefix) = matched_posix {
             out.push_str(prefix);
@@ -263,7 +288,23 @@ mod tests {
         let mt = mixed.message();
         assert!(!mt.contains(&fake2));
         assert!(mt.contains("/home/<user>/a"));
-        assert!(mt.contains("/root/<user>/b"));
+        assert!(mt.contains("/<user-dir>/b"));
         assert!(mt.contains("/rootfs-wine/bin/w"));
+        let bare = VerifyError::new(
+            Code::Io,
+            "bare /root /ROOT. (/root) [/root] {/root} /root& /root= /root~ /rootfs/etc/fstab /root-cert.pem",
+        );
+        let bt = bare.message();
+        assert!(!bt.contains("/root "));
+        assert!(!bt.contains("/ROOT."));
+        assert!(!bt.contains("(/root)"));
+        assert!(!bt.contains("[/root]"));
+        assert!(!bt.contains("{/root}"));
+        assert!(!bt.contains("/root&"));
+        assert!(!bt.contains("/root="));
+        assert!(!bt.contains("/root~"));
+        assert!(bt.contains("/rootfs/etc/fstab"));
+        assert!(bt.contains("/root-cert.pem"));
+        assert_eq!(scrub_user_paths("/root"), "/<user-dir>");
     }
 }

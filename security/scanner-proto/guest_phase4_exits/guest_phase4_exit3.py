@@ -68,7 +68,7 @@ def _loads_strict(raw: str) -> Any:
 
 
 _USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)([^/\s'\"\):,\]]+)", re.IGNORECASE)
-_ROOT_PATH_RE = re.compile(r"/root(?:/[^/\\\s'\"`:;,\)\]]+)?(?=$|[/\\\s'\"`:;,\)\].!?])", re.IGNORECASE)
+_ROOT_PATH_RE = re.compile(r"/root(?:/[^/\\\s'\"`:;,\)\]]+)?(?![A-Za-z0-9_-])", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"([A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))([^\\/\s'\"\):,\]]+)", re.IGNORECASE)
 
 

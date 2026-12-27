@@ -233,15 +233,31 @@ pub fn scrub_user_path(text: &str) -> String {
         }
         if matched_posix.is_none()
             && rest
-                .get(..6)
-                .is_some_and(|s| s.eq_ignore_ascii_case("/root/"))
+                .get(..5)
+                .is_some_and(|s| s.eq_ignore_ascii_case("/root"))
             && (i == 0
                 || bytes.get(i.saturating_sub(1)).is_none_or(|&b| {
-                    b.is_ascii_whitespace()
-                        || matches!(b, b'\'' | b'"' | b'`' | b':' | b';' | b',' | b'(' | b'=')
+                    !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
                 }))
         {
-            matched_posix = Some(6);
+            match bytes.get(i.saturating_add(5)) {
+                Some(&b'/') => {
+                    matched_posix = Some(6);
+                }
+                None => {
+                    out.push_str("/<user-dir>");
+                    i = i.saturating_add(5);
+                    continue;
+                }
+                Some(&next_b)
+                    if !(next_b.is_ascii_alphanumeric() || matches!(next_b, b'_' | b'-')) =>
+                {
+                    out.push_str("/<user-dir>");
+                    i = i.saturating_add(5);
+                    continue;
+                }
+                _ => {}
+            }
         }
         if let Some(pfx_len) = matched_posix {
             out.push_str("/<user-dir>");
@@ -363,5 +379,17 @@ mod boundary_tests {
         assert!(mixed.contains("/<user-dir>/x"));
         assert!(mixed.contains("/<user-dir>/y"));
         assert!(mixed.contains("/rootfs-wine/bin/wine"));
+        let bare = scrub_user_path("at /root /ROOT. (/root) [/root] {/root} /root& /root= /root~ /rootfs/etc/fstab /root-cert.pem");
+        assert!(!bare.contains("/root "));
+        assert!(!bare.contains("/ROOT."));
+        assert!(!bare.contains("(/root)"));
+        assert!(!bare.contains("[/root]"));
+        assert!(!bare.contains("{/root}"));
+        assert!(!bare.contains("/root&"));
+        assert!(!bare.contains("/root="));
+        assert!(!bare.contains("/root~"));
+        assert!(bare.contains("/rootfs/etc/fstab"));
+        assert!(bare.contains("/root-cert.pem"));
+        assert_eq!(scrub_user_path("/root"), "/<user-dir>");
     }
 }

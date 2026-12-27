@@ -71,7 +71,7 @@ SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 _USER_PATH_RE = re.compile(r"(/(?:home|Users|run/media|media|mnt)/)([^/\\\s'\"\):,]+)", re.IGNORECASE)
-_ROOT_PATH_RE = re.compile(r"/root(?:/[^/\\\s'\"\):,]+)?(?=$|[/\\\s'\"`:;.,\)\]!?])", re.IGNORECASE)
+_ROOT_PATH_RE = re.compile(r"/root(?:/[^/\\\s'\"\):,]+)?(?![A-Za-z0-9_-])", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"([A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))([^\\/\s'\"\):,]+)", re.IGNORECASE)
 _FAT32_CHMOD_ERRNOS = frozenset(
     e

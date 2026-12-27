@@ -55,7 +55,7 @@ VALID_OUTCOMES = frozenset({"allowed", "denied", "started", "stopped", "clean", 
 APP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,95}$")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _HOME_PATH_RE = re.compile(
-    r"((?:/home|/Users|/run/media|/media|/mnt)/[A-Za-z0-9._-]+|/root(?:/[A-Za-z0-9._-]+)?(?=$|[/\\\s'\"` :;,\)\].!?])|[A-Za-z]:(?:\\\\?|/)Users(?:\\\\?|/)[A-Za-z0-9._-]+)",
+    r"((?:/home|/Users|/run/media|/media|/mnt)/[A-Za-z0-9._-]+|/root(?:/[A-Za-z0-9._-]+)?(?![A-Za-z0-9_-])|[A-Za-z]:(?:\\\\?|/)Users(?:\\\\?|/)[A-Za-z0-9._-]+)",
     re.IGNORECASE,
 )
 _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
@@ -184,7 +184,7 @@ def _parse_cli_path(raw: str | Path) -> Path:
     return Path(raw_s)
 
 
-_USER_PATH_RE = re.compile(r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+|/root(?:/[^/\\\s'\"`:;,)\]]+)?(?=$|[/\\\s'\"`:;,\)\].!?]))", re.IGNORECASE)
+_USER_PATH_RE = re.compile(r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,)\]]+|/root(?:/[^/\\\s'\"`:;,)\]]+)?(?![A-Za-z0-9_-]))", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,)\]]+", re.IGNORECASE)
 
 
