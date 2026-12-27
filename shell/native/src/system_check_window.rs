@@ -20,7 +20,7 @@ use crate::system_check::{
     authorized_system_check_argv, privacy_confirmation_prompt, ExportTrustAckState,
     SystemCheckConsentStage, MAX_REPORT_JSON_BYTES, SYSTEM_CHECK_BIN,
 };
-use crate::system_check_view::{SystemCheckViewEvent, SystemCheckViewModel};
+use crate::system_check_view::{ComparisonFilter, SystemCheckViewEvent, SystemCheckViewModel};
 
 pub const SHOW_SYSTEM_CHECK_FLAG: &str = "--show-system-check";
 pub const RUN_SYSTEM_CHECK_FLAG: &str = "--run-system-check";
@@ -192,6 +192,8 @@ struct Widgets {
     compare: gtk::Button,
     comparison: gtk::Box,
     hide_comparison: gtk::Button,
+    comparison_filter_bar: gtk::Box,
+    comparison_filters: Vec<(ComparisonFilter, gtk::ToggleButton)>,
     chooser: RefCell<Option<Rc<CompareChooser>>>,
     state: RefCell<State>,
 }
@@ -342,12 +344,29 @@ impl Widgets {
 
         self.compare
             .set_sensitive(state.view.can_compare(state.consent) && !state.running);
+        let focused_filter = self
+            .comparison_filters
+            .iter()
+            .find(|(_, b)| b.has_focus())
+            .map(|(_, b)| b.clone());
         clear(&self.comparison);
         self.comparison.set_visible(false);
         if confirmed && state.view.can_compare(state.consent) {
             if let Some(comparison) = state.view.comparison() {
                 self.comparison
                     .append(&heading("Comparison with saved report (read-only)"));
+                let selected_filter = state.view.comparison_filter();
+                for (filter, control) in &self.comparison_filters {
+                    let active = *filter == selected_filter;
+                    if active {
+                        control.set_active(true);
+                        control.add_css_class("wcos-filter-active");
+                    } else {
+                        control.remove_css_class("wcos-filter-active");
+                    }
+                    control.set_sensitive(!state.running);
+                }
+                self.comparison.append(&self.comparison_filter_bar);
                 let grid = gtk::Grid::new();
                 grid.set_column_spacing(16);
                 grid.set_row_spacing(6);
@@ -362,8 +381,9 @@ impl Widgets {
                     }
                     grid.attach(&cell, i32::try_from(column).unwrap_or(0), 0, 1, 1);
                 }
+                let visible_checks = state.view.visible_comparison_checks();
                 for (index, row) in std::iter::once(&comparison.overall)
-                    .chain(comparison.checks.iter())
+                    .chain(visible_checks.iter().copied())
                     .enumerate()
                 {
                     let line = i32::try_from(index.saturating_add(1)).unwrap_or(i32::MAX);
@@ -377,11 +397,18 @@ impl Widgets {
                     }
                 }
                 self.comparison.append(&grid);
+                if visible_checks.is_empty() {
+                    self.comparison
+                        .append(&label(selected_filter.empty_message()));
+                }
                 self.comparison.append(&label(
                     "Unknown means a check is missing, was skipped, or could not be compared.",
                 ));
                 self.comparison.append(&self.hide_comparison);
                 self.comparison.set_visible(true);
+                if let Some(control) = focused_filter {
+                    control.grab_focus();
+                }
             } else if !state.view.comparison_message().is_empty() {
                 self.comparison
                     .append(&label(state.view.comparison_message()));
@@ -1003,6 +1030,25 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
     results.append(&location);
     let hide_comparison = button("Hide comparison");
     hide_comparison.set_halign(gtk::Align::Start);
+    let comparison_filter_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let filter_label = gtk::Label::new(Some("Show checks:"));
+    comparison_filter_bar.append(&filter_label);
+    let mut comparison_filters: Vec<(ComparisonFilter, gtk::ToggleButton)> = Vec::new();
+    for filter in ComparisonFilter::ALL {
+        let control = gtk::ToggleButton::with_label(filter.label());
+        control.set_use_underline(false);
+        control.add_css_class("wcos-action");
+        control.set_focusable(true);
+        control.set_can_focus(true);
+        control.update_property(&[gtk::accessible::Property::Description(
+            "Filter the individual checks in this comparison",
+        )]);
+        if let Some((_, first)) = comparison_filters.first() {
+            control.set_group(Some(first));
+        }
+        comparison_filter_bar.append(&control);
+        comparison_filters.push((filter, control));
+    }
     let comparison = vertical(8);
     comparison.add_css_class("wcos-tray-card");
     comparison.set_visible(false);
@@ -1093,6 +1139,8 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
         compare: compare.clone(),
         comparison,
         hide_comparison: hide_comparison.clone(),
+        comparison_filter_bar,
+        comparison_filters: comparison_filters.clone(),
         chooser: RefCell::new(None),
         state: RefCell::new(State {
             view,
@@ -1137,6 +1185,67 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
                 me.choose_comparison();
             }
         });
+    }
+    for (filter, control) in &comparison_filters {
+        let filter = *filter;
+        let weak = Rc::downgrade(&ui);
+        control.connect_toggled(move |control| {
+            if !control.is_active() {
+                return;
+            }
+            let Some(me) = weak.upgrade() else {
+                return;
+            };
+            {
+                // Rendering synchronizes the buttons while holding the state.
+                let Ok(mut state) = me.state.try_borrow_mut() else {
+                    return;
+                };
+                if state.running || state.view.comparison_filter() == filter {
+                    return;
+                }
+                let consent = state.consent;
+                if state.view.set_comparison_filter(consent, filter).is_err() {
+                    return;
+                }
+            }
+            control.grab_focus();
+            me.render();
+        });
+
+        let weak = Rc::downgrade(&ui);
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            if !modifiers.is_empty() {
+                return glib::Propagation::Proceed;
+            }
+            let Some(me) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let Some(index) = me
+                .comparison_filters
+                .iter()
+                .position(|(candidate, _)| *candidate == filter)
+            else {
+                return glib::Propagation::Proceed;
+            };
+            let next = match key {
+                gtk::gdk::Key::Left => index.checked_sub(1),
+                gtk::gdk::Key::Right => index.checked_add(1),
+                gtk::gdk::Key::Home => Some(0),
+                gtk::gdk::Key::End => me.comparison_filters.len().checked_sub(1),
+                gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter => Some(index),
+                _ => return glib::Propagation::Proceed,
+            };
+            if let Some((_, target)) = next.and_then(|i| me.comparison_filters.get(i)) {
+                if target.is_sensitive() {
+                    target.grab_focus();
+                    target.set_active(true);
+                }
+            }
+            glib::Propagation::Stop
+        });
+        control.add_controller(keys);
     }
     {
         let weak = Rc::downgrade(&ui);

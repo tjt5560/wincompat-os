@@ -77,6 +77,7 @@ pub struct SystemCheckViewModel {
     comparison_source: Option<SystemCheckSummary>,
     comparison: Option<SystemCheckComparison>,
     comparison_message: String,
+    comparison_filter: ComparisonFilter,
     report_revision: u64,
     selected: HardwareSubsystem,
     exported_summary: Option<String>,
@@ -92,6 +93,7 @@ impl Default for SystemCheckViewModel {
             comparison_source: None,
             comparison: None,
             comparison_message: String::new(),
+            comparison_filter: ComparisonFilter::All,
             report_revision: 0,
             selected: HardwareSubsystem::Gpu,
             exported_summary: None,
@@ -132,6 +134,7 @@ impl SystemCheckViewModel {
         self.comparison_source = None;
         self.comparison = None;
         self.comparison_message.clear();
+        self.comparison_filter = ComparisonFilter::All;
         self.report_revision = self.report_revision.wrapping_add(1);
         self.selected = HardwareSubsystem::Gpu;
         self.exported_summary = None;
@@ -583,11 +586,13 @@ impl SystemCheckViewModel {
                     return Err("No System Check report is available to compare.".to_string());
                 };
                 self.comparison = Some(compare_summaries(&saved, current));
+                self.comparison_filter = ComparisonFilter::All;
                 self.comparison_message.clear();
                 Ok(())
             }
             Err(_) => {
                 self.comparison = None;
+                self.comparison_filter = ComparisonFilter::All;
                 let message = "The chosen file could not be read as a System Check report. The current report is unchanged.".to_string();
                 self.comparison_message = message.clone();
                 Err(message)
@@ -598,6 +603,74 @@ impl SystemCheckViewModel {
     pub fn hide_comparison(&mut self) {
         self.comparison = None;
         self.comparison_message.clear();
+        self.comparison_filter = ComparisonFilter::All;
+    }
+
+    pub fn comparison_filter(&self) -> ComparisonFilter {
+        self.comparison_filter
+    }
+
+    /// Change only which comparison rows are displayed.
+    pub fn set_comparison_filter(
+        &mut self,
+        consent: SystemCheckConsentStage,
+        filter: ComparisonFilter,
+    ) -> Result<(), String> {
+        require_consent(consent)?;
+        if !self.can_compare(consent) || self.comparison.is_none() {
+            return Err("No System Check comparison is available to filter.".to_string());
+        }
+        self.comparison_filter = filter;
+        Ok(())
+    }
+
+    pub fn visible_comparison_checks(&self) -> Vec<&ComparisonRow> {
+        self.comparison
+            .as_ref()
+            .map(|comparison| {
+                comparison
+                    .checks
+                    .iter()
+                    .filter(|row| self.comparison_filter.matches(row))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ComparisonFilter {
+    #[default]
+    All,
+    Changed,
+    Unknown,
+}
+
+impl ComparisonFilter {
+    pub const ALL: [Self; 3] = [Self::All, Self::Changed, Self::Unknown];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Changed => "Changed",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    fn matches(self, row: &ComparisonRow) -> bool {
+        match self {
+            Self::All => true,
+            Self::Changed => row.change == "Changed",
+            Self::Unknown => row.change == "Unknown",
+        }
+    }
+
+    pub fn empty_message(self) -> &'static str {
+        match self {
+            Self::All => "There are no individual checks to compare.",
+            Self::Changed => "No changed checks match this filter.",
+            Self::Unknown => "No unknown checks match this filter.",
+        }
     }
 }
 
