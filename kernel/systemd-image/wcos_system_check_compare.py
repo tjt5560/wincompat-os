@@ -1,0 +1,556 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (c) 2026 tjt5560
+"""Read-only, host-only comparison of two saved WCOS System Check reports.
+
+Prints scrubbed JSON describing changes in overall status, checks, drivers,
+and firmware. Missing results are reported as unknown.
+
+Exit codes: 0 = comparison printed, 2 = invalid input.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import math
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+SCHEMA = "wcos-system-check-v1"
+MAX_BYTES = 4 * 1024 * 1024
+MAX_DEPTH = 64
+STANDARD_CHECKS = (
+    "hw_report", "hw_preflight", "display_caps", "sleep_check",
+    "modules_and_firmware", "dmesg_errors", "compat_check", "security_check",
+)
+OVERALL = ("pass", "warn", "fail", "unknown")
+STATUSES = ("pass", "warn", "fail", "skip", "not_installed", "unknown")
+RANK = {"pass": 0, "warn": 1, "fail": 2}
+MISSING = object()
+EXTRA_SENSITIVE = ("password", "passwd", "secret", "token", "private_key", "api_key")
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("wcos_system_check_compare_source", HERE / "wcos_system_check.py")
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load System Check scrubber")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+SC = _load()
+
+
+class CompareError(ValueError):
+    """Invalid or unsafe input."""
+
+
+def _sensitive(key: str) -> bool:
+    return SC._is_sensitive_key(key) or any(word in key.lower() for word in EXTRA_SENSITIVE)
+
+
+def _walk_validate(value, depth=0):
+    if depth > MAX_DEPTH:
+        raise CompareError("report is nested too deeply")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _walk_validate(key, depth + 1)
+            _walk_validate(item, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _walk_validate(item, depth + 1)
+    elif isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise CompareError("report contains invalid Unicode") from exc
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise CompareError("report contains a non-finite number")
+
+
+def _obj(value, label):
+    if not isinstance(value, dict):
+        raise CompareError(f"{label} must be an object")
+    return value
+
+
+def _list(value, label):
+    if not isinstance(value, list):
+        raise CompareError(f"{label} must be a list")
+    return value
+
+
+def _status(value, label, allowed=STATUSES):
+    if not isinstance(value, str) or value not in allowed:
+        raise CompareError(f"{label} has an invalid status")
+
+
+def _validate_devices(devices, label, kind):
+    for dev in _list(devices, label):
+        _obj(dev, label)
+        required = ("subsystem", "vendor", "device") if kind == "pci" else ("vendor", "product")
+        for key in required:
+            if not isinstance(dev.get(key), str):
+                raise CompareError(f"{label} entry needs a text {key}")
+        if kind == "pci":
+            if "driver" not in dev or not (dev["driver"] is None or isinstance(dev["driver"], str)):
+                raise CompareError(f"{label} entry has an invalid driver")
+            if not isinstance(dev.get("bound"), bool):
+                raise CompareError(f"{label} entry has an invalid bound flag")
+            if dev["bound"] != bool(dev["driver"]):
+                raise CompareError(f"{label} entry has inconsistent driver information")
+
+
+def validate(report, label):
+    _obj(report, label)
+    if report.get("schema") != SCHEMA:
+        raise CompareError(f"{label} must use schema {SCHEMA}")
+    _status(report.get("overall_status"), f"{label} overall_status", OVERALL)
+    for key, expected in (("offline_only", True), ("telemetry_enabled", False), ("pii_scrubbed", True)):
+        if key in report and report[key] is not expected:
+            raise CompareError(f"{label} has an invalid {key}")
+    checks = _obj(report.get("checks"), f"{label} checks")
+    for name, check in checks.items():
+        if not name.strip():
+            raise CompareError(f"{label} has an empty check name")
+        _obj(check, f"{label} check")
+        _status(check.get("status"), f"{label} check")
+        if "summary" in check and not isinstance(check["summary"], str):
+            raise CompareError(f"{label} check summary must be text")
+
+    overall = report["overall_status"]
+    derived = SC._derive_overall_status(checks)
+    if overall in RANK:
+        if RANK[derived] > RANK[overall]:
+            raise CompareError(f"{label} overall_status disagrees with its checks")
+        if all(name in checks for name in STANDARD_CHECKS) and overall != derived:
+            raise CompareError(f"{label} overall_status disagrees with its checks")
+
+    details = _obj(report.get("details", {}), f"{label} details")
+    for section in ("modules_and_firmware", "ab_driver_readiness", "dmesg_errors", "hw_report"):
+        if section in details:
+            _obj(details[section], f"{label} {section}")
+
+    mod = details.get("modules_and_firmware", {})
+    if "status" in mod:
+        _status(mod["status"], f"{label} modules_and_firmware")
+    for key in ("loaded_module_count", "firmware_file_count", "usb_device_count", "external_usb_device_count"):
+        if key in mod and (type(mod[key]) is not int or mod[key] < 0):
+            raise CompareError(f"{label} {key} must be a non-negative integer")
+    if "loaded_modules_sample" in mod:
+        for item in _list(mod["loaded_modules_sample"], f"{label} loaded_modules_sample"):
+            if not isinstance(item, str):
+                raise CompareError(f"{label} loaded_modules_sample must contain text")
+    for key in ("pci_devices", "unbound_pci_devices"):
+        if key in mod:
+            _validate_devices(mod[key], f"{label} {key}", "pci")
+    if "usb_devices" in mod:
+        _validate_devices(mod["usb_devices"], f"{label} usb_devices", "usb")
+    if "firmware_root" in mod and not (mod["firmware_root"] is None or isinstance(mod["firmware_root"], str)):
+        raise CompareError(f"{label} firmware_root must be text or null")
+
+    ab = details.get("ab_driver_readiness", {})
+    if "status" in ab:
+        _status(ab["status"], f"{label} ab_driver_readiness")
+    if "verified" in ab and not isinstance(ab["verified"], bool):
+        raise CompareError(f"{label} ab_driver_readiness verified must be boolean")
+    for key in ("readiness", "mode", "active_slot", "inactive_slot", "active_driver",
+                "inactive_driver", "kernel_release", "extension", "summary", "remediation"):
+        if key in ab and not (ab[key] is None or isinstance(ab[key], str)):
+            raise CompareError(f"{label} ab_driver_readiness {key} must be text or null")
+
+    dmesg = details.get("dmesg_errors", {})
+    if "source" in dmesg and not isinstance(dmesg["source"], str):
+        raise CompareError(f"{label} dmesg source must be text")
+    if "by_subsystem" in dmesg:
+        by = _obj(dmesg["by_subsystem"], f"{label} dmesg by_subsystem")
+        if "firmware" in by:
+            for item in _list(by["firmware"], f"{label} firmware errors"):
+                if not isinstance(item, str):
+                    raise CompareError(f"{label} firmware errors must contain text")
+
+    hw = details.get("hw_report", {})
+    sections = _obj(hw.get("sections", {}), f"{label} hw_report sections")
+    if "firmware" in sections:
+        _obj(sections["firmware"], f"{label} hardware firmware")
+    if "hwcheck" in sections:
+        hwcheck = _obj(sections["hwcheck"], f"{label} hwcheck")
+        if "firmware" in hwcheck:
+            _obj(hwcheck["firmware"], f"{label} hwcheck firmware")
+    return report
+
+
+def load_report(raw, label):
+    if not isinstance(raw, str) or not raw.strip():
+        raise CompareError(f"empty path for {label}")
+    try:
+        raw.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise CompareError(f"invalid path for {label}") from exc
+    path = Path(raw)
+    SC._assert_no_traversal_or_symlink(path, label)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise CompareError(f"{label} must be a regular file")
+        if st.st_size > MAX_BYTES:
+            raise CompareError(f"{label} exceeds size limit")
+        data = fh.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise CompareError(f"{label} exceeds size limit")
+    try:
+        report = SC._strict_json_loads(data.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        raise CompareError(f"{label} is not valid JSON") from exc
+    _walk_validate(report)
+    return validate(report, label)
+
+
+class Scrubber:
+    def __init__(self, reports):
+        tokens = set(SC._runtime_pii_tokens())
+
+        def collect(value):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    if _sensitive(key):
+                        collect_private(item)
+                    else:
+                        collect(item)
+            elif isinstance(value, list):
+                for item in value:
+                    collect(item)
+
+        def collect_private(value):
+            if isinstance(value, str):
+                if len(value.strip()) >= 3 and not value.startswith("<") and value.strip().lower() not in SC.SAFE_GENERIC_TOKENS:
+                    tokens.add(value.strip())
+            elif isinstance(value, int) and not isinstance(value, bool):
+                collect_private(str(value))
+            elif isinstance(value, (dict, list)):
+                items = value.values() if isinstance(value, dict) else value
+                for item in items:
+                    collect_private(item)
+
+        for report in reports:
+            collect(report)
+        self.tokens = tuple(sorted(tokens, key=lambda t: (-len(t), t)))
+
+    def text(self, value):
+        out = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", value)
+        decoded = SC._decode_pct_ascii(out)
+        cleaned = SC.scrub_text(decoded, extra_tokens=self.tokens)
+        if cleaned != decoded:
+            out = cleaned
+        else:
+            out = SC.scrub_text(out, extra_tokens=self.tokens)
+        # Remove private identifiers even when adjacent to underscores.
+        for token in self.tokens:
+            out = re.sub(rf"(?i)(?<![A-Za-z0-9]){re.escape(token)}(?![A-Za-z0-9])", "<redacted>", out)
+        return out
+
+    def clean(self, value):
+        if isinstance(value, dict):
+            result = {}
+            for key, item in value.items():
+                clean_key = self.text(key)
+                if clean_key in result:
+                    raise CompareError("report contains fields that become identical after scrubbing")
+                result[clean_key] = "<redacted>" if _sensitive(key) else self.clean(item)
+            return result
+        if isinstance(value, list):
+            return [self.clean(item) for item in value]
+        if isinstance(value, str):
+            return self.text(value)
+        return value
+
+
+def _canon(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False)
+
+
+def _get(obj, *keys):
+    for key in keys:
+        if not isinstance(obj, dict) or key not in obj:
+            return MISSING
+        obj = obj[key]
+    return obj
+
+
+def _diff(before, after, **extra):
+    if before is MISSING or after is MISSING:
+        return {
+            "change": "unknown",
+            "before": "unknown" if before is MISSING else before,
+            "after": "unknown" if after is MISSING else after,
+            **extra,
+        }
+    return {
+        "change": "unchanged" if _canon(before) == _canon(after) else "changed",
+        "before": before,
+        "after": after,
+        **extra,
+    }
+
+
+def _transition(before, after):
+    if before is MISSING or after is MISSING:
+        return "unknown"
+    if before not in RANK or after not in RANK:
+        if before == after and before in ("skip", "not_installed"):
+            return "unchanged"
+        return "unknown"
+    if before == after:
+        return "unchanged"
+    if after == "pass":
+        return "resolved"
+    if RANK[after] > RANK[before]:
+        return "regression"
+    return "improved"
+
+
+def _devices(before, after, kind):
+    if before is MISSING or after is MISSING:
+        return {"change": "unknown", "devices": []}
+
+    def group(devices):
+        groups = {}
+        for dev in devices:
+            if kind == "pci":
+                ident = {k: dev[k] for k in ("subsystem", "vendor", "device")}
+                value = {"driver": dev["driver"], "bound": dev["bound"]}
+            else:
+                ident = {k: dev[k] for k in ("vendor", "product")}
+                value = {k: v for k, v in dev.items() if k not in ident}
+            key = _canon(ident)
+            groups.setdefault(key, {"id": ident, "values": []})["values"].append(value)
+        return groups
+
+    a, b = group(before), group(after)
+    changes = []
+    for key in sorted(set(a) | set(b)):
+        left = sorted(a.get(key, {}).get("values", []), key=_canon)
+        right = sorted(b.get(key, {}).get("values", []), key=_canon)
+        ident = (a.get(key) or b.get(key))["id"]
+        remaining = list(right)
+        unmatched = []
+        for item in left:
+            match = next((i for i, other in enumerate(remaining) if _canon(item) == _canon(other)), None)
+            if match is None:
+                unmatched.append(item)
+            else:
+                remaining.pop(match)
+        for i in range(max(len(unmatched), len(remaining))):
+            x = unmatched[i] if i < len(unmatched) else MISSING
+            y = remaining[i] if i < len(remaining) else MISSING
+            entry = {"device": ident, **_diff(x, y)}
+            if kind == "pci" and x is not MISSING and y is not MISSING:
+                if not x["bound"] and y["bound"]:
+                    entry["change"] = "resolved"
+                elif x["bound"] and not y["bound"]:
+                    entry["change"] = "regression"
+            changes.append(entry)
+    return {"change": _aggregate(changes), "devices": changes}
+
+
+def _aggregate(entries):
+    kinds = [e["change"] for e in entries]
+    if any(k not in ("unchanged", "unknown") for k in kinds):
+        return "changed"
+    if "unknown" in kinds:
+        return "unknown"
+    return "unchanged"
+
+
+def _fields(pairs):
+    return {name: _diff(a, b) for name, (a, b) in pairs.items() if
+            not (a is not MISSING and b is not MISSING and _canon(a) == _canon(b))}
+
+
+def _firmware_errors(report):
+    check = report["checks"].get("dmesg_errors")
+    if check is None or check["status"] not in RANK:
+        return MISSING
+    dmesg = _get(report, "details", "dmesg_errors")
+    errors = _get(report, "details", "dmesg_errors", "by_subsystem", "firmware")
+    if errors is MISSING or not isinstance(dmesg, dict):
+        return MISSING
+    if dmesg.get("source") not in ("file", "dmesg"):
+        return MISSING
+    return [re.sub(r"^\[\s*\d+(?:\.\d+)?\]\s*", "", line) for line in errors]
+
+
+def compare(before, after):
+    scrubber = Scrubber([before, after])
+    a, b = before, after
+
+    checks = {}
+    unchanged = []
+    names = list(dict.fromkeys([*STANDARD_CHECKS, *sorted(set(a["checks"]) | set(b["checks"]))]))
+    for name in names:
+        x = a["checks"].get(name, MISSING)
+        y = b["checks"].get(name, MISSING)
+        xs = MISSING if x is MISSING else x["status"]
+        ys = MISSING if y is MISSING else y["status"]
+        change = _transition(xs, ys)
+        xsum = None if x is MISSING else x.get("summary")
+        ysum = None if y is MISSING else y.get("summary")
+        if change == "unchanged" and xsum != ysum:
+            change = "changed"
+        if change == "unchanged":
+            unchanged.append(name)
+            continue
+        checks[name] = {
+            "change": change,
+            "before": {"status": "unknown"} if x is MISSING else {"status": xs, **({"summary": xsum} if xsum is not None else {})},
+            "after": {"status": "unknown"} if y is MISSING else {"status": ys, **({"summary": ysum} if ysum is not None else {})},
+        }
+
+    overall_change = _transition(a["overall_status"], b["overall_status"])
+    incomplete = any(
+        name not in a["checks"] or name not in b["checks"]
+        for name in names
+    )
+    incomplete = incomplete or any(c["change"] == "unknown" for c in checks.values())
+    if incomplete and overall_change in ("resolved", "improved", "unchanged"):
+        overall_change = "unknown"
+    overall = {"change": overall_change, "before": a["overall_status"], "after": b["overall_status"]}
+
+    def detail(report, *keys):
+        # A missing or skipped parent check cannot establish that its details are resolved.
+        parent = {
+            "modules_and_firmware": "modules_and_firmware",
+            "hw_report": "hw_report",
+            "dmesg_errors": "dmesg_errors",
+        }.get(keys[0])
+        if parent is not None:
+            check = report["checks"].get(parent)
+            if check is None or check["status"] not in RANK:
+                return MISSING
+            section = _get(report, "details", keys[0])
+            if isinstance(section, dict) and section.get("status") in ("skip", "not_installed", "unknown"):
+                return MISSING
+        return _get(report, "details", *keys)
+
+    def both(*keys):
+        return detail(a, *keys), detail(b, *keys)
+
+    pci = _devices(*both("modules_and_firmware", "pci_devices"), "pci")
+    usb = _devices(*both("modules_and_firmware", "usb_devices"), "usb")
+
+    driver_keys = ("status", "loaded_module_count", "loaded_modules_sample", "unbound_pci_devices",
+                   "usb_device_count", "external_usb_device_count")
+    driver_fields = _fields({k: both("modules_and_firmware", k) for k in driver_keys})
+    ab_keys = ("status", "readiness", "mode", "active_slot", "inactive_slot", "active_driver",
+               "inactive_driver", "kernel_release", "extension", "verified", "summary", "remediation")
+    ab_fields = _fields({k: both("ab_driver_readiness", k) for k in ab_keys})
+
+    drivers = {
+        "pci_devices": pci,
+        "usb_devices": usb,
+        "modules": driver_fields,
+        "ab_driver_readiness": ab_fields,
+        "note": "Loaded modules and USB devices are recorded as limited samples in saved reports.",
+    }
+    drivers["change"] = _aggregate([pci, usb, *driver_fields.values(), *ab_fields.values()])
+
+    firmware = _fields({
+        "firmware_file_count": both("modules_and_firmware", "firmware_file_count"),
+        "firmware_root": both("modules_and_firmware", "firmware_root"),
+        "firmware_errors": (_firmware_errors(a), _firmware_errors(b)),
+        "boot_firmware": both("hw_report", "sections", "hwcheck", "firmware"),
+        "hardware_firmware": both("hw_report", "sections", "firmware"),
+    })
+    result = {
+        "schema": "wcos-system-check-compare-v1",
+        "overall_status": overall,
+        "checks": checks,
+        "unchanged_checks": unchanged,
+        "drivers": drivers,
+        "firmware": {"change": _aggregate(list(firmware.values())), "fields": firmware},
+        "pii_scrubbed": True,
+    }
+    return _scrub_result(result, scrubber)
+
+
+def _scrub_result(result, scrubber):
+    def clean_diff(entry):
+        cleaned = dict(entry)
+        for key in ("before", "after", "device"):
+            if key in entry:
+                cleaned[key] = scrubber.clean(entry[key])
+        return cleaned
+
+    checks = {}
+    for name, entry in result["checks"].items():
+        key = scrubber.text(name)
+        if key in checks:
+            raise CompareError("report contains check names that become identical after scrubbing")
+        checks[key] = {
+            "change": entry["change"],
+            **{
+                side: {
+                    k: (v if k == "status" else scrubber.clean(v))
+                    for k, v in entry[side].items()
+                }
+                for side in ("before", "after")
+            },
+        }
+    result["checks"] = checks
+    result["unchanged_checks"] = [scrubber.text(n) for n in result["unchanged_checks"]]
+    drivers = result["drivers"]
+    for key in ("pci_devices", "usb_devices"):
+        drivers[key]["devices"] = [clean_diff(e) for e in drivers[key]["devices"]]
+    for group in (drivers["modules"], drivers["ab_driver_readiness"], result["firmware"]["fields"]):
+        for key, entry in group.items():
+            group[key] = clean_diff(entry)
+    return result
+
+
+def main(argv=None):
+    os.umask(0o077)
+    scrubber = Scrubber([])
+
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            print(f"SYSTEM-CHECK-COMPARE: ERROR - {scrubber.text(message)}", file=sys.stderr)
+            raise SystemExit(2)
+
+    parser = Parser(
+        description="Compare two saved WCOS System Check reports. Read-only.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--before", required=True, help="Earlier saved report.json")
+    parser.add_argument("--after", required=True, help="Later saved report.json")
+    args = parser.parse_args(argv)
+    try:
+        before = load_report(args.before, "before report")
+        after = load_report(args.after, "after report")
+        scrubber = Scrubber([before, after])
+        result = compare(before, after)
+        output = json.dumps(result, indent=2, sort_keys=True, allow_nan=False)
+    except OSError as exc:
+        message = exc.strerror or "cannot read report"
+        print(f"SYSTEM-CHECK-COMPARE: ERROR - {message}", file=sys.stderr)
+        return 2
+    except SC.SystemCheckError:
+        print("SYSTEM-CHECK-COMPARE: ERROR - unsafe or unreadable report path", file=sys.stderr)
+        return 2
+    except (ValueError, RuntimeError, RecursionError) as exc:
+        print(f"SYSTEM-CHECK-COMPARE: ERROR - {scrubber.text(str(exc))}", file=sys.stderr)
+        return 2
+    print(output)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
