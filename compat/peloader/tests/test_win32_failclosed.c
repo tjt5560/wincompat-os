@@ -326,7 +326,7 @@ int main(void)
     CHECK(win32_resolve("comdlg32.dll", "choosecolorw", 0, 0) == NULL);
     CHECK(win32_resolve("shlwapi.dll", NULL, 218, 1) == NULL);
     CHECK(win32_resolve("shlwapi.dll", "QISearchUnknown", 0, 0) == NULL);
-    CHECK(win32_resolve("gdiplus.dll", "GdipDrawLine", 0, 0) == NULL);
+    CHECK(win32_resolve("gdiplus.dll", "GdipDrawEllipse", 0, 0) == NULL);
     CHECK(win32_resolve("urlmon.dll", "URLDownloadToFileW", 0, 0) == NULL);
     CHECK(GetModule("wcos-unknown.dll") == NULL);
 

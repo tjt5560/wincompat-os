@@ -373,7 +373,7 @@ static void test_delay(void)
         put_str(&s, 0x1200, apis[i].dll);
         put_str(&s, 0x1602, apis[i].name);
         put_str(&s, 0x1642, apis[i].name);
-        if (k == NAMES) put_str(&s, 0x1602, "GdipDrawLine");
+        if (k == NAMES) put_str(&s, 0x1602, "GdipDrawEllipse");
         if (k == NAMES + 1) {
             uint64_t ord = 0x8000000000000000ULL | 629;
             put_ptr(&s, 0x1500, ord);
@@ -434,8 +434,8 @@ int main(void)
         for (size_t k = i + 1; k < NAMES; k++)
             CHECK(p != res("gdiplus.dll", apis[k].name));
     }
-    const char *deferred[] = {"GdipDrawLine", "GdipFillPath", "GdipDrawString",
-        "GdipFillRectangleI", "GdipDrawPath", "GdipDeleteUnknown", "gdiplusstartup", ""};
+    const char *deferred[] = {"GdipDrawEllipse", "GdipFillEllipse", "GdipDrawArc",
+        "GdipFillRectangle", "GdipDrawBezier", "GdipDeleteUnknown", "gdiplusstartup", ""};
     for (size_t i = 0; i < sizeof deferred / sizeof deferred[0]; i++) {
         CHECK(win32_resolve("gdiplus.dll", deferred[i], 0, 0) == NULL);
         CHECK(GetProc(m, deferred[i]) == NULL);

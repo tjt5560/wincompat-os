@@ -4410,6 +4410,85 @@ static WINAPI int32_t fc_GdipImageRotateFlip(void * a0, int32_t a1)
     return FC_GDIP_NOT_IMPLEMENTED;
 }
 
+typedef int32_t (WINAPI *abort_cb)(void *);
+/* Unavailable GDI+ drawing calls. No caller memory is read or changed, and no callback is invoked. */
+static WINAPI int32_t fc_GdipDrawLine(void * a0, void * a1, float a2, float a3, float a4, float a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDrawImageRectRect(void * a0, void * a1, float a2, float a3, float a4, float a5, float a6, float a7, float a8, float a9, int32_t a10, const void * a11, abort_cb a12, void * a13)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7; (void)a8; (void)a9; (void)a10; (void)a11; (void)a12; (void)a13;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDrawImageI(void * a0, void * a1, int32_t a2, int32_t a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDrawString(void * a0, const void * a1, int32_t a2, const void * a3, const void * a4, const void * a5, const void * a6)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipFillPath(void * a0, void * a1, void * a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipFillEllipseI(void * a0, void * a1, int32_t a2, int32_t a3, int32_t a4, int32_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDrawImageRectRectI(void * a0, void * a1, int32_t a2, int32_t a3, int32_t a4, int32_t a5, int32_t a6, int32_t a7, int32_t a8, int32_t a9, int32_t a10, const void * a11, abort_cb a12, void * a13)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7; (void)a8; (void)a9; (void)a10; (void)a11; (void)a12; (void)a13;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDrawLineI(void * a0, void * a1, int32_t a2, int32_t a3, int32_t a4, int32_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDrawRectangleI(void * a0, void * a1, int32_t a2, int32_t a3, int32_t a4, int32_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipFillRectangleI(void * a0, void * a1, int32_t a2, int32_t a3, int32_t a4, int32_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipDrawPath(void * a0, void * a1, void * a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -4620,6 +4699,17 @@ static const export_entry exports[] = {
     {"gdiplus.dll", "GdipSaveImageToFile", (void *)fc_GdipSaveImageToFile},
     {"gdiplus.dll", "GdipMeasureCharacterRanges", (void *)fc_GdipMeasureCharacterRanges},
     {"gdiplus.dll", "GdipImageRotateFlip", (void *)fc_GdipImageRotateFlip},
+    {"gdiplus.dll", "GdipDrawLine", (void *)fc_GdipDrawLine},
+    {"gdiplus.dll", "GdipDrawImageRectRect", (void *)fc_GdipDrawImageRectRect},
+    {"gdiplus.dll", "GdipDrawImageI", (void *)fc_GdipDrawImageI},
+    {"gdiplus.dll", "GdipDrawString", (void *)fc_GdipDrawString},
+    {"gdiplus.dll", "GdipFillPath", (void *)fc_GdipFillPath},
+    {"gdiplus.dll", "GdipFillEllipseI", (void *)fc_GdipFillEllipseI},
+    {"gdiplus.dll", "GdipDrawImageRectRectI", (void *)fc_GdipDrawImageRectRectI},
+    {"gdiplus.dll", "GdipDrawLineI", (void *)fc_GdipDrawLineI},
+    {"gdiplus.dll", "GdipDrawRectangleI", (void *)fc_GdipDrawRectangleI},
+    {"gdiplus.dll", "GdipFillRectangleI", (void *)fc_GdipFillRectangleI},
+    {"gdiplus.dll", "GdipDrawPath", (void *)fc_GdipDrawPath},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

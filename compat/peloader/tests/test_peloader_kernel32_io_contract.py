@@ -60,7 +60,7 @@ class TestKernel32IoContract(unittest.TestCase):
                             str(PE / "fixtures" / "bin" / "hello_crt.exe")],
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(json.loads(p.stdout)["coverage"]["resolver_exports"], 200)
+        self.assertEqual(json.loads(p.stdout)["coverage"]["resolver_exports"], 211)
 
         generator = self.build("dirs", PE / "tests" / "test_pe_dirs.c")
         synth = self.dir / "synth"
