@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import stat
 import sys
 import tempfile
@@ -557,7 +558,99 @@ def build_remaining_human_gates() -> list[dict[str, Any]]:
     ]
 
 
-def run_release_security_preflight(repo_root: Path) -> dict[str, Any]:
+def check_firmware_license_gate(firmware_root: str, build_manifest: str) -> dict[str, Any]:
+    """Run the read-only firmware audit with its build-manifest cross-check."""
+    gate: dict[str, Any] = {
+        "passed": False,
+        "status": "FAIL",
+        "review_status": "pending_human_review",
+        "redistribution_approved": False,
+        "unlisted_firmware": [],
+        "unlisted_license_files": [],
+        "errors": [],
+    }
+
+    def scrub(value: Any) -> Any:
+        if isinstance(value, str):
+            return _scrub_user_path(value)
+        if isinstance(value, list):
+            return [scrub(v) for v in value]
+        if isinstance(value, dict):
+            return {_scrub_user_path(k): scrub(v) for k, v in value.items()}
+        return value
+
+    try:
+        _parse_cli_path(firmware_root, "firmware_root")
+        _parse_cli_path(build_manifest, "firmware_build_manifest")
+        env = dict(os.environ)
+        env.pop("PYTHONPATH", None)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        result = subprocess.run(
+            [
+                sys.executable, "-B", str(HERE / "firmware_license_audit.py"),
+                "--build-manifest=" + os.fspath(build_manifest),
+                "--", os.fspath(firmware_root),
+            ],
+            capture_output=True, text=True, timeout=120, env=env, check=False,
+        )
+        doc = json.loads(result.stdout)
+    except PreflightError as exc:
+        gate["errors"].append(_scrub_user_path(exc))
+        return gate
+    except (OSError, ValueError, UnicodeError, subprocess.SubprocessError, RecursionError):
+        gate["errors"].append("firmware license audit could not run or returned an invalid report")
+        return gate
+
+    if (not isinstance(doc, dict)
+            or doc.get("result") not in ("pass", "needs_review", "fail", "error")
+            or not isinstance(doc.get("issues"), list)
+            or not isinstance(doc.get("unlisted_firmware"), list)
+            or not isinstance(doc.get("unlisted_license_files"), list)
+            or not all(isinstance(item, dict) for item in
+                       doc["unlisted_firmware"] + doc["unlisted_license_files"])):
+        gate["errors"].append("firmware license audit returned an invalid report")
+        return gate
+
+    gate["unlisted_firmware"] = scrub([
+        dict(item, status="needs_review") for item in doc["unlisted_firmware"]
+    ])
+    gate["unlisted_license_files"] = scrub([
+        dict(item, status="needs_review") for item in doc["unlisted_license_files"]
+    ])
+    gate["audit_result"] = doc["result"]
+    gate["audit_exit_code"] = result.returncode
+    if "build_manifest" in doc:
+        gate["build_manifest"] = scrub(doc["build_manifest"])
+    gate["errors"].extend(scrub(doc["issues"]))
+
+    if doc["result"] in ("fail", "error") or result.returncode != 0 or doc["issues"]:
+        if not gate["errors"]:
+            gate["errors"].append("firmware license audit failed")
+        return gate
+
+    if doc["result"] == "needs_review" or gate["unlisted_firmware"] or gate["unlisted_license_files"]:
+        gate["status"] = "NEEDS_REVIEW"
+        gate["errors"].append("unlisted firmware or license files need review")
+        return gate
+
+    build = doc.get("build_manifest")
+    if (not isinstance(build, dict) or build.get("result") != "pass"
+            or doc.get("review_status") != "pending_human_review"
+            or doc.get("redistribution_approved") is not False):
+        gate["errors"].append("firmware license audit did not confirm the build-manifest check")
+        return gate
+
+    gate["passed"] = True
+    gate["status"] = "PASS"
+    return gate
+
+
+def run_release_security_preflight(
+    repo_root: Path,
+    *,
+    firmware_root: str | None = None,
+    firmware_build_manifest: str | None = None,
+) -> dict[str, Any]:
     """Run all automated Section 1 release-security preflight checks and track Section 2 human gates."""
     _check_safe_path(repo_root, "repo_root")
     if not repo_root.is_dir():
@@ -570,8 +663,20 @@ def run_release_security_preflight(repo_root: Path) -> dict[str, Any]:
         "standing_defaults": check_standing_defaults_gate(root),
         "precompiled_yara_loader": check_precompiled_yara_loader_gate(root),
     }
+    firmware_requested = firmware_root is not None or firmware_build_manifest is not None
+    if firmware_requested:
+        if firmware_root is None or firmware_build_manifest is None:
+            raise PreflightError("firmware", "--firmware-root and --firmware-build-manifest must be given together")
+        checks["firmware_license_audit"] = check_firmware_license_gate(firmware_root, firmware_build_manifest)
     failing = [name for name, res in checks.items() if not res.get("passed")]
     human_gates = build_remaining_human_gates()
+    if firmware_requested:
+        human_gates.append({
+            "id": "firmware_license_review",
+            "status": "PENDING_HUMAN_ACTION",
+            "automated": False,
+            "summary": "Review firmware licenses and redistribution terms before public release.",
+        })
     all_auto_ok = len(failing) == 0
     return {
         "schema": SCHEMA,
@@ -603,11 +708,31 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Fail closed (exit 2) unless public_release_ready is True (all human gates resolved)",
     )
+    ap.add_argument("--firmware-root", default=None, help="Optional staged root for the firmware license audit")
+    ap.add_argument("--firmware-build-manifest", default=None,
+                    help="Build manifest with firmware records; required with --firmware-root")
     os.umask(0o077)
     args = ap.parse_args(argv)
+    if (args.firmware_root is None) != (args.firmware_build_manifest is None):
+        ap.error("--firmware-root and --firmware-build-manifest must be given together")
 
     try:
-        report = run_release_security_preflight(_parse_cli_path(args.repo_root, "repo_root"))
+        repo_root = _parse_cli_path(args.repo_root, "repo_root")
+        if args.firmware_root is not None:
+            if args.out is not None:
+                out = Path(os.path.abspath(os.fspath(_parse_cli_path(args.out, "output_path"))))
+                fw_root = Path(os.path.abspath(os.fspath(_parse_cli_path(args.firmware_root, "firmware_root"))))
+                fw_build = Path(os.path.abspath(os.fspath(
+                    _parse_cli_path(args.firmware_build_manifest, "firmware_build_manifest"))))
+                if out == fw_build or out == fw_root or fw_root in out.parents:
+                    raise PreflightError("output_path", "output must not overwrite the firmware root or its build manifest")
+            report = run_release_security_preflight(
+                repo_root,
+                firmware_root=args.firmware_root,
+                firmware_build_manifest=args.firmware_build_manifest,
+            )
+        else:
+            report = run_release_security_preflight(repo_root)
         if args.out is not None:
             _atomic_write_0600_json(_parse_cli_path(args.out, "output_path"), report)
     except (PreflightError, rel_audit.ReleaseAuditError, OSError, ValueError) as exc:
