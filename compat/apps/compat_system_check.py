@@ -719,6 +719,52 @@ def _build_minimal_pe64() -> bytes:
     return hdr.ljust(0x200, b"\x00") + b"\xC3".ljust(0x200, b"\x00")
 
 
+def _ensure_default_peload() -> pathlib.Path | None:
+    """Build the in-tree wcos-peload from tracked sources when a clean checkout has not built it.
+
+    Only compat/peloader/build/wcos-peload is created, from compat/peloader/src with the local gcc.
+    An explicitly configured --peload path is never created. Returns the binary path or None.
+    """
+    default = REPO_ROOT / "compat" / "peloader" / "build" / "wcos-peload"
+    if default.exists() or default.is_symlink():
+        return default if default.is_file() and not default.is_symlink() and os.access(str(default), os.X_OK) else None
+    src_dir = REPO_ROOT / "compat" / "peloader" / "src"
+    srcs = [src_dir / n for n in ("pe.c", "loader.c", "win32.c", "main.c")]
+    cc = shutil.which("gcc")
+    if cc is None or not all(x.is_file() and not x.is_symlink() for x in srcs):
+        return None
+    build_dir = default.parent
+    tmp: str | None = None
+    try:
+        build_dir.mkdir(mode=0o755, exist_ok=True)
+        if build_dir.is_symlink() or not build_dir.is_dir():
+            return None
+        fd, tmp = tempfile.mkstemp(prefix=".wcos-peload.", dir=str(build_dir))
+        os.close(fd)
+        cp = subprocess.run(
+            [cc, "-O2", "-g", "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-o", tmp] + [str(x) for x in srcs],
+            capture_output=True,
+            timeout=300,
+            check=False,
+        )
+        if cp.returncode != 0 or not os.path.isfile(tmp):
+            return None
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, str(default))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    finally:
+        if tmp is not None:
+            try:
+                if os.path.lexists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
+    if default.is_file() and not default.is_symlink() and os.access(str(default), os.X_OK):
+        return default
+    return None
+
+
 def _check_peloader_sanity(
     *,
     peload_bin: str | None = None,
@@ -749,6 +795,16 @@ def _check_peloader_sanity(
                 if p.exists() and not p.is_symlink() and os.access(str(p), os.X_OK):
                     found_peload = p
                     break
+        if found_peload is None and peload_bin is None:
+            found_peload = _ensure_default_peload()
+        # Validate a caller-supplied sample before reporting a missing loader, so an
+        # unsafe sample still fails closed on a host where wcos-peload is not built.
+        safe_sample: pathlib.Path | None = None
+        if sample_pe is not None:
+            safe_sample = _assert_safe_path(sample_pe, "sample_pe")
+            st = os.lstat(str(safe_sample))
+            if not stat.S_ISREG(st.st_mode):
+                raise UnsafePathError("sample_pe: non-regular file refused")
         if found_peload is None:
             return {
                 "id": "peloader_sanity",
@@ -758,13 +814,6 @@ def _check_peloader_sanity(
                 "details": details,
             }
         details["peload_present"] = True
-
-        safe_sample: pathlib.Path | None = None
-        if sample_pe is not None:
-            safe_sample = _assert_safe_path(sample_pe, "sample_pe")
-            st = os.lstat(str(safe_sample))
-            if not stat.S_ISREG(st.st_mode):
-                raise UnsafePathError("sample_pe: non-regular file refused")
     except UnsafePathError as exc:
         details["error"] = str(exc)
         return {

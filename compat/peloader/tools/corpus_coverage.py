@@ -82,6 +82,7 @@ def _scrub_user_path_raw(text: object) -> str:
     return _USER_PATH_RE.sub("<user-path>", str(text))
 import argparse, difflib, hashlib, json, os, subprocess, sys
 import pathlib
+import shutil
 import secrets
 import stat
 import tempfile
@@ -470,6 +471,49 @@ def render_report(rows, summary):
     return "\n".join(lines)
 
 
+def _ensure_default_peload(peload):
+    """Build the default wcos-peload from the tracked sources when a clean checkout has not built it.
+
+    Only the default build path is built, and only from compat/peloader/src with the local gcc.
+    An explicit --peload path is never created. Returns True if the binary is executable afterwards.
+    """
+    default = os.path.join(ROOT, "compat", "peloader", "build", "wcos-peload")
+    if os.path.abspath(peload) != default or os.path.lexists(peload):
+        return os.access(peload, os.X_OK)
+    src_dir = os.path.join(ROOT, "compat", "peloader", "src")
+    srcs = [os.path.join(src_dir, n) for n in ("pe.c", "loader.c", "win32.c", "main.c")]
+    cc = shutil.which("gcc")
+    if cc is None or not all(os.path.isfile(x) and not os.path.islink(x) for x in srcs):
+        return False
+    build_dir = os.path.dirname(default)
+    try:
+        os.makedirs(build_dir, mode=0o755, exist_ok=True)
+        if os.path.islink(build_dir) or not os.path.isdir(build_dir):
+            return False
+        fd, tmp = tempfile.mkstemp(prefix=".wcos-peload.", dir=build_dir)
+        os.close(fd)
+    except OSError:
+        return False
+    try:
+        cp = subprocess.run(
+            [cc, "-O2", "-g", "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-o", tmp] + srcs,
+            capture_output=True, timeout=300, check=False,
+        )
+        if cp.returncode != 0 or not os.path.isfile(tmp):
+            return False
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, default)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        try:
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+        except (OSError, UnboundLocalError):
+            pass
+    return os.access(default, os.X_OK)
+
+
 def main():
     os.umask(0o077)
     ap = argparse.ArgumentParser()
@@ -498,6 +542,8 @@ def main():
             raise ValueError(f"work: refusing non-directory path {_scrub_user_path(a.work)}")
         if (st_w.st_mode & 0o444) == 0 or not os.access(a.work, os.R_OK | os.X_OK):
             raise PermissionError(f"work: directory is unreadable {_scrub_user_path(a.work)}")
+    if not os.access(a.peload, os.X_OK):
+        _ensure_default_peload(a.peload)
     if not os.access(a.peload, os.X_OK):
         print("SKIP: %s not built (run make -C compat/peloader)" % _scrub_user_path(a.peload), file=sys.stderr)
         return 77

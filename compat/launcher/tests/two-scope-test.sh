@@ -138,7 +138,9 @@ _scrub_path() {
             i=$((i + 1))
           done
           dec="$tmp"
-          [ "$dec" = "$prev" ] && break
+          if [ "$dec" = "$prev" ]; then
+            break
+          fi
         done
         if [ "$dec" != "$tok" ]; then
           scrubbed="$(printf '%s' "$dec" | "$_sed" -E "$_expr")"

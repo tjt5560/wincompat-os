@@ -793,6 +793,19 @@ static void win32_scrub_text(const char *src, char *dst, size_t dst_cap)
     win32_scrub_text_raw(mid, dst, dst_cap);
 }
 
+/* user32!MessageBoxA has no display yet (Graphics M1): log it headlessly and return IDOK. */
+static WINAPI int u32_MessageBoxA(HANDLE hwnd, const char *text, const char *caption, unsigned type)
+{
+    (void)hwnd; (void)type;
+    char safe_cap[257];
+    char safe_txt[1025];
+    win32_scrub_text(caption ? caption : "Error", safe_cap, sizeof safe_cap);
+    win32_scrub_text(text ? text : "", safe_txt, sizeof safe_txt);
+    fflush(stdout);
+    dprintf(1, "[MessageBoxA] %s: %s\n", safe_cap, safe_txt);
+    return 1; /* IDOK */
+}
+
 /* Synchronous regular-file handles and single-threaded events.
  * Handle values are never reused, so a closed handle cannot alias a new object. */
 #define WCOS_MAX_OBJECTS 64
@@ -1458,19 +1471,6 @@ static WINAPI BOOL shl_PathMatchSpecW(const uint16_t *file, const uint16_t *spec
         p++;
     }
     return 0;
-}
-
-/* user32!MessageBoxA has no display yet (Graphics M1): log it headlessly and return IDOK. */
-static WINAPI int u32_MessageBoxA(HANDLE hwnd, const char *text, const char *caption, unsigned type)
-{
-    (void)hwnd; (void)type;
-    char safe_cap[257];
-    char safe_txt[1025];
-    win32_scrub_text(caption ? caption : "Error", safe_cap, sizeof safe_cap);
-    win32_scrub_text(text ? text : "", safe_txt, sizeof safe_txt);
-    fflush(stdout);
-    dprintf(1, "[MessageBoxA] %s: %s\n", safe_cap, safe_txt);
-    return 1; /* IDOK */
 }
 
 static WINAPI void unimplemented(void)
