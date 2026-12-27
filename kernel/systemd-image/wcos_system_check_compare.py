@@ -419,6 +419,57 @@ def _firmware_errors(report):
     return [re.sub(r"^\[\s*\d+(?:\.\d+)?\]\s*", "", line) for line in errors]
 
 
+def _audio_cards(report, label):
+    """Return only audio card numbers and driver bindings from a saved report."""
+    peripherals = report.get("details", {}).get("peripherals")
+    if not isinstance(peripherals, dict):
+        return MISSING
+    audio = peripherals.get("audio")
+    if not isinstance(audio, dict) or "cards" not in audio:
+        return MISSING
+    if any(section.get("status") in ("skip", "not_installed", "unknown")
+           for section in (peripherals, audio)):
+        return MISSING
+    cards = {}
+    unknown = False
+    for item in _list(audio["cards"], f"{label} audio cards"):
+        _obj(item, f"{label} audio cards")
+        card = item.get("card")
+        if not isinstance(card, str) or not re.fullmatch(r"card[0-9]+", card):
+            raise CompareError(f"{label} audio entry has an invalid card")
+        if card in cards:
+            raise CompareError(f"{label} audio entries contain a duplicate card")
+        if "driver" not in item:
+            unknown = True
+            cards[card] = None
+            continue
+        driver = item["driver"]
+        if driver is not None and (not isinstance(driver, str) or not driver):
+            raise CompareError(f"{label} audio entry has an invalid driver")
+        cards[card] = {"driver": driver, "bound": driver is not None}
+    return MISSING if unknown else cards
+
+
+def _compare_audio(before, after):
+    a = _audio_cards(before, "before report")
+    b = _audio_cards(after, "after report")
+    result = {"change": "unknown", "informational": True, "cards": []}
+    if a is MISSING or b is MISSING:
+        result["before"] = "unknown" if a is MISSING else "available"
+        result["after"] = "unknown" if b is MISSING else "available"
+        return result
+    for card in sorted(set(a) | set(b), key=lambda name: (len(name), name)):
+        ident = {"card": card}
+        if card not in a:
+            result["cards"].append({"device": ident, "change": "added", "before": None, "after": b[card]})
+        elif card not in b:
+            result["cards"].append({"device": ident, "change": "removed", "before": a[card], "after": None})
+        elif a[card] != b[card]:
+            result["cards"].append({"device": ident, **_diff(a[card], b[card])})
+    result["change"] = _aggregate(result["cards"])
+    return result
+
+
 def compare(before, after):
     scrubber = Scrubber([before, after])
     a, b = before, after
@@ -501,6 +552,7 @@ def compare(before, after):
         "pci_devices": pci,
         "usb_devices": usb,
         "usb_interface_drivers": usb_interfaces,
+        "audio_cards": _compare_audio(a, b),
         "modules": driver_fields,
         "ab_driver_readiness": ab_fields,
         "note": "Loaded modules and USB devices are recorded as limited samples in saved reports.",
@@ -561,6 +613,8 @@ def _scrub_result(result, scrubber):
         drivers[key]["devices"] = [clean_diff(e) for e in drivers[key]["devices"]]
     usb_interfaces = drivers["usb_interface_drivers"]
     usb_interfaces["interfaces"] = [clean_diff(e) for e in usb_interfaces["interfaces"]]
+    audio_cards = drivers["audio_cards"]
+    audio_cards["cards"] = [clean_diff(e) for e in audio_cards["cards"]]
     for group in (drivers["modules"], drivers["ab_driver_readiness"], result["firmware"]["fields"]):
         for key, entry in group.items():
             group[key] = clean_diff(entry)
