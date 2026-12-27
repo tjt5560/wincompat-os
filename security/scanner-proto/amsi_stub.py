@@ -57,7 +57,7 @@ def amsi_result_is_blocked(result: int) -> bool:
     )
 
 
-_USER_PATH_RE = re.compile(r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s\'\"`:;,)\]]+|/root(?:/[^/\\\s\'\"`:;,)\]]+)?(?=$|[/\\\s'\"`:;.,\)\]]))", re.IGNORECASE)
+_USER_PATH_RE = re.compile(r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s\'\"`:;,)\]]+|/root(?:/[^/\\\s\'\"`:;,)\]]+)?(?=$|[/\\\s'\"`:;.,\)\]!?]))", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\'\"`:;,)\]]+", re.IGNORECASE)
 _FAT_CHMOD_ERRNOS = frozenset(
     e for e in (

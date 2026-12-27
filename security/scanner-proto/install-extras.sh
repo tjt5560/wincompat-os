@@ -46,7 +46,7 @@ _scrub_path() {
   if [ -n "$sed_bin" ]; then
     printf '%s' "$s" | "$sed_bin" -E \
       -e 's#(/[Hh][Oo][Mm][Ee]|/[Uu][Ss][Ee][Rr][Ss]|/[Rr][Uu][Nn]/[Mm][Ee][Dd][Ii][Aa]|/[Mm][Ee][Dd][Ii][Aa]|/[Mm][Nn][Tt])/[^/\\[:space:]'\''"`:;,)]+#/<user-dir>#g' \
-      -e 's#/[Rr][Oo][Oo][Tt](/[^]/\\[:space:]'\''"`:;,)]+)?($|[]/\\[:space:]'\''"`:;.,)])#/<user-dir>\2#g' \
+      -e 's#/[Rr][Oo][Oo][Tt](/[^]/\\[:space:]'\''"`:;,)]+)?($|[]/\\[:space:]'\''"`:;.,)!?])#/<user-dir>\2#g' \
       -e 's#[A-Za-z]:(\\{1,2}|/)[Uu][Ss][Ee][Rr][Ss](\\{1,2}|/)[^/\\[:space:]'\''"`:;,)]+#/<user-dir>#g'
   else
     printf '%s' "$s"

@@ -132,7 +132,7 @@ def validate_privacy_defaults(privacy: Any) -> dict[str, Any]:
 
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
-_USER_PATH_RE = re.compile(r"(?:(/(?:home|Users|run/media|media|mnt)/)[^/\\\s'\"` :;,\)\]]+|/root(?:/[^/\\\s'\"` :;,\)\]]+)?(?=$|[/\\\s'\"`:;,\)\].]))", re.IGNORECASE)
+_USER_PATH_RE = re.compile(r"(?:(/(?:home|Users|run/media|media|mnt)/)[^/\\\s'\"` :;,\)\]]+|/root(?:/[^/\\\s'\"` :;,\)\]]+)?(?=$|[/\\\s'\"`:;,\)\].!?]))", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"` :;,\)\]]+", re.IGNORECASE)
 
 

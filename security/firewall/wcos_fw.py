@@ -52,7 +52,7 @@ LOG_PREFIX_OUT_DEFAULT = "WCOS-FW-OUT-DEFAULT-DENY "
 
 _USER_PATH_RE = re.compile(
     r"(?:(?:/home|/Users|/run/media|/media|/mnt)/[^/\\\s'\"`:;,\)\]]+"
-    r"|(?<![A-Za-z0-9_.-])/root(?:/[^/\\\s'\"`:;,\)\]]*)?(?=$|[\s'\"`:;,.)/\]])"
+    r"|(?<![A-Za-z0-9_.-])/root(?:/[^/\\\s'\"`:;,\)\]]*)?(?=$|[\s'\"`:;,.)/\]!?])"
     r"|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s'\"`:;,\)\]]+)",
     re.IGNORECASE,
 )
