@@ -945,6 +945,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.peloader-shlwapi-registry-contract",
         "shell.archive-extract-preview-safety-contract",
         "shell.archive-default-preview-safety-contract",
+        "shell.archive-scan-extract-safety-contract",
         "kernel.guest-security-status-install-contract",
         "security.event-consumer-cli-contract",
         "testing.scanner-split-contract",
