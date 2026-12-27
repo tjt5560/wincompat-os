@@ -4121,6 +4121,147 @@ static WINAPI int32_t fc_GdipGetGenericFontFamilySansSerif(void ** a0)
     return FC_GDIP_NOT_IMPLEMENTED;
 }
 
+/* Unavailable GDI+ state calls. No caller memory is read or changed. */
+static WINAPI int32_t fc_GdipImageSelectActiveFrame(void * a0, const void * a1, uint32_t a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetPageUnit(void * a0, int32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipCloneBitmapAreaI(int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t a4, void * a5, void ** a6)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetInterpolationMode(void * a0, int32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetSmoothingMode(void * a0, int32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipBitmapLockBits(void * a0, const void * a1, uint32_t a2, int32_t a3, void * a4)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipBitmapUnlockBits(void * a0, void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetCompositingQuality(void * a0, int32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipBitmapSetResolution(void * a0, float a1, float a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetStringFormatFlags(void * a0, int32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetStringFormatAlign(void * a0, int32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetSolidFillColor(void * a0, uint32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetImageAttributesWrapMode(void * a0, int32_t a1, uint32_t a2, int32_t a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetTextRenderingHint(void * a0, int32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetCompositingMode(void * a0, int32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetStringFormatTrimming(void * a0, int32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetStringFormatLineAlign(void * a0, int32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetStringFormatMeasurableCharacterRanges(void * a0, int32_t a1, const void * a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetPropertyItem(void * a0, const void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
+static WINAPI int32_t fc_GdipSetPenDashStyle(void * a0, int32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return FC_GDIP_NOT_IMPLEMENTED;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -4291,6 +4432,26 @@ static const export_entry exports[] = {
     {"gdiplus.dll", "GdipStringFormatGetGenericDefault", (void *)fc_GdipStringFormatGetGenericDefault},
     {"gdiplus.dll", "GdipStringFormatGetGenericTypographic", (void *)fc_GdipStringFormatGetGenericTypographic},
     {"gdiplus.dll", "GdipGetGenericFontFamilySansSerif", (void *)fc_GdipGetGenericFontFamilySansSerif},
+    {"gdiplus.dll", "GdipImageSelectActiveFrame", (void *)fc_GdipImageSelectActiveFrame},
+    {"gdiplus.dll", "GdipSetPageUnit", (void *)fc_GdipSetPageUnit},
+    {"gdiplus.dll", "GdipCloneBitmapAreaI", (void *)fc_GdipCloneBitmapAreaI},
+    {"gdiplus.dll", "GdipSetInterpolationMode", (void *)fc_GdipSetInterpolationMode},
+    {"gdiplus.dll", "GdipSetSmoothingMode", (void *)fc_GdipSetSmoothingMode},
+    {"gdiplus.dll", "GdipBitmapLockBits", (void *)fc_GdipBitmapLockBits},
+    {"gdiplus.dll", "GdipBitmapUnlockBits", (void *)fc_GdipBitmapUnlockBits},
+    {"gdiplus.dll", "GdipSetCompositingQuality", (void *)fc_GdipSetCompositingQuality},
+    {"gdiplus.dll", "GdipBitmapSetResolution", (void *)fc_GdipBitmapSetResolution},
+    {"gdiplus.dll", "GdipSetStringFormatFlags", (void *)fc_GdipSetStringFormatFlags},
+    {"gdiplus.dll", "GdipSetStringFormatAlign", (void *)fc_GdipSetStringFormatAlign},
+    {"gdiplus.dll", "GdipSetSolidFillColor", (void *)fc_GdipSetSolidFillColor},
+    {"gdiplus.dll", "GdipSetImageAttributesWrapMode", (void *)fc_GdipSetImageAttributesWrapMode},
+    {"gdiplus.dll", "GdipSetTextRenderingHint", (void *)fc_GdipSetTextRenderingHint},
+    {"gdiplus.dll", "GdipSetCompositingMode", (void *)fc_GdipSetCompositingMode},
+    {"gdiplus.dll", "GdipSetStringFormatTrimming", (void *)fc_GdipSetStringFormatTrimming},
+    {"gdiplus.dll", "GdipSetStringFormatLineAlign", (void *)fc_GdipSetStringFormatLineAlign},
+    {"gdiplus.dll", "GdipSetStringFormatMeasurableCharacterRanges", (void *)fc_GdipSetStringFormatMeasurableCharacterRanges},
+    {"gdiplus.dll", "GdipSetPropertyItem", (void *)fc_GdipSetPropertyItem},
+    {"gdiplus.dll", "GdipSetPenDashStyle", (void *)fc_GdipSetPenDashStyle},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

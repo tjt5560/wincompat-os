@@ -76,7 +76,7 @@ class TestShlwapiPathContract(unittest.TestCase):
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         cov = json.loads(p.stdout)["coverage"]
-        self.assertEqual(cov["resolver_exports"], 160)
+        self.assertEqual(cov["resolver_exports"], 180)
         self.assertEqual(cov["delay_total"], 2)
         self.assertEqual(cov["delay_implemented"], 1)
 
