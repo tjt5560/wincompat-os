@@ -940,6 +940,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.peloader-shlwapi-path-contract",
         "shell.security-status-app-permissions-safety-contract",
         "compat.clean-checkout-host-smoke-contract",
+        "testing.desktop-security-components-integration-contract",
+        "security.event-consumer-app-receipts-contract",
         "kernel.desktop-security-status-staging-contract",
         "kernel.desktop-archive-hook-staging-contract",
         "security.security-center-install-check-contract",
