@@ -115,7 +115,7 @@ def _scrub_user_path(text: str) -> str:
         out = _WIN_USER_PATH_RE.sub(r"\1<user>", str(text))
         out = _USER_PATH_RE.sub(r"\1<user>", out)
         return _ROOT_PATH_RE.sub(r"\1/<user-dir>", out)
-    out = _core(text)
+    out = str(text)
     if "%" in out or "\\" in out:
         def _pct_tok(m: re.Match[str]) -> str:
             tok = m.group(0)
@@ -137,7 +137,7 @@ def _scrub_user_path(text: str) -> str:
                     return sub_norm
             return tok
         out = re.sub(r"\S+", _pct_tok, out)
-    return out
+    return _core(out)
 
 
 def _assert_writable_dir(path: pathlib.Path | str, label: str = "directory") -> pathlib.Path:

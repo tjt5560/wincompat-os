@@ -55,7 +55,7 @@ _scrub_path() {
     printf '%s' "$s"
     return 0
   fi
-  out="$(_scrub_path_sed "$s" "$sed_bin")"
+  out="$s"
   if [[ "$out" == *%* || "$out" == *\\* ]]; then
     local rest="$out" res="" tok dec sub hex val ch t
     while [ -n "$rest" ]; do
@@ -110,6 +110,7 @@ _scrub_path() {
     done
     out="$res"
   fi
+  out="$(_scrub_path_sed "$out" "$sed_bin")"
   printf '%s' "$out"
 }
 

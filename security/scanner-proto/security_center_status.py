@@ -83,7 +83,7 @@ _USER_PATH_RE = re.compile(
 def _scrub_user_path(text: object) -> str:
     def _core(text: object) -> str:
         return _USER_PATH_RE.sub("/<user-dir>", str(text))
-    out = _core(text)
+    out = str(text)
     if "%" in out or "\\" in out:
         def _pct_tok(m: re.Match[str]) -> str:
             tok = m.group(0)
@@ -105,7 +105,7 @@ def _scrub_user_path(text: object) -> str:
                     return sub_norm
             return tok
         out = re.sub(r"\S+", _pct_tok, out)
-    return out
+    return _core(out)
 
 
 def _open_regular_nofollow(path: str, max_bytes: int = MAX_CONFIG_BYTES) -> bytes:
@@ -617,7 +617,7 @@ def redact_explanation_text(text: str) -> str:
         out = _IPV6_PATTERN.sub("<redacted-ip>", out)
         out = _HOST_SERIAL_KV_PATTERN.sub(r"\1\2<redacted-id>", out)
         return out
-    out = _core(text)
+    out = str(text)
     if "%" in out or "\\" in out:
         def _pct_tok(m: re.Match[str]) -> str:
             tok = m.group(0)
@@ -639,7 +639,7 @@ def redact_explanation_text(text: str) -> str:
                     return sub_norm
             return tok
         out = re.sub(r"\S+", _pct_tok, out)
-    return out
+    return _core(out)
 
 
 def _safe_display_filename(file_path: str) -> str:

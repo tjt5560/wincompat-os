@@ -49,12 +49,19 @@ def _samples() -> tuple[list[str], list[str]]:
         f"%5C{hm}%5C{u}%5Cx",
         f"file:///%5C{rt}%5Csecret.txt",
         f"/{hm}%255C{u}/x",
+        f"/{rt}%5csecret.txt",
+        f"/{rt}%5Csecret.txt",
+        f"/{rt}%2fsecret.txt",
+        f"/{rt}%2Fsecret.txt",
+        f"/{rt}%255csecret.txt",
+        f"/{rt}%252fsecret.txt",
     ]
     preserved_cases = [
         f"/{rt}fs",
         f"/{rt}-cert.pem",
         f"/%5C{rt}fs",
         f"/{rt}fs%5Cetc",
+        f"/{rt}fs%5cetc",
     ]
     return redacted_cases, preserved_cases
 
@@ -89,6 +96,8 @@ class TestSecurityEncodedBackslashPathPii(unittest.TestCase):
                         self.assertNotIn(user_tok, out.lower(), f"leaked user in {p.name}.{fn_name}: {out!r}")
                         self.assertNotIn("%5c" + "ro" + "ot", out.lower(), f"leaked bsl root in {p.name}.{fn_name}: {out!r}")
                         self.assertNotIn(rt_tok, out.lower(), f"leaked root in {p.name}.{fn_name}: {out!r}")
+                        if "secret.txt" in sample:
+                            self.assertNotIn("secret.txt", out.lower(), f"leaked trailing filename in {p.name}.{fn_name}: {out!r}")
                     mixed = f"{redacted_cases[3]} {preserved_cases[2]} {preserved_cases[3]}"
                     mixed_out = fn(mixed)
                     self.assertNotIn("%5c" + "ro" + "ot%5c", mixed_out.lower())
@@ -142,10 +151,14 @@ class TestSecurityEncodedBackslashPathPii(unittest.TestCase):
                     self.assertNotIn(user_tok, r.stdout.lower(), f"leaked user in {path.name}: {r.stdout!r}")
                     self.assertNotIn("%5c" + "ro" + "ot", r.stdout.lower(), f"leaked bsl root in {path.name}: {r.stdout!r}")
                     self.assertNotIn(rt_tok, r.stdout.lower(), f"leaked root in {path.name}: {r.stdout!r}")
+                    if "secret.txt" in sample:
+                        self.assertNotIn("secret.txt", r.stdout.lower(), f"leaked trailing filename in {path.name}: {r.stdout!r}")
 
     def test_rust_verifier_encoded_backslash_scrub_present(self) -> None:
         self.assertIn("/%5Crootfs", RUST_LIB.read_text(encoding="utf-8"))
         self.assertIn("/%5Crootfs", RUST_ERR.read_text(encoding="utf-8"))
+        self.assertIn("/root%255csecret.txt", RUST_LIB.read_text(encoding="utf-8"))
+        self.assertIn("/root%255csecret.txt", RUST_ERR.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

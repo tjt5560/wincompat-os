@@ -308,8 +308,8 @@ pub(crate) fn scrub_percent_encoded_tokens(text: &str, scrub: impl Fn(&str) -> S
 }
 
 pub fn scrub_user_path(text: &str) -> String {
-    let out = scrub_user_path_raw(text);
-    scrub_percent_encoded_tokens(&out, scrub_user_path_raw)
+    let pre = scrub_percent_encoded_tokens(text, scrub_user_path_raw);
+    scrub_user_path_raw(&pre)
 }
 
 fn scrub_user_path_raw(text: &str) -> String {
@@ -526,6 +526,11 @@ mod boundary_tests {
         let lit_uri = scrub_user_path("file:///root\\secret.txt /rootfs\\etc");
         assert!(!lit_uri.contains("secret.txt"));
         assert!(lit_uri.contains("/rootfs\\etc"));
+        let enc_rt = scrub_user_path(
+            "/root%5csecret.txt /root%2fsecret.txt /root%255csecret.txt /rootfs%5cetc",
+        );
+        assert!(!enc_rt.contains("secret.txt"));
+        assert!(enc_rt.contains("/rootfs%5cetc"));
         assert!(lit.contains("/rootfs "));
         assert!(lit.contains("/root-cert.pem"));
         assert!(lit.contains("/rootfs\\etc"));

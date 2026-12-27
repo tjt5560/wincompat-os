@@ -67,7 +67,6 @@ def scrub_text(raw: Any, max_len: int = MAX_SUMMARY_LEN) -> str:
         return ""
     cleaned = "".join(ch if ch >= " " and ch != "\x7f" else " " for ch in raw).strip()
     cleaned = _EMAIL_RE.sub("<redacted-email>", cleaned)
-    cleaned = _HOME_PATH_RE.sub("<redacted-path>", cleaned)
     if "%" in cleaned or "\\" in cleaned:
         def _pct_tok(m: re.Match[str]) -> str:
             tok = m.group(0)
@@ -89,6 +88,7 @@ def scrub_text(raw: Any, max_len: int = MAX_SUMMARY_LEN) -> str:
                     return sub_norm
             return tok
         cleaned = re.sub(r"\S+", _pct_tok, cleaned)
+    cleaned = _HOME_PATH_RE.sub("<redacted-path>", cleaned)
     cleaned = _IPV4_RE.sub("<redacted-ip>", cleaned)
     cleaned = _TOKEN_RE.sub("<redacted-token>", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
@@ -213,7 +213,7 @@ def _scrub_user_path(text: object) -> str:
     def _core(text: object) -> str:
         out = _USER_PATH_RE.sub("/<user-dir>", str(text))
         return _WIN_USER_PATH_RE.sub("/<user-dir>", out)
-    out = _core(text)
+    out = str(text)
     if "%" in out or "\\" in out:
         def _pct_tok(m: re.Match[str]) -> str:
             tok = m.group(0)
@@ -235,7 +235,7 @@ def _scrub_user_path(text: object) -> str:
                     return sub_norm
             return tok
         out = re.sub(r"\S+", _pct_tok, out)
-    return out
+    return _core(out)
 
 
 def _assert_writable_dir(dir_path: Path, label: str = "receipts_dir") -> None:

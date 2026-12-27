@@ -26,8 +26,9 @@ _fw_scrub_path() {
     printf '%s' "${s//[[:cntrl:]]/ }"
     return 0
   fi
-  local sed_expr='s#[A-Za-z]:(\\{1,2}|/)Users(\\{1,2}|/)[^]\\/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(/home|/Users|/run/media|/media|/mnt)/[^]/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(^|[^A-Za-z0-9_.-]|file://localhost)/root([/\\][^]/\\[:space:]'\''"`:;,)]*)?($|[^A-Za-z0-9_-])#\1/<user-dir>\3#gI; s#[[:cntrl:]]# #g'
-  out=$(printf '%s' "$s" | "$sed_bin" -E "$sed_expr")
+  local sed_pii='s#[A-Za-z]:(\\{1,2}|/)Users(\\{1,2}|/)[^]\\/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(/home|/Users|/run/media|/media|/mnt)/[^]/[:space:]'\''"`:;,)]+#/<user-dir>#gI; s#(^|[^A-Za-z0-9_.-]|file://localhost)/root([/\\][^]/\\[:space:]'\''"`:;,)]*)?($|[^A-Za-z0-9_-])#\1/<user-dir>\3#gI'
+  local sed_expr="$sed_pii; s#[[:cntrl:]]# #g"
+  out="$s"
   if [[ "$out" == *%* || "$out" == *\\* ]]; then
     local rest="$out" res="" tok dec sub hex val ch t
     while [ -n "$rest" ]; do
@@ -61,12 +62,12 @@ _fw_scrub_path() {
             fi
             dec="$nxt"
           done
-          sub=$(printf '%s' "$dec" | "$sed_bin" -E "$sed_expr")
+          sub=$(printf '%s' "$dec" | "$sed_bin" -E "$sed_pii")
           if [ "$sub" != "$dec" ]; then
             res+="$sub"
           elif [[ "$dec" == *\\* ]]; then
             local norm="${dec//\\//}" sub_norm
-            sub_norm=$(printf '%s' "$norm" | "$sed_bin" -E "$sed_expr")
+            sub_norm=$(printf '%s' "$norm" | "$sed_bin" -E "$sed_pii")
             if [ "$sub_norm" != "$norm" ]; then
               res+="$sub_norm"
             else
@@ -82,6 +83,7 @@ _fw_scrub_path() {
     done
     out="$res"
   fi
+  out=$(printf '%s' "$out" | "$sed_bin" -E "$sed_expr")
   printf '%s' "$out"
 }
 

@@ -72,7 +72,7 @@ _WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s
 def _scrub_user_path(text: object) -> str:
     def _core(text: object) -> str:
         return _WIN_USER_PATH_RE.sub("<user-dir>", _USER_PATH_RE.sub("/<user-dir>", str(text)))
-    out = _core(text)
+    out = str(text)
     if "%" in out or "\\" in out:
         def _pct_tok(m: re.Match[str]) -> str:
             tok = m.group(0)
@@ -94,7 +94,7 @@ def _scrub_user_path(text: object) -> str:
                     return sub_norm
             return tok
         out = re.sub(r"\S+", _pct_tok, out)
-    return out
+    return _core(out)
 
 
 def _no_dup_keys(pairs: list) -> dict:
