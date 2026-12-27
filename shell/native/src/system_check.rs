@@ -374,8 +374,188 @@ pub mod driver_readiness {
     }
 }
 
+/// Informational USB interface binding. Device strings and serial numbers are not read.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UsbInterfaceDriver {
+    pub vendor: String,
+    pub product: String,
+    pub interface: String,
+    pub interface_class: String,
+    pub driver: Option<String>,
+}
+
+fn driver_modules(val: &Value) -> Option<&Value> {
+    let parent_status = match obj_get(val, "checks").or_else(|| obj_get(val, "items"))? {
+        Value::Obj(_) => obj_get(nested(val, &["checks", "modules_and_firmware"])?, "status")
+            .and_then(val_str)?,
+        Value::Arr(items) => {
+            let mut parents = items.iter().filter(|item| {
+                obj_get(item, "id").and_then(val_str) == Some("modules_and_firmware")
+            });
+            let parent = parents.next()?;
+            if parents.next().is_some() {
+                return None;
+            }
+            obj_get(parent, "status")
+                .or_else(|| obj_get(parent, "verdict"))
+                .and_then(val_str)?
+        }
+        _ => return None,
+    };
+    CheckVerdict::parse_strict(parent_status)?;
+    let modules = nested(val, &["details", "modules_and_firmware"])?;
+    if let Some(status) = obj_get(modules, "status") {
+        if matches!(val_str(status), Some("skip" | "not_installed" | "unknown")) {
+            return None;
+        }
+    }
+    Some(modules)
+}
+
+fn parse_usb_interface_drivers(val: &Value) -> Option<Vec<UsbInterfaceDriver>> {
+    let modules = driver_modules(val)?;
+    let data = obj_get(modules, "usb_interface_drivers")?;
+    if obj_get(data, "available").and_then(val_bool) != Some(true)
+        || obj_get(data, "informational").and_then(val_bool) != Some(true)
+    {
+        return None;
+    }
+    let interfaces = obj_get(data, "interfaces").and_then(val_arr)?;
+    if interfaces.len() > 512 {
+        return None;
+    }
+    let mut result = Vec::new();
+    for item in interfaces {
+        let field = |name: &str| obj_get(item, name).and_then(val_str);
+        let vendor = field("vendor")?;
+        let product = field("product")?;
+        let interface = field("interface")?;
+        let interface_class = field("interface_class")?;
+        let hex = |s: &str, min: usize, max: usize| {
+            s.len() >= min && s.len() <= max && s.bytes().all(|b| b.is_ascii_hexdigit())
+        };
+        if vendor != "unknown" && !hex(vendor, 4, 4) {
+            return None;
+        }
+        if product != "unknown" && !hex(product, 4, 4) {
+            return None;
+        }
+        if interface_class != "unknown" && !hex(interface_class, 1, 2) {
+            return None;
+        }
+        if interface != "unknown" {
+            let (configuration, number) = interface.split_once('.')?;
+            let digits =
+                |s: &str| !s.is_empty() && s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit());
+            if !digits(configuration) || !digits(number) {
+                return None;
+            }
+        }
+        let driver = match obj_get(item, "driver")? {
+            Value::Null => None,
+            Value::Str(driver) => {
+                if driver.is_empty()
+                    || driver.chars().count() > 128
+                    || driver
+                        .chars()
+                        .any(|c| c.is_control() || c == '/' || c == '\\' || c == '%' || c == '&')
+                    || text::clean(driver, 128) != *driver
+                {
+                    return None;
+                }
+                Some(driver.clone())
+            }
+            _ => return None,
+        };
+        if obj_get(item, "bound").and_then(val_bool) != Some(driver.is_some()) {
+            return None;
+        }
+        result.push(UsbInterfaceDriver {
+            vendor: vendor.to_ascii_lowercase(),
+            product: product.to_ascii_lowercase(),
+            interface: interface.to_string(),
+            interface_class: interface_class.to_ascii_lowercase(),
+            driver,
+        });
+    }
+    Some(result)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PciDeviceDriver {
+    pub subsystem: String,
+    pub vendor: String,
+    pub device: String,
+    pub driver: Option<String>,
+}
+
+fn parse_pci_device_drivers(val: &Value) -> Option<Vec<PciDeviceDriver>> {
+    let devices = obj_get(driver_modules(val)?, "pci_devices").and_then(val_arr)?;
+    if devices.len() > 512 {
+        return None;
+    }
+    let mut result = Vec::new();
+    for item in devices {
+        let field = |name: &str| obj_get(item, name).and_then(val_str);
+        let subsystem = field("subsystem")?;
+        if subsystem.is_empty()
+            || subsystem.len() > 32
+            || !subsystem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return None;
+        }
+        let identifier = |name: &str| -> Option<String> {
+            let value = field(name)?;
+            if value.is_empty() || value == "unknown" {
+                return Some("unknown".to_string());
+            }
+            let digits = value
+                .strip_prefix("0x")
+                .or_else(|| value.strip_prefix("0X"))
+                .unwrap_or(value);
+            if digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                Some(format!("0x{}", digits.to_ascii_lowercase()))
+            } else {
+                None
+            }
+        };
+        let vendor = identifier("vendor")?;
+        let device = identifier("device")?;
+        let driver = match obj_get(item, "driver")? {
+            Value::Null => None,
+            Value::Str(driver) => {
+                if driver.is_empty()
+                    || driver.chars().count() > 128
+                    || driver
+                        .chars()
+                        .any(|c| c.is_control() || c == '/' || c == '\\' || c == '%' || c == '&')
+                    || text::clean(driver, 128) != *driver
+                {
+                    return None;
+                }
+                Some(driver.clone())
+            }
+            _ => return None,
+        };
+        if obj_get(item, "bound").and_then(val_bool) != Some(driver.is_some()) {
+            return None;
+        }
+        result.push(PciDeviceDriver {
+            subsystem: subsystem.to_string(),
+            vendor,
+            device,
+            driver,
+        });
+    }
+    Some(result)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckSummary {
+    pub usb_interface_drivers: Option<Vec<UsbInterfaceDriver>>,
+    pub pci_device_drivers: Option<Vec<PciDeviceDriver>>,
     pub driver_readiness: Option<DriverReadinessView>,
     pub overall: CheckVerdict,
     pub pii_scrubbed: bool,
@@ -948,6 +1128,8 @@ fn adapt_launcher_report(
         overall = worst_verdict(overall, CheckVerdict::Warn);
     }
     Ok(SystemCheckSummary {
+        usb_interface_drivers: parse_usb_interface_drivers(val),
+        pci_device_drivers: parse_pci_device_drivers(val),
         driver_readiness,
         overall,
         pii_scrubbed: true,
@@ -1065,6 +1247,8 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         overall
     };
     Ok(SystemCheckSummary {
+        usb_interface_drivers: parse_usb_interface_drivers(&val),
+        pci_device_drivers: parse_pci_device_drivers(&val),
         driver_readiness,
         overall,
         pii_scrubbed,

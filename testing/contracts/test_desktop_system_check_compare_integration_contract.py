@@ -73,8 +73,8 @@ fn main() {
     assert!(view.comparison_message().is_empty());
     let comparison = view.comparison().expect("comparison");
     for row in std::iter::once(&comparison.overall).chain(comparison.checks.iter()) {
-        println!("{}\t{}\t{}\t{}", enc(&row.label), enc(row.saved),
-                 enc(row.current), enc(row.change));
+        println!("{}\t{}\t{}\t{}", enc(&row.label), enc(&row.saved),
+                 enc(&row.current), enc(row.change));
     }
 
     for consent in [C::AwaitingConfirmation, C::Cancelled] {
@@ -185,6 +185,13 @@ class DesktopSystemCheckCompareIntegrationContract(unittest.TestCase):
             rows[label] = tuple(values)
         return rows
 
+    def pci_label(self, path):
+        device = self.report(path)["details"]["modules_and_firmware"]["pci_devices"][0]
+        return (
+            f'PCI {device["subsystem"]}, vendor {device["vendor"]}, '
+            f'device {device["device"]}'
+        )
+
     def assert_changes(self, rows, expected):
         changed = {label: values for label, values in rows.items()
                    if values[2] == "Changed"}
@@ -206,11 +213,16 @@ class DesktopSystemCheckCompareIntegrationContract(unittest.TestCase):
         labels = ("Drivers and firmware (modules_and_firmware)",
                   "Graphics drivers (gpu-details)")
         rows = self.desktop(before, unbound)
-        self.assert_changes(rows, {label: ("Passed", "Warning", "Changed") for label in labels})
+        pci = self.pci_label(before)
+        expected = {label: ("Passed", "Warning", "Changed") for label in labels}
+        expected[pci] = ("synthetic_gpu", "No driver", "Changed")
+        self.assert_changes(rows, expected)
         self.assertEqual(rows["Security (security_check)"], ("Passed", "Passed", "Unchanged"))
 
         rows = self.desktop(unbound, rebound)
-        self.assert_changes(rows, {label: ("Warning", "Passed", "Changed") for label in labels})
+        expected = {label: ("Warning", "Passed", "Changed") for label in labels}
+        expected[pci] = ("No driver", "synthetic_gpu", "Changed")
+        self.assert_changes(rows, expected)
         self.assert_changes(self.desktop(before, rebound), {})
 
     def test_security_changes_are_shown_in_both_directions(self):
@@ -251,6 +263,7 @@ class DesktopSystemCheckCompareIntegrationContract(unittest.TestCase):
         after = self.generate()
         rows = self.desktop(before, after)
         self.assert_changes(rows, {
+            self.pci_label(before): ("synthetic_gpu", "No driver", "Changed"),
             "Drivers and firmware (modules_and_firmware)": ("Passed", "Warning", "Changed"),
             "Graphics drivers (gpu-details)": ("Passed", "Warning", "Changed"),
             "Security (security_check)": ("Passed", "Failed", "Changed"),
@@ -268,8 +281,10 @@ class DesktopSystemCheckCompareIntegrationContract(unittest.TestCase):
         self.assertEqual((device["driver"], device["bound"]), ("synthetic_gpu_alt", True))
         cli = self.fixture.compare(before, after)
         self.assertEqual(cli["drivers"]["change"], "changed")
-        # The desktop comparison displays check statuses, which stay passed here.
-        self.assert_changes(self.desktop(before, after), {})
+        # The check statuses stay passed, but the PCI driver itself changed.
+        self.assert_changes(self.desktop(before, after), {
+            self.pci_label(before): ("synthetic_gpu", "synthetic_gpu_alt", "Changed"),
+        })
 
 
 if __name__ == "__main__":

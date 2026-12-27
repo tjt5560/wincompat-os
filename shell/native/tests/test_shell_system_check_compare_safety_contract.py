@@ -77,7 +77,7 @@ fn main() {
         for row in std::iter::once(&comparison.overall).chain(comparison.checks.iter()) {
             println!(
                 "row\t{}\t{}\t{}\t{}",
-                enc(&row.label), enc(row.saved), enc(row.current), enc(row.change)
+                enc(&row.label), enc(&row.saved), enc(&row.current), enc(row.change)
             );
         }
     }
@@ -216,6 +216,8 @@ class SystemCheckCompareSafetyContractTest(unittest.TestCase):
                     "Display capabilities (display_caps)": ("Warning", "Warning", "Unchanged"),
                     "Hardware report (hw_report)": ("Passed", "Passed", "Unchanged"),
                     "Security (security_check)": ("Failed", "Passed", "Changed"),
+                    "USB interface drivers": ("Unknown", "Unknown", "Unknown"),
+            "PCI device drivers": ("Unknown", "Unknown", "Unknown"),
                 })
 
     def test_02_missing_and_skipped_checks_are_unknown(self):
@@ -257,6 +259,8 @@ class SystemCheckCompareSafetyContractTest(unittest.TestCase):
             "Storage space (storage-details)": ("Passed", "Unknown", "Unknown"),
             "new_check": ("Unknown", "Passed", "Unknown"),
             "old_check": ("Passed", "Unknown", "Unknown"),
+            "USB interface drivers": ("Unknown", "Unknown", "Unknown"),
+            "PCI device drivers": ("Unknown", "Unknown", "Unknown"),
         })
 
     def test_03_legacy_reports_and_duplicate_checks(self):

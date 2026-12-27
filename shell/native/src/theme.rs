@@ -63,6 +63,8 @@ button.wcos-action:hover { background-color: alpha(@wcos_accent,0.20); }
 .wcos-app-note { color: @wcos_muted; font-size: 12px; }
 .wcos-status-badge { background-color: @wcos_raised; color: @wcos_text; border: 1px solid @wcos_line; border-radius: 999px; padding: 1px 8px; font-size: 12px; font-weight: 600; }
 button.wcos-filter-active { background-color: alpha(@wcos_accent,0.20); border: 1px solid @wcos_line; font-weight: 600; }
+label.wcos-usb-comparison-row:focus { outline: 2px solid @wcos_accent; outline-offset: -2px; border-radius: 3px; }
+label.wcos-usb-comparison-row selection { background-color: alpha(@wcos_accent,0.20); color: @wcos_text; }
 .wcos-placeholder { color: @wcos_muted; }
 .wcos-security-btn { font-size: 13px; padding: 4px 8px; }
 button.wcos-security-alert { background-color: alpha(@wcos_accent,0.20); border: 1px solid @wcos_line; font-weight: 600; }

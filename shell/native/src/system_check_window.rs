@@ -209,6 +209,24 @@ fn label(text: &str) -> gtk::Label {
     l
 }
 
+fn usb_comparison_widgets(comparison: &gtk::Box) -> Vec<gtk::Widget> {
+    let mut rows = Vec::new();
+    let mut child = comparison.first_child();
+    while let Some(widget) = child {
+        if widget.is::<gtk::Grid>() {
+            let mut cell = widget.first_child();
+            while let Some(item) = cell {
+                if item.widget_name() == "wcos-usb-comparison-row" {
+                    rows.push(item.clone());
+                }
+                cell = item.next_sibling();
+            }
+        }
+        child = widget.next_sibling();
+    }
+    rows
+}
+
 fn heading(text: &str) -> gtk::Label {
     let l = label(text);
     l.add_css_class("wcos-title");
@@ -404,12 +422,33 @@ impl Widgets {
                     .enumerate()
                 {
                     let line = i32::try_from(index.saturating_add(1)).unwrap_or(i32::MAX);
-                    for (column, value) in [row.label.as_str(), row.saved, row.current, row.change]
-                        .iter()
-                        .enumerate()
+                    for (column, value) in [
+                        row.label.as_str(),
+                        row.saved.as_ref(),
+                        row.current.as_ref(),
+                        row.change,
+                    ]
+                    .iter()
+                    .enumerate()
                     {
                         let cell = label(value);
                         cell.set_selectable(true);
+                        if row.usb_interface && column == 0 {
+                            cell.set_widget_name("wcos-usb-comparison-row");
+                            cell.add_css_class("wcos-usb-comparison-row");
+                            cell.set_focusable(true);
+                            cell.set_can_focus(true);
+                            cell.update_property(&[
+                                gtk::accessible::Property::Label(&row.display_text()),
+                                gtk::accessible::Property::Description(
+                                    "Device driver comparison. Use Tab or the Up and Down arrow keys to move between devices.",
+                                ),
+                            ]);
+                        }
+                        if row.usb_interface && (column == 1 || column == 2) {
+                            let width = i32::try_from(value.chars().count().min(20)).unwrap_or(20);
+                            cell.set_width_chars(width);
+                        }
                         grid.attach(&cell, i32::try_from(column).unwrap_or(0), line, 1, 1);
                     }
                 }
@@ -1386,6 +1425,8 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
                 if in_search && modifiers.is_empty() && key == gtk::gdk::Key::Tab {
                     if me.clear_comparison_search.is_sensitive() {
                         me.clear_comparison_search.grab_focus();
+                    } else if let Some(first) = usb_comparison_widgets(&me.comparison).first() {
+                        first.grab_focus();
                     } else {
                         me.hide_comparison.grab_focus();
                     }
@@ -1407,6 +1448,66 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
                 {
                     me.comparison_search.grab_focus_without_selecting();
                     return glib::Propagation::Stop;
+                }
+                let usb_rows = usb_comparison_widgets(&me.comparison);
+                if !usb_rows.is_empty() {
+                    if focus.as_ref()
+                        == Some(me.clear_comparison_search.upcast_ref::<gtk::Widget>())
+                        && modifiers.is_empty()
+                    {
+                        if let Some(first) = usb_rows.first() {
+                            first.grab_focus();
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                    if focus.as_ref() == Some(me.hide_comparison.upcast_ref::<gtk::Widget>())
+                        && modifiers == gtk::gdk::ModifierType::SHIFT_MASK
+                    {
+                        if let Some(last) = usb_rows.last() {
+                            last.grab_focus();
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                }
+            }
+            if me.comparison.is_visible()
+                && (modifiers.is_empty()
+                    || (modifiers == gtk::gdk::ModifierType::SHIFT_MASK
+                        && (key == gtk::gdk::Key::Tab || key == gtk::gdk::Key::ISO_Left_Tab)))
+            {
+                let usb_rows = usb_comparison_widgets(&me.comparison);
+                let focus = GtkWindowExt::focus(&me.window);
+                if let Some(index) = usb_rows.iter().position(|row| Some(row) == focus.as_ref()) {
+                    let backward = key == gtk::gdk::Key::Up
+                        || key == gtk::gdk::Key::ISO_Left_Tab
+                        || (key == gtk::gdk::Key::Tab
+                            && modifiers == gtk::gdk::ModifierType::SHIFT_MASK);
+                    if backward {
+                        if let Some(previous) = index.checked_sub(1).and_then(|i| usb_rows.get(i)) {
+                            previous.grab_focus();
+                        } else if me.clear_comparison_search.is_sensitive() {
+                            me.clear_comparison_search.grab_focus();
+                        } else {
+                            me.comparison_search.grab_focus_without_selecting();
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                    let target = match key {
+                        gtk::gdk::Key::Tab | gtk::gdk::Key::Down => {
+                            Some(usb_rows.get(index.saturating_add(1)))
+                        }
+                        gtk::gdk::Key::Home => Some(usb_rows.first()),
+                        gtk::gdk::Key::End => Some(usb_rows.last()),
+                        _ => None,
+                    };
+                    if let Some(target) = target {
+                        if let Some(target) = target {
+                            target.grab_focus();
+                        } else {
+                            me.hide_comparison.grab_focus();
+                        }
+                        return glib::Propagation::Stop;
+                    }
                 }
             }
             glib::Propagation::Proceed

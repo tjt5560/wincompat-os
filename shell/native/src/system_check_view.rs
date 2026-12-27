@@ -436,9 +436,10 @@ fn preview_with_summary(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComparisonRow {
     pub label: String,
-    pub saved: &'static str,
-    pub current: &'static str,
+    pub saved: std::borrow::Cow<'static, str>,
+    pub current: std::borrow::Cow<'static, str>,
     pub change: &'static str,
+    pub usb_interface: bool,
 }
 
 impl ComparisonRow {
@@ -469,10 +470,183 @@ fn comparison_row(
     };
     ComparisonRow {
         label,
-        saved: word(saved),
-        current: word(current),
+        saved: std::borrow::Cow::Borrowed(word(saved)),
+        current: std::borrow::Cow::Borrowed(word(current)),
         change,
+        usb_interface: false,
     }
+}
+
+type UsbKey = (String, String, String, String);
+type UsbGroups = std::collections::BTreeMap<UsbKey, Vec<Option<String>>>;
+
+fn usb_groups(devices: &[crate::system_check::UsbInterfaceDriver]) -> UsbGroups {
+    let mut groups = UsbGroups::new();
+    for device in devices {
+        groups
+            .entry((
+                device.vendor.clone(),
+                device.product.clone(),
+                device.interface.clone(),
+                device.interface_class.clone(),
+            ))
+            .or_default()
+            .push(device.driver.clone());
+    }
+    for drivers in groups.values_mut() {
+        drivers.sort();
+    }
+    groups
+}
+
+fn usb_driver_text(driver: &Option<String>) -> std::borrow::Cow<'static, str> {
+    match driver {
+        Some(driver) => std::borrow::Cow::Owned(driver.clone()),
+        None => std::borrow::Cow::Borrowed("No driver"),
+    }
+}
+
+fn usb_comparison_rows(
+    saved: &SystemCheckSummary,
+    current: &SystemCheckSummary,
+) -> Vec<ComparisonRow> {
+    device_comparison_rows(
+        saved.usb_interface_drivers.as_deref(),
+        current.usb_interface_drivers.as_deref(),
+        false,
+    )
+}
+
+fn pci_comparison_rows(
+    saved: &SystemCheckSummary,
+    current: &SystemCheckSummary,
+) -> Vec<ComparisonRow> {
+    let convert = |summary: &SystemCheckSummary| {
+        summary.pci_device_drivers.as_ref().map(|devices| {
+            devices
+                .iter()
+                .map(|device| crate::system_check::UsbInterfaceDriver {
+                    vendor: device.vendor.clone(),
+                    product: device.device.clone(),
+                    interface: device.subsystem.clone(),
+                    interface_class: String::new(),
+                    driver: device.driver.clone(),
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    device_comparison_rows(convert(saved).as_deref(), convert(current).as_deref(), true)
+}
+
+fn device_comparison_rows(
+    saved: Option<&[crate::system_check::UsbInterfaceDriver]>,
+    current: Option<&[crate::system_check::UsbInterfaceDriver]>,
+    pci: bool,
+) -> Vec<ComparisonRow> {
+    use std::borrow::Cow;
+    let left = usb_groups(saved.unwrap_or(&[]));
+    let right = usb_groups(current.unwrap_or(&[]));
+    let keys: std::collections::BTreeSet<&UsbKey> = left.keys().chain(right.keys()).collect();
+    let saved_known = saved.is_some();
+    let current_known = current.is_some();
+    let mut rows = Vec::new();
+    let mut push = |label: String, before: Cow<'static, str>, after: Cow<'static, str>, change| {
+        rows.push(ComparisonRow {
+            label,
+            saved: before,
+            current: after,
+            change,
+            usb_interface: true,
+        });
+    };
+    if keys.is_empty() {
+        let value = |known| {
+            Cow::Borrowed(if known && pci {
+                "No PCI devices"
+            } else if known {
+                "No USB interfaces"
+            } else {
+                "Unknown"
+            })
+        };
+        push(
+            if pci {
+                "PCI device drivers"
+            } else {
+                "USB interface drivers"
+            }
+            .to_string(),
+            value(saved_known),
+            value(current_known),
+            if saved_known && current_known {
+                "Unchanged"
+            } else {
+                "Unknown"
+            },
+        );
+        return rows;
+    }
+    for key in &keys {
+        let (vendor, product, interface, class) = *key;
+        let mut label = if pci {
+            format!("PCI {interface}, vendor {vendor}, device {product}")
+        } else {
+            format!("USB vendor {vendor}, product {product}, interface {interface}")
+        };
+        let ambiguous = keys.iter().any(|other| {
+            *other != *key && other.0 == *vendor && other.1 == *product && other.2 == *interface
+        });
+        if ambiguous {
+            label.push_str(&format!(", class {class}"));
+        }
+        let mut before = left.get(*key).cloned().unwrap_or_default();
+        let mut after = right.get(*key).cloned().unwrap_or_default();
+        if !saved_known || !current_known {
+            let known = if saved_known { &before } else { &after };
+            for driver in known {
+                let shown = usb_driver_text(driver);
+                push(
+                    label.clone(),
+                    if saved_known {
+                        shown.clone()
+                    } else {
+                        Cow::Borrowed("Unknown")
+                    },
+                    if current_known {
+                        shown
+                    } else {
+                        Cow::Borrowed("Unknown")
+                    },
+                    "Unknown",
+                );
+            }
+            continue;
+        }
+        let mut unmatched = Vec::new();
+        for driver in before.drain(..) {
+            if let Some(index) = after.iter().position(|other| *other == driver) {
+                after.remove(index);
+                push(
+                    label.clone(),
+                    usb_driver_text(&driver),
+                    usb_driver_text(&driver),
+                    "Unchanged",
+                );
+            } else {
+                unmatched.push(driver);
+            }
+        }
+        for index in 0..unmatched.len().max(after.len()) {
+            let shown = |drivers: &[Option<String>]| {
+                drivers
+                    .get(index)
+                    .map(usb_driver_text)
+                    .unwrap_or(Cow::Borrowed("Not present"))
+            };
+            push(label.clone(), shown(&unmatched), shown(&after), "Changed");
+        }
+    }
+    rows
 }
 
 fn comparison_key(item: &crate::system_check::SystemCheckItem) -> (String, String) {
@@ -535,6 +709,9 @@ fn compare_summaries(
         ));
         keys.push(key);
     }
+    // Device driver bindings are informational and do not affect the overall status.
+    checks.extend(usb_comparison_rows(saved, current));
+    checks.extend(pci_comparison_rows(saved, current));
     SystemCheckComparison {
         overall: comparison_row(
             "Overall status".to_string(),
@@ -643,7 +820,11 @@ impl SystemCheckViewModel {
                         if !self.comparison_filter.matches(row) {
                             return false;
                         }
-                        let label = row.label.to_lowercase();
+                        let label = if row.usb_interface {
+                            format!("{} {} {}", row.label, row.saved, row.current).to_lowercase()
+                        } else {
+                            row.label.to_lowercase()
+                        };
                         terms.iter().all(|term| label.contains(term))
                     })
                     .collect()
@@ -657,7 +838,7 @@ impl SystemCheckViewModel {
         &self.comparison_search
     }
 
-    /// Search only the displayed check names and identifiers.
+    /// Search displayed check names and identifiers, plus USB driver names.
     pub fn set_comparison_search(
         &mut self,
         consent: SystemCheckConsentStage,
