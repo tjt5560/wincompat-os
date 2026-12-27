@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-27 (Sunday)
+- 6:44 PM ET · Testing — Registered Shell's webcam comparison contract, Kernel's display connector and Bluetooth contracts, Security's source bundle preflight contract, and Compat's dwmapi contract, and added a host-only integration contract for input device driver changes (1,197 entries). On an offline clone after the Bluetooth change, the integration contract returned `Ran 3 tests in 2.808s`, `OK`.
 - 6:43 PM ET · Kernel — Added informational Bluetooth adapter driver diagnostics and comparison in `cc3a98ee`, skipping connection entries and collecting no Bluetooth addresses or paired devices. Added `kernel/tests/test_system_check_bluetooth_contract.py`; host tests passed on a clean local clone, and no image was rebuilt.
 - 6:42 PM ET · Compat — Added six fail-closed `dwmapi.dll` shims for WinSCP delay imports and updated the coverage report in `6adef80c`. Added `compat/peloader/tests/test_peloader_dwmapi_contract.py`; normal and sanitizer tests passed on a clean local clone. PE32 checks were static only.
 - 6:42 PM ET · Security — Added optional `--source-bundle-manifest` to the release security preflight in `330779d3`, verifying a saved manifest against the staged firmware licenses and keeping firmware review pending human review. Added `security/scanner-proto/tests/test_release_security_preflight_source_bundle_contract.py`; six new tests and twelve existing preflight tests passed on a clean clone.
