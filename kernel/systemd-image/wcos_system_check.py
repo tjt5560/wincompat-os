@@ -101,6 +101,7 @@ WIN_HOME_RE = re.compile(r"(?i)([A-Z]:[/\\]+Users[/\\]+)[^/\\\s\"']+")
 SAFE_GENERIC_TOKENS = frozenset({"root", "wcos", "live", "user", "localhost", "linux", "box"})
 
 PCI_CLASS_SUBSYSTEMS = {
+    "0x01": "storage",
     "0x03": "gpu",
     "0x02": "network",
     "0x04": "audio",
@@ -946,6 +947,150 @@ def _derive_overall_status(checks: dict[str, dict[str, Any]]) -> str:
     return "pass"
 
 
+def build_remediation_hints(
+    *,
+    hw_report: dict[str, Any],
+    mod_fw: dict[str, Any],
+    peripherals: dict[str, Any],
+    dmesg_info: dict[str, Any],
+) -> list[dict[str, str]]:
+    """Return deterministic, plain-language remediation hints for bare-metal issues."""
+    hints: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(subsystem: str, severity: str, hint: str) -> None:
+        key = (subsystem, hint)
+        if key not in seen:
+            seen.add(key)
+            hints.append({"subsystem": subsystem, "severity": severity, "hint": hint})
+
+    hw_sections = hw_report.get("sections") if isinstance(hw_report.get("sections"), dict) else hw_report
+    hwcheck = hw_sections.get("hwcheck", {}) if isinstance(hw_sections.get("hwcheck"), dict) else {}
+    gpus = hwcheck.get("gpus", {}) if isinstance(hwcheck.get("gpus"), dict) else {}
+    gpu_devices = gpus.get("devices", []) if isinstance(gpus.get("devices"), list) else []
+
+    if gpus.get("simpledrm_fallback"):
+        _add(
+            "gpu",
+            "warn",
+            "Display is running on basic simpledrm fallback without a hardware render node; "
+            "verify that GPU kernel modules (amdgpu, i915, xe, or nouveau) and offline linux-firmware files are staged.",
+        )
+
+    for dev in gpu_devices:
+        if not isinstance(dev, dict):
+            continue
+        opt_pkg = dev.get("optional_package")
+        bound = dev.get("bound_driver") or ""
+        tier = dev.get("tier") or ""
+        vendor = dev.get("vendor_name") or "GPU"
+        if opt_pkg and (not bound or bound == "nouveau"):
+            _add(
+                "gpu",
+                "info",
+                f"{vendor} GPU is using the built-in nouveau fallback driver; "
+                f"install the optional {opt_pkg} sysext if you need full Vulkan/DXVK gaming performance.",
+            )
+        elif tier == "Desktop-only":
+            _add(
+                "gpu",
+                "info",
+                f"{vendor} GPU ({dev.get('family', 'legacy')}) is classified Desktop-only; "
+                "desktop OpenGL and Wayland work out of the box, while Vulkan/DXVK gaming is not supported on this generation.",
+            )
+        elif tier == "Unsupported":
+            _add(
+                "gpu",
+                "fail",
+                f"Unrecognized display controller ({dev.get('vendor_id', 'unknown')}:{dev.get('device_id', 'unknown')}); "
+                "share this scrubbed System Check bundle so support can be evaluated.",
+            )
+
+    cpu = hwcheck.get("cpu", {}) if isinstance(hwcheck.get("cpu"), dict) else {}
+    if cpu.get("status") in ("warn", "fail"):
+        missing = cpu.get("missing_v2_flags") or []
+        detail = f" (missing flags: {', '.join(str(x) for x in missing)})" if missing else ""
+        _add(
+            "cpu",
+            str(cpu.get("status")),
+            f"CPU does not advertise the full x86-64-v2 baseline{detail}; "
+            "some modern Windows apps and Wine builds may run slower or refuse to start.",
+        )
+
+    mem = hwcheck.get("memory", {}) if isinstance(hwcheck.get("memory"), dict) else {}
+    if mem.get("status") == "fail":
+        _add(
+            "memory",
+            "fail",
+            f"Detected RAM ({mem.get('total_mib', 0)} MiB) is below the minimum target ({mem.get('min_ram_mib', 3584)} MiB); "
+            "close extra apps or test on a machine with at least 4 GiB RAM.",
+        )
+
+    for unbound in mod_fw.get("unbound_pci_devices", []) or []:
+        if not isinstance(unbound, dict):
+            continue
+        sub = str(unbound.get("subsystem", "hardware"))
+        ven = str(unbound.get("vendor", "unknown"))
+        dev_id = str(unbound.get("device", "unknown"))
+        if sub == "network":
+            _add(
+                "network",
+                "warn",
+                f"Network adapter ({ven}:{dev_id}) has no bound kernel driver; "
+                "verify Wi-Fi/Ethernet modules (iwlwifi, rtw88/rtw89, mt7921, r8169, e1000e, igc) and firmware, or try a USB Ethernet adapter.",
+            )
+        elif sub == "audio":
+            _add(
+                "audio",
+                "warn",
+                f"Audio controller ({ven}:{dev_id}) has no bound kernel driver; "
+                "verify HDA/SOF modules (snd_hda_intel, snd_sof_pci, snd_soc_amd_acp) and SOF topology firmware.",
+            )
+        elif sub == "storage":
+            _add(
+                "storage",
+                "warn",
+                f"Storage controller ({ven}:{dev_id}) has no bound kernel driver; "
+                "check BIOS/UEFI storage mode (AHCI/NVMe vs RAID) and verify nvme/ahci/vmd drivers.",
+            )
+        else:
+            _add(
+                sub,
+                "warn",
+                f"{sub.upper()} PCI device ({ven}:{dev_id}) has no bound kernel driver; "
+                "check that the matching hardware module and firmware are present in this image.",
+            )
+
+    dmesg_by_sub = dmesg_info.get("by_subsystem", {}) if isinstance(dmesg_info.get("by_subsystem"), dict) else {}
+    if dmesg_by_sub.get("firmware"):
+        _add(
+            "firmware",
+            "warn",
+            "Kernel log reported missing or failed firmware loads; "
+            "verify that compressed linux-firmware blobs for your GPU, Wi-Fi, Bluetooth, or audio chipset are staged.",
+        )
+
+    rfkill = peripherals.get("rfkill", {}) if isinstance(peripherals.get("rfkill"), dict) else {}
+    if rfkill.get("hard_blocked_count", 0) or rfkill.get("soft_blocked_count", 0):
+        _add(
+            "network",
+            "warn",
+            "One or more wireless radios are blocked by rfkill; "
+            "toggle the laptop hardware Wi-Fi switch or Airplane Mode hotkey and re-run System Check.",
+        )
+
+    sleep_section = hw_sections.get("sleep", {}) if isinstance(hw_sections.get("sleep"), dict) else {}
+    if sleep_section and sleep_section.get("status") != "ready":
+        _add(
+            "acpi",
+            "warn",
+            "ACPI sleep/suspend is not fully ready on this machine; "
+            "check BIOS/UEFI power settings (S3 or Modern Standby / s2idle).",
+        )
+
+    return hints
+
+
 def render_summary_text(report: dict[str, Any], *, bundle_dir_display: str) -> str:
     lines = [
         "WCOS System Check Summary",
@@ -963,6 +1108,16 @@ def render_summary_text(report: dict[str, Any], *, bundle_dir_display: str) -> s
         st = str(item.get("status", "unknown")).upper()
         detail = str(item.get("summary", ""))
         lines.append(f"  - [{st}] {key}: {detail}")
+    hints = report.get("remediation_hints")
+    if isinstance(hints, list) and hints:
+        lines.append("")
+        lines.append("Remediation Hints:")
+        for item in hints:
+            if isinstance(item, dict):
+                sev = str(item.get("severity", "info")).upper()
+                sub = str(item.get("subsystem", "general"))
+                hint_txt = str(item.get("hint", ""))
+                lines.append(f"  - [{sev}] {sub}: {hint_txt}")
     lines.append("")
     lines.append("Files in this bundle:")
     lines.append("  - summary.txt (human-readable checklist)")
@@ -1129,6 +1284,13 @@ def run_system_check(
     overall_status = _derive_overall_status(checks)
     bundle_dir_display = scrub_text(str(bundle_dir), extra_tokens=extra_tokens)
 
+    remediation_hints = build_remediation_hints(
+        hw_report=hw_report,
+        mod_fw=mod_fw,
+        peripherals=peripherals,
+        dmesg_info=dmesg_info,
+    )
+
     raw_report: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "offline_only": True,
@@ -1139,6 +1301,7 @@ def run_system_check(
         "persistence": persistence,
         "bundle_dir": bundle_dir_display,
         "checks": checks,
+        "remediation_hints": remediation_hints,
         "details": {
             "hw_report": hw_report,
             "modules_and_firmware": mod_fw,
