@@ -1439,6 +1439,133 @@ def summarize_hardware_diagnostics(
             sys.modules[name] = previous
 
 
+
+
+PACK_STATUS_SCHEMA_NAME = "wcos.defs.pack_status.v1"
+VALID_PACK_STATUSES = frozenset(("absent", "valid", "skipped", "mismatch", "invalid", "unknown"))
+
+
+def _pack_status_unknown(reason: str = "pack_status_unavailable") -> dict[str, Any]:
+    return {
+        "schema": PACK_STATUS_SCHEMA_NAME,
+        "status": "unknown",
+        "reason": _scrub_user_path(reason)[:160],
+        "rule_count": None,
+        "pack_yara_build": None,
+        "local_yara_build": None,
+        "yara_build_match": None,
+        "pack_sha256": None,
+        "pack_size": None,
+        "skip_record_checked": False,
+        "skipped": False,
+        "telemetry_enabled": False,
+        "offline_only": True,
+        "network_io": False,
+    }
+
+
+def _sanitize_pack_status(report: Any) -> dict[str, Any]:
+    if not isinstance(report, dict):
+        return _pack_status_unknown("pack_status_malformed")
+    status = report.get("status")
+    if not isinstance(status, str) or status not in VALID_PACK_STATUSES:
+        return _pack_status_unknown("pack_status_malformed")
+    raw_reason = report.get("reason")
+    reason = _scrub_user_path(raw_reason)[:160] if isinstance(raw_reason, str) and raw_reason else status
+    rule_count = report.get("rule_count")
+    if type(rule_count) is not int or rule_count < 0:
+        rule_count = None
+    pack_yb = report.get("pack_yara_build")
+    pack_yb = _scrub_user_path(pack_yb)[:160] if isinstance(pack_yb, str) and pack_yb else None
+    local_yb = report.get("local_yara_build")
+    local_yb = _scrub_user_path(local_yb)[:160] if isinstance(local_yb, str) and local_yb else None
+    yb_match = report.get("yara_build_match")
+    yb_match = yb_match if isinstance(yb_match, bool) else None
+    pack_sha = report.get("pack_sha256")
+    pack_sha = pack_sha if isinstance(pack_sha, str) and len(pack_sha) == 64 else None
+    pack_size = report.get("pack_size")
+    if type(pack_size) is not int or pack_size < 0:
+        pack_size = None
+    return {
+        "schema": PACK_STATUS_SCHEMA_NAME,
+        "status": status,
+        "reason": reason,
+        "rule_count": rule_count,
+        "pack_yara_build": pack_yb,
+        "local_yara_build": local_yb,
+        "yara_build_match": yb_match,
+        "pack_sha256": pack_sha,
+        "pack_size": pack_size,
+        "skip_record_checked": bool(report.get("skip_record_checked", False)),
+        "skipped": bool(report.get("skipped", False)),
+        "telemetry_enabled": False,
+        "offline_only": True,
+        "network_io": False,
+    }
+
+
+def summarize_pack_status(
+    defs_dir: str | os.PathLike[str] | None = None,
+    keys_dir: str | os.PathLike[str] | None = None,
+    compiled_pack_dir: str | os.PathLike[str] | None = None,
+    skip_record: str | os.PathLike[str] | None = None,
+) -> dict[str, Any]:
+    """Collect optional read-only compiled YARA rule pack status via wcos_defs.py."""
+    import importlib.util
+    from pathlib import Path
+
+    pack_arg: str | None = None
+    if compiled_pack_dir is not None:
+        pack_arg = _check_safe_path(os.fspath(compiled_pack_dir), "--compiled-pack-dir", check_final_symlink=True)
+    skip_arg: str | None = None
+    if skip_record is not None:
+        skip_arg = _check_safe_path(os.fspath(skip_record), "--pack-skip-record", check_final_symlink=True)
+
+    if not pack_arg:
+        return _pack_status_unknown("pack_dir_not_configured")
+    if not defs_dir or not keys_dir:
+        return _pack_status_unknown("definitions_not_configured")
+
+    defs_arg = _check_safe_path(os.fspath(defs_dir), "--defs-dir", check_final_symlink=True)
+    keys_arg = _check_safe_path(os.fspath(keys_dir), "--keys-dir", check_final_symlink=True)
+
+    here = Path(PROTO_DIR)
+    source = here / "wcos_defs.py"
+    try:
+        mode = os.lstat(source).st_mode
+    except OSError:
+        return _pack_status_unknown("pack_status_module_unavailable")
+    if not stat.S_ISREG(mode):
+        return _pack_status_unknown("pack_status_module_unavailable")
+
+    name = "_wcos_security_center_pack_status"
+    absent = object()
+    previous = sys.modules.get(name, absent)
+    saved_path = list(sys.path)
+    saved_bytecode = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location(name, source)
+        if spec is None or spec.loader is None:
+            return _pack_status_unknown("pack_status_module_unavailable")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        report = module.inspect_pack_status(defs_arg, keys_arg, pack_arg, skip_record=skip_arg)
+        return _sanitize_pack_status(report)
+    except defs.DefinitionsError:
+        return _pack_status_unknown("definitions_unavailable")
+    except Exception:
+        return _pack_status_unknown("pack_status_error")
+    finally:
+        sys.path[:] = saved_path
+        sys.dont_write_bytecode = saved_bytecode
+        if previous is absent:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous
+
+
 def build_status(
     *,
     broker_status: dict[str, Any] | None = None,
@@ -1463,6 +1590,9 @@ def build_status(
     firewall_collected_path: str | os.PathLike[str] | None = None,
     hardware_diagnostics: bool = False,
     hardware_root: str | os.PathLike[str] | None = None,
+    pack_status: bool = False,
+    compiled_pack_dir: str | os.PathLike[str] | None = None,
+    pack_skip_record: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     """Assemble the complete offline Security Center UI v1 local status document."""
     if not isinstance(firewall_live, bool):
@@ -1476,6 +1606,10 @@ def build_status(
         raise ValueError("hardware_diagnostics must be a boolean")
     if hardware_root is not None and not hardware_diagnostics:
         raise ValueError("hardware_root requires hardware_diagnostics")
+    if not isinstance(pack_status, bool):
+        raise ValueError("pack_status must be a boolean")
+    if (compiled_pack_dir is not None or pack_skip_record is not None) and not pack_status:
+        raise ValueError("compiled_pack_dir and pack_skip_record require pack_status")
     prot = summarize_protection(broker_status=broker_status, broker_status_path=broker_status_path)
     def_sum = summarize_definitions(defs_dir=defs_dir, keys_dir=keys_dir, now_fn=now_fn, backend=defs_backend)
     quar_sum = summarize_quarantine(quarantine_dir=quarantine_dir, recent_limit=recent_limit)
@@ -1536,6 +1670,18 @@ def build_status(
         if hw_status != "pass":
             attention_reasons.append(f"hardware_diagnostics_{hw_status}")
 
+    pack = None
+    if pack_status:
+        pack = summarize_pack_status(
+            defs_dir=defs_dir,
+            keys_dir=keys_dir,
+            compiled_pack_dir=compiled_pack_dir,
+            skip_record=pack_skip_record,
+        )
+        pk_status = pack["status"]
+        if pk_status not in ("valid", "absent"):
+            attention_reasons.append(f"pack_status_{pk_status}")
+
     if degraded_reasons:
         overall = "degraded"
     elif attention_reasons:
@@ -1571,6 +1717,8 @@ def build_status(
         result["firewall_live"] = firewall
     if hardware is not None:
         result["hardware_diagnostics"] = hardware
+    if pack is not None:
+        result["pack_status"] = pack
     return result
 
 
@@ -2275,6 +2423,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="Include read-only kernel and CPU hardware security diagnostics (default: off)")
     p.add_argument("--hardware-root", metavar="PATH",
                    help="Alternate root directory for --hardware-diagnostics (host testing only)")
+    p.add_argument("--pack-status", action="store_true",
+                   help="Include read-only compiled YARA rule pack status via wcos_defs.py (default: off)")
+    p.add_argument("--compiled-pack-dir", metavar="PATH",
+                   help="Directory containing the optional compiled rule pack for --pack-status")
+    p.add_argument("--pack-skip-record", metavar="PATH",
+                   help="Optional bad-pack skip record file for --pack-status")
     p.add_argument("--recent-limit", type=int, default=DEFAULT_RECENT_LIMIT, help="Max recent items per list")
     p.add_argument("--output", metavar="PATH", help="Atomically publish the report to this file for the desktop")
     p.add_argument("--pretty", action="store_true", help="Pretty-print JSON output")
@@ -2286,6 +2440,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         p.error("--firewall-policy and --firewall-cgroup-root require --firewall-live")
     if args.hardware_root is not None and not args.hardware_diagnostics:
         p.error("--hardware-root requires --hardware-diagnostics")
+    if not args.pack_status and (args.compiled_pack_dir is not None or args.pack_skip_record is not None):
+        p.error("--compiled-pack-dir and --pack-skip-record require --pack-status")
     return args
 
 
@@ -2332,6 +2488,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.hardware_diagnostics and args.hardware_root is not None:
             _check_safe_path(args.hardware_root, "--hardware-root", check_final_symlink=True)
             input_dirs.append(args.hardware_root)
+        if args.pack_status:
+            if args.compiled_pack_dir is not None:
+                _check_safe_path(args.compiled_pack_dir, "--compiled-pack-dir", check_final_symlink=True)
+                input_dirs.append(args.compiled_pack_dir)
+            if args.pack_skip_record is not None:
+                _check_safe_path(args.pack_skip_record, "--pack-skip-record", check_final_symlink=True)
+                input_files.append(args.pack_skip_record)
         if args.output is not None:
             _check_desktop_output(args.output, input_files, input_dirs)
         privacy_args: dict[str, Any] = {}
@@ -2351,6 +2514,12 @@ def main(argv: list[str] | None = None) -> int:
             privacy_args["hardware_diagnostics"] = True
             if args.hardware_root is not None:
                 privacy_args["hardware_root"] = args.hardware_root
+        if args.pack_status:
+            privacy_args["pack_status"] = True
+            if args.compiled_pack_dir is not None:
+                privacy_args["compiled_pack_dir"] = args.compiled_pack_dir
+            if args.pack_skip_record is not None:
+                privacy_args["pack_skip_record"] = args.pack_skip_record
         doc = build_status(
             **privacy_args,
             broker_status_path=args.broker_status,
