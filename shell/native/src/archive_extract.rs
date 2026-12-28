@@ -201,6 +201,7 @@ impl Drop for ArchiveScanJob {
 
 /// Cancel every extraction and wait for cleanup before the file manager exits.
 pub fn finish_all() {
+    finish_compressed();
     let jobs: Vec<Arc<Shared>> = {
         let mut active = match ACTIVE.lock() {
             Ok(g) => g,
@@ -1248,6 +1249,651 @@ struct SavedCopy {
     id: (u64, u64),
     dir_id: Option<(u64, u64)>,
 }
+
+// BEGIN compressed archive browsing
+/// Compressed tar archives that Files lists through the archive hook.
+pub fn is_compressed_tar(path: &Path) -> bool {
+    let lower = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    [".tar.gz", ".tgz", ".tar.xz"]
+        .iter()
+        .any(|ext| lower.len() > ext.len() && lower.ends_with(ext))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ArchiveStamp {
+    id: (u64, u64),
+    len: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+fn archive_stamp(path: &Path) -> Result<ArchiveStamp, String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = require_regular_file(path)?;
+    Ok(ArchiveStamp {
+        id: identity(&m),
+        len: m.len(),
+        modified: (m.mtime(), m.mtime_nsec()),
+        changed: (m.ctime(), m.ctime_nsec()),
+    })
+}
+
+#[derive(Default)]
+struct CompressedControl {
+    cancelled: std::sync::atomic::AtomicBool,
+    done: Mutex<bool>,
+    finished: Condvar,
+    extraction: Mutex<Option<Arc<Shared>>>,
+}
+
+impl CompressedControl {
+    fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        let extraction = match self.extraction.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        if let Some(job) = extraction.as_ref() {
+            job.cancel();
+        }
+    }
+
+    fn finish(&self) {
+        let mut done = match self.done.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        *done = true;
+        self.finished.notify_all();
+    }
+
+    fn wait(&self) {
+        let mut done = match self.done.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        while !*done {
+            done = match self.finished.wait(done) {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+        }
+    }
+}
+
+static COMPRESSED_ACTIVE: Mutex<Vec<Weak<CompressedControl>>> = Mutex::new(Vec::new());
+
+fn finish_compressed() {
+    let jobs: Vec<Arc<CompressedControl>> = {
+        let mut active = match COMPRESSED_ACTIVE.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        let jobs = active.iter().filter_map(Weak::upgrade).collect();
+        active.clear();
+        jobs
+    };
+    for job in &jobs {
+        job.cancel();
+    }
+    for job in &jobs {
+        job.wait();
+    }
+}
+
+/// A background operation. Dropping it cancels the operation.
+pub struct CompressedJob<T> {
+    control: Arc<CompressedControl>,
+    receiver: Receiver<Result<T, String>>,
+}
+
+impl<T: Send + 'static> CompressedJob<T> {
+    fn spawn<F>(work: F) -> Result<Self, String>
+    where
+        F: FnOnce(&CompressedControl) -> Result<T, String> + Send + 'static,
+    {
+        let control = Arc::new(CompressedControl::default());
+        {
+            let mut active = match COMPRESSED_ACTIVE.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            active.retain(|w| {
+                w.upgrade().is_some_and(|c| {
+                    let done = match c.done.lock() {
+                        Ok(g) => g,
+                        Err(e) => e.into_inner(),
+                    };
+                    !*done
+                })
+            });
+            active.push(Arc::downgrade(&control));
+        }
+        let (sender, receiver) = mpsc::channel();
+        let worker = control.clone();
+        std::thread::Builder::new()
+            .name("wcos-compressed-archive".into())
+            .spawn(move || {
+                let result =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&worker)))
+                        .unwrap_or_else(|_| {
+                            Err("the archive operation stopped unexpectedly".into())
+                        });
+                let result = if worker.cancelled() {
+                    Err("the archive operation was cancelled".into())
+                } else {
+                    result
+                };
+                let _ = sender.send(result);
+                worker.finish();
+            })
+            .map_err(|_| "the archive worker could not start".to_string())?;
+        Ok(Self { control, receiver })
+    }
+
+    /// Return the result once it is available, without blocking.
+    pub fn poll(&self) -> Option<Result<T, String>> {
+        match self.receiver.try_recv() {
+            Ok(_) if self.control.cancelled() => {
+                Some(Err("the archive operation was cancelled".into()))
+            }
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some(Err("the archive worker stopped unexpectedly".into()))
+            }
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.control.cancel();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.control.cancelled()
+    }
+}
+
+impl<T> Drop for CompressedJob<T> {
+    fn drop(&mut self) {
+        self.control.cancel();
+    }
+}
+
+/// A compressed archive whose listing came from the archive hook.
+#[derive(Clone, Debug)]
+pub struct CompressedArchive {
+    preview: Arc<ArchiveExtractPreview>,
+    archive: PathBuf,
+    hook: PathBuf,
+    stamp: ArchiveStamp,
+}
+
+/// Verified contents of a clean archive member, for the read-only viewer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompressedContent {
+    pub member: String,
+    pub text: String,
+    pub binary: bool,
+    pub truncated: bool,
+    pub size: u64,
+}
+
+fn compressed_capture<R: Read + Send + 'static>(
+    mut input: R,
+    limit: usize,
+    overflow: Arc<std::sync::atomic::AtomicBool>,
+) -> Result<Receiver<Vec<u8>>, String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match input.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if let Some(chunk) = buf.get(..n) {
+                            let remaining = limit.saturating_sub(bytes.len());
+                            if chunk.len() > remaining {
+                                overflow.store(true, Ordering::SeqCst);
+                                if let Some(part) = chunk.get(..remaining) {
+                                    bytes.extend_from_slice(part);
+                                }
+                            } else {
+                                bytes.extend_from_slice(chunk);
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        overflow.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            }
+            let _ = tx.send(bytes);
+        })
+        .map_err(|_| "could not read the archive listing".to_string())?;
+    Ok(rx)
+}
+
+fn run_compressed_inspect(
+    archive: &Path,
+    hook: &Path,
+    control: &CompressedControl,
+) -> Result<String, String> {
+    use super::{archive_inspect_argv, MAX_ARCHIVE_HOOK_JSON_BYTES};
+    if require_regular_file(hook).is_err() {
+        return Err("the archive scan hook is not installed or cannot be read".into());
+    }
+    let mut argv = archive_inspect_argv(hook, archive)?;
+    // python3 -B <hook> inspect -- <archive>
+    let target = argv
+        .pop()
+        .ok_or_else(|| "no archive was specified".to_string())?;
+    argv.push("--".into());
+    argv.push(target);
+    argv.insert(1, "-B".into());
+    let (program, args) = argv
+        .split_first()
+        .ok_or_else(|| "no archive listing command".to_string())?;
+    if control.cancelled() {
+        return Err("the archive operation was cancelled".into());
+    }
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|_| "the archive scan hook could not start".to_string())?;
+    let overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let readers = (|| {
+        let out = child
+            .stdout
+            .take()
+            .ok_or_else(|| "the archive scan hook returned no output".to_string())?;
+        let err = child
+            .stderr
+            .take()
+            .ok_or_else(|| "the archive scan hook returned no error stream".to_string())?;
+        Ok::<_, String>((
+            compressed_capture(out, MAX_ARCHIVE_HOOK_JSON_BYTES, overflow.clone())?,
+            compressed_capture(err, OUTPUT_LIMIT, overflow.clone())?,
+        ))
+    })();
+    let (out_rx, err_rx) = match readers {
+        Ok(r) => r,
+        Err(e) => {
+            stop(&mut child);
+            return Err(e);
+        }
+    };
+    let started = Instant::now();
+    let mut status = None;
+    let mut out = None;
+    let mut err = None;
+    loop {
+        let failure = if control.cancelled() {
+            Some("the archive operation was cancelled")
+        } else if overflow.load(Ordering::SeqCst) {
+            Some("the archive scan hook returned too much or unreadable output")
+        } else if started.elapsed() >= Duration::from_secs(65) {
+            Some("listing the archive took too long and was stopped")
+        } else {
+            None
+        };
+        if let Some(failure) = failure {
+            stop(&mut child);
+            return Err(failure.into());
+        }
+        if out.is_none() {
+            out = out_rx.try_recv().ok();
+        }
+        if err.is_none() {
+            err = err_rx.try_recv().ok();
+        }
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(s) => status = s,
+                Err(_) => {
+                    stop(&mut child);
+                    return Err("could not check the archive scan hook".into());
+                }
+            }
+        }
+        if status.is_some() && out.is_some() && err.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let status = status.ok_or_else(|| "the archive listing did not complete".to_string())?;
+    let out = out.unwrap_or_default();
+    let err = err.unwrap_or_default();
+    if overflow.load(Ordering::SeqCst) {
+        return Err("the archive scan hook returned too much or unreadable output".into());
+    }
+    if status.code() != Some(0) {
+        let detail = String::from_utf8_lossy(&err);
+        let detail = crate::text::clean(&preview_display(detail.trim()), 300);
+        return Err(if detail.is_empty() {
+            match status.code() {
+                Some(code) => format!("the archive scan hook failed with exit status {code}"),
+                None => "the archive scan hook was stopped".into(),
+            }
+        } else {
+            detail
+        });
+    }
+    String::from_utf8(out).map_err(|_| "the archive listing is not valid UTF-8".into())
+}
+
+fn parse_compressed_listing(raw: &str) -> Result<ArchiveListing, String> {
+    use crate::json::{self, Value};
+    let listing = super::parse_archive_hook_json(raw)?;
+    if listing.format != "tar" {
+        return Err("the archive scan hook did not return a tar listing".into());
+    }
+    let value = json::parse(raw).map_err(|e| format!("invalid archive hook JSON: {e}"))?;
+    let Value::Obj(root) = value else {
+        return Err("archive hook output must be a JSON object".into());
+    };
+    let count = i64::try_from(listing.entries.len())
+        .map_err(|_| "archive entry count is invalid".to_string())?;
+    if !matches!(super::obj_get(&root, "entry_count"), Some(Value::Int(Some(n))) if *n == count) {
+        return Err("the archive listing has an inconsistent entry count".into());
+    }
+    let mut total = 0u64;
+    let mut names = std::collections::BTreeSet::new();
+    for entry in &listing.entries {
+        total = total
+            .checked_add(entry.size)
+            .ok_or_else(|| "the archive listing has an invalid total size".to_string())?;
+        if entry.size > 128 * 1024 * 1024 {
+            return Err("an archive member exceeds the size limit".into());
+        }
+        if !names.insert(entry.name.clone()) {
+            return Err("the archive listing contains duplicate member names".into());
+        }
+    }
+    if total != listing.total_uncompressed_bytes {
+        return Err("the archive listing has an inconsistent total size".into());
+    }
+    if let Some(Value::Arr(entries)) = super::obj_get(&root, "entries") {
+        for (raw_entry, entry) in entries.iter().zip(&listing.entries) {
+            let Value::Obj(fields) = raw_entry else {
+                return Err("archive entry must be an object".into());
+            };
+            match super::obj_get(fields, "name") {
+                Some(Value::Str(name)) if name == &entry.name => {}
+                _ => return Err("the archive listing contains an invalid member name".into()),
+            }
+        }
+    }
+    Ok(listing)
+}
+
+impl CompressedArchive {
+    /// List a compressed tar archive in the background using the installed hook.
+    pub fn start_listing(
+        archive: &Path,
+        home: &Path,
+    ) -> Result<CompressedJob<CompressedArchive>, String> {
+        Self::start_listing_with_hook(archive, home, Path::new(ARCHIVE_HOOK_SCRIPT))
+    }
+
+    /// List with an explicitly supplied hook, used by host-only tests.
+    pub fn start_listing_with_hook(
+        archive: &Path,
+        home: &Path,
+        hook: &Path,
+    ) -> Result<CompressedJob<CompressedArchive>, String> {
+        let archive = archive.to_path_buf();
+        let home = home.to_path_buf();
+        let hook = hook.to_path_buf();
+        CompressedJob::spawn(move |control| {
+            if !is_compressed_tar(&archive) {
+                return Err("this is not a .tar.gz, .tgz, or .tar.xz archive".into());
+            }
+            let mut tab = super::FilesTab::folder(
+                1,
+                archive
+                    .parent()
+                    .unwrap_or_else(|| Path::new("/"))
+                    .to_path_buf(),
+            );
+            tab.enter_archive(archive.clone())?;
+            let stamp = archive_stamp(&archive)?;
+            let staging_root = home.join(".cache").join("wcos").join("archive-staging");
+            let _ = staging_entries(&staging_root)?;
+            let raw = run_compressed_inspect(&archive, &hook, control)?;
+            let listing = parse_compressed_listing(&raw)?;
+            if archive_stamp(&archive)? != stamp {
+                return Err("the archive changed while it was being listed".into());
+            }
+            Ok(Self {
+                preview: Arc::new(ArchiveExtractPreview {
+                    tab,
+                    hook: hook.clone(),
+                    staging_root,
+                    listing,
+                    results: Vec::new(),
+                    direct: true,
+                }),
+                archive,
+                hook,
+                stamp,
+            })
+        })
+    }
+
+    pub fn entries(&self) -> &[super::ArchiveEntry] {
+        self.preview.entries()
+    }
+
+    /// Extract and scan one member, then read it only if the scan was clean.
+    pub fn start_open(&self, index: usize) -> Result<CompressedJob<CompressedContent>, String> {
+        let member = self
+            .entries()
+            .get(index)
+            .map(|e| e.name.clone())
+            .ok_or_else(|| "no archive member is selected".to_string())?;
+        let this = self.clone();
+        CompressedJob::spawn(move |control| {
+            if control.cancelled() {
+                return Err("the archive operation was cancelled".into());
+            }
+            if archive_stamp(&this.archive)? != this.stamp {
+                return Err(
+                    "the archive changed after it was listed. Open the archive again.".into(),
+                );
+            }
+            let job = this
+                .preview
+                .start_scan_extract_with_hook(index, &this.hook)?;
+            {
+                let mut extraction = match control.extraction.lock() {
+                    Ok(g) => g,
+                    Err(e) => e.into_inner(),
+                };
+                *extraction = Some(job.shared.clone());
+                if control.cancelled() {
+                    job.cancel();
+                }
+            }
+            let state = job.wait();
+            let result = (|| {
+                if control.cancelled() {
+                    return Err("the archive operation was cancelled".into());
+                }
+                match state {
+                    ArchiveScanState::Clean { .. } => {}
+                    ArchiveScanState::Blocked(reason) => return Err(reason),
+                    ArchiveScanState::Cancelled => {
+                        return Err("the archive operation was cancelled".into())
+                    }
+                    ArchiveScanState::Running | ArchiveScanState::Cancelling => {
+                        return Err("the archive scan did not complete".into())
+                    }
+                }
+                if archive_stamp(&this.archive)? != this.stamp {
+                    return Err(
+                        "the archive changed while the file was being scanned. Open the archive again."
+                            .into(),
+                    );
+                }
+                read_compressed_content(&job, member, control)
+            })();
+            // The viewer keeps only the verified in-memory contents.
+            drop(job);
+            let mut extraction = match control.extraction.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            if let Some(shared) = extraction.take() {
+                let s = shared.lock();
+                if s.directory.is_some() {
+                    return Err("could not remove the staged archive files".into());
+                }
+            }
+            result
+        })
+    }
+}
+
+const COMPRESSED_TEXT_LIMIT: usize = 256 * 1024;
+const COMPRESSED_BINARY_LIMIT: usize = 4096;
+
+fn read_compressed_content(
+    job: &ArchiveScanJob,
+    member: String,
+    control: &CompressedControl,
+) -> Result<CompressedContent, String> {
+    let target = job.reveal_target()?;
+    let (size, expected) = {
+        let s = job.shared.lock();
+        match (&s.result, &s.scanned_sha256) {
+            (ArchiveScanState::Clean { path, size }, Some(hash))
+                if !s.cancelled && path == &target.path =>
+            {
+                (*size, hash.clone())
+            }
+            _ => return Err("only a clean scanned file can be opened".into()),
+        }
+    };
+    if size > 128 * 1024 * 1024 {
+        return Err("the selected file exceeds the size limit".into());
+    }
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = open_save_directory(&target.folder, &[])?;
+    let name = target
+        .path
+        .file_name()
+        .ok_or_else(|| "the staged file has no name".to_string())?;
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(SAVE_NOFOLLOW | SAVE_NONBLOCK)
+        .open(anchored(&dir, name))
+        .map_err(|_| "could not read the scanned file".to_string())?;
+    let meta = file
+        .metadata()
+        .map_err(|_| "could not check the scanned file".to_string())?;
+    if !meta.is_file() || meta.len() != size {
+        return Err("the staged file is missing or has changed".into());
+    }
+    let mut hash = Sha256::new();
+    let mut prefix = Vec::new();
+    let mut total = 0u64;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        if control.cancelled() {
+            return Err("the archive operation was cancelled".into());
+        }
+        let n = match file.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("could not read the scanned file".into()),
+        };
+        if n == 0 {
+            break;
+        }
+        let chunk = buf
+            .get(..n)
+            .ok_or_else(|| "could not read the scanned file".to_string())?;
+        total = total.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+        if total > size {
+            return Err("the staged file changed after it was scanned".into());
+        }
+        hash.update(chunk);
+        let remaining = COMPRESSED_TEXT_LIMIT.saturating_sub(prefix.len());
+        prefix.extend(chunk.iter().take(remaining).copied());
+    }
+    if total != size || hash.finish() != expected {
+        return Err("the staged file changed after it was scanned".into());
+    }
+    if control.cancelled() || job.shared.cancelled() {
+        return Err("the archive operation was cancelled".into());
+    }
+    let truncated_file = total > u64::try_from(prefix.len()).unwrap_or(u64::MAX);
+    let decoded = match std::str::from_utf8(&prefix) {
+        Ok(text) => Some(text),
+        Err(e) if truncated_file && e.error_len().is_none() => prefix
+            .get(..e.valid_up_to())
+            .and_then(|p| std::str::from_utf8(p).ok()),
+        Err(_) => None,
+    };
+    let decoded = decoded.filter(|text| {
+        !text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    });
+    if let Some(text) = decoded {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let text = normalized
+            .chars()
+            .filter(|c| {
+                !matches!(
+                    c,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )
+            })
+            .collect();
+        return Ok(CompressedContent {
+            member,
+            text,
+            binary: false,
+            truncated: truncated_file,
+            size,
+        });
+    }
+    let mut text = String::new();
+    let shown = prefix.get(..COMPRESSED_BINARY_LIMIT).unwrap_or(&prefix);
+    for (i, chunk) in shown.chunks(16).enumerate() {
+        text.push_str(&format!("{:08x}  ", i.saturating_mul(16)));
+        for byte in chunk {
+            text.push_str(&format!("{byte:02x} "));
+        }
+        text.push('\n');
+    }
+    Ok(CompressedContent {
+        member,
+        text,
+        binary: true,
+        truncated: total > u64::try_from(shown.len()).unwrap_or(u64::MAX),
+        size,
+    })
+}
+// END compressed archive browsing
 
 impl ArchiveScanJob {
     /// Whether this extraction has saved a verified copy.

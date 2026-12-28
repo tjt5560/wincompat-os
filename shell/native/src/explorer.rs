@@ -1476,6 +1476,454 @@ fn attach_archive_scan(
     });
 }
 
+// BEGIN compressed archive browser
+struct CompressedArchiveUi {
+    dialog: glib::object::WeakRef<gtk::Window>,
+    listing: RefCell<
+        Option<
+            wcos_shell::files_tabs_archive::archive_extract::CompressedJob<
+                wcos_shell::files_tabs_archive::archive_extract::CompressedArchive,
+            >,
+        >,
+    >,
+    opening: RefCell<
+        Option<
+            wcos_shell::files_tabs_archive::archive_extract::CompressedJob<
+                wcos_shell::files_tabs_archive::archive_extract::CompressedContent,
+            >,
+        >,
+    >,
+    archive: RefCell<Option<wcos_shell::files_tabs_archive::archive_extract::CompressedArchive>>,
+    list: gtk::ListBox,
+    search: gtk::Entry,
+    status: gtk::Label,
+    viewer_title: gtk::Label,
+    viewer: gtk::TextView,
+    viewer_scroll: gtk::ScrolledWindow,
+    open: gtk::Button,
+    cancel: gtk::Button,
+    closed: Cell<bool>,
+}
+
+impl CompressedArchiveUi {
+    fn error(&self, action: &str, reason: &str) {
+        self.clear_viewer();
+        self.status
+            .set_text(&format!("{action}: {} No file was opened.", {
+                let mut text = clean(&wcos_shell::text::scrub_user_path(reason), 500);
+                if !text.ends_with(['.', '!', '?']) {
+                    text.push('.');
+                }
+                text
+            }));
+    }
+
+    fn clear_viewer(&self) {
+        self.viewer.buffer().set_text("");
+        self.viewer_title.set_text("");
+        self.viewer_title.set_visible(false);
+        self.viewer_scroll.set_visible(false);
+    }
+
+    fn selected(&self) -> Option<usize> {
+        let row = self.list.selected_row()?;
+        if !row.get_visible() {
+            return None;
+        }
+        row.widget_name().parse::<usize>().ok()
+    }
+
+    fn update_buttons(&self) {
+        let listing = self.listing.borrow().is_some();
+        let opening = self.opening.borrow().is_some();
+        self.open.set_sensitive(
+            !self.closed.get()
+                && !listing
+                && !opening
+                && self.archive.borrow().is_some()
+                && self.selected().is_some(),
+        );
+        self.cancel
+            .set_sensitive(!self.closed.get() && (listing || opening));
+        self.list
+            .set_sensitive(!listing && self.archive.borrow().is_some());
+    }
+
+    fn open_selected(&self) {
+        if self.closed.get() || self.listing.borrow().is_some() || self.opening.borrow().is_some() {
+            return;
+        }
+        let Some(index) = self.selected() else {
+            return;
+        };
+        let Some(archive) = self.archive.borrow().clone() else {
+            return;
+        };
+        self.clear_viewer();
+        match archive.start_open(index) {
+            Ok(job) => {
+                *self.opening.borrow_mut() = Some(job);
+                let name = archive
+                    .entries()
+                    .get(index)
+                    .map(|e| clean(&e.name, 1024))
+                    .unwrap_or_default();
+                self.status
+                    .set_text(&format!("Scanning {name} before opening…"));
+            }
+            Err(reason) => self.error("Could not open the file", &reason),
+        }
+        self.update_buttons();
+    }
+
+    fn poll(&self) {
+        if self.closed.get() {
+            return;
+        }
+        let listed = self.listing.borrow().as_ref().and_then(|job| job.poll());
+        if let Some(result) = listed {
+            self.listing.borrow_mut().take();
+            match result {
+                Ok(archive) => {
+                    for (index, entry) in archive.entries().iter().enumerate() {
+                        let row = gtk::ListBoxRow::new();
+                        row.set_widget_name(&index.to_string());
+                        let label = gtk::Label::new(Some(&format!(
+                            "{} ({})",
+                            clean(&entry.name, 1024),
+                            human_size(entry.size)
+                        )));
+                        label.set_use_markup(false);
+                        label.set_xalign(0.0);
+                        label.set_wrap(true);
+                        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                        row.set_child(Some(&label));
+                        self.list.append(&row);
+                    }
+                    let count = archive.entries().len();
+                    *self.archive.borrow_mut() = Some(archive);
+                    self.search.set_sensitive(count > 0);
+                    if let Some(first) = self.list.row_at_index(0) {
+                        self.list.select_row(Some(&first));
+                    }
+                    self.status.set_text(&match count {
+                        0 => "This archive contains no files.".to_string(),
+                        1 => "1 file. Select it and choose Scan and open.".to_string(),
+                        n => format!("{n} files. Select a file and choose Scan and open."),
+                    });
+                }
+                Err(reason) => {
+                    self.archive.borrow_mut().take();
+                    self.error("Could not list the archive", &reason);
+                }
+            }
+        }
+        let opened = self.opening.borrow().as_ref().and_then(|job| job.poll());
+        if let Some(result) = opened {
+            self.opening.borrow_mut().take();
+            match result {
+                Ok(content) => {
+                    let kind = if content.binary {
+                        "Binary file, shown as hexadecimal bytes"
+                    } else {
+                        "Read-only text"
+                    };
+                    self.viewer_title
+                        .set_text(&format!("{} — {kind}", clean(&content.member, 1024)));
+                    self.viewer.buffer().set_text(&content.text);
+                    self.viewer_title.set_visible(true);
+                    self.viewer_scroll.set_visible(true);
+                    let message = if content.truncated {
+                        format!(
+                            "Scan clean. Showing the beginning of this {} file.",
+                            human_size(content.size)
+                        )
+                    } else if content.text.is_empty() {
+                        "Scan clean. This file is empty.".to_string()
+                    } else {
+                        "Scan clean. The file is open in the read-only viewer.".to_string()
+                    };
+                    self.status.set_text(&message);
+                }
+                Err(reason) => self.error("Could not open the file", &reason),
+            }
+        }
+        self.update_buttons();
+    }
+
+    fn cancel_work(&self) {
+        let listing = self.listing.borrow_mut().take();
+        let opening = self.opening.borrow_mut().take();
+        if listing.is_some() || opening.is_some() {
+            drop(listing);
+            drop(opening);
+            self.clear_viewer();
+            self.status.set_text("Cancelled. No file was opened.");
+        }
+        self.update_buttons();
+    }
+
+    fn close(&self) {
+        self.closed.set(true);
+        self.listing.borrow_mut().take();
+        self.opening.borrow_mut().take();
+        self.clear_viewer();
+    }
+
+    fn filter(&self, query: &str) {
+        let query = query.to_lowercase();
+        let archive = self.archive.borrow().clone();
+        let Some(archive) = archive else {
+            return;
+        };
+        let mut child = self.list.first_child();
+        let mut visible = 0usize;
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            if let Ok(row) = widget.downcast::<gtk::ListBoxRow>() {
+                let matches = row
+                    .widget_name()
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| archive.entries().get(i))
+                    .is_some_and(|e| e.name.to_lowercase().contains(&query));
+                row.set_visible(matches);
+                if matches {
+                    visible = visible.saturating_add(1);
+                } else if row.is_selected() {
+                    self.list.unselect_row(&row);
+                }
+            }
+        }
+        if visible == 0 && !query.is_empty() {
+            self.status
+                .set_text("No files match your search. Clear the search to show all files.");
+        } else if self
+            .status
+            .text()
+            .starts_with("No files match your search.")
+        {
+            self.status
+                .set_text("Select a file and choose Scan and open.");
+        }
+        self.update_buttons();
+    }
+}
+
+impl Explorer {
+    fn compressed_archive_browser(self: &Rc<Self>, path: &Path) {
+        use wcos_shell::files_tabs_archive::archive_extract::CompressedArchive;
+
+        let name = path
+            .file_name()
+            .map(|n| clean(&n.to_string_lossy(), 255))
+            .unwrap_or_default();
+        let dialog = gtk::Window::builder()
+            .transient_for(&self.win)
+            .modal(false)
+            .title(format!("{name} — Archive"))
+            .default_width(720)
+            .default_height(650)
+            .destroy_with_parent(true)
+            .build();
+        dialog.add_css_class("wcos-files");
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        root.set_margin_top(14);
+        root.set_margin_bottom(14);
+        root.set_margin_start(14);
+        root.set_margin_end(14);
+
+        let title = archive_save_label(&name);
+        title.add_css_class("heading");
+        root.append(&title);
+        root.append(&archive_save_label(
+            "Files are scanned before they open in the read-only viewer.",
+        ));
+
+        let search = gtk::Entry::new();
+        search.set_placeholder_text(Some("Search archive files"));
+        search.update_property(&[gtk::accessible::Property::Label("Search archive files")]);
+        search.set_sensitive(false);
+        root.append(&search);
+
+        let list = gtk::ListBox::new();
+        list.add_css_class("wcos-archive-preview-list");
+        list.set_selection_mode(gtk::SelectionMode::Single);
+        list.update_property(&[gtk::accessible::Property::Label("Archive contents")]);
+        let scroll = gtk::ScrolledWindow::new();
+        scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+        scroll.set_min_content_height(120);
+        scroll.set_vexpand(true);
+        scroll.set_child(Some(&list));
+        root.append(&scroll);
+
+        let viewer_title = archive_save_label("");
+        viewer_title.add_css_class("heading");
+        viewer_title.set_visible(false);
+        root.append(&viewer_title);
+        let viewer = gtk::TextView::new();
+        viewer.set_editable(false);
+        viewer.set_cursor_visible(false);
+        viewer.set_monospace(true);
+        viewer.set_wrap_mode(gtk::WrapMode::WordChar);
+        viewer.set_left_margin(10);
+        viewer.set_right_margin(10);
+        viewer.set_top_margin(8);
+        viewer.set_bottom_margin(8);
+        viewer.update_property(&[gtk::accessible::Property::Label(
+            "Read-only archive file contents",
+        )]);
+        let viewer_scroll = gtk::ScrolledWindow::new();
+        viewer_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+        viewer_scroll.set_min_content_height(200);
+        viewer_scroll.set_vexpand(true);
+        viewer_scroll.set_child(Some(&viewer));
+        viewer_scroll.set_visible(false);
+        root.append(&viewer_scroll);
+
+        let status = archive_save_label("Reading the archive contents…");
+        status.set_selectable(true);
+        root.append(&status);
+
+        let open = gtk::Button::with_label("Scan and open");
+        open.add_css_class("wcos-action");
+        let cancel = gtk::Button::new();
+        cancel.set_label("Cancel");
+        let close = gtk::Button::with_label("Close");
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        actions.append(&open);
+        actions.append(&cancel);
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        actions.append(&spacer);
+        actions.append(&close);
+        root.append(&actions);
+        dialog.set_child(Some(&root));
+
+        let started = CompressedArchive::start_listing(path, &self.home);
+        let (listing, initial_error) = match started {
+            Ok(job) => (Some(job), None),
+            Err(e) => (None, Some(e)),
+        };
+        let ui = Rc::new(CompressedArchiveUi {
+            dialog: dialog.downgrade(),
+            listing: RefCell::new(listing),
+            opening: RefCell::new(None),
+            archive: RefCell::new(None),
+            list: list.clone(),
+            search: search.clone(),
+            status,
+            viewer_title,
+            viewer,
+            viewer_scroll,
+            open: open.clone(),
+            cancel: cancel.clone(),
+            closed: Cell::new(false),
+        });
+        if let Some(e) = initial_error {
+            ui.error("Could not list the archive", &e);
+        }
+
+        let weak = Rc::downgrade(&ui);
+        open.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.open_selected();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        list.connect_row_activated(move |list, row| {
+            if let Some(ui) = weak.upgrade() {
+                list.select_row(Some(row));
+                ui.open_selected();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        list.connect_row_selected(move |_, _| {
+            if let Some(ui) = weak.upgrade() {
+                if ui.closed.get() {
+                    return;
+                }
+                let had_opening = ui.opening.borrow_mut().take().is_some();
+                let had_viewer = ui.viewer_scroll.get_visible();
+                ui.clear_viewer();
+                if had_opening || had_viewer {
+                    ui.status
+                        .set_text("Select a file and choose Scan and open.");
+                }
+                ui.update_buttons();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        cancel.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.cancel_work();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        search.connect_changed(move |entry| {
+            if let Some(ui) = weak.upgrade() {
+                ui.filter(entry.text().as_str());
+            }
+        });
+        let find = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(&ui);
+        find.connect_key_pressed(move |_, key, _, modifiers| {
+            if modifiers.contains(gdk::ModifierType::CONTROL_MASK)
+                && (key == gdk::Key::f || key == gdk::Key::F)
+            {
+                if let Some(ui) = weak.upgrade() {
+                    if ui.search.is_sensitive() {
+                        ui.search.grab_focus();
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        dialog.add_controller(find);
+
+        let d = dialog.downgrade();
+        close.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        dialog.connect_close_request(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.close();
+            }
+            glib::Propagation::Proceed
+        });
+        let weak = Rc::downgrade(&ui);
+        dialog.connect_destroy(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.close();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        self.win.connect_close_request(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.close();
+            }
+            glib::Propagation::Proceed
+        });
+
+        ui.update_buttons();
+        dialog.present();
+        close.grab_focus();
+        glib::timeout_add_local(Duration::from_millis(60), move || {
+            if ui.closed.get() || ui.dialog.upgrade().is_none() {
+                ui.close();
+                return glib::ControlFlow::Break;
+            }
+            ui.poll();
+            glib::ControlFlow::Continue
+        });
+    }
+}
+// END compressed archive browser
+
 impl Explorer {
     pub fn build(app: &gtk::Application, start: Option<PathBuf>) -> Rc<Explorer> {
         let shell_settings = load_shell_settings();
@@ -2193,6 +2641,13 @@ impl Explorer {
     }
 
     fn open_file(self: &Rc<Self>, row: &Row) {
+        if !row.is_dir
+            && !self.in_trash()
+            && wcos_shell::files_tabs_archive::archive_extract::is_compressed_tar(&row.path)
+        {
+            self.compressed_archive_browser(&row.path);
+            return;
+        }
         if is_windows_program_path(&row.path) {
             self.open_windows(row.path.clone(), row.name.clone(), false);
             return;
@@ -2602,6 +3057,12 @@ impl Explorer {
             return;
         }
         let input = std::env::var_os(ARCHIVE_PREVIEW_ENV);
+        if input.is_none()
+            && wcos_shell::files_tabs_archive::archive_extract::is_compressed_tar(&row.path)
+        {
+            self.compressed_archive_browser(&row.path);
+            return;
+        }
 
         fn label(text: &str) -> gtk::Label {
             let l = gtk::Label::new(Some(text));
