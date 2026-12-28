@@ -12078,3 +12078,12 @@ timeout_sec = 180
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.event-consumer-rotation-recovery-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_event_consumer_rotation_recovery_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
