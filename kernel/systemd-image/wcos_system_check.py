@@ -620,17 +620,44 @@ def inspect_modules_and_firmware(
     )
     fw_file_count = 0
     fw_root_used: str | None = None
+    fw_inventory_status = "missing"
+    fw_unreadable = 0
+    fw_capped = False
+
+    def fw_walk_error(_error: OSError) -> None:
+        nonlocal fw_unreadable
+        fw_unreadable += 1
+
     for cand in fw_dirs:
         if cand is not None and cand.is_dir() and not cand.is_symlink():
             fw_root_used = str(cand)
             try:
-                for _root_walk, _dirs, files in os.walk(cand, followlinks=False):
+                for _root_walk, _dirs, files in os.walk(cand, onerror=fw_walk_error, followlinks=False):
                     fw_file_count += len(files)
                     if fw_file_count >= 50000:
+                        fw_capped = True
                         break
-            except OSError:
-                pass
+            except OSError as error:
+                fw_walk_error(error)
+            fw_inventory_status = (
+                "unreadable" if fw_unreadable else "capped" if fw_capped else "complete"
+            )
             break
+
+    if fw_root_used is None:
+        # Classify unused roots without following symbolic links.
+        for cand in fw_dirs:
+            if cand is None:
+                continue
+            try:
+                cand.lstat()
+            except OSError as error:
+                if error.errno not in (errno.ENOENT, errno.ENOTDIR):
+                    fw_walk_error(error)
+            else:
+                fw_inventory_status = "skipped"
+        if fw_unreadable:
+            fw_inventory_status = "unreadable"
 
     status = "pass"
     if unbound_pci:
@@ -649,6 +676,12 @@ def inspect_modules_and_firmware(
         "usb_interface_drivers": _inspect_usb_interface_drivers(usb_dir),
         "firmware_root": fw_root_used,
         "firmware_file_count": fw_file_count,
+        "firmware_inventory": {
+            "status": fw_inventory_status,
+            "informational": True,
+            "unreadable_directory_count": fw_unreadable,
+            "capped": fw_capped,
+        },
     }
 
 
@@ -2123,6 +2156,29 @@ def _render_peripheral_summary(details: Any) -> list[str]:
     return scrub_text("\n".join(lines), extra_tokens=_runtime_pii_tokens()).split("\n")
 
 
+def _render_firmware_inventory_summary(details: Any) -> list[str]:
+    """Render only fixed inventory descriptions, never firmware paths or errors."""
+    modules = details.get("modules_and_firmware") if isinstance(details, dict) else None
+    if not isinstance(modules, dict) or "firmware_inventory" not in modules:
+        return []
+    inventory = modules["firmware_inventory"]
+    descriptions = {
+        "complete": "complete",
+        "missing": "missing (firmware directory not found)",
+        "unreadable": "unreadable (one or more firmware directories could not be read)",
+        "capped": "capped (counting stopped at the 50000-file limit)",
+        "skipped": "skipped (firmware path is a symbolic link or not a directory)",
+    }
+    status = inventory.get("status") if isinstance(inventory, dict) else None
+    description = descriptions.get(status, "unknown") if isinstance(status, str) else "unknown"
+    if status == "unreadable" and isinstance(inventory, dict) and inventory.get("capped") is True:
+        description += "; capped (counting stopped at the 50000-file limit)"
+    count = modules.get("firmware_file_count")
+    if type(count) is int and count >= 0:
+        description = f"{count} file(s) counted, {description}"
+    return ["Firmware inventory (informational):", f"  - {description}", ""]
+
+
 def render_summary_text(report: dict[str, Any], *, bundle_dir_display: str) -> str:
     lines = [
         "WCOS System Check Summary",
@@ -2148,6 +2204,10 @@ def render_summary_text(report: dict[str, Any], *, bundle_dir_display: str) -> s
         lines.append(f"  {str(ab_driver.get('status', 'unknown')).upper()} - {ab_driver.get('summary', '')}")
     lines.append("")
     lines.extend(_render_peripheral_summary(details))
+    firmware_lines = _render_firmware_inventory_summary(details)
+    if firmware_lines:
+        lines.append("")
+        lines.extend(firmware_lines[:-1])
     hints = report.get("remediation_hints")
     if isinstance(hints, list) and hints:
         lines.append("")
