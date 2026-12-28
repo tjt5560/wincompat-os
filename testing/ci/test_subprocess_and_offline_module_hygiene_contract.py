@@ -44,6 +44,7 @@ ALLOWED_NET_IMPORTS: dict[str, frozenset[str]] = {
     "kernel/systemd-image/host-watch.py": frozenset({"socket"}),
     "kernel/systemd-image/stall-watch.py": frozenset({"socket"}),
     "security/scanner-proto/engine_worker.py": frozenset({"socket"}),
+    "security/scanner-proto/guest_firewall_collector/verify_firewall_collector.py": frozenset({"socket"}),
     "security/scanner-proto/guest_update_check/guest_update_privacy.py": frozenset({"socket", "ssl"}),
     "security/scanner-proto/ipc.py": frozenset({"socket"}),
     "security/scanner-proto/privacy_indicators.py": frozenset({"socket"}),
@@ -164,6 +165,61 @@ class SubprocessAndOfflineModuleHygieneContractTests(unittest.TestCase):
         )
         self.assertEqual(calls[0].keywords, [])
         self.assertIn("os.environ.get('NOTIFY_SOCKET')", ast.unparse(notify))
+
+    def test_firewall_collector_verifier_only_checks_socket_restrictions(self) -> None:
+        rel = "security/scanner-proto/guest_firewall_collector/verify_firewall_collector.py"
+        tree = ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"), filename=rel)
+        functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+        self.assertIn("reader_child", functions)
+        reader = functions["reader_child"]
+        local_nodes = set(ast.walk(reader))
+        imports = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] == "socket":
+                        imports.append(node)
+                        self.assertEqual((alias.name, alias.asname), ("socket", None))
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                self.assertNotEqual(node.module.split(".")[0], "socket")
+        self.assertEqual(len(imports), 1)
+        self.assertIn(imports[0], local_nodes)
+
+        attributes = [
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "socket"
+        ]
+        for node in attributes:
+            self.assertIn(node, local_nodes, f"socket use outside reader_child: line {node.lineno}")
+        self.assertEqual(
+            {n.attr for n in attributes},
+            {"socket", "AF_INET", "AF_INET6", "AF_NETLINK", "AF_UNIX", "SOCK_STREAM", "SOCK_RAW"},
+        )
+        bases = {n.value for n in attributes}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id == "socket":
+                self.assertIn(node, bases, f"indirect socket use: line {node.lineno}")
+
+        # The reader isolates itself and restricts sockets before opening any.
+        self.assertEqual(
+            [ast.unparse(n) for n in reader.body[:4]],
+            ["import runpy", "import socket", "isolate()", "restrict_sockets()"],
+        )
+        calls = [
+            n for n in ast.walk(reader)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and isinstance(n.func.value, ast.Name) and n.func.value.id == "socket"
+        ]
+        self.assertEqual(
+            [ast.unparse(n) for n in sorted(calls, key=lambda n: n.lineno)],
+            ["socket.socket(family, kind)", "socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)"],
+        )
+        for node in ast.walk(reader):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                self.assertNotIn(
+                    node.func.attr,
+                    {"connect", "connect_ex", "bind", "listen", "send", "sendto", "sendall", "sendmsg"},
+                )
 
     def test_self_zero_network_imports(self) -> None:
         tree = ast.parse(Path(__file__).read_text(encoding="utf-8"), filename=str(Path(__file__)))
