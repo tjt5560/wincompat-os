@@ -1222,8 +1222,11 @@ def inspect_dmesg_errors(
 
     by_subsystem: dict[str, list[str]] = {name: [] for name, _ in DMESG_SUBSYSTEM_PATTERNS}
     other_errors: list[str] = []
+    omitted_by_category: dict[str, int] = {}
+    omitted_lines = 0
     total_lines = 0
-    for line in raw.splitlines():
+    lines = iter(raw.splitlines())
+    for line in lines:
         stripped = line.strip()
         if not stripped:
             continue
@@ -1234,24 +1237,63 @@ def inspect_dmesg_errors(
             if pattern.search(scrubbed):
                 if len(by_subsystem[name]) < 20:
                     by_subsystem[name].append(scrubbed)
+                else:
+                    omitted_by_category[name] = omitted_by_category.get(name, 0) + 1
                 matched = True
-        if not matched and len(other_errors) < 20:
-            other_errors.append(scrubbed)
+        if not matched:
+            if len(other_errors) < 20:
+                other_errors.append(scrubbed)
+            else:
+                omitted_by_category["other_errors"] = omitted_by_category.get("other_errors", 0) + 1
         if total_lines >= MAX_DMESG_LINES:
+            omitted_lines = sum(1 for remaining in lines if remaining.strip())
             break
 
     missing_fw_errors = by_subsystem["firmware"]
     status = "pass"
-    if missing_fw_errors or any(by_subsystem[k] for k in ("gpu", "network", "bluetooth", "audio", "usb", "power_thermal", "storage")):
+    collection = "collected"
+    truncation: dict[str, Any] | None = {
+        "truncated": bool(omitted_lines or omitted_by_category),
+        "line_limit_exceeded": bool(omitted_lines),
+        "omitted_line_count": omitted_lines,
+        "category_limit_exceeded": bool(omitted_by_category),
+        "omitted_by_category": omitted_by_category,
+    }
+    if source in ("unavailable", "none"):
+        # The desktop accepts skip, but not unknown, for checklist entries.
+        status = "skip"
+        collection = "unavailable" if source == "unavailable" else "disabled"
+        truncation = None
+    elif missing_fw_errors or any(by_subsystem[k] for k in ("gpu", "network", "bluetooth", "audio", "usb", "power_thermal", "storage")):
         status = "warn"
 
     return {
         "status": status,
         "source": source,
+        "collection": collection,
         "error_line_count": total_lines,
         "by_subsystem": by_subsystem,
         "other_errors": other_errors,
+        "truncation": truncation,
     }
+
+
+def _dmesg_check_summary(info: dict[str, Any]) -> str:
+    summary = f"source={info['source']}, error_lines={info['error_line_count']}"
+    collection = info.get("collection")
+    if collection == "unavailable":
+        return summary + ", kernel log unavailable or unreadable"
+    if collection == "disabled":
+        return summary + ", live kernel log disabled with --no-live-dmesg"
+    truncation = info.get("truncation")
+    if isinstance(truncation, dict) and truncation.get("truncated"):
+        if truncation.get("line_limit_exceeded"):
+            summary += f", truncated: {truncation['omitted_line_count']} line(s) beyond the {MAX_DMESG_LINES}-line limit"
+        if truncation.get("category_limit_exceeded"):
+            omitted = truncation["omitted_by_category"]
+            counts = ", ".join(f"{name}={count}" for name, count in omitted.items())
+            summary += f", truncated by 20-line category limit: {counts}"
+    return summary
 
 
 def _run_optional_hook(
@@ -2253,7 +2295,7 @@ def run_system_check(
         },
         "dmesg_errors": {
             "status": dmesg_info["status"],
-            "summary": f"source={dmesg_info['source']}, error_lines={dmesg_info['error_line_count']}",
+            "summary": _dmesg_check_summary(dmesg_info),
         },
         "compat_check": {
             "status": compat_res["status"],
