@@ -1121,6 +1121,7 @@ static void find_release_all(void);
 static void ms_drop(ms_shared *m);
 static void ms_release_all(void);
 static void con_release_all(void);
+static void mod_release_all(void);
 static void cc_stop(void);
 static void wcos_release_objects(void)
 {
@@ -1141,6 +1142,7 @@ static void wcos_release_objects(void)
     crt_runtime_release();
     find_release_all();
     con_release_all();
+    mod_release_all();
     fs_restore_cwd();
     th_unlock();
 }
@@ -9064,6 +9066,491 @@ static WINAPI DWORD k32_GetVersion(void)
     return ((DWORD)19043u << 16) | 10u;
 }
 
+
+/* ── Module, process time, large page, and message formatting APIs ──────── */
+#define ERROR_MR_MID_NOT_FOUND 317u
+#define FM_ALLOCATE_BUFFER 0x00000100u
+#define FM_IGNORE_INSERTS  0x00000200u
+#define FM_FROM_STRING     0x00000400u
+#define FM_FROM_HMODULE    0x00000800u
+#define FM_FROM_SYSTEM     0x00001000u
+#define FM_ARGUMENT_ARRAY  0x00002000u
+#define FM_MAX_WIDTH_MASK  0x000000FFu
+#define FM_MAX_CHARS       65536u
+
+typedef struct {
+    HANDLE hmod;
+    const char *dll;
+    const char *stem;
+} wcos_builtin_mod;
+
+static const wcos_builtin_mod wcos_builtin_mods[] = {
+    {WIN32_HMOD_KERNEL32, "kernel32.dll", "kernel32"},
+    {WIN32_HMOD_USER32, "user32.dll", "user32"},
+    {WIN32_HMOD_SHLWAPI, "shlwapi.dll", "shlwapi"},
+    {WIN32_HMOD_BCRYPT, "bcrypt.dll", "bcrypt"},
+    {WIN32_HMOD_MSIMG32, "msimg32.dll", "msimg32"},
+    {WIN32_HMOD_GDI32, "gdi32.dll", "gdi32"},
+    {WIN32_HMOD_WININET, "wininet.dll", "wininet"},
+    {WIN32_HMOD_OLEAUT32, "oleaut32.dll", "oleaut32"},
+    {WIN32_HMOD_COMDLG32, "comdlg32.dll", "comdlg32"},
+    {WIN32_HMOD_USERENV, "userenv.dll", "userenv"},
+    {WIN32_HMOD_POWRPROF, "powrprof.dll", "powrprof"},
+    {WIN32_HMOD_VIRTDISK, "virtdisk.dll", "virtdisk"},
+    {WIN32_HMOD_MPR, "mpr.dll", "mpr"},
+    {WIN32_HMOD_URLMON, "urlmon.dll", "urlmon"},
+    {WIN32_HMOD_UIAUTOMATIONCORE, "uiautomationcore.dll", "uiautomationcore"},
+    {WIN32_HMOD_GDIPLUS, "gdiplus.dll", "gdiplus"},
+    {WIN32_HMOD_ADVAPI32, "advapi32.dll", "advapi32"},
+    {WIN32_HMOD_RPCRT4, "rpcrt4.dll", "rpcrt4"},
+    {WIN32_HMOD_CRYPT32, "crypt32.dll", "crypt32"},
+    {WIN32_HMOD_UXTHEME, "uxtheme.dll", "uxtheme"},
+    {WIN32_HMOD_DWMAPI, "dwmapi.dll", "dwmapi"},
+    {WIN32_HMOD_IMM32, "imm32.dll", "imm32"},
+    {WIN32_HMOD_SHCORE, "shcore.dll", "shcore"},
+    {WIN32_HMOD_SHELL32, "shell32.dll", "shell32"},
+    {WIN32_HMOD_WTSAPI32, "wtsapi32.dll", "wtsapi32"},
+    {WIN32_HMOD_WINDOWSCODECS, "windowscodecs.dll", "windowscodecs"},
+    {WIN32_HMOD_MSVCRT, "msvcrt.dll", "msvcrt"},
+};
+
+static uint32_t mod_refcounts[sizeof wcos_builtin_mods / sizeof wcos_builtin_mods[0]];
+static WCOS_FILETIME g_proc_create_ft;
+static int g_proc_create_set;
+
+static void mod_capture_creation_time(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+        uint64_t ticks = ((uint64_t)ts.tv_sec + 11644473600ULL) * 10000000ULL + (uint64_t)(ts.tv_nsec / 100);
+        g_proc_create_ft.dwLowDateTime = (DWORD)(ticks & 0xFFFFFFFFULL);
+        g_proc_create_ft.dwHighDateTime = (DWORD)(ticks >> 32);
+    } else {
+        g_proc_create_ft.dwLowDateTime = 0;
+        g_proc_create_ft.dwHighDateTime = 0;
+    }
+    g_proc_create_set = 1;
+}
+
+static void mod_release_all(void)
+{
+    memset(mod_refcounts, 0, sizeof mod_refcounts);
+    g_proc_create_ft.dwLowDateTime = 0;
+    g_proc_create_ft.dwHighDateTime = 0;
+    g_proc_create_set = 0;
+}
+
+/* VirtualAlloc does not support MEM_LARGE_PAGES, so report 0 per Win32 spec. */
+static WINAPI size_t k32_GetLargePageMinimum(void)
+{
+    TH_GUARD;
+    return 0;
+}
+
+static WINAPI BOOL k32_GetProcessTimes(
+    HANDLE hProcess,
+    WCOS_FILETIME *lpCreationTime,
+    WCOS_FILETIME *lpExitTime,
+    WCOS_FILETIME *lpKernelTime,
+    WCOS_FILETIME *lpUserTime)
+{
+    TH_GUARD;
+    if (hProcess != WIN32_CURRENT_PROCESS) {
+        g_last_error = ERROR_INVALID_HANDLE;
+        return 0;
+    }
+    if (!lpCreationTime || !lpExitTime || !lpKernelTime || !lpUserTime) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru) != 0) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    if (!g_proc_create_set) mod_capture_creation_time();
+    *lpCreationTime = g_proc_create_ft;
+    lpExitTime->dwLowDateTime = 0;
+    lpExitTime->dwHighDateTime = 0;
+    uint64_t kticks = (uint64_t)ru.ru_stime.tv_sec * 10000000ULL + (uint64_t)ru.ru_stime.tv_usec * 10ULL;
+    uint64_t uticks = (uint64_t)ru.ru_utime.tv_sec * 10000000ULL + (uint64_t)ru.ru_utime.tv_usec * 10ULL;
+    lpKernelTime->dwLowDateTime = (DWORD)(kticks & 0xFFFFFFFFULL);
+    lpKernelTime->dwHighDateTime = (DWORD)(kticks >> 32);
+    lpUserTime->dwLowDateTime = (DWORD)(uticks & 0xFFFFFFFFULL);
+    lpUserTime->dwHighDateTime = (DWORD)(uticks >> 32);
+    return 1;
+}
+
+static int mod_extract_self_path(char *out, size_t cap)
+{
+    if (!out || cap < 2) return 0;
+    const char *p = g_cmdline ? g_cmdline : "";
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '\0') {
+        size_t len = 0;
+        if (*p == '"') {
+            p++;
+            while (*p && *p != '"') {
+                if (len + 1 >= cap) return 0;
+                out[len++] = *p++;
+            }
+        } else {
+            while (*p && *p != ' ' && *p != '\t') {
+                if (len + 1 >= cap) return 0;
+                out[len++] = *p++;
+            }
+        }
+        if (len > 0) {
+            out[len] = '\0';
+            return 1;
+        }
+    }
+    ssize_t n = readlink("/proc/self/exe", out, cap - 1);
+    if (n > 0 && (size_t)n < cap) {
+        out[n] = '\0';
+        return 1;
+    }
+    snprintf(out, cap, "%s", "wcos-peload.exe");
+    return 1;
+}
+
+static WINAPI DWORD k32_GetModuleFileNameW(HANDLE hModule, uint16_t *lpFilename, DWORD nSize)
+{
+    TH_GUARD;
+    char path[PATH_MAX];
+    if (!hModule || hModule == WIN32_HMOD_SELF) {
+        if (!mod_extract_self_path(path, sizeof path)) {
+            g_last_error = ERROR_INSUFFICIENT_BUFFER;
+            return 0;
+        }
+    } else {
+        const char *dll = NULL;
+        for (size_t i = 0; i < sizeof wcos_builtin_mods / sizeof wcos_builtin_mods[0]; i++) {
+            if (wcos_builtin_mods[i].hmod == hModule) {
+                dll = wcos_builtin_mods[i].dll;
+                break;
+            }
+        }
+        if (!dll) {
+            g_last_error = ERROR_MOD_NOT_FOUND;
+            return 0;
+        }
+        snprintf(path, sizeof path, "C:\\Windows\\System32\\%s", dll);
+    }
+    if (!lpFilename) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    if (nSize == 0) {
+        g_last_error = ERROR_INSUFFICIENT_BUFFER;
+        return 0;
+    }
+    uint16_t wide[PATH_MAX];
+    DWORD saved = g_last_error;
+    int need = k32_MultiByteToWideChar(65001, 0, path, -1, wide, PATH_MAX);
+    if (need <= 0) {
+        g_last_error = ERROR_INSUFFICIENT_BUFFER;
+        return 0;
+    }
+    DWORD len = (DWORD)(need - 1);
+    if (len < nSize) {
+        memcpy(lpFilename, wide, (size_t)(len + 1) * sizeof(uint16_t));
+        g_last_error = saved;
+        return len;
+    }
+    if (nSize > 1) memcpy(lpFilename, wide, (size_t)(nSize - 1) * sizeof(uint16_t));
+    lpFilename[nSize - 1] = 0;
+    g_last_error = ERROR_INSUFFICIENT_BUFFER;
+    return nSize;
+}
+
+typedef struct {
+    DWORD code;
+    const char *text;
+} fm_sys_entry;
+
+static const fm_sys_entry fm_sys_table[] = {
+    {0u, "The operation completed successfully."},
+    {1u, "Incorrect function."},
+    {2u, "The system cannot find the file specified."},
+    {3u, "The system cannot find the path specified."},
+    {4u, "The system cannot open the file."},
+    {5u, "Access is denied."},
+    {6u, "The handle is invalid."},
+    {8u, "Not enough memory resources are available."},
+    {14u, "Not enough memory resources are available."},
+    {15u, "The system cannot find the drive specified."},
+    {19u, "The media is write protected."},
+    {21u, "The device is not ready."},
+    {23u, "Data error (cyclic redundancy check)."},
+    {29u, "The system cannot write to the specified device."},
+    {32u, "The process cannot access the file because it is being used by another process."},
+    {33u, "The process cannot access the file because another process has locked a portion of the file."},
+    {38u, "Reached the end of the file."},
+    {39u, "The disk is full."},
+    {50u, "The request is not supported."},
+    {80u, "The file exists."},
+    {82u, "The directory or file cannot be created."},
+    {87u, "The parameter is incorrect."},
+    {110u, "The system cannot open the device or file specified."},
+    {112u, "There is not enough space on the disk."},
+    {122u, "The data area passed to a system call is too small."},
+    {123u, "The filename, directory name, or volume label syntax is incorrect."},
+    {126u, "The specified module could not be found."},
+    {127u, "The specified procedure could not be found."},
+    {145u, "The directory is not empty."},
+    {183u, "Cannot create a file when that file already exists."},
+    {206u, "The filename or extension is too long."},
+    {234u, "More data is available."},
+    {258u, "The wait operation timed out."},
+    {259u, "No more data is available."},
+    {317u, "The system cannot find message text for the requested message number."},
+    {995u, "The I/O operation has been aborted."},
+    {1008u, "An attempt was made to reference a token that does not exist."},
+    {1455u, "The paging file is too small for this operation to complete."},
+};
+
+typedef struct {
+    uint16_t *data;
+    size_t len;
+    size_t cap;
+    int oom;
+} fm_wbuf;
+
+static void fm_push(fm_wbuf *b, uint16_t ch)
+{
+    if (b->oom) return;
+    if (b->len >= FM_MAX_CHARS) { b->oom = 1; return; }
+    if (b->len + 1 >= b->cap) {
+        size_t ncap = b->cap ? b->cap * 2 : 128;
+        if (ncap > FM_MAX_CHARS + 1) ncap = FM_MAX_CHARS + 1;
+        uint16_t *nd = realloc(b->data, ncap * sizeof(uint16_t));
+        if (!nd) { b->oom = 1; return; }
+        b->data = nd;
+        b->cap = ncap;
+    }
+    b->data[b->len++] = ch;
+}
+
+static void fm_push_ascii(fm_wbuf *b, const char *s)
+{
+    while (*s) fm_push(b, (uint16_t)(unsigned char)*s++);
+}
+
+static void fm_push_wide(fm_wbuf *b, const uint16_t *w)
+{
+    if (!w) return;
+    while (*w) fm_push(b, *w++);
+}
+
+static WINAPI DWORD k32_FormatMessageW(
+    DWORD dwFlags,
+    const void *lpSource,
+    DWORD dwMessageId,
+    DWORD dwLanguageId,
+    uint16_t *lpBuffer,
+    DWORD nSize,
+    void *Arguments)
+{
+    TH_GUARD;
+    (void)dwLanguageId;
+    if (!lpBuffer) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    if (dwFlags & FM_ALLOCATE_BUFFER) *(uint16_t **)lpBuffer = NULL;
+
+    uint16_t *sys_tmpl = NULL;
+    const uint16_t *tmpl = NULL;
+    if (dwFlags & FM_FROM_STRING) {
+        if (!lpSource) {
+            g_last_error = ERROR_INVALID_PARAMETER;
+            return 0;
+        }
+        tmpl = (const uint16_t *)lpSource;
+    } else if (dwFlags & FM_FROM_SYSTEM) {
+        const char *msg = NULL;
+        for (size_t i = 0; i < sizeof fm_sys_table / sizeof fm_sys_table[0]; i++) {
+            if (fm_sys_table[i].code == dwMessageId) {
+                msg = fm_sys_table[i].text;
+                break;
+            }
+        }
+        if (!msg) {
+            g_last_error = ERROR_MR_MID_NOT_FOUND;
+            return 0;
+        }
+        size_t mlen = strlen(msg);
+        int add_crlf = (dwFlags & FM_MAX_WIDTH_MASK) == 0;
+        sys_tmpl = malloc((mlen + (add_crlf ? 3 : 1)) * sizeof(uint16_t));
+        if (!sys_tmpl) {
+            g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+            return 0;
+        }
+        for (size_t i = 0; i < mlen; i++) sys_tmpl[i] = (uint16_t)(unsigned char)msg[i];
+        size_t pos = mlen;
+        if (add_crlf) {
+            sys_tmpl[pos++] = '\r';
+            sys_tmpl[pos++] = '\n';
+        }
+        sys_tmpl[pos] = 0;
+        tmpl = sys_tmpl;
+    } else if (dwFlags & FM_FROM_HMODULE) {
+        g_last_error = ERROR_MR_MID_NOT_FOUND;
+        return 0;
+    } else {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+
+    fm_wbuf out = {0};
+    int bad_param = 0;
+    if (dwFlags & FM_IGNORE_INSERTS) {
+        fm_push_wide(&out, tmpl);
+    } else {
+        const uintptr_t *arg_arr = ((dwFlags & FM_ARGUMENT_ARRAY) && Arguments)
+                                       ? (const uintptr_t *)Arguments
+                                       : NULL;
+        for (size_t i = 0; tmpl[i] != 0 && !out.oom && !bad_param; i++) {
+            if (tmpl[i] != '%') {
+                fm_push(&out, tmpl[i]);
+                continue;
+            }
+            uint16_t nx = tmpl[i + 1];
+            if (nx == 0) { fm_push(&out, '%'); break; }
+            if (nx == '0') break;
+            i++;
+            if (nx == '%') { fm_push(&out, '%'); }
+            else if (nx == 'n') {
+                if (dwFlags & FM_MAX_WIDTH_MASK) fm_push(&out, ' ');
+                else { fm_push(&out, '\r'); fm_push(&out, '\n'); }
+            } else if (nx == 'r') { fm_push(&out, '\r'); }
+            else if (nx == 't') { fm_push(&out, '\t'); }
+            else if (nx == 'b') { fm_push(&out, ' '); }
+            else if (nx >= '1' && nx <= '9') {
+                if (!arg_arr) { bad_param = 1; break; }
+                size_t idx = (size_t)(nx - '1');
+                char spec = 's';
+                if (tmpl[i + 1] == '!') {
+                    size_t j = i + 2;
+                    while (tmpl[j] && tmpl[j] != '!') j++;
+                    if (tmpl[j] == '!' && j > i + 2) {
+                        uint16_t last = tmpl[j - 1];
+                        if (last == 'u' || last == 'd' || last == 'x' || last == 'X' || last == 's')
+                            spec = (char)last;
+                        i = j;
+                    }
+                }
+                if (spec == 's') {
+                    fm_push_wide(&out, (const uint16_t *)arg_arr[idx]);
+                } else {
+                    char num[32];
+                    if (spec == 'u') snprintf(num, sizeof num, "%llu", (unsigned long long)arg_arr[idx]);
+                    else if (spec == 'd') snprintf(num, sizeof num, "%lld", (long long)(intptr_t)arg_arr[idx]);
+                    else if (spec == 'x') snprintf(num, sizeof num, "%llx", (unsigned long long)arg_arr[idx]);
+                    else snprintf(num, sizeof num, "%llX", (unsigned long long)arg_arr[idx]);
+                    fm_push_ascii(&out, num);
+                }
+            } else {
+                fm_push(&out, nx);
+            }
+        }
+    }
+    free(sys_tmpl);
+
+    if (bad_param) {
+        free(out.data);
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    if (out.oom) {
+        free(out.data);
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return 0;
+    }
+
+    size_t out_len = out.len;
+    if (dwFlags & FM_ALLOCATE_BUFFER) {
+        size_t alloc_chars = out_len + 1;
+        if (nSize > alloc_chars) alloc_chars = nSize;
+        uint16_t *buf = malloc(alloc_chars * sizeof(uint16_t));
+        if (!buf) {
+            free(out.data);
+            g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+            return 0;
+        }
+        if (out_len > 0) memcpy(buf, out.data, out_len * sizeof(uint16_t));
+        buf[out_len] = 0;
+        free(out.data);
+        *(uint16_t **)lpBuffer = buf;
+        return (DWORD)out_len;
+    }
+
+    if (nSize == 0 || out_len + 1 > (size_t)nSize) {
+        free(out.data);
+        g_last_error = ERROR_INSUFFICIENT_BUFFER;
+        return 0;
+    }
+    if (out_len > 0) memcpy(lpBuffer, out.data, out_len * sizeof(uint16_t));
+    lpBuffer[out_len] = 0;
+    free(out.data);
+    return (DWORD)out_len;
+}
+
+static WINAPI HANDLE k32_LoadLibraryW(const uint16_t *lpLibFileName)
+{
+    TH_GUARD;
+    if (!lpLibFileName || !lpLibFileName[0]) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    const uint16_t *base = lpLibFileName;
+    for (const uint16_t *p = lpLibFileName; *p; p++) {
+        if (*p == '\\' || *p == '/') base = p + 1;
+    }
+    if (!base[0]) {
+        g_last_error = ERROR_MOD_NOT_FOUND;
+        return NULL;
+    }
+    char name[64];
+    size_t n = 0;
+    while (base[n]) {
+        if (n + 1 >= sizeof name || base[n] > 0x7Fu) {
+            g_last_error = ERROR_MOD_NOT_FOUND;
+            return NULL;
+        }
+        name[n] = (char)base[n];
+        n++;
+    }
+    name[n] = '\0';
+    for (size_t i = 0; i < sizeof wcos_builtin_mods / sizeof wcos_builtin_mods[0]; i++) {
+        if (strcasecmp(name, wcos_builtin_mods[i].dll) == 0 ||
+            strcasecmp(name, wcos_builtin_mods[i].stem) == 0) {
+            if (!wcos_register_cleanup()) {
+                g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+                return NULL;
+            }
+            if (mod_refcounts[i] < UINT32_MAX) mod_refcounts[i]++;
+            return wcos_builtin_mods[i].hmod;
+        }
+    }
+    g_last_error = ERROR_MOD_NOT_FOUND;
+    return NULL;
+}
+
+static WINAPI BOOL k32_FreeLibrary(HANDLE hLibModule)
+{
+    TH_GUARD;
+    for (size_t i = 0; i < sizeof wcos_builtin_mods / sizeof wcos_builtin_mods[0]; i++) {
+        if (wcos_builtin_mods[i].hmod == hLibModule) {
+            if (mod_refcounts[i] > 0) mod_refcounts[i]--;
+            return 1;
+        }
+    }
+    g_last_error = ERROR_INVALID_HANDLE;
+    return 0;
+}
+
 static const export_entry exports[] = {
     {"kernel32.dll", "GetStdHandle", (void *)k32_GetStdHandle},
     {"kernel32.dll", "WriteFile", (void *)k32_WriteFile},
@@ -9107,6 +9594,12 @@ static const export_entry exports[] = {
     {"kernel32.dll", "GetOEMCP", (void *)k32_GetOEMCP},
     {"kernel32.dll", "SetFileApisToOEM", (void *)k32_SetFileApisToOEM},
     {"kernel32.dll", "GetVersion", (void *)k32_GetVersion},
+    {"kernel32.dll", "GetLargePageMinimum", (void *)k32_GetLargePageMinimum},
+    {"kernel32.dll", "GetProcessTimes", (void *)k32_GetProcessTimes},
+    {"kernel32.dll", "GetModuleFileNameW", (void *)k32_GetModuleFileNameW},
+    {"kernel32.dll", "FormatMessageW", (void *)k32_FormatMessageW},
+    {"kernel32.dll", "LoadLibraryW", (void *)k32_LoadLibraryW},
+    {"kernel32.dll", "FreeLibrary", (void *)k32_FreeLibrary},
     {"kernel32.dll", "WriteConsoleW", (void *)k32_WriteConsoleW},
     {"kernel32.dll", "ReadFile", (void *)k32_ReadFile},
     {"kernel32.dll", "CreateFileW", (void *)k32_CreateFileW},
@@ -9482,6 +9975,7 @@ int win32_run_exe(void *entry, const char *cmdline)
     g_unhandled_exc_filter = NULL;
     g_cmdline = cmdline ? cmdline : "";
     wcos_release_objects();
+    mod_capture_creation_time();
     fflush(NULL);
     th_lock();
     int env_ready = crt_prepare_initial_env();
