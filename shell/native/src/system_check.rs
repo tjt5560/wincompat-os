@@ -1259,8 +1259,159 @@ fn parse_kernel_log_counts(val: &Value) -> Vec<(HardwareSubsystem, String)> {
     result
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KernelLogCollection {
+    pub lines: Vec<String>,
+    pub partial: bool,
+}
+
+fn kernel_log_truncation(data: &Value) -> Option<Vec<String>> {
+    let truncated = obj_get(data, "truncated").and_then(val_bool)?;
+    let line_limit = obj_get(data, "line_limit_exceeded").and_then(val_bool)?;
+    let category_limit = obj_get(data, "category_limit_exceeded").and_then(val_bool)?;
+    let omitted_lines = int_value(data, "omitted_line_count")?;
+    if omitted_lines < 0 {
+        return None;
+    }
+    let Value::Obj(categories) = obj_get(data, "omitted_by_category")? else {
+        return None;
+    };
+    let mut category_lines = Vec::new();
+    let mut other = 0i64;
+    let mut any_category = false;
+    for (key, value) in categories {
+        let Value::Int(Some(count)) = value else {
+            return None;
+        };
+        if *count < 0 {
+            return None;
+        }
+        if *count == 0 {
+            continue;
+        }
+        any_category = true;
+        let name = match key.as_str() {
+            "gpu" => "GPU",
+            "network" => "Network",
+            "bluetooth" => "Bluetooth",
+            "audio" => "Audio",
+            "usb" => "USB",
+            "power_thermal" => "Power and thermal",
+            "storage" => "Storage",
+            "firmware" => "Firmware",
+            _ => {
+                other = other.saturating_add(*count);
+                continue;
+            }
+        };
+        category_lines.push(format!("{name} {count}"));
+    }
+    if other > 0 {
+        category_lines.push(format!("Other {other}"));
+    }
+    let mut lines = Vec::new();
+    if truncated || line_limit || category_limit || omitted_lines > 0 || any_category {
+        lines.push(
+            "Some kernel log entries were omitted. Displayed kernel log counts are partial."
+                .to_string(),
+        );
+        if omitted_lines > 0 {
+            lines.push(format!(
+                "Lines omitted beyond the kernel log limit: {omitted_lines}"
+            ));
+        } else if line_limit {
+            lines.push("The kernel log line limit was exceeded.".to_string());
+        }
+        if !category_lines.is_empty() {
+            lines.push(format!(
+                "Entries omitted by category limits: {}",
+                category_lines.join(", ")
+            ));
+        } else if category_limit {
+            lines.push("A kernel log category limit was exceeded.".to_string());
+        }
+    }
+    Some(lines)
+}
+
+fn parse_kernel_log_collection(val: &Value) -> KernelLogCollection {
+    let unknown = || KernelLogCollection {
+        lines: vec!["Kernel log: Collection state was not recorded in this report.".to_string()],
+        partial: false,
+    };
+    let unreadable = || {
+        KernelLogCollection {
+        lines: vec![
+            "Kernel log: Collection information is unreadable. Displayed kernel log counts are partial."
+                .to_string(),
+        ],
+        partial: true,
+    }
+    };
+    let Some(data) = nested(val, &["details", "dmesg_errors"]) else {
+        return unknown();
+    };
+    if !matches!(data, Value::Obj(_)) {
+        return unreadable();
+    }
+    let collection = match obj_get(data, "collection") {
+        Some(value) => match val_str(value) {
+            Some(value @ ("collected" | "unavailable" | "disabled")) => value,
+            _ => return unreadable(),
+        },
+        None => match obj_get(data, "source").and_then(val_str) {
+            Some("unavailable") => "unavailable",
+            Some("none") => "disabled",
+            Some("file" | "dmesg") => "collected",
+            _ => return unknown(),
+        },
+    };
+    match collection {
+        "unavailable" => KernelLogCollection {
+            lines: vec![
+                "Kernel log: Unavailable or unreadable. Kernel log errors could not be checked."
+                    .to_string(),
+            ],
+            partial: true,
+        },
+        "disabled" => KernelLogCollection {
+            lines: vec![
+                "Kernel log: Disabled. Live kernel log collection was turned off, so kernel log errors were not checked."
+                    .to_string(),
+            ],
+            partial: true,
+        },
+        _ => match obj_get(data, "truncation") {
+            None => KernelLogCollection {
+                lines: vec![
+                    "Kernel log: Collected. This report does not record whether any entries were omitted."
+                        .to_string(),
+                ],
+                partial: false,
+            },
+            Some(truncation) => match kernel_log_truncation(truncation) {
+                Some(lines) if lines.is_empty() => KernelLogCollection {
+                    lines: vec!["Kernel log: Collected. No entries were omitted.".to_string()],
+                    partial: false,
+                },
+                Some(mut lines) => {
+                    if let Some(first) = lines.first_mut() {
+                        *first = format!("Kernel log: Collected. {first}");
+                    }
+                    KernelLogCollection {
+                        lines,
+                        partial: true,
+                    }
+                }
+                None => unreadable(),
+            },
+        },
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckSummary {
+    pub kernel_log_collection: KernelLogCollection,
     pub kernel_log_counts: Vec<(HardwareSubsystem, String)>,
     pub peripheral_summary: Vec<String>,
     pub display_connectors: Option<Vec<DisplayConnector>>,
@@ -1708,7 +1859,15 @@ fn add_launcher_details(val: &Value, items: &mut Vec<SystemCheckItem>) -> Result
                     subsystem,
                     "Kernel log",
                     CheckVerdict::Warn,
-                    format!("Kernel log errors reported: {}", lines.len()),
+                    format!(
+                        "Kernel log errors reported: {}{}",
+                        lines.len(),
+                        if parse_kernel_log_collection(val).partial {
+                            " (partial)"
+                        } else {
+                            ""
+                        }
+                    ),
                 );
             }
         }
@@ -1857,6 +2016,7 @@ fn adapt_launcher_report(
         network_private_values: network_private_values(val),
         storage_device_drivers: parse_storage_device_drivers(val),
         storage_private_values: storage_private_values(val),
+        kernel_log_collection: parse_kernel_log_collection(val),
         kernel_log_counts: parse_kernel_log_counts(val),
         peripheral_summary: parse_peripheral_summary(val),
         driver_readiness,
@@ -1987,6 +2147,7 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         network_private_values: network_private_values(&val),
         storage_device_drivers: parse_storage_device_drivers(&val),
         storage_private_values: storage_private_values(&val),
+        kernel_log_collection: parse_kernel_log_collection(&val),
         kernel_log_counts: parse_kernel_log_counts(&val),
         peripheral_summary: parse_peripheral_summary(&val),
         driver_readiness,

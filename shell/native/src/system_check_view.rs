@@ -57,6 +57,7 @@ pub struct ExportActionView {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckViewSnapshot {
+    pub kernel_log_collection: Vec<String>,
     pub peripheral_summary: Vec<String>,
     pub driver_readiness: Option<crate::system_check::DriverReadinessView>,
     pub title: &'static str,
@@ -374,6 +375,30 @@ impl SystemCheckViewModel {
                 } else {
                     worst(verdict, CheckVerdict::Warn)
                 };
+                let partial = !self.closed
+                    && self
+                        .comparison_source
+                        .as_ref()
+                        .is_some_and(|summary| summary.kernel_log_collection.partial);
+                let mark_partial = |line: String| {
+                    let is_count = (line.starts_with("Kernel log errors reported: ")
+                        || line
+                            .split_once(" kernel log errors: ")
+                            .is_some_and(|(name, _)| {
+                                matches!(name, "Storage" | "Bluetooth" | "USB" | "Firmware")
+                            }))
+                        && line.rsplit_once(": ").is_some_and(|(_, count)| {
+                            !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit())
+                        });
+                    if partial && is_count {
+                        format!("{line} (partial)")
+                    } else {
+                        line
+                    }
+                };
+                let kernel_log_counts: Vec<String> =
+                    kernel_log_counts.into_iter().map(&mark_partial).collect();
+                let detail = mark_partial(detail);
                 let detail = if !kernel_log_counts.is_empty()
                     && detail == "No checks reported for this subsystem."
                 {
@@ -427,6 +452,14 @@ impl SystemCheckViewModel {
         };
 
         SystemCheckViewSnapshot {
+            kernel_log_collection: if self.closed || self.preview.is_none() {
+                Vec::new()
+            } else {
+                self.comparison_source
+                    .as_ref()
+                    .map(|summary| summary.kernel_log_collection.lines.clone())
+                    .unwrap_or_default()
+            },
             peripheral_summary: if self.closed {
                 Vec::new()
             } else {

@@ -175,6 +175,7 @@ struct Widgets {
     message: gtk::Label,
     headline: gtk::Label,
     location: gtk::Label,
+    kernel_log_collection: gtk::Box,
     badges: gtk::Grid,
     driver_readiness: gtk::Box,
     peripheral_summary: gtk::Box,
@@ -328,6 +329,17 @@ impl Widgets {
         self.headline.set_text(&snap.headline);
         self.location.set_text(&snap.location);
         self.location.set_visible(!snap.location.is_empty());
+
+        clear(&self.kernel_log_collection);
+        if confirmed {
+            for line in &snap.kernel_log_collection {
+                let text = label(line);
+                text.set_selectable(true);
+                self.kernel_log_collection.append(&text);
+            }
+        }
+        self.kernel_log_collection
+            .set_visible(confirmed && !snap.kernel_log_collection.is_empty());
 
         while let Some(child) = self.badges.first_child() {
             self.badges.remove(&child);
@@ -1213,6 +1225,10 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
     comparison.add_css_class("wcos-tray-card");
     comparison.set_visible(false);
     results.append(&comparison);
+    let kernel_log_collection = vertical(4);
+    kernel_log_collection.add_css_class("wcos-tray-card");
+    kernel_log_collection.set_visible(false);
+    results.append(&kernel_log_collection);
     let badges = gtk::Grid::new();
     badges.set_column_homogeneous(true);
     badges.set_column_spacing(10);
@@ -1289,6 +1305,7 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
         message,
         headline,
         location,
+        kernel_log_collection,
         badges,
         driver_readiness,
         peripheral_summary,
