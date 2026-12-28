@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-27 (Sunday)
+- 8:22 PM ET · Testing — Added and registered the storage device comparison integration contract in `01bfc68c`, and registered six other contracts in `b2de6a00`, `01bfc68c`, `d09c34ec`, `c7a7e187`, and `68485e4c`. All seven passed targeted host-only smoke runs on clean local clones; QEMU and the full smoke suite were not run.
 - 8:21 PM ET · Kernel — Added optional scrubbed text output to the System Check comparison in `21da6d44`, keeping JSON as the default. Added `kernel/tests/test_system_check_compare_text_contract.py`; host tests passed on a clean local clone, and no image was rebuilt.
 - 8:21 PM ET · Compat — Added eleven fail-closed `advapi32.dll` and `user32.dll` shims for 64-bit 7za ordinary imports and updated the coverage report in `60a90f44`. Added `compat/peloader/tests/test_peloader_7za_advapi_user32_contract.py`; normal and sanitizer tests passed on a clean local clone. The actual 7za binary was loaded leniently to check bindings but was not run.
 - 8:20 PM ET · Security — Added bounded in-memory scanning for uncompressed POSIX ustar and pax tar archives, including nested archives; damaged archives and links or special entries are reported as problems (`825b5bf4`, 7 host-only contract tests passed on a clean clone).
