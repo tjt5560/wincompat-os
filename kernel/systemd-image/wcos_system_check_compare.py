@@ -723,6 +723,7 @@ def compare(before, after):
         "bluetooth": _compare_class_devices(a, b, "bluetooth", "hci", "bluetooth"),
         "network_interfaces": _compare_class_devices(a, b, "network_interfaces", "interface", "network"),
         "storage_devices": _compare_class_devices(a, b, "storage_devices", "disk", "storage"),
+        "hid_devices": _compare_class_devices(a, b, "hid_devices", "hidraw", "HID"),
         "modules": driver_fields,
         "ab_driver_readiness": ab_fields,
         "note": "Loaded modules and USB devices are recorded as limited samples in saved reports.",
@@ -797,6 +798,8 @@ def _scrub_result(result, scrubber):
     network_interfaces["devices"] = [clean_diff(e) for e in network_interfaces["devices"]]
     storage_devices = drivers["storage_devices"]
     storage_devices["devices"] = [clean_diff(e) for e in storage_devices["devices"]]
+    hid_devices = drivers["hid_devices"]
+    hid_devices["devices"] = [clean_diff(e) for e in hid_devices["devices"]]
     for group in (drivers["modules"], drivers["ab_driver_readiness"], result["firmware"]["fields"]):
         for key, entry in group.items():
             group[key] = clean_diff(entry)
@@ -904,6 +907,7 @@ def render_text(result, scrubber):
         ("bluetooth", "Bluetooth adapters", "devices"),
         ("network_interfaces", "Network interfaces", "devices"),
         ("storage_devices", "Storage devices", "devices"),
+        ("hid_devices", "HID devices", "devices"),
     ):
         lines.append(device_line(label, drivers[key], entries))
 

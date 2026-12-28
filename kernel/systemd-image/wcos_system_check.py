@@ -1050,6 +1050,7 @@ def inspect_peripherals(*, sysfs_root: Path, dev_root: Path) -> dict[str, Any]:
         "bluetooth": _inspect_class_drivers(sysfs_root, "bluetooth", "hci", prefer_direct=True),
         "network_interfaces": _inspect_network_interfaces(sysfs_root),
         "storage_devices": _inspect_storage_devices(sysfs_root),
+        "hid_devices": _inspect_class_drivers(sysfs_root, "hidraw", "hidraw"),
     }
 
 def inspect_dmesg_errors(
