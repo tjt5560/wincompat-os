@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 322-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 327-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,7 +74,7 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 322-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 327-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **File, console and event shims:** `GetCommandLineW` returns the command line as UTF-16.
@@ -403,6 +403,20 @@ read-only files, and deletes symbolic links themselves. Deleting or moving a fil
 fails with a sharing violation. `MoveFileW` never replaces an existing destination; it copies regular files and
 symbolic links when moving between file systems, and rejects cross-file-system directory moves. Deletion is
 immediate rather than deferred until open handles close.
+
+**Working KERNEL32 file search and information:** `kernel32.dll` provides working Windows x64 implementations of
+`FindFirstFileW`, `FindNextFileW`, `FindClose`, `GetFileAttributesW` and `GetFileInformationByHandle`.
+Searches enumerate one directory, including `.` and `..` when they match. The final path component may contain
+`*` (zero or more characters) or `?` (one Unicode character); `*.*` matches every entry. Matching ignores case for
+the Basic Multilingual Plane and a few supplementary alphabets. A search without wildcards prefers an exactly
+matching name and otherwise finds a case-insensitive match. Host names that are not valid UTF-8 or do not fit in
+the returned name field are skipped, and no 8.3 alternate names are generated. Up to 64 searches can be open at
+once; search handles must be closed with `FindClose`, and any remaining searches are released when the program ends.
+
+Symbolic links are reported as reparse points without following them. Dot-prefixed names are reported as hidden,
+and files without write permissions are reported as read-only. Creation time comes from the host filesystem when
+available and is zero otherwise. `GetFileInformationByHandle` reads the open file itself, so it still works after
+the file is unlinked.
 
 **Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), SEH/unwind tables, DLL loading,
 resources, or threads, so normal CRT programs don't run. Delay imports are bound at load time through the same resolver as ordinary imports; unresolved delay imports

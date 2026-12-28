@@ -5,7 +5,9 @@
 #define _GNU_SOURCE
 #include "win32.h"
 
+#include <dirent.h>
 #include <errno.h>
+#include <stddef.h>
 #include <fcntl.h>
 #include <glob.h>
 #include <sys/syscall.h>
@@ -915,6 +917,7 @@ static void vm_release_all(void);
 static void crt_stdio_reset(void);
 static void crt_runtime_release(void);
 static void fs_restore_cwd(void);
+static void find_release_all(void);
 static void wcos_release_objects(void)
 {
     for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++) {
@@ -929,6 +932,7 @@ static void wcos_release_objects(void)
     vm_release_all();
     crt_stdio_reset();
     crt_runtime_release();
+    find_release_all();
     fs_restore_cwd();
 }
 
@@ -6285,6 +6289,358 @@ static WINAPI BOOL k32_SetCurrentDirectoryW(const uint16_t *name)
     return rc == 0 ? 1 : fs_fail(e, path);
 }
 
+/* Working kernel32.dll file search and information functions.
+ * Public API descriptions:
+ * https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-findfirstfilew
+ * https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-findnextfilew
+ * https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-findclose
+ * https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getfileattributesw
+ * https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getfileinformationbyhandle */
+typedef struct {
+    DWORD attributes;
+    WCOS_FILETIME created, accessed, written;
+    DWORD size_high, size_low;
+    DWORD reserved0, reserved1;
+    uint16_t name[260];
+    uint16_t alternate[14];
+} wcos_find_data;
+
+typedef struct {
+    DWORD attributes;
+    WCOS_FILETIME created, accessed, written;
+    DWORD volume;
+    DWORD size_high, size_low;
+    DWORD links;
+    DWORD index_high, index_low;
+} wcos_handle_info;
+
+_Static_assert(sizeof(wcos_find_data) == 592, "WIN32_FIND_DATAW size");
+_Static_assert(offsetof(wcos_find_data, name) == 44, "WIN32_FIND_DATAW name offset");
+_Static_assert(sizeof(wcos_handle_info) == 52, "BY_HANDLE_FILE_INFORMATION size");
+
+#define WCOS_MAX_FINDS 64
+typedef struct {
+    uintptr_t id;
+    DIR *dir;
+    uint16_t *pattern;
+    char exact[NAME_MAX + 1];
+    int has_exact, exact_done;
+} wcos_find;
+static wcos_find g_finds[WCOS_MAX_FINDS];
+
+static void find_free(wcos_find *f)
+{
+    if (f->dir) closedir(f->dir);
+    free(f->pattern);
+    memset(f, 0, sizeof *f);
+}
+
+static void find_release_all(void)
+{
+    for (size_t i = 0; i < WCOS_MAX_FINDS; i++)
+        if (g_finds[i].id) find_free(&g_finds[i]);
+}
+
+static wcos_find *find_lookup(HANDLE h)
+{
+    uintptr_t v = (uintptr_t)h;
+    if (v) {
+        for (size_t i = 0; i < WCOS_MAX_FINDS; i++)
+            if (g_finds[i].id == v) return &g_finds[i];
+    }
+    g_last_error = ERROR_INVALID_HANDLE;
+    return NULL;
+}
+
+static WCOS_FILETIME find_time(int64_t sec, uint32_t nsec)
+{
+    WCOS_FILETIME ft = {0, 0};
+    if (sec < -11644473600LL) return ft;
+    uint64_t ticks = (uint64_t)(sec + 11644473600LL) * 10000000ULL + nsec / 100;
+    ft.dwLowDateTime = (DWORD)ticks;
+    ft.dwHighDateTime = (DWORD)(ticks >> 32);
+    return ft;
+}
+
+static WCOS_FILETIME find_birth(int fd, const char *name, int flags)
+{
+    struct statx sx;
+    WCOS_FILETIME zero = {0, 0};
+    memset(&sx, 0, sizeof sx);
+    if (statx(fd, name, flags, STATX_BTIME, &sx) == 0 && (sx.stx_mask & STATX_BTIME))
+        return find_time(sx.stx_btime.tv_sec, sx.stx_btime.tv_nsec);
+    return zero;
+}
+
+static DWORD find_attributes(const struct stat *st, const char *name, int target_dir)
+{
+    DWORD a = 0;
+    if (S_ISDIR(st->st_mode)) a |= 0x10u;
+    else if (S_ISREG(st->st_mode)) a |= 0x20u;
+    if (S_ISLNK(st->st_mode)) {
+        a |= 0x400u;
+        if (target_dir) a |= 0x10u;
+    } else if (!(st->st_mode & 0222)) {
+        a |= 0x01u;
+    }
+    if (name) {
+        size_t end = strlen(name);
+        while (end > 1 && name[end - 1] == '/') end--;
+        size_t begin = end;
+        while (begin > 0 && name[begin - 1] != '/') begin--;
+        size_t n = end - begin;
+        if (n && name[begin] == '.' && !(n == 1) && !(n == 2 && name[begin + 1] == '.'))
+            a |= 0x02u;
+    }
+    return a ? a : 0x80u;
+}
+
+static uint32_t find_codepoint(const uint16_t *s, size_t *i)
+{
+    uint32_t c = s[(*i)++];
+    if (c >= 0xD800u && c <= 0xDBFFu && s[*i] >= 0xDC00u && s[*i] <= 0xDFFFu) {
+        c = 0x10000u + ((c - 0xD800u) << 10) + (uint32_t)(s[(*i)++] - 0xDC00u);
+    }
+    return c;
+}
+
+static uint32_t find_fold(uint32_t c)
+{
+    if (c <= 0xFFFFu) return shl_search_fold((uint16_t)c);
+    /* Deseret and Osage supplementary letters. */
+    if ((c >= 0x10428u && c <= 0x1044Fu) || (c >= 0x104D8u && c <= 0x104FFu)) return c - 40u;
+    return c;
+}
+
+static int find_matches(const uint16_t *pattern, const uint16_t *name)
+{
+    /* The traditional *.* pattern enumerates every entry, including names without a dot. */
+    if (pattern[0] == '*' && pattern[1] == '.' && pattern[2] == '*' && pattern[3] == 0) return 1;
+    size_t p = 0, n = 0, star = SIZE_MAX, retry = 0;
+    while (name[n]) {
+        if (pattern[p] == '*') {
+            star = p++;
+            retry = n;
+            continue;
+        }
+        if (pattern[p]) {
+            size_t pp = p, nn = n;
+            uint32_t a = find_codepoint(pattern, &pp);
+            uint32_t b = find_codepoint(name, &nn);
+            if (a == '?' || find_fold(a) == find_fold(b)) {
+                p = pp;
+                n = nn;
+                continue;
+            }
+        }
+        if (star == SIZE_MAX) return 0;
+        p = star + 1;
+        (void)find_codepoint(name, &retry);
+        n = retry;
+    }
+    while (pattern[p] == '*') p++;
+    return pattern[p] == 0;
+}
+
+static int find_next_entry(wcos_find *f, wcos_find_data *out)
+{
+    int fd = dirfd(f->dir);
+    for (;;) {
+        const char *name;
+        if (f->has_exact) {
+            if (f->exact_done) { g_last_error = 18; return 0; }
+            f->exact_done = 1;
+            name = f->exact;
+        } else {
+            errno = 0;
+            struct dirent *e = readdir(f->dir);
+            if (!e) {
+                if (errno == EINTR) continue;
+                g_last_error = errno ? wcos_errno(errno) : 18; /* ERROR_NO_MORE_FILES */
+                return 0;
+            }
+            name = e->d_name;
+        }
+
+        wcos_find_data data;
+        memset(&data, 0, sizeof data);
+        DWORD saved = g_last_error;
+        int n = k32_MultiByteToWideChar(65001, 0x08u, name, -1, data.name, 260);
+        g_last_error = saved;
+        /* Skip host names that cannot be represented losslessly in the Windows structure. */
+        if (n <= 0) continue;
+        if (!f->has_exact && !find_matches(f->pattern, data.name)) continue;
+
+        struct stat st;
+        if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (errno == ENOENT) continue; /* removed during enumeration */
+            g_last_error = wcos_errno(errno);
+            return 0;
+        }
+        int target_dir = 0;
+        if (S_ISLNK(st.st_mode)) {
+            struct stat target;
+            if (fstatat(fd, name, &target, 0) == 0 && S_ISDIR(target.st_mode)) target_dir = 1;
+            data.reserved0 = 0xA000000Cu; /* IO_REPARSE_TAG_SYMLINK */
+        }
+        data.attributes = find_attributes(&st, name, target_dir);
+        data.created = find_birth(fd, name, AT_SYMLINK_NOFOLLOW);
+        data.accessed = find_time(st.st_atim.tv_sec, (uint32_t)st.st_atim.tv_nsec);
+        data.written = find_time(st.st_mtim.tv_sec, (uint32_t)st.st_mtim.tv_nsec);
+        uint64_t size = S_ISDIR(st.st_mode) ? 0 : (uint64_t)st.st_size;
+        data.size_high = (DWORD)(size >> 32);
+        data.size_low = (DWORD)size;
+        *out = data;
+        return 1;
+    }
+}
+
+static WINAPI HANDLE k32_FindFirstFileW(const uint16_t *name, wcos_find_data *out)
+{
+    char path[PATH_MAX];
+    if (!out) { g_last_error = ERROR_INVALID_PARAMETER; return WIN32_INVALID_HANDLE; }
+    if (!wcos_path_to_utf8(name, path, sizeof path)) return WIN32_INVALID_HANDLE;
+    size_t len = strlen(path);
+    if (path[len - 1] == '/') { g_last_error = 123; return WIN32_INVALID_HANDLE; } /* ERROR_INVALID_NAME */
+
+    char *slash = strrchr(path, '/');
+    const char *pattern = path;
+    const char *directory = ".";
+    if (slash) {
+        pattern = slash + 1;
+        directory = path;
+        if (slash != path) *slash = 0;
+    }
+    char root[] = "/";
+    if (slash == path) directory = root;
+    if (strpbrk(directory, "*?")) { g_last_error = 123; return WIN32_INVALID_HANDLE; }
+
+    wcos_find *slot = NULL;
+    for (size_t i = 0; i < WCOS_MAX_FINDS; i++)
+        if (!g_finds[i].id) { slot = &g_finds[i]; break; }
+    if (!slot) { g_last_error = 4; return WIN32_INVALID_HANDLE; }
+    if (!wcos_register_cleanup()) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; return WIN32_INVALID_HANDLE; }
+
+    int fd;
+    do { fd = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC); } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        int e = errno;
+        g_last_error = (e == ENOENT || e == ENOTDIR) ? 3 : wcos_errno(e);
+        return WIN32_INVALID_HANDLE;
+    }
+    DIR *dir = fdopendir(fd);
+    if (!dir) {
+        int e = errno;
+        close(fd);
+        g_last_error = wcos_errno(e);
+        return WIN32_INVALID_HANDLE;
+    }
+
+    memset(slot, 0, sizeof *slot);
+    slot->dir = dir;
+    DWORD saved = g_last_error;
+    int count = k32_MultiByteToWideChar(65001, 0x08u, pattern, -1, NULL, 0);
+    if (count > 0) slot->pattern = malloc((size_t)count * sizeof *slot->pattern);
+    if (count <= 0 || !slot->pattern ||
+        k32_MultiByteToWideChar(65001, 0x08u, pattern, -1, slot->pattern, count) != count) {
+        find_free(slot);
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return WIN32_INVALID_HANDLE;
+    }
+    g_last_error = saved;
+
+    /* Prefer an exact spelling when the host directory also contains a different-case name. */
+    if (!strpbrk(pattern, "*?") && strlen(pattern) <= NAME_MAX) {
+        struct stat st;
+        if (fstatat(fd, pattern, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+            memcpy(slot->exact, pattern, strlen(pattern) + 1);
+            slot->has_exact = 1;
+        }
+    }
+    if (!find_next_entry(slot, out)) {
+        if (g_last_error == 18) g_last_error = 2; /* ERROR_FILE_NOT_FOUND */
+        find_free(slot);
+        return WIN32_INVALID_HANDLE;
+    }
+    g_object_serial += 4;
+    slot->id = g_object_serial;
+    return (HANDLE)slot->id;
+}
+
+static WINAPI BOOL k32_FindNextFileW(HANDLE h, wcos_find_data *out)
+{
+    wcos_find *f = find_lookup(h);
+    if (!f) return 0;
+    if (!out) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+    return find_next_entry(f, out);
+}
+
+static WINAPI BOOL k32_FindClose(HANDLE h)
+{
+    wcos_find *f = find_lookup(h);
+    if (!f) return 0;
+    int rc = closedir(f->dir);
+    int e = errno;
+    f->dir = NULL;
+    find_free(f);
+    if (rc != 0) { g_last_error = wcos_errno(e); return 0; }
+    return 1;
+}
+
+static WINAPI DWORD k32_GetFileAttributesW(const uint16_t *name)
+{
+    char path[PATH_MAX];
+    struct stat st;
+    if (!wcos_path_to_utf8(name, path, sizeof path)) return 0xFFFFFFFFu;
+    if (lstat(path, &st) != 0) {
+        int e = errno;
+        fs_fail(e, path);
+        if (e == ENOTDIR) g_last_error = 3;
+        return 0xFFFFFFFFu;
+    }
+    int target_dir = 0;
+    if (S_ISLNK(st.st_mode)) {
+        struct stat target;
+        if (stat(path, &target) == 0 && S_ISDIR(target.st_mode)) target_dir = 1;
+    }
+    return find_attributes(&st, path, target_dir);
+}
+
+static WINAPI BOOL k32_GetFileInformationByHandle(HANDLE h, wcos_handle_info *out)
+{
+    int fd = handle_to_fd(h);
+    if (fd < 0) {
+        wcos_object *o = wcos_find_object(h);
+        if (!o || o->kind != WCOS_OBJ_FILE) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+        fd = o->fd;
+    }
+    if (!out) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+    struct stat st;
+    if (fstat(fd, &st) != 0) { g_last_error = wcos_errno(errno); return 0; }
+
+    char proc[64], path[PATH_MAX];
+    snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(proc, path, sizeof path - 1);
+    if (n >= 0) path[n] = 0;
+
+    wcos_handle_info info;
+    memset(&info, 0, sizeof info);
+    info.attributes = find_attributes(&st, n >= 0 ? path : NULL, 0);
+    info.created = find_birth(fd, "", AT_EMPTY_PATH);
+    info.accessed = find_time(st.st_atim.tv_sec, (uint32_t)st.st_atim.tv_nsec);
+    info.written = find_time(st.st_mtim.tv_sec, (uint32_t)st.st_mtim.tv_nsec);
+    uint64_t dev = (uint64_t)st.st_dev, size = S_ISDIR(st.st_mode) ? 0 : (uint64_t)st.st_size;
+    uint64_t ino = (uint64_t)st.st_ino;
+    info.volume = (DWORD)dev ^ (DWORD)(dev >> 32);
+    info.size_high = (DWORD)(size >> 32);
+    info.size_low = (DWORD)size;
+    info.links = (DWORD)st.st_nlink;
+    info.index_high = (DWORD)(ino >> 32);
+    info.index_low = (DWORD)ino;
+    *out = info;
+    return 1;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -6605,6 +6961,11 @@ static const export_entry exports[] = {
     {"msvcrt.dll", "_onexit", (void *)crt_onexit},
     {"msvcrt.dll", "exit", (void *)crt_exit},
     {"msvcrt.dll", "_exit", (void *)crt_quick_exit},
+    {"kernel32.dll", "FindFirstFileW", (void *)k32_FindFirstFileW},
+    {"kernel32.dll", "FindNextFileW", (void *)k32_FindNextFileW},
+    {"kernel32.dll", "FindClose", (void *)k32_FindClose},
+    {"kernel32.dll", "GetFileAttributesW", (void *)k32_GetFileAttributesW},
+    {"kernel32.dll", "GetFileInformationByHandle", (void *)k32_GetFileInformationByHandle},
     {"kernel32.dll", "CreateDirectoryW", (void *)k32_CreateDirectoryW},
     {"kernel32.dll", "RemoveDirectoryW", (void *)k32_RemoveDirectoryW},
     {"kernel32.dll", "DeleteFileW", (void *)k32_DeleteFileW},
