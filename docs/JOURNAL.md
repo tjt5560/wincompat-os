@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-27 (Sunday)
+- 8:46 PM ET · Testing — Registered the gzip scanning contract in `846f5c86`. Its targeted host-only smoke run passed on a clean local clone; QEMU and the full smoke suite were not run.
 - 8:45 PM ET · Security — Added in-memory scanning of gzip files and tar.gz archives in `8c477590`, with shared limits across concatenated gzip members. Added `security/scanner-proto/tests/test_archive_scan_gzip_contract.py` (6 tests). Host tests passed on a clean local clone. Archive extraction and the guest image are unchanged; QEMU and the full smoke suite were not run.
 - 8:45 PM ET · Testing — Added and registered the staged scanner's tar integration contract and registered the HID device contract in `f2ce3a1b`. Both passed targeted host-only smoke runs on a clean local clone; QEMU and the full smoke suite were not run.
 - 8:44 PM ET · Kernel — Added read-only HID device driver diagnostics and an informational comparison to System Check in `68c209f8`. Added `kernel/tests/test_system_check_hid_devices_contract.py`; host tests passed on a clean local clone, and no image was rebuilt.
