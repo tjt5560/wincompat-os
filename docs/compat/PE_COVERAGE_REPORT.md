@@ -9,7 +9,7 @@ make -C compat/peloader && python3 compat/peloader/tools/corpus_coverage.py --wr
 ```
 
 This is a static report of what each binary asks of the platform. "implemented" counts imports
-that the 275-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
+that the 286-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
 The apps themselves are verified by the Wine guest checks (`kernel/boot/guest/wcos-wine-tests.sh`
 and `docs/compat/COMPATIBILITY_STATUS.md`).
 The ten `wininet.dll` shims are fail-closed: every call returns failure with error 12163 (disconnected).
@@ -29,37 +29,38 @@ The ten WinSCP `user32.dll` DPI and gesture shims are also fail-closed: every ca
 The six WinSCP `dwmapi.dll` shims are also fail-closed: every call fails and changes no caller memory.
 The eight WinSCP `imm32.dll` shims are also fail-closed: every call fails, returns no input context, and changes no caller memory.
 The eight remaining WinSCP delay-import shims (`shcore.dll`, `shell32.dll`, `wtsapi32.dll`, `windowscodecs.dll`) are also fail-closed: every call fails and changes no caller memory.
+The eleven 7za `advapi32.dll` and `user32.dll` ordinary-import shims are also fail-closed: every call fails and changes no caller memory.
 
 ## Summary
 
 - Entries parsed: 25/25 (skipped: 0, parse errors: 0)
-- Total ordinary imports: 15176 (866 resolved by M0 shim); total delay imports: 231
+- Total ordinary imports: 15176 (926 resolved by M0 shim); total delay imports: 231
 - Delay imports with a matching M0 shim: 231/231 (static match; the loader binds delay imports at load time for x86-64 images and rejects unresolved ones unless --lenient is used)
 - Unique imported DLLs: 113
-- Unique imported Win32 APIs: 10721 (276 resolved by M0 shim)
+- Unique imported Win32 APIs: 10721 (287 resolved by M0 shim)
 
 ## Per-binary import and directory summary
 
 | id | app | file | fmt | imports impl/total | delay | exports | tls cb | errors |
 |---|---|---|---|---|---|---|---|---|
-| `7zip-7zr-26.06` | 7-Zip standalone console, 7z format only (7zr.exe, x86) | 7zr.exe | PE32 | 34/139 (24.5%) | 0 | 0 | - | none |
-| `7zip-x64-installer-26.06` | 7-Zip 64-bit installer (7z2606-x64.exe) and the installed 7z.exe | 7z2606-x64.exe | PE32+ | 10/76 (13.2%) | 0 | 0 | - | none |
-| `7zip-7za-x64-26.06` | 7-Zip standalone console (7za.exe, x64) from 7z2606-extra.7z | 7za.exe | PE32+ | 34/145 (23.4%) | 0 | 0 | - | none |
-| `putty-0.85` | PuTTY SSH/Telnet client (putty.exe, x64) | putty.exe | PE32+ | 45/348 (12.9%) | 0 | 0 | 0 | none |
-| `plink-0.85` | PuTTY command-line connection tool (plink.exe, x64) | plink.exe | PE32+ | 36/153 (23.5%) | 0 | 0 | - | none |
+| `7zip-7zr-26.06` | 7-Zip standalone console, 7z format only (7zr.exe, x86) | 7zr.exe | PE32 | 43/139 (30.9%) | 0 | 0 | - | none |
+| `7zip-x64-installer-26.06` | 7-Zip 64-bit installer (7z2606-x64.exe) and the installed 7z.exe | 7z2606-x64.exe | PE32+ | 16/76 (21.1%) | 0 | 0 | - | none |
+| `7zip-7za-x64-26.06` | 7-Zip standalone console (7za.exe, x64) from 7z2606-extra.7z | 7za.exe | PE32+ | 45/145 (31.0%) | 0 | 0 | - | none |
+| `putty-0.85` | PuTTY SSH/Telnet client (putty.exe, x64) | putty.exe | PE32+ | 46/348 (13.2%) | 0 | 0 | 0 | none |
+| `plink-0.85` | PuTTY command-line connection tool (plink.exe, x64) | plink.exe | PE32+ | 37/153 (24.2%) | 0 | 0 | - | none |
 | `curl-8.24.0_1` | curl for Windows (curl.exe, x64, mingw build) | curl.exe | PE32+ | 29/278 (10.4%) | 0 | 0 | - | none |
 | `sqlite-tools-3.55.0` | SQLite command-line shell (sqlite3.exe, x64) | sqlite3.exe | PE32+ | 35/147 (23.8%) | 0 | 0 | - | none |
 | `nasm-3.02` | Netwide Assembler (nasm.exe, x64) | nasm.exe | PE32+ | 8/111 (7.2%) | 0 | 0 | 2 | none |
 | `jq-1.8.2` | jq JSON processor (jq-windows-amd64.exe) | jq.exe | PE32+ | 29/214 (13.6%) | 0 | 0 | 3 | none |
 | `ripgrep-16.0.0` | ripgrep (rg.exe, x64 MSVC build) | rg.exe | PE32+ | 35/131 (26.7%) | 1 | 0 | 0 | none |
-| `psftp-0.85` | PuTTY SFTP client (psftp.exe, x64) | psftp.exe | PE32+ | 36/157 (22.9%) | 0 | 0 | - | none |
-| `sumatrapdf-3.6.1-x64` | SumatraPDF portable PDF reader (SumatraPDF.exe, x64) | SumatraPDF.exe | PE32+ | 62/595 (10.4%) | 139 | 0 | 0 | none |
+| `psftp-0.85` | PuTTY SFTP client (psftp.exe, x64) | psftp.exe | PE32+ | 37/157 (23.6%) | 0 | 0 | - | none |
+| `sumatrapdf-3.6.1-x64` | SumatraPDF portable PDF reader (SumatraPDF.exe, x64) | SumatraPDF.exe | PE32+ | 70/595 (11.8%) | 139 | 0 | 0 | none |
 | `age-1.4.0-x64` | age file encryption tool (age.exe, x64, Go) | age.exe | PE32+ | 12/48 (25.0%) | 0 | 0 | - | none |
-| `windirstat-2.9.3-x64` | WinDirStat portable (WinDirStat.exe, x64) | WinDirStat.exe | PE32+ | 99/578 (17.1%) | 24 | 0 | 2 | none |
+| `windirstat-2.9.3-x64` | WinDirStat portable (WinDirStat.exe, x64) | WinDirStat.exe | PE32+ | 105/578 (18.2%) | 24 | 0 | 2 | none |
 | `syncthing-2.2.0-x64` | Syncthing (syncthing.exe, x64, Go) | syncthing.exe | PE32+ | 28/139 (20.1%) | 0 | 9 | 2 | none |
-| `notepadpp-x64-8.9.9.1` | Notepad++ portable, x64 (whole folder) | notepad++.exe | PE32+ | 75/633 (11.8%) | 0 | 0 | 0 | none |
-| `notepadpp-x86-8.9.9.1` | Notepad++ portable, 32-bit (whole folder) | notepad++.exe | PE32 | 75/627 (12.0%) | 0 | 0 | 0 | none |
-| `winscp-portable-6.7.2` | WinSCP portable, 32-bit (whole folder) | WinSCP.exe | PE32 | 52/887 (5.9%) | 67 | 647 | 0 | none |
+| `notepadpp-x64-8.9.9.1` | Notepad++ portable, x64 (whole folder) | notepad++.exe | PE32+ | 80/633 (12.6%) | 0 | 0 | 0 | none |
+| `notepadpp-x86-8.9.9.1` | Notepad++ portable, 32-bit (whole folder) | notepad++.exe | PE32 | 80/627 (12.8%) | 0 | 0 | 0 | none |
+| `winscp-portable-6.7.2` | WinSCP portable, 32-bit (whole folder) | WinSCP.exe | PE32 | 59/887 (6.7%) | 67 | 647 | 0 | none |
 | `keepassxc-portable-2.7.12` | KeePassXC portable, 64-bit (whole folder) | KeePassXC-2.7.12-Win64/KeePassXC.exe | PE32+ | 3/3913 (0.1%) | 0 | 46 | 0 | none |
 | `peazip-portable-11.5.0` | PeaZip portable, 64-bit (whole folder, LCL) | peazip_portable-11.5.0.WIN64/peazip.exe | PE32+ | 48/522 (9.2%) | 0 | 0 | 1 | none |
 | `cpython-3.13.17-x64` | CPython 3.13 embeddable, 64-bit (whole folder, C/ctypes/SQLite/OpenSSL) | python.exe | PE32+ | 10/44 (22.7%) | 0 | 0 | - | none |

@@ -4971,6 +4971,84 @@ static WINAPI int32_t fc_WICConvertBitmapSource(const void * a0, void * a1, void
     return (int32_t)0x80004001U;
 }
 
+/* Unavailable 7za ordinary imports. No caller memory is read, changed, or freed. */
+static WINAPI int fc_OpenProcessToken(void * a0, uint32_t a1, void * a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI uint8_t fc_SystemFunction036(void * a0, uint32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_GetFileSecurityW(const void * a0, uint32_t a1, void * a2, uint32_t a3, void * a4)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_SetFileSecurityW(const void * a0, uint32_t a1, void * a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int32_t fc_RegOpenKeyExW(void * a0, const void * a1, uint32_t a2, uint32_t a3, void * a4)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
+    g_last_error = 50U;
+    return 50;
+}
+
+static WINAPI int fc_AdjustTokenPrivileges(void * a0, int a1, void * a2, uint32_t a3, void * a4, void * a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_LookupPrivilegeValueW(const void * a0, const void * a1, void * a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int32_t fc_RegQueryValueExW(void * a0, const void * a1, void * a2, void * a3, void * a4, void * a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    g_last_error = 50U;
+    return 50;
+}
+
+static WINAPI int32_t fc_RegCloseKey(void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return 50;
+}
+
+static WINAPI void * fc_CharUpperW(void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return NULL;
+}
+
+static WINAPI const void * fc_CharPrevExA(uint16_t a0, const void * a1, const void * a2, uint32_t a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return NULL;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -5256,6 +5334,17 @@ static const export_entry exports[] = {
     {"wtsapi32.dll", "WTSRegisterSessionNotification", (void *)fc_WTSRegisterSessionNotification},
     {"wtsapi32.dll", "WTSUnRegisterSessionNotification", (void *)fc_WTSUnRegisterSessionNotification},
     {"windowscodecs.dll", "WICConvertBitmapSource", (void *)fc_WICConvertBitmapSource},
+    {"advapi32.dll", "OpenProcessToken", (void *)fc_OpenProcessToken},
+    {"advapi32.dll", "SystemFunction036", (void *)fc_SystemFunction036},
+    {"advapi32.dll", "GetFileSecurityW", (void *)fc_GetFileSecurityW},
+    {"advapi32.dll", "SetFileSecurityW", (void *)fc_SetFileSecurityW},
+    {"advapi32.dll", "RegOpenKeyExW", (void *)fc_RegOpenKeyExW},
+    {"advapi32.dll", "AdjustTokenPrivileges", (void *)fc_AdjustTokenPrivileges},
+    {"advapi32.dll", "LookupPrivilegeValueW", (void *)fc_LookupPrivilegeValueW},
+    {"advapi32.dll", "RegQueryValueExW", (void *)fc_RegQueryValueExW},
+    {"advapi32.dll", "RegCloseKey", (void *)fc_RegCloseKey},
+    {"user32.dll", "CharUpperW", (void *)fc_CharUpperW},
+    {"user32.dll", "CharPrevExA", (void *)fc_CharPrevExA},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

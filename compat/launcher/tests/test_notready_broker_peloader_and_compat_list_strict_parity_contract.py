@@ -226,6 +226,7 @@ class TestNotreadyBrokerPeloaderAndCompatListStrictParityContract(unittest.TestC
             "compat/peloader/tests/test_win32_gdiplus_drawing.c",
             "compat/peloader/tests/test_win32_winscp_delay.c",
             "compat/peloader/tests/test_win32_winscp_remaining.c",
+            "compat/peloader/tests/test_win32_7za_advapi_user32.c",
             "compat/peloader/tests/test_win32_imm32.c",
             "compat/peloader/tests/test_win32_dwmapi.c",
             "compat/peloader/tests/test_win32_user32.c",
