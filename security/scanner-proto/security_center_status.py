@@ -741,6 +741,205 @@ def summarize_app_receipts(
         }
 
 
+PRIVACY_SNAPSHOT_CHANNELS = ("camera", "microphone", "screen_capture")
+PRIVACY_SNAPSHOT_MAX_AGE_SECONDS = 300
+PRIVACY_SNAPSHOT_MAX_BYTES = 256 * 1024
+
+
+class _PrivacySnapshotError(Exception):
+    def __init__(self, status: str, reason: str) -> None:
+        super().__init__(reason)
+        self.status = status
+        self.reason = reason
+
+
+def _privacy_unavailable(status: str, reason: str) -> dict[str, Any]:
+    return {
+        "status": status,
+        "reason": reason,
+        "indicators": {
+            ch: {"status": status, "active": None, "session_count": None}
+            for ch in PRIVACY_SNAPSHOT_CHANNELS
+        },
+    }
+
+
+def _read_privacy_snapshot(path: str | os.PathLike[str]) -> bytes:
+    try:
+        raw_path = os.fspath(path)
+    except TypeError:
+        raise _PrivacySnapshotError("unknown", "privacy_snapshot_invalid_path") from None
+    if (not isinstance(raw_path, str) or not raw_path.strip()
+            or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_path)
+            or ".." in raw_path.replace("\\", "/").split("/")):
+        raise _PrivacySnapshotError("unknown", "privacy_snapshot_invalid_path")
+    absolute = os.path.abspath(raw_path)
+    for root in _FORBIDDEN_ROOTS:
+        if absolute == root or absolute.startswith(root + os.sep):
+            raise _PrivacySnapshotError("unknown", "privacy_snapshot_invalid_path")
+
+    parts = [part for part in absolute.split(os.sep) if part]
+    if not parts:
+        raise _PrivacySnapshotError("unknown", "privacy_snapshot_invalid_path")
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    current = None
+    try:
+        current = os.open(os.sep, dir_flags)
+        for idx, part in enumerate(parts):
+            final = idx == len(parts) - 1
+            try:
+                info = os.stat(part, dir_fd=current, follow_symlinks=False)
+            except FileNotFoundError:
+                raise _PrivacySnapshotError("unknown", "privacy_snapshot_missing") from None
+            if stat.S_ISLNK(info.st_mode):
+                raise _PrivacySnapshotError("unknown", "privacy_snapshot_symlink")
+            if not final:
+                nxt = os.open(part, dir_flags, dir_fd=current)
+                os.close(current)
+                current = nxt
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                raise _PrivacySnapshotError("unknown", "privacy_snapshot_unreadable")
+            fd = os.open(
+                part,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOCTTY,
+                dir_fd=current,
+            )
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0:
+                    raise _PrivacySnapshotError("unknown", "privacy_snapshot_unreadable")
+                if st.st_size > PRIVACY_SNAPSHOT_MAX_BYTES:
+                    raise _PrivacySnapshotError("degraded", "privacy_snapshot_malformed")
+                chunks: list[bytes] = []
+                total = 0
+                while True:
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > PRIVACY_SNAPSHOT_MAX_BYTES:
+                        raise _PrivacySnapshotError("degraded", "privacy_snapshot_malformed")
+                    chunks.append(chunk)
+                return b"".join(chunks)
+            finally:
+                os.close(fd)
+    except FileNotFoundError:
+        raise _PrivacySnapshotError("unknown", "privacy_snapshot_missing") from None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise _PrivacySnapshotError("unknown", "privacy_snapshot_symlink") from None
+        raise _PrivacySnapshotError("unknown", "privacy_snapshot_unreadable") from None
+    except ValueError:
+        raise _PrivacySnapshotError("unknown", "privacy_snapshot_invalid_path") from None
+    finally:
+        if current is not None:
+            os.close(current)
+    raise _PrivacySnapshotError("unknown", "privacy_snapshot_unreadable")
+
+
+def summarize_privacy_snapshot(
+    path: str | os.PathLike[str],
+    now_fn: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    """Summarize a saved privacy snapshot without exposing identifying session details."""
+    try:
+        raw = _read_privacy_snapshot(path)
+
+        def malformed() -> None:
+            raise _PrivacySnapshotError("degraded", "privacy_snapshot_malformed")
+
+        def unique_pairs(pairs):
+            out = {}
+            for key, value in pairs:
+                if key in out:
+                    malformed()
+                out[key] = value
+            return out
+
+        def reject_constant(_value):
+            malformed()
+
+        try:
+            doc = json.loads(
+                raw.decode("utf-8"),
+                object_pairs_hook=unique_pairs,
+                parse_constant=reject_constant,
+            )
+        except (ValueError, UnicodeError, RecursionError):
+            raise _PrivacySnapshotError("degraded", "privacy_snapshot_malformed") from None
+
+        if (not isinstance(doc, dict)
+                or doc.get("schema") != "wcos-privacy-indicators-v1"
+                or type(doc.get("schema_version")) is not int
+                or doc.get("schema_version") != 1
+                or doc.get("telemetry_enabled") is not False
+                or doc.get("status") not in ("active", "idle", "degraded")):
+            malformed()
+        timestamp = doc.get("timestamp_unix")
+        if type(timestamp) is not int or timestamp < 0:
+            malformed()
+        indicators = doc.get("indicators")
+        probes = doc.get("probes")
+        if not isinstance(indicators, dict) or not isinstance(probes, dict):
+            malformed()
+        if not {"pipewire", "portal"}.issubset(probes):
+            malformed()
+
+        degraded = doc["status"] == "degraded"
+        for probe in probes.values():
+            if not isinstance(probe, dict) or probe.get("status") not in ("ok", "degraded"):
+                malformed()
+            if probe["status"] != "ok":
+                degraded = True
+
+        counts: dict[str, int] = {}
+        for ch in PRIVACY_SNAPSHOT_CHANNELS:
+            entry = indicators.get(ch)
+            if not isinstance(entry, dict):
+                malformed()
+            sessions = entry.get("sessions")
+            count = entry.get("count")
+            active = entry.get("active")
+            if (not isinstance(sessions, list) or type(count) is not int
+                    or count != len(sessions) or not isinstance(active, bool)
+                    or active != bool(count)):
+                malformed()
+            for session in sessions:
+                if not isinstance(session, dict) or session.get("channel") != ch:
+                    malformed()
+            counts[ch] = count
+
+        total = sum(counts.values())
+        if total > 128:
+            malformed()
+        if (doc["status"] == "active") != bool(total):
+            malformed()
+
+        age = now_fn() - timestamp
+        if age > PRIVACY_SNAPSHOT_MAX_AGE_SECONDS:
+            raise _PrivacySnapshotError("degraded", "privacy_snapshot_stale")
+        if age < 0:
+            raise _PrivacySnapshotError("degraded", "privacy_snapshot_future")
+
+        summary: dict[str, Any] = {}
+        for ch in PRIVACY_SNAPSHOT_CHANNELS:
+            count = counts[ch]
+            if count:
+                summary[ch] = {"status": "active", "active": True, "session_count": count}
+            elif degraded:
+                summary[ch] = {"status": "degraded", "active": None, "session_count": None}
+            else:
+                summary[ch] = {"status": "idle", "active": False, "session_count": 0}
+        return {
+            "status": "degraded" if degraded else ("active" if total else "idle"),
+            "reason": "privacy_snapshot_probe_degraded" if degraded else "",
+            "indicators": summary,
+        }
+    except _PrivacySnapshotError as exc:
+        return _privacy_unavailable(exc.status, exc.reason)
+
+
 def build_status(
     *,
     broker_status: dict[str, Any] | None = None,
@@ -756,6 +955,7 @@ def build_status(
     defs_backend: str | None = None,
     permissions_store_path: str | os.PathLike[str] | None = None,
     receipts_store_path: str | os.PathLike[str] | None = None,
+    privacy_snapshot_path: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     """Assemble the complete offline Security Center UI v1 local status document."""
     prot = summarize_protection(broker_status=broker_status, broker_status_path=broker_status_path)
@@ -820,6 +1020,8 @@ def build_status(
         result["app_permissions"] = permissions
     if receipts is not None:
         result["app_receipts"] = receipts
+    if privacy_snapshot_path is not None:
+        result["privacy"] = summarize_privacy_snapshot(privacy_snapshot_path, now_fn=now_fn)
     return result
 
 
@@ -1286,6 +1488,8 @@ def _bounded_desktop_status(doc: dict[str, Any], pretty: bool = False) -> bytes:
             "by_outcome": {},
             "receipts": [],
         }
+    if "privacy" in doc:
+        fallback["privacy"] = doc["privacy"]
     fallback["reasons"].sort()
     data = _encode_desktop_status(fallback, pretty)
     if len(data) > MAX_DESKTOP_STATUS_BYTES:
@@ -1493,6 +1697,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--exclusions-file", help="Path to local JSON file containing exclusions config")
     p.add_argument("--permissions-store", help="Path to local per-app permissions store (read-only)")
     p.add_argument("--receipts-store", help="Path to local app activity receipts JSONL store (read-only)")
+    p.add_argument("--privacy-snapshot", metavar="PATH",
+                   help="Path to a saved privacy indicators snapshot; snapshots older than 300 seconds are stale (read-only)")
     p.add_argument("--recent-limit", type=int, default=DEFAULT_RECENT_LIMIT, help="Max recent items per list")
     p.add_argument("--output", metavar="PATH", help="Atomically publish the report to this file for the desktop")
     p.add_argument("--pretty", action="store_true", help="Pretty-print JSON output")
@@ -1524,7 +1730,7 @@ def main(argv: list[str] | None = None) -> int:
         input_files = [
             value for value in (
                 args.broker_status, args.alerts_log, args.exclusions_file,
-                args.permissions_store, args.receipts_store,
+                args.permissions_store, args.receipts_store, args.privacy_snapshot,
             ) if value is not None
         ]
         input_dirs = [
@@ -1533,7 +1739,11 @@ def main(argv: list[str] | None = None) -> int:
         ]
         if args.output is not None:
             _check_desktop_output(args.output, input_files, input_dirs)
+        privacy_args: dict[str, Any] = {}
+        if args.privacy_snapshot is not None:
+            privacy_args["privacy_snapshot_path"] = args.privacy_snapshot
         doc = build_status(
+            **privacy_args,
             broker_status_path=args.broker_status,
             defs_dir=args.defs_dir,
             keys_dir=args.keys_dir,
