@@ -21,6 +21,9 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 </details>
 
+## 2026-12-28 (Monday)
+- 12:07 AM ET · Security — Added optional, disabled-by-default write-event output to the open gate in `f066dfe3`, with kernel-derived process identity and a bounded queue that records drops. Ten host tests passed in a clean local clone; the guest is unchanged and wasn't tested.
+
 ## 2026-12-27 (Sunday)
 - 11:46 PM ET · Compat — Added working Windows x64 `msvcrt.dll` standard streams (`_iob`, `fflush`, `fputc`, `fputs`, `fgetc`) and updated the coverage report in `36a22a5c`. Added `compat/peloader/tests/test_peloader_msvcrt_stdio_contract.py`; the synthetic program passed on normal and sanitizer builds in a clean local clone. The actual 7za binary was loaded leniently to check bindings but was not run.
 - 11:45 PM ET · Shell — Connected desktop Files to the archive hook for browsing and opening files from `.tar.bz2` and `.tbz2`, including GNU long file names (`ac97f1f0`). Both extensions use the existing background listing, cancellation, and scan-before-open behavior. Added `shell/native/tests/test_shell_files_bzip2_archive_safety_contract.py` (6 tests); all six and five saved-copy tests passed on a clean local clone. Fourteen related Python test scripts (71 tests) and 322 Rust library tests passed. Host screenshots verified a clean long-named file opening and generated EICAR being blocked. The Files app was not tested in the guest.
