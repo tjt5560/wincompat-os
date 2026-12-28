@@ -805,20 +805,44 @@ fn network_comparison_rows(
     saved: &SystemCheckSummary,
     current: &SystemCheckSummary,
 ) -> Vec<ComparisonRow> {
+    private_device_comparison_rows(saved, current, false)
+}
+
+fn storage_comparison_rows(
+    saved: &SystemCheckSummary,
+    current: &SystemCheckSummary,
+) -> Vec<ComparisonRow> {
+    private_device_comparison_rows(saved, current, true)
+}
+
+fn private_device_comparison_rows(
+    saved: &SystemCheckSummary,
+    current: &SystemCheckSummary,
+    storage: bool,
+) -> Vec<ComparisonRow> {
+    let devices =
+        |summary: &'_ SystemCheckSummary| -> Option<Vec<crate::system_check::PeripheralDriver>> {
+            if storage {
+                summary.storage_device_drivers.clone()
+            } else {
+                summary.network_interface_drivers.clone()
+            }
+        };
+    let saved_devices = devices(saved);
+    let current_devices = devices(current);
     use std::borrow::Cow;
     use std::collections::{BTreeMap, BTreeSet};
-    let collect = |summary: &'_ SystemCheckSummary| -> BTreeMap<String, Option<String>> {
-        summary
-            .network_interface_drivers
+    let collect = |devices: &Option<Vec<crate::system_check::PeripheralDriver>>| -> BTreeMap<String, Option<String>> {
+        devices
             .iter()
             .flatten()
             .map(|d| (d.video.clone(), d.driver.clone()))
             .collect()
     };
-    let left = collect(saved);
-    let right = collect(current);
-    let saved_known = saved.network_interface_drivers.is_some();
-    let current_known = current.network_interface_drivers.is_some();
+    let left = collect(&saved_devices);
+    let right = collect(&current_devices);
+    let saved_known = saved_devices.is_some();
+    let current_known = current_devices.is_some();
     let mut names: Vec<&String> = left
         .keys()
         .chain(right.keys())
@@ -833,13 +857,22 @@ fn network_comparison_rows(
     if names.is_empty() {
         let value = |known| {
             Cow::Borrowed(if known {
-                "No network interfaces detected"
+                if storage {
+                    "No storage devices detected"
+                } else {
+                    "No network interfaces detected"
+                }
             } else {
                 "Unknown"
             })
         };
         return vec![ComparisonRow {
-            label: "Network interface drivers".to_string(),
+            label: if storage {
+                "Storage device drivers"
+            } else {
+                "Network interface drivers"
+            }
+            .to_string(),
             saved: value(saved_known),
             current: value(current_known),
             change: if saved_known && current_known {
@@ -850,13 +883,28 @@ fn network_comparison_rows(
             usb_interface: true,
         }];
     }
-    let private: Vec<&str> = saved
-        .network_private_values
-        .iter()
-        .chain(current.network_private_values.iter())
-        .map(String::as_str)
-        .collect();
-    let hidden = |value: &str| crate::system_check::network_text_is_private(value, &private);
+    let private: Vec<&str> = if storage {
+        saved
+            .storage_private_values
+            .iter()
+            .chain(current.storage_private_values.iter())
+            .map(String::as_str)
+            .collect()
+    } else {
+        saved
+            .network_private_values
+            .iter()
+            .chain(current.network_private_values.iter())
+            .map(String::as_str)
+            .collect()
+    };
+    let hidden = |value: &str| {
+        if storage {
+            crate::system_check::storage_text_is_private(value, &private)
+        } else {
+            crate::system_check::network_text_is_private(value, &private)
+        }
+    };
     let side = |known: bool, driver: Option<&Option<String>>| -> Cow<'static, str> {
         if !known {
             Cow::Borrowed("Unknown")
@@ -875,11 +923,16 @@ fn network_comparison_rows(
         .map(|name| {
             let a = left.get(name);
             let b = right.get(name);
+            let kind = if storage {
+                "Storage device"
+            } else {
+                "Network interface"
+            };
             let label = if hidden(name) {
                 redacted = redacted.saturating_add(1);
-                format!("Network interface (redacted {redacted})")
+                format!("{kind} (redacted {redacted})")
             } else {
-                format!("Network interface {name}")
+                format!("{kind} {name}")
             };
             ComparisonRow {
                 label,
@@ -1081,6 +1134,7 @@ fn compare_summaries(
     checks.extend(display_comparison_rows(saved, current));
     checks.extend(bluetooth_comparison_rows(saved, current));
     checks.extend(network_comparison_rows(saved, current));
+    checks.extend(storage_comparison_rows(saved, current));
     SystemCheckComparison {
         overall: comparison_row(
             "Overall status".to_string(),

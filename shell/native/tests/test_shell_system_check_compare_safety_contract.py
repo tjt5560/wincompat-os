@@ -224,6 +224,7 @@ class SystemCheckCompareSafetyContractTest(unittest.TestCase):
             "Display connectors": ("Unknown", "Unknown", "Unknown"),
             "Bluetooth adapter drivers": ("Unknown", "Unknown", "Unknown"),
             "Network interface drivers": ("Unknown", "Unknown", "Unknown"),
+            "Storage device drivers": ("Unknown", "Unknown", "Unknown"),
                 })
 
     def test_02_missing_and_skipped_checks_are_unknown(self):
@@ -273,6 +274,7 @@ class SystemCheckCompareSafetyContractTest(unittest.TestCase):
             "Display connectors": ("Unknown", "Unknown", "Unknown"),
             "Bluetooth adapter drivers": ("Unknown", "Unknown", "Unknown"),
             "Network interface drivers": ("Unknown", "Unknown", "Unknown"),
+            "Storage device drivers": ("Unknown", "Unknown", "Unknown"),
         })
 
     def test_03_legacy_reports_and_duplicate_checks(self):

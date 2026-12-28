@@ -239,6 +239,7 @@ class SystemCheckCompareDisplayBluetoothSafetyContractTest(unittest.TestCase):
                 "webcams": empty(),
                 "input_devices": empty(),
                 "network_interfaces": empty(),
+                "storage_devices": empty(),
             },
         }
         for section, devices in (("display_connectors", displays), ("bluetooth", adapters)):

@@ -227,6 +227,7 @@ class SystemCheckCompareFilterSafetyContractTest(unittest.TestCase):
             "Display connectors: saved Unknown, current Unknown — Unknown",
             "Bluetooth adapter drivers: saved Unknown, current Unknown — Unknown",
             "Network interface drivers: saved Unknown, current Unknown — Unknown",
+            "Storage device drivers: saved Unknown, current Unknown — Unknown",
         ]
         for mode in ("default", "acknowledged", "declined"):
             with self.subTest(mode=mode):
@@ -245,17 +246,17 @@ class SystemCheckCompareFilterSafetyContractTest(unittest.TestCase):
     def test_02_empty_filters_keep_overall_status(self):
         report = self.legacy([("gpu", "pass"), ("audio", "pass")])
         out = self.run_view(report, report)
-        self.assertEqual(len(out["All"]["rows"]), 10)
+        self.assertEqual(len(out["All"]["rows"]), 11)
         self.assertEqual(out["Changed"]["rows"], [])
         self.assertEqual(out["Changed"]["empty"], ["No changed checks match this filter."])
-        self.assertEqual(out["Unknown"]["rows"], ["USB interface drivers: saved Unknown, current Unknown — Unknown", "PCI device drivers: saved Unknown, current Unknown — Unknown", "Audio card drivers: saved Unknown, current Unknown — Unknown", "Webcam drivers: saved Unknown, current Unknown — Unknown", "Input device drivers: saved Unknown, current Unknown — Unknown", "Display connectors: saved Unknown, current Unknown — Unknown", "Bluetooth adapter drivers: saved Unknown, current Unknown — Unknown", "Network interface drivers: saved Unknown, current Unknown — Unknown"])
+        self.assertEqual(out["Unknown"]["rows"], ["USB interface drivers: saved Unknown, current Unknown — Unknown", "PCI device drivers: saved Unknown, current Unknown — Unknown", "Audio card drivers: saved Unknown, current Unknown — Unknown", "Webcam drivers: saved Unknown, current Unknown — Unknown", "Input device drivers: saved Unknown, current Unknown — Unknown", "Display connectors: saved Unknown, current Unknown — Unknown", "Bluetooth adapter drivers: saved Unknown, current Unknown — Unknown", "Network interface drivers: saved Unknown, current Unknown — Unknown", "Storage device drivers: saved Unknown, current Unknown — Unknown"])
         self.assertEqual(out["Unknown"]["empty"], [])
         for result in out.values():
             self.assertEqual(
                 result["overall"],
                 "Overall status: saved Passed, current Passed — Unchanged",
             )
-        # With known USB, PCI, audio, webcam, input device, display connector, Bluetooth, and network interface data and no unknown checks, the Unknown filter is empty.
+        # With known USB, PCI, audio, webcam, input device, display connector, Bluetooth, network interface, and storage device data and no unknown checks, the Unknown filter is empty.
         complete = self.legacy([("gpu", "pass"), ("modules_and_firmware", "pass")])
         complete["details"] = {"modules_and_firmware": {"usb_interface_drivers": {
             "available": True, "informational": True,
@@ -267,6 +268,7 @@ class SystemCheckCompareFilterSafetyContractTest(unittest.TestCase):
         complete["details"]["peripherals"]["display_connectors"] = {"status": "none_detected", "informational": True, "devices": []}
         complete["details"]["peripherals"]["bluetooth"] = {"status": "none_detected", "informational": True, "devices": []}
         complete["details"]["peripherals"]["network_interfaces"] = {"status": "none_detected", "informational": True, "devices": []}
+        complete["details"]["peripherals"]["storage_devices"] = {"status": "none_detected", "informational": True, "devices": []}
         out = self.run_view(complete, complete)
         self.assertEqual(out["Unknown"]["rows"], [])
         self.assertEqual(out["Unknown"]["empty"], ["No unknown checks match this filter."])
@@ -294,6 +296,7 @@ class SystemCheckCompareFilterSafetyContractTest(unittest.TestCase):
             "Display connectors: saved Unknown, current Unknown — Unknown",
             "Bluetooth adapter drivers: saved Unknown, current Unknown — Unknown",
             "Network interface drivers: saved Unknown, current Unknown — Unknown",
+            "Storage device drivers: saved Unknown, current Unknown — Unknown",
         ])
         self.assertEqual(
             out["Unknown"]["overall"],

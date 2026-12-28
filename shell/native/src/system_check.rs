@@ -779,6 +779,141 @@ fn parse_network_interface_drivers(val: &Value) -> Option<Vec<PeripheralDriver>>
     Some(result)
 }
 
+fn parse_storage_device_drivers(val: &Value) -> Option<Vec<PeripheralDriver>> {
+    let devices = peripheral_devices(val, "storage_devices")?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut result = Vec::new();
+    for item in devices {
+        let name = obj_get(item, "disk").and_then(val_str)?;
+        if name.is_empty()
+            || name.len() > 64
+            || matches!(name, "." | "..")
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'!' | b'+' | b'-'))
+            || !seen.insert(name)
+        {
+            return None;
+        }
+        let driver = match obj_get(item, "driver")? {
+            Value::Null => None,
+            Value::Str(driver) => {
+                if driver.is_empty()
+                    || driver.chars().count() > 128
+                    || driver
+                        .chars()
+                        .any(|c| c.is_control() || c == '/' || c == '\\' || c == '%' || c == '&')
+                    || text::clean(driver, 128) != *driver
+                {
+                    return None;
+                }
+                Some(driver.clone())
+            }
+            _ => return None,
+        };
+        if let Some(bound) = obj_get(item, "bound") {
+            if val_bool(bound) != Some(driver.is_some()) {
+                return None;
+            }
+        }
+        result.push(PeripheralDriver {
+            video: name.to_string(),
+            driver,
+        });
+    }
+    Some(result)
+}
+
+/// Collect private storage identifiers only to keep them out of comparison rows.
+fn storage_private_values(val: &Value) -> Vec<String> {
+    fn collect(value: &Value, private: bool, out: &mut Vec<String>, depth: usize) {
+        if depth > 16 {
+            return;
+        }
+        match value {
+            Value::Str(s) if private && !s.is_empty() && s != "<redacted>" => {
+                out.push(s.to_lowercase());
+            }
+            Value::Int(Some(n)) if private => out.push(n.to_string()),
+            Value::Arr(items) => {
+                for item in items {
+                    collect(item, private, out, depth.saturating_add(1));
+                }
+            }
+            Value::Obj(entries) => {
+                for (key, item) in entries {
+                    let key = key.to_lowercase();
+                    let sensitive = private
+                        || ["serial", "label", "uuid", "wwid", "eui64", "nguid", "guid"]
+                            .iter()
+                            .any(|token| key.contains(token));
+                    collect(item, sensitive, out, depth.saturating_add(1));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(data) = nested(val, &["details", "peripherals", "storage_devices"]) {
+        collect(data, false, &mut out, 0);
+    }
+    out
+}
+
+pub fn storage_text_is_private(value: &str, private: &[&str]) -> bool {
+    let lower = value.to_lowercase();
+    if private
+        .iter()
+        .any(|secret| lower == *secret || (secret.chars().count() >= 3 && lower.contains(*secret)))
+    {
+        return true;
+    }
+    if ["serial", "label", "uuid", "wwid"]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return true;
+    }
+    let bytes = lower.as_bytes();
+    let uuid = bytes.windows(36).any(|w| {
+        w.iter().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                matches!(*b, b'-' | b'_')
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+    });
+    if uuid {
+        return true;
+    }
+    let mut hex_run = 0usize;
+    for b in bytes {
+        if b.is_ascii_hexdigit() {
+            hex_run = hex_run.saturating_add(1);
+            if hex_run >= 12 {
+                return true;
+            }
+        } else {
+            hex_run = 0;
+        }
+    }
+    // FAT and exFAT volume identifiers, such as two groups of four hexadecimal digits.
+    lower
+        .split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
+        .any(|token| {
+            let mut parts = token.split('-');
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(a), Some(b), None) => {
+                    a.len() == 4
+                        && b.len() == 4
+                        && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_hexdigit())
+                }
+                _ => false,
+            }
+        })
+}
+
 /// Collect private network values only to prevent them from appearing in comparison rows.
 fn network_private_values(val: &Value) -> Vec<String> {
     fn collect(value: &Value, private: bool, out: &mut Vec<String>, depth: usize) {
@@ -967,6 +1102,8 @@ pub struct SystemCheckSummary {
     pub bluetooth_drivers: Option<Vec<PeripheralDriver>>,
     pub network_interface_drivers: Option<Vec<PeripheralDriver>>,
     pub network_private_values: Vec<String>,
+    pub storage_device_drivers: Option<Vec<PeripheralDriver>>,
+    pub storage_private_values: Vec<String>,
     pub webcam_drivers: Option<Vec<PeripheralDriver>>,
     pub input_device_drivers: Option<Vec<PeripheralDriver>>,
     pub audio_card_drivers: Option<Vec<AudioCardDriver>>,
@@ -1553,6 +1690,8 @@ fn adapt_launcher_report(
         bluetooth_drivers: parse_class_drivers(val, "bluetooth", "hci"),
         network_interface_drivers: parse_network_interface_drivers(val),
         network_private_values: network_private_values(val),
+        storage_device_drivers: parse_storage_device_drivers(val),
+        storage_private_values: storage_private_values(val),
         driver_readiness,
         overall,
         pii_scrubbed: true,
@@ -1679,6 +1818,8 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         bluetooth_drivers: parse_class_drivers(&val, "bluetooth", "hci"),
         network_interface_drivers: parse_network_interface_drivers(&val),
         network_private_values: network_private_values(&val),
+        storage_device_drivers: parse_storage_device_drivers(&val),
+        storage_private_values: storage_private_values(&val),
         driver_readiness,
         overall,
         pii_scrubbed,

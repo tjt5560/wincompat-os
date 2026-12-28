@@ -244,6 +244,9 @@ class SystemCheckCompareWebcamSafetyContractTest(unittest.TestCase):
         report["details"]["peripherals"]["network_interfaces"] = {
             "status": "none_detected", "informational": True, "devices": [],
         }
+        report["details"]["peripherals"]["storage_devices"] = {
+            "status": "none_detected", "informational": True, "devices": [],
+        }
         if devices is not None:
             report["details"]["peripherals"]["webcams"] = {
                 "status": "detected" if devices else "none_detected",
