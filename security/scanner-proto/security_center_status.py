@@ -1083,6 +1083,120 @@ def summarize_monitoring_health(path: str | os.PathLike[str]) -> dict[str, Any]:
             os.close(directory)
 
 
+_FIREWALL_LIVE_REASONS = {
+    "matching": ("policy_matches",),
+    "fallback": ("builtin_fallback", "last_resort_fallback"),
+    "missing": ("table_missing", "rules_missing"),
+    "changed": ("rules_changed",),
+    "unknown": (
+        "permission_denied", "rules_unreadable", "rules_unrecognized",
+        "policy_unavailable", "expected_rules_unavailable",
+        "firewall_module_unavailable", "diagnostic_unavailable",
+    ),
+}
+_FIREWALL_LIVE_COUNTS = (
+    "expected_rules", "loaded_rules", "missing_rules", "changed_rules",
+    "extra_rules", "missing_chains", "changed_chains", "extra_chains",
+    "extra_object_lines",
+)
+
+
+def _firewall_live_unknown(reason: str = "diagnostic_unavailable") -> dict[str, Any]:
+    return {
+        "schema": "wcos.security_firewall_live.v1",
+        "status": "unknown",
+        "state": "unknown",
+        "reason": reason,
+    }
+
+
+def _sanitize_firewall_live(report: Any) -> dict[str, Any]:
+    """Copy only fixed diagnostic categories and nonnegative integer counts."""
+    if not isinstance(report, dict) or report.get("schema") != "wcos.security_firewall_live.v1":
+        return _firewall_live_unknown()
+    state, reason = report.get("state"), report.get("reason")
+    if not isinstance(state, str) or state not in _FIREWALL_LIVE_REASONS:
+        return _firewall_live_unknown()
+    if not isinstance(reason, str) or reason not in _FIREWALL_LIVE_REASONS[state]:
+        return _firewall_live_unknown()
+    status = "pass" if state == "matching" else "unknown" if state == "unknown" else "warn"
+    if report.get("status") != status:
+        return _firewall_live_unknown()
+    if state == "unknown":
+        return _firewall_live_unknown(reason)
+    result = {
+        "schema": "wcos.security_firewall_live.v1",
+        "status": status,
+        "state": state,
+        "reason": reason,
+    }
+    if "counts" in report:
+        counts = report["counts"]
+        if not isinstance(counts, dict):
+            return _firewall_live_unknown()
+        clean = {}
+        for key in _FIREWALL_LIVE_COUNTS:
+            value = counts.get(key)
+            if type(value) is not int or value < 0 or value > (1 << 31) - 1:
+                return _firewall_live_unknown()
+            clean[key] = value
+        result["counts"] = clean
+    if state == "matching":
+        counts = result.get("counts")
+        if (counts is None or counts["expected_rules"] != counts["loaded_rules"]
+                or any(counts[key] for key in _FIREWALL_LIVE_COUNTS[2:])):
+            return _firewall_live_unknown()
+    return result
+
+
+def summarize_firewall_live(
+    policy_path: str | os.PathLike[str] | None = None,
+    *,
+    cgroup_root: str | os.PathLike[str] | None = None,
+    nft_run: Any = None,
+) -> dict[str, Any]:
+    """Collect the optional read-only loaded firewall diagnostic."""
+    import importlib.util
+    from pathlib import Path
+
+    here = Path(PROTO_DIR)
+    source = here / "security_system_check.py"
+    # The desktop status publisher installs Security Center separately from System Check.
+    if here == Path("/usr/lib/wcos/security") and not os.path.lexists(source):
+        source = Path("/usr/libexec/wcos/security_system_check.py")
+    try:
+        mode = os.lstat(source).st_mode
+    except OSError:
+        return _firewall_live_unknown("firewall_module_unavailable")
+    if not stat.S_ISREG(mode):
+        return _firewall_live_unknown("firewall_module_unavailable")
+
+    name = "_wcos_security_center_firewall_diagnostic"
+    absent = object()
+    previous = sys.modules.get(name, absent)
+    saved_path = list(sys.path)
+    saved_bytecode = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location(name, source)
+        if spec is None or spec.loader is None:
+            return _firewall_live_unknown("firewall_module_unavailable")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        report = module.check_firewall_live(policy_path, cgroup_root=cgroup_root, nft_run=nft_run)
+        return _sanitize_firewall_live(report)
+    except Exception:
+        return _firewall_live_unknown()
+    finally:
+        sys.path[:] = saved_path
+        sys.dont_write_bytecode = saved_bytecode
+        if previous is absent:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous
+
+
 def build_status(
     *,
     broker_status: dict[str, Any] | None = None,
@@ -1100,8 +1214,17 @@ def build_status(
     receipts_store_path: str | os.PathLike[str] | None = None,
     privacy_snapshot_path: str | os.PathLike[str] | None = None,
     monitoring_health_path: str | os.PathLike[str] | None = None,
+    firewall_live: bool = False,
+    firewall_policy_path: str | os.PathLike[str] | None = None,
+    firewall_cgroup_root: str | os.PathLike[str] | None = None,
+    firewall_nft_run: Any = None,
 ) -> dict[str, Any]:
     """Assemble the complete offline Security Center UI v1 local status document."""
+    if not isinstance(firewall_live, bool):
+        raise ValueError("firewall_live must be a boolean")
+    if not firewall_live and any(v is not None for v in (
+            firewall_policy_path, firewall_cgroup_root, firewall_nft_run)):
+        raise ValueError("firewall diagnostic inputs require firewall_live")
     prot = summarize_protection(broker_status=broker_status, broker_status_path=broker_status_path)
     def_sum = summarize_definitions(defs_dir=defs_dir, keys_dir=keys_dir, now_fn=now_fn, backend=defs_backend)
     quar_sum = summarize_quarantine(quarantine_dir=quarantine_dir, recent_limit=recent_limit)
@@ -1142,6 +1265,16 @@ def build_status(
         monitoring = summarize_monitoring_health(monitoring_health_path)
         degraded_reasons.extend(monitoring["reasons"])
 
+    firewall = None
+    if firewall_live:
+        firewall = summarize_firewall_live(
+            firewall_policy_path, cgroup_root=firewall_cgroup_root, nft_run=firewall_nft_run)
+        state = firewall["state"]
+        if state == "fallback":
+            attention_reasons.append("firewall_live_fallback")
+        elif state != "matching":
+            degraded_reasons.append(f"firewall_live_{state}")
+
     if degraded_reasons:
         overall = "degraded"
     elif attention_reasons:
@@ -1173,6 +1306,8 @@ def build_status(
         result["privacy"] = summarize_privacy_snapshot(privacy_snapshot_path, now_fn=now_fn)
     if monitoring is not None:
         result["monitoring"] = monitoring
+    if firewall is not None:
+        result["firewall_live"] = firewall
     return result
 
 
@@ -1644,6 +1779,11 @@ def _bounded_desktop_status(doc: dict[str, Any], pretty: bool = False) -> bytes:
     if "monitoring" in doc:
         fallback["monitoring"] = doc["monitoring"]
         fallback["reasons"].extend(doc["monitoring"].get("reasons", []))
+    if "firewall_live" in doc:
+        firewall = _sanitize_firewall_live(doc["firewall_live"])
+        fallback["firewall_live"] = firewall
+        if firewall["state"] != "matching":
+            fallback["reasons"].append(f"firewall_live_{firewall['state']}")
     fallback["reasons"].sort()
     data = _encode_desktop_status(fallback, pretty)
     if len(data) > MAX_DESKTOP_STATUS_BYTES:
@@ -1855,10 +1995,19 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="Path to a saved privacy indicators snapshot; snapshots older than 300 seconds are stale (read-only)")
     p.add_argument("--monitoring-health", metavar="PATH",
                    help="Path to the optional private open-gate monitoring health record (read-only)")
+    p.add_argument("--firewall-live", action="store_true",
+                   help="Include a read-only comparison of loaded firewall rules with the saved policy (default: off)")
+    p.add_argument("--firewall-policy", metavar="PATH",
+                   help="Saved firewall policy for --firewall-live (default: /etc/wcos/firewall.toml)")
+    p.add_argument("--firewall-cgroup-root", metavar="PATH",
+                   help="Cgroup root for --firewall-live (default: /sys/fs/cgroup)")
     p.add_argument("--recent-limit", type=int, default=DEFAULT_RECENT_LIMIT, help="Max recent items per list")
     p.add_argument("--output", metavar="PATH", help="Atomically publish the report to this file for the desktop")
     p.add_argument("--pretty", action="store_true", help="Pretty-print JSON output")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if not args.firewall_live and (args.firewall_policy is not None or args.firewall_cgroup_root is not None):
+        p.error("--firewall-policy and --firewall-cgroup-root require --firewall-live")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1894,6 +2043,9 @@ def main(argv: list[str] | None = None) -> int:
             value for value in (args.defs_dir, args.keys_dir, args.quarantine_dir)
             if value is not None
         ]
+        if args.firewall_live:
+            input_files.append(args.firewall_policy if args.firewall_policy is not None else "/etc/wcos/firewall.toml")
+            input_dirs.append(args.firewall_cgroup_root if args.firewall_cgroup_root is not None else "/sys/fs/cgroup")
         if args.output is not None:
             _check_desktop_output(args.output, input_files, input_dirs)
         privacy_args: dict[str, Any] = {}
@@ -1901,6 +2053,12 @@ def main(argv: list[str] | None = None) -> int:
             privacy_args["privacy_snapshot_path"] = args.privacy_snapshot
         if args.monitoring_health is not None:
             privacy_args["monitoring_health_path"] = args.monitoring_health
+        if args.firewall_live:
+            privacy_args["firewall_live"] = True
+            if args.firewall_policy is not None:
+                privacy_args["firewall_policy_path"] = args.firewall_policy
+            if args.firewall_cgroup_root is not None:
+                privacy_args["firewall_cgroup_root"] = args.firewall_cgroup_root
         doc = build_status(
             **privacy_args,
             broker_status_path=args.broker_status,
