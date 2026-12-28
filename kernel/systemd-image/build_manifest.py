@@ -68,6 +68,14 @@ DESKTOP_SECURITY_SPECS: tuple[tuple[str, str, bool], ...] = (
     for name in DESKTOP_SECURITY_MODULES
 )
 
+# Earlier desktop manifests predate the optional firewall collector.
+FIREWALL_COLLECTOR_SPECS: tuple[tuple[str, str, bool], ...] = (
+    ("firewall-collector", "/usr/libexec/wcos/firewall_live_collector.py", True),
+    ("firewall-collector-service", "/etc/systemd/system/wcos-firewall-collector.service", True),
+    ("firewall-collector-timer", "/etc/systemd/system/wcos-firewall-collector.timer", True),
+    ("firewall-collector-dropin", "/usr/lib/wcos/optional/wcos-security-status-firewall.conf", True),
+)
+
 USER_PATH_PII_RE = re.compile(
     r"""(?i)([/\\](?:home|Users|run[/\\]media|media|mnt)[/\\]|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+|(?:(?<=file://localhost)|(?<![A-Za-z0-9_]))[/\\]root(?:[/\\][^/\s'"\\,;]*|(?![A-Za-z0-9_-]))"""
 )
@@ -728,6 +736,11 @@ def build_manifest(
     if wcos_desktop:
         security_rules = _desktop_security_rules(rootfs)
         security_specs = list(DESKTOP_SECURITY_SPECS)
+        if any(
+            os.path.lexists(rootfs / path.lstrip("/"))
+            for _, path, _ in FIREWALL_COLLECTOR_SPECS
+        ):
+            security_specs.extend(FIREWALL_COLLECTOR_SPECS)
         known = {name for name, _, _ in security_specs}
         security_specs.extend(
             (name, path, True) for name, path in sorted(security_rules.items()) if name not in known
@@ -908,7 +921,7 @@ def verify_manifest(
             except ManifestError as exc:
                 errors.append(f"{name}: {exc}")
 
-    security_names = {name for name, _, _ in DESKTOP_SECURITY_SPECS}
+    security_names = {name for name, _, _ in DESKTOP_SECURITY_SPECS + FIREWALL_COLLECTOR_SPECS}
     has_security_records = any(
         isinstance(name, str) and (
             name in security_names or name.startswith(("security-rule:", "security-module:"))
@@ -923,6 +936,13 @@ def verify_manifest(
             errors.append("desktop security records require a desktop variant")
         else:
             security_specs_by_name = {name: path for name, path, _ in DESKTOP_SECURITY_SPECS}
+            if any(
+                name in comps or os.path.lexists(rootfs / path.lstrip("/"))
+                for name, path, _ in FIREWALL_COLLECTOR_SPECS
+            ):
+                security_specs_by_name.update(
+                    {name: path for name, path, _ in FIREWALL_COLLECTOR_SPECS}
+                )
             actual_rules: dict[str, str] | None
             try:
                 actual_rules = _desktop_security_rules(rootfs)

@@ -22,6 +22,7 @@ from pathlib import Path
 STATUS_DIR = "run/wcos/security-status"
 STATUS_FILE = STATUS_DIR + "/status.json"
 MONITORING_PRIVATE_DIR = "run/wcos/.wcos-monitoring-status"
+FIREWALL_COLLECTED = "/run/wcos-firewall-collector/result.json"
 INTERVAL = 60.0
 TIMEOUT = 60.0
 BROKER_TIMEOUT = 5.0
@@ -278,6 +279,7 @@ class Publisher:
         self.broker_timeout = BROKER_TIMEOUT
         self.broker_queried = False
         self.monitoring_health: str | None = None
+        self.firewall_collected = False
 
     def set_monitoring_health(self, value: str) -> None:
         """Enable forwarding of one private health record."""
@@ -336,6 +338,9 @@ class Publisher:
         if self.monitoring_health is not None:
             # Forward even when the record is missing so the report is degraded.
             cmd.append("--monitoring-health=" + self.path(self.monitoring_health))
+        if self.firewall_collected:
+            # Forward even when the result is missing so the report shows unknown.
+            cmd.append("--firewall-collected=" + self.path(FIREWALL_COLLECTED))
         cmd.append("--output=" + str(self.root / STATUS_FILE))
         return cmd
 
@@ -593,6 +598,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--test-bus-address", help="private Unix D-Bus address (testing only)")
     parser.add_argument("--monitoring-health", metavar="PATH",
                         help="optional absolute path to a private monitoring health record (disabled by default)")
+    parser.add_argument("--firewall-collected", action="store_true",
+                        help="publish the separate firewall collector's result (disabled by default)")
     args = parser.parse_args(argv)
     try:
         test = args.test_root is not None
@@ -623,6 +630,7 @@ def main(argv: list[str] | None = None) -> int:
         publisher.test_bus_address = args.test_bus_address
         if args.monitoring_health is not None:
             publisher.set_monitoring_health(args.monitoring_health)
+        publisher.firewall_collected = args.firewall_collected
         return publisher.run(args.interval, args.once)
     except (OSError, ValueError) as exc:
         print(f"wcos-security-status: {exc}", file=sys.stderr)

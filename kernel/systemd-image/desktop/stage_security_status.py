@@ -66,6 +66,11 @@ def stage(rootfs: str | Path, source: Path = SOURCE, root_owner: bool = False) -
         (HERE / "wcos-security-status.tmpfiles.conf", Path("usr/lib/tmpfiles.d/wcos-security-status.conf")),
         (HERE / "wcos-security-status.service", Path("etc/systemd/system/wcos-security-status.service")),
         (HERE / "wcos-desktop.service", Path("etc/systemd/system/wcos-desktop.service")),
+        # Optional firewall collector: install without enabling any of its units.
+        (Path(source) / "firewall_live_collector.py", Path("usr/libexec/wcos/firewall_live_collector.py")),
+        (HERE / "wcos-firewall-collector.service", Path("etc/systemd/system/wcos-firewall-collector.service")),
+        (HERE / "wcos-firewall-collector.timer", Path("etc/systemd/system/wcos-firewall-collector.timer")),
+        (HERE / "wcos-security-status-firewall.conf", Path("usr/lib/wcos/optional/wcos-security-status-firewall.conf")),
     ]
     contents = []
     for src, rel in plan:

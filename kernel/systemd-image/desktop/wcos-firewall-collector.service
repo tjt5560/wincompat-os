@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MPL-2.0
+[Unit]
+Description=WCOS optional firewall status collector
+After=local-fs.target wcos-firewall.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B -E /usr/libexec/wcos/firewall_live_collector.py --enable
+# Exit 3 means an unknown diagnostic result was saved.
+SuccessExitStatus=3
+RuntimeDirectory=wcos-firewall-collector
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=disconnected
+PrivateNetwork=no
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_PTRACE
+LockPersonality=yes

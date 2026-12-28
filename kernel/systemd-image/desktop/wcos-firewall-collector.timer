@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MPL-2.0
+# Disabled by default. An administrator enables this timer to opt in.
+[Unit]
+Description=WCOS optional firewall status collector timer
+
+[Timer]
+OnActiveSec=1s
+OnUnitActiveSec=120s
+AccuracySec=1s
+Unit=wcos-firewall-collector.service
+
+[Install]
+WantedBy=timers.target
