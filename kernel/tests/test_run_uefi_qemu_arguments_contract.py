@@ -40,7 +40,7 @@ with open(os.environ["CAPTURE"], "w", encoding="utf-8") as f:
 """)
         self.stub("qemu-img", """
 import sys
-with open(sys.argv[4], "wb") as f:
+with open(sys.argv[-1], "wb") as f:
     f.write(b"overlay")
 """)
         mkfs = self.stub("mkfs.ext4", "")
@@ -86,9 +86,12 @@ os.execvp(sys.argv[2], sys.argv[2:])
             "CAPTURE": str(self.capture),
         }
         environment.update(env)
-        proc = subprocess.run(args, env=environment, capture_output=True, text=True, timeout=30, check=False)
+        cwd = self.root / "cwd"
+        cwd.mkdir(exist_ok=True)
+        proc = subprocess.run(args, env=environment, cwd=cwd, capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(self.image.read_bytes(), b"base image")
+        self.assertEqual(list(cwd.iterdir()), [])
         self.assertEqual(list((self.base / "work").glob("run-*")), [])
         result = json.loads(self.capture.read_text(encoding="utf-8"))
         self.assertNotIn("", result)
