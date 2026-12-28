@@ -17,8 +17,8 @@ use gtk4::prelude::*;
 use gtk4::{gio, glib};
 
 use crate::system_check::{
-    authorized_system_check_argv, privacy_confirmation_prompt, ExportTrustAckState,
-    SystemCheckConsentStage, MAX_REPORT_JSON_BYTES, SYSTEM_CHECK_BIN,
+    privacy_confirmation_prompt, ExportTrustAckState, SystemCheckConsentStage,
+    MAX_REPORT_JSON_BYTES, SYSTEM_CHECK_BIN,
 };
 use crate::system_check_view::{ComparisonFilter, SystemCheckViewEvent, SystemCheckViewModel};
 
@@ -26,14 +26,25 @@ pub const SHOW_SYSTEM_CHECK_FLAG: &str = "--show-system-check";
 pub const RUN_SYSTEM_CHECK_FLAG: &str = "--run-system-check";
 const LAUNCHER_TIMEOUT: Duration = Duration::from_secs(120);
 
-fn run_launcher(
+fn run_launcher_with_hardware(
     consent: SystemCheckConsentStage,
+    include_hardware: bool,
 ) -> Result<crate::system_check::SystemCheckSummary, String> {
-    let argv = authorized_system_check_argv(consent, SYSTEM_CHECK_BIN, None)?;
+    let argv = crate::system_check::authorized_hardware_diagnostics_argv(
+        consent,
+        SYSTEM_CHECK_BIN,
+        None,
+        include_hardware,
+    )?;
     let raw = execute_launcher(&argv)?;
     let location = crate::system_check::fresh_report_location(&raw)?;
     let candidates = report_directories(&location.persistence);
-    crate::system_check::read_fresh_report(&raw, &candidates).map(|(_, summary)| summary)
+    crate::system_check::read_fresh_report(&raw, &candidates).map(|(_, mut summary)| {
+        if include_hardware && summary.hardware_diagnostics.is_empty() {
+            summary.hardware_diagnostics = crate::system_check::missing_hardware_diagnostics();
+        }
+        summary
+    })
 }
 
 /// The checker scrubs private paths in its output, so look in the same local
@@ -180,6 +191,8 @@ struct Widgets {
     driver_readiness: gtk::Box,
     firmware_pci_inventory: gtk::Box,
     thermal_power_inventory: gtk::Box,
+    hardware_diagnostics: gtk::Box,
+    run_hardware: gtk::Button,
     peripheral_summary: gtk::Box,
     hints: gtk::Box,
     trust: gtk::Box,
@@ -260,6 +273,18 @@ fn thermal_power_inventory_widgets(section: &gtk::Box) -> Vec<gtk::Widget> {
     let mut child = section.first_child();
     while let Some(widget) = child {
         if widget.widget_name() == "wcos-thermal-power-row" {
+            rows.push(widget.clone());
+        }
+        child = widget.next_sibling();
+    }
+    rows
+}
+
+fn hardware_diagnostics_widgets(section: &gtk::Box) -> Vec<gtk::Widget> {
+    let mut rows = Vec::new();
+    let mut child = section.first_child();
+    while let Some(widget) = child {
+        if widget.widget_name() == "wcos-hardware-diagnostics-row" {
             rows.push(widget.clone());
         }
         child = widget.next_sibling();
@@ -348,6 +373,7 @@ impl Widgets {
         self.message.set_text(&state.message);
         self.message.set_visible(!state.message.is_empty());
         self.run.set_sensitive(confirmed && !state.running);
+        self.run_hardware.set_sensitive(confirmed && !state.running);
         self.open.set_sensitive(confirmed && !state.running);
         self.path.set_sensitive(confirmed && !state.running);
 
@@ -521,6 +547,62 @@ impl Widgets {
         }
         self.thermal_power_inventory
             .set_visible(!thermal_power_lines.is_empty());
+
+        let hardware_diagnostics_lines: &[String] = if confirmed {
+            &snap.hardware_diagnostics
+        } else {
+            &[]
+        };
+        let mut previous_hardware_diagnostics_lines = Vec::new();
+        let mut child = self.hardware_diagnostics.first_child();
+        let mut focused_hardware_diagnostics = None;
+        let mut hardware_diagnostics_index = 0usize;
+        while let Some(widget) = child {
+            if widget.widget_name() == "wcos-hardware-diagnostics-row" {
+                if let Some(text) = widget.downcast_ref::<gtk::Label>() {
+                    previous_hardware_diagnostics_lines.push(text.text().to_string());
+                }
+                if widget.has_focus() {
+                    focused_hardware_diagnostics = Some(hardware_diagnostics_index);
+                }
+                hardware_diagnostics_index = hardware_diagnostics_index.saturating_add(1);
+            }
+            child = widget.next_sibling();
+        }
+        if previous_hardware_diagnostics_lines != hardware_diagnostics_lines {
+            clear(&self.hardware_diagnostics);
+            if !hardware_diagnostics_lines.is_empty() {
+                self.hardware_diagnostics.append(&heading(
+                    "Hardware security diagnostics (informational, read-only)",
+                ));
+                self.hardware_diagnostics.append(&label(
+                    "This information does not affect the overall status.",
+                ));
+                for line in hardware_diagnostics_lines {
+                    let text = label(line);
+                    text.set_widget_name("wcos-hardware-diagnostics-row");
+                    text.set_selectable(true);
+                    text.add_css_class("wcos-firmware-pci-row");
+                    text.set_focusable(true);
+                    text.set_can_focus(true);
+                    text.update_property(&[
+                        gtk::accessible::Property::Label(line),
+                        gtk::accessible::Property::Description(
+                            "Informational hardware security diagnostics. Use Tab or the Up and Down arrow keys to move between rows.",
+                        ),
+                    ]);
+                    self.hardware_diagnostics.append(&text);
+                }
+            }
+            if let Some(index) = focused_hardware_diagnostics {
+                let rows = hardware_diagnostics_widgets(&self.hardware_diagnostics);
+                if let Some(target) = rows.get(index).or_else(|| rows.first()) {
+                    target.grab_focus();
+                }
+            }
+        }
+        self.hardware_diagnostics
+            .set_visible(!hardware_diagnostics_lines.is_empty());
 
         let peripheral_lines: &[String] = if confirmed {
             &snap.peripheral_summary
@@ -748,6 +830,10 @@ impl Widgets {
     }
 
     fn start_check(self: &Rc<Self>) {
+        self.start_check_with_hardware(false);
+    }
+
+    fn start_check_with_hardware(self: &Rc<Self>, include_hardware: bool) {
         let consent = {
             let mut state = self.state.borrow_mut();
             if state.consent != SystemCheckConsentStage::Confirmed || state.running {
@@ -766,7 +852,7 @@ impl Widgets {
         let (tx, rx) = mpsc::channel();
         if std::thread::Builder::new()
             .spawn(move || {
-                let _ = tx.send(run_launcher(consent));
+                let _ = tx.send(run_launcher_with_hardware(consent, include_hardware));
             })
             .is_err()
         {
@@ -1310,7 +1396,13 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
     compare.set_halign(gtk::Align::Start);
     compare.set_focusable(true);
     compare.set_can_focus(true);
+    let run_hardware = button("Run with hardware security diagnostics");
+    run_hardware.set_halign(gtk::Align::Start);
+    run_hardware.update_property(&[gtk::accessible::Property::Description(
+        "Run an offline System Check and include read-only information about memory, kernel, and CPU protections.",
+    )]);
     results.append(&run);
+    results.append(&run_hardware);
     results.append(&compare);
     results.append(&headline);
     results.append(&location);
@@ -1367,6 +1459,13 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
     kernel_log_collection.add_css_class("wcos-tray-card");
     kernel_log_collection.set_visible(false);
     results.append(&kernel_log_collection);
+    let hardware_diagnostics = vertical(6);
+    hardware_diagnostics.add_css_class("wcos-tray-card");
+    hardware_diagnostics.set_visible(false);
+    hardware_diagnostics.update_property(&[gtk::accessible::Property::Label(
+        "Hardware security diagnostics (informational, read-only)",
+    )]);
+    results.append(&hardware_diagnostics);
     let badges = gtk::Grid::new();
     badges.set_column_homogeneous(true);
     badges.set_column_spacing(10);
@@ -1462,6 +1561,8 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
         driver_readiness,
         firmware_pci_inventory,
         thermal_power_inventory,
+        hardware_diagnostics,
+        run_hardware: run_hardware.clone(),
         peripheral_summary,
         hints,
         trust,
@@ -1515,6 +1616,10 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
     {
         let me = ui.clone();
         run.connect_clicked(move |_| me.start_check());
+    }
+    {
+        let me = ui.clone();
+        run_hardware.connect_clicked(move |_| me.start_check_with_hardware(true));
     }
     {
         let me = ui.clone();
@@ -1851,6 +1956,36 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
                     }
                 }
             }
+            if me.hardware_diagnostics.is_visible() {
+                let rows = hardware_diagnostics_widgets(&me.hardware_diagnostics);
+                let focus = GtkWindowExt::focus(&me.window);
+                if let Some(index) = rows.iter().position(|row| Some(row) == focus.as_ref()) {
+                    let backward = key == gtk::gdk::Key::ISO_Left_Tab
+                        || (key == gtk::gdk::Key::Tab
+                            && modifiers == gtk::gdk::ModifierType::SHIFT_MASK);
+                    if modifiers.is_empty() || backward {
+                        let target = if backward || key == gtk::gdk::Key::Up {
+                            index.checked_sub(1).and_then(|i| rows.get(i))
+                        } else {
+                            match key {
+                                gtk::gdk::Key::Tab | gtk::gdk::Key::Down => {
+                                    rows.get(index.saturating_add(1))
+                                }
+                                gtk::gdk::Key::Home => rows.first(),
+                                gtk::gdk::Key::End => rows.last(),
+                                _ => None,
+                            }
+                        };
+                        if let Some(target) = target {
+                            target.grab_focus();
+                            return glib::Propagation::Stop;
+                        }
+                        if key == gtk::gdk::Key::Up || key == gtk::gdk::Key::Down {
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                }
+            }
             glib::Propagation::Proceed
         });
         window.add_controller(keys);
@@ -1999,8 +2134,10 @@ mod tests {
             SystemCheckConsentStage::AwaitingConfirmation,
             SystemCheckConsentStage::Cancelled,
         ] {
-            let err = run_launcher(consent).unwrap_err();
-            assert!(err.contains("must confirm"));
+            for include_hardware in [false, true] {
+                let err = run_launcher_with_hardware(consent, include_hardware).unwrap_err();
+                assert!(err.contains("must confirm"));
+            }
         }
     }
 

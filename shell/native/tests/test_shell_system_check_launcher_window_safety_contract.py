@@ -384,14 +384,18 @@ class SystemCheckLauncherWindowSafetyContractTest(unittest.TestCase):
 
     def test_07_gtk_window_requires_consent_and_gates_export(self) -> None:
         win = production(WINDOW)
-        launcher = function_body(win, "fn run_launcher(")
+        default = function_body(win, "fn start_check(")
+        self.assertIn("self.start_check_with_hardware(false)", default)
+        shared = function_body(win, "fn start_check_with_hardware(")
+        self.assertIn("run_launcher_with_hardware(consent, include_hardware)", shared)
+        launcher = function_body(win, "fn run_launcher_with_hardware(")
         self.assertLess(
-            launcher.index("authorized_system_check_argv(consent"),
+            launcher.index("authorized_hardware_diagnostics_argv("),
             launcher.index("execute_launcher(&argv)"),
         )
         self.assertIn("Command::new(program)", function_body(win, "fn execute_launcher("))
         for signature, action in (
-            ("fn start_check(", "run_launcher(consent)"),
+            ("fn start_check_with_hardware(", "run_launcher_with_hardware(consent, include_hardware)"),
             ("fn open_saved(", "state.view.load_file("),
         ):
             body = function_body(win, signature)
@@ -399,6 +403,10 @@ class SystemCheckLauncherWindowSafetyContractTest(unittest.TestCase):
                 body.index("state.consent != SystemCheckConsentStage::Confirmed"),
                 body.index(action),
             )
+        self.assertIn(
+            "self.start_check_with_hardware(false)",
+            function_body(win, "fn start_check("),
+        )
         self.assertIn(
             "self.export\n            .set_sensitive(snap.export_action.enabled && !state.running);",
             win,

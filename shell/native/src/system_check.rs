@@ -2056,8 +2056,264 @@ fn other_pci_inventory_lines(modules: &Value) -> Vec<String> {
     lines
 }
 
+// BEGIN hardware security diagnostics
+const HW_CPU_NAMES: &[&str] = &[
+    "gather_data_sampling",
+    "ghostwrite",
+    "indirect_target_selection",
+    "itlb_multihit",
+    "l1tf",
+    "mds",
+    "meltdown",
+    "mmio_stale_data",
+    "old_microcode",
+    "reg_file_data_sampling",
+    "retbleed",
+    "spec_rstack_overflow",
+    "spec_store_bypass",
+    "spectre_v1",
+    "spectre_v2",
+    "spectre_v2_user",
+    "srbds",
+    "tsa",
+    "tsx_async_abort",
+    "vmscape",
+];
+
+fn hw_str<'a>(val: &'a Value, key: &str) -> Option<&'a str> {
+    obj_get(val, key).and_then(val_str)
+}
+
+fn hw_reason(val: &Value) -> &'static str {
+    match hw_str(val, "reason") {
+        Some("missing") => "not reported",
+        Some("unreadable") => "could not be read",
+        Some("incomplete") => "incomplete data",
+        Some("too_many_entries") => "too many entries",
+        Some("unavailable") => "diagnostic unavailable",
+        _ => "invalid data",
+    }
+}
+
+fn hw_value(id: &str, value: &str) -> Option<(&'static str, &'static str)> {
+    match (id, value) {
+        ("address_space_randomization", "disabled") => Some(("warn", "Disabled")),
+        ("address_space_randomization", "partial") => Some(("warn", "Partial")),
+        ("address_space_randomization", "full") => Some(("pass", "Full")),
+        ("kernel_pointer_restriction", "unrestricted") => Some(("warn", "Unrestricted")),
+        ("kernel_pointer_restriction", "restricted") => Some(("pass", "Restricted")),
+        ("kernel_pointer_restriction", "hidden") => Some(("pass", "Hidden")),
+        ("ptrace_restriction", "classic") => Some(("warn", "Classic permissions only")),
+        ("ptrace_restriction", "restricted") => Some(("pass", "Restricted")),
+        ("ptrace_restriction", "admin_only") => Some(("pass", "Administrators only")),
+        ("ptrace_restriction", "no_attach") => Some(("pass", "Attaching disabled")),
+        ("kernel_lockdown", "none") => Some(("warn", "None")),
+        ("kernel_lockdown", "integrity") => Some(("pass", "Integrity")),
+        ("kernel_lockdown", "confidentiality") => Some(("pass", "Confidentiality")),
+        ("cpu_vulnerabilities", "vulnerable") => Some(("warn", "Vulnerable")),
+        ("cpu_vulnerabilities", "mitigated") => Some(("pass", "Mitigated")),
+        ("cpu_vulnerabilities", "not_affected") => Some(("pass", "Not affected")),
+        _ => None,
+    }
+}
+
+fn hw_cpu_details(item: &Value) -> (Vec<(String, &'static str)>, i64, bool) {
+    let mut details: Vec<(String, &'static str)> = Vec::new();
+    let mut invalid = false;
+    let entries = match obj_get(item, "vulnerabilities") {
+        Some(Value::Arr(entries)) => entries.as_slice(),
+        Some(_) => {
+            invalid = true;
+            &[]
+        }
+        None => &[],
+    };
+    if entries.len() > HW_CPU_NAMES.len() {
+        invalid = true;
+    }
+    for entry in entries.iter().take(HW_CPU_NAMES.len()) {
+        let Some(name) = hw_str(entry, "name").filter(|n| HW_CPU_NAMES.contains(n)) else {
+            invalid = true;
+            continue;
+        };
+        if details.iter().any(|(n, _)| n == name) {
+            invalid = true;
+            continue;
+        }
+        let state = match hw_str(entry, "state") {
+            Some("not_affected") => "not_affected",
+            Some("mitigated") => "mitigated",
+            Some("vulnerable") => "vulnerable",
+            Some("unknown") => "unknown",
+            _ => {
+                invalid = true;
+                "unknown"
+            }
+        };
+        details.push((name.to_string(), state));
+    }
+    let unrecognized = match obj_get(item, "unrecognized_count") {
+        Some(Value::Int(Some(n))) if (0..=128).contains(n) => *n,
+        Some(_) => {
+            invalid = true;
+            0
+        }
+        None => 0,
+    };
+    details.sort_by(|a, b| a.0.cmp(&b.0));
+    (details, unrecognized, invalid)
+}
+
+/// Display only fixed categories from the optional hardware security diagnostic.
+fn parse_hardware_diagnostics(raw: &str, val: &Value) -> Vec<String> {
+    if obj_get(val, "hardware_diagnostics").is_none() {
+        return Vec::new();
+    }
+    let strict;
+    let data = if json::parse(raw).is_ok() {
+        obj_get(val, "hardware_diagnostics")
+    } else {
+        strict = normalize_launcher_numbers(raw, "[]").and_then(|s| json::parse(&s).ok());
+        // The returned lines own their text, so render while the parsed value lives.
+        return match strict
+            .as_ref()
+            .and_then(|v| obj_get(v, "hardware_diagnostics"))
+        {
+            Some(data) => hardware_diagnostic_lines(data),
+            None => hardware_diagnostic_lines(&Value::Null),
+        };
+    };
+    hardware_diagnostic_lines(data.unwrap_or(&Value::Null))
+}
+
+fn hardware_diagnostic_lines(data: &Value) -> Vec<String> {
+    let supported = hw_str(data, "schema") == Some("wcos.security_hardware_diagnostics.v1");
+    let checks = if supported {
+        obj_get(data, "checks").and_then(val_arr)
+    } else {
+        None
+    };
+    let mut rows = Vec::new();
+    let mut cpu_rows = Vec::new();
+    let mut counts = [0usize; 3];
+    for (id, title) in [
+        ("address_space_randomization", "Address-space randomization"),
+        ("kernel_pointer_restriction", "Kernel pointer restriction"),
+        ("ptrace_restriction", "Process tracing (ptrace) restriction"),
+        ("kernel_lockdown", "Kernel lockdown"),
+        ("cpu_vulnerabilities", "CPU mitigations"),
+    ] {
+        let matches: Vec<&Value> = checks
+            .unwrap_or(&[])
+            .iter()
+            .filter(|c| hw_str(c, "id") == Some(id))
+            .collect();
+        let mut status = "unknown";
+        let mut description = String::from("Unknown (not reported).");
+        if checks.is_none() {
+            description = "Unknown (invalid data).".to_string();
+        } else if matches.len() > 1 {
+            description = "Unknown (duplicate entries).".to_string();
+        } else if let Some(item) = matches.first().copied() {
+            let value = hw_str(item, "value").unwrap_or("");
+            let reported = hw_str(item, "status").unwrap_or("");
+            description = "Unknown (invalid data).".to_string();
+            if value == "unknown" && reported == "unknown" {
+                description = format!("Unknown ({}).", hw_reason(item));
+            } else if let Some((expected, text)) = hw_value(id, value) {
+                if reported == expected {
+                    status = expected;
+                    description = format!(
+                        "{text} ({}).",
+                        if expected == "pass" {
+                            "Pass"
+                        } else {
+                            "Warning"
+                        }
+                    );
+                }
+            }
+            if id == "cpu_vulnerabilities" {
+                let (details, unrecognized, invalid) = hw_cpu_details(item);
+                let has = |s: &str| details.iter().any(|(_, state)| *state == s);
+                let inconsistent = invalid
+                    || (status == "pass"
+                        && (details.is_empty()
+                            || unrecognized > 0
+                            || has("unknown")
+                            || has("vulnerable")
+                            || (value == "not_affected" && has("mitigated"))))
+                    || (status == "warn" && !has("vulnerable"));
+                if status != "unknown" && inconsistent {
+                    status = "unknown";
+                    description = "Unknown (invalid or inconsistent data).".to_string();
+                }
+                for (state, text) in [
+                    ("vulnerable", "Vulnerable"),
+                    ("mitigated", "Mitigated"),
+                    ("not_affected", "Not affected"),
+                    ("unknown", "Unknown"),
+                ] {
+                    let names: Vec<String> = details
+                        .iter()
+                        .filter(|(_, s)| *s == state)
+                        .map(|(n, _)| n.replace('_', " "))
+                        .collect();
+                    if !names.is_empty() {
+                        cpu_rows.push(format!("CPU, {text}: {}", names.join(", ")));
+                    }
+                }
+                if unrecognized > 0 {
+                    cpu_rows.push(format!(
+                        "CPU, unrecognized entries: {unrecognized} (Unknown)."
+                    ));
+                }
+                if invalid {
+                    cpu_rows.push("CPU details: Some entries are invalid (Unknown).".to_string());
+                }
+            }
+        }
+        let slot = match status {
+            "pass" => 0,
+            "warn" => 1,
+            _ => 2,
+        };
+        if let Some(count) = counts.get_mut(slot) {
+            *count = count.saturating_add(1);
+        }
+        rows.push(format!("{title}: {description}"));
+    }
+    let [pass, warn, unknown] = counts;
+    let overall = if warn > 0 {
+        "Warning"
+    } else if unknown > 0 {
+        "Unknown"
+    } else {
+        "Pass"
+    };
+    let warning_word = if warn == 1 { "warning" } else { "warnings" };
+    let mut lines = vec![format!(
+        "Diagnostic status: {overall}. {pass} passed, {warn} {warning_word}, {unknown} unknown."
+    )];
+    lines.extend(rows);
+    lines.extend(cpu_rows);
+    lines
+}
+/// Requested diagnostics that an older checker did not return are unknown.
+pub fn missing_hardware_diagnostics() -> Vec<String> {
+    hardware_diagnostic_lines(&Value::Obj(vec![
+        (
+            "schema".to_string(),
+            Value::Str("wcos.security_hardware_diagnostics.v1".to_string()),
+        ),
+        ("checks".to_string(), Value::Arr(Vec::new())),
+    ]))
+}
+// END hardware security diagnostics
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckSummary {
+    pub hardware_diagnostics: Vec<String>,
     pub firmware_pci_inventory: Vec<String>,
     pub thermal_power_inventory: Vec<String>,
     pub kernel_log_collection: KernelLogCollection,
@@ -2117,6 +2373,20 @@ pub fn authorized_system_check_argv(
         );
     }
     system_check_run_argv(bin_path, out_dir)
+}
+
+/// Add the optional hardware security diagnostic only after pre-run consent.
+pub fn authorized_hardware_diagnostics_argv(
+    consent: SystemCheckConsentStage,
+    bin_path: &str,
+    out_dir: Option<&Path>,
+    include_hardware: bool,
+) -> Result<Vec<String>, String> {
+    let mut argv = authorized_system_check_argv(consent, bin_path, out_dir)?;
+    if include_hardware {
+        argv.push("--hardware-diagnostics".to_string());
+    }
+    Ok(argv)
 }
 
 /// A plain-language suggestion produced by the System Check launcher.
@@ -2681,6 +2951,7 @@ fn adapt_launcher_report(
         peripheral_summary: parse_peripheral_summary(val),
         firmware_pci_inventory: parse_firmware_pci_inventory(val),
         thermal_power_inventory: Vec::new(),
+        hardware_diagnostics: Vec::new(),
         driver_readiness,
         overall,
         pii_scrubbed: true,
@@ -2724,6 +2995,7 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
     }
     if let Some(Value::Obj(checks)) = obj_get(&val, "checks") {
         let mut summary = adapt_launcher_report(&val, checks)?;
+        summary.hardware_diagnostics = parse_hardware_diagnostics(raw, &val);
         summary.thermal_power_inventory = parse_thermal_power(raw, &val);
         // Fractional measurements are normalized to zero for the rest of the report.
         // No inventory field accepts an array, so use one to mark invalid fractions.
@@ -2831,6 +3103,7 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         peripheral_summary: parse_peripheral_summary(&val),
         firmware_pci_inventory: parse_firmware_pci_inventory(&val),
         thermal_power_inventory: parse_thermal_power(raw, &val),
+        hardware_diagnostics: parse_hardware_diagnostics(raw, &val),
         driver_readiness,
         overall,
         pii_scrubbed,
@@ -3361,6 +3634,7 @@ pub enum ExportTrustAckState {
 /// Structured pre-export preview model for the one-click "WCOS System Check" flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreExportPreview {
+    pub hardware_diagnostics: Vec<String>,
     pub driver_readiness: Option<DriverReadinessView>,
     pub overall: CheckVerdict,
     pub pii_scrubbed: bool,
@@ -3472,6 +3746,7 @@ impl PreExportPreview {
         }
 
         Ok(Self {
+            hardware_diagnostics: summary.hardware_diagnostics.clone(),
             driver_readiness: summary.driver_readiness.clone(),
             overall: summary.overall,
             pii_scrubbed: summary.pii_scrubbed,
@@ -3560,6 +3835,12 @@ impl PreExportPreview {
                 "- {}: [{}] {}",
                 badge.label, badge.badge_label, badge.summary_note
             ));
+        }
+        if !self.hardware_diagnostics.is_empty() {
+            lines.push("Hardware security diagnostics:".to_string());
+            for line in &self.hardware_diagnostics {
+                lines.push(format!("- {line}"));
+            }
         }
         if !self.remediation_hints.is_empty() {
             lines.push("How to fix these issues:".to_string());

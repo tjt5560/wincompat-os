@@ -197,9 +197,13 @@ class SystemCheckDesktopFreshRunSafetyContractTest(unittest.TestCase):
 
     def test_03_run_action_executes_existing_checker_and_reads_saved_report(self) -> None:
         win = production(WINDOW)
-        launcher = function_body(win, "fn run_launcher(")
+        default = function_body(win, "fn start_check(")
+        self.assertIn("self.start_check_with_hardware(false)", default)
+        shared = function_body(win, "fn start_check_with_hardware(")
+        self.assertIn("run_launcher_with_hardware(consent, include_hardware)", shared)
+        launcher = function_body(win, "fn run_launcher_with_hardware(")
         order = [
-            "authorized_system_check_argv(consent, SYSTEM_CHECK_BIN, None)",
+            "crate::system_check::authorized_hardware_diagnostics_argv(",
             "execute_launcher(&argv)",
             "crate::system_check::fresh_report_location(&raw)",
             "crate::system_check::read_fresh_report(&raw, &candidates)",
