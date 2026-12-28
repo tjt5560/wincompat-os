@@ -230,5 +230,59 @@ class TestGuestPackStatusContract(unittest.TestCase):
             self.assertIn("PACK-STATUS: RESULT HOST PASS", p_nocrypto.stdout)
 
 
+    def test_staged_run_openssl_cli_only_without_cryptography_or_libcrypto(self) -> None:
+        """End-to-end staged verifier must pass when both cryptography and libcrypto are unavailable."""
+        with tempfile.TemporaryDirectory(prefix="wcos-guest-pack-openssl-only-") as td:
+            stage_dir = Path(td) / "stage"
+            p_stage = _run([str(VERIFIER), "--stage", str(stage_dir)])
+            self.assertEqual(p_stage.returncode, 0, p_stage.stdout + p_stage.stderr)
+
+            blocker = Path(td) / "block_crypto_and_libcrypto"
+            blocker.mkdir()
+            (blocker / "cryptography.py").write_text(
+                'raise ImportError("blocked cryptography for openssl-only test")\n',
+                encoding="utf-8",
+            )
+            marker_log = Path(td) / "blocked.log"
+            (blocker / "sitecustomize.py").write_text(
+                "import ctypes\n"
+                "_orig_cdll = ctypes.CDLL\n"
+                "def _blocked_cdll(name, *args, **kwargs):\n"
+                "    if name and 'libcrypto' in str(name):\n"
+                f"        with open({str(marker_log)!r}, 'a', encoding='utf-8') as _f:\n"
+                "            _f.write(str(name) + '\\n')\n"
+                "        raise OSError('blocked libcrypto for openssl-only test')\n"
+                "    return _orig_cdll(name, *args, **kwargs)\n"
+                "ctypes.CDLL = _blocked_cdll\n",
+                encoding="utf-8",
+            )
+
+            staged_verifier = stage_dir / "usr/local/lib/wcos-pack-status-test/verify_pack_status.py"
+            env = os.environ.copy()
+            env["PYTHONPATH"] = str(blocker)
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            env["HOME"] = "/nonexistent"
+            p_openssl = subprocess.run(
+                [sys.executable, "-B", "-W", "error::ResourceWarning", str(staged_verifier)],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=90,
+                check=False,
+            )
+            self.assertEqual(p_openssl.returncode, 0, p_openssl.stdout + p_openssl.stderr)
+            for check in (
+                "CHECK bundle-integrity PASS",
+                "CHECK default-omits-pack-status PASS",
+                "CHECK absent-and-valid-readonly PASS",
+                "CHECK mismatch-skipped-invalid-no-degrade PASS",
+                "RESULT HOST PASS",
+            ):
+                self.assertIn(f"PACK-STATUS: {check}", p_openssl.stdout)
+            # Confirm libcrypto loads were actually intercepted so only the openssl CLI ran
+            self.assertTrue(marker_log.is_file(), "expected libcrypto CDLL interception log")
+            self.assertIn("libcrypto", marker_log.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()
