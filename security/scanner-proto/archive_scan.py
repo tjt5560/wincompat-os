@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Bounded archive scanning for the WCOS scanner prototype (zip, 7z, cab, uncompressed POSIX tar, gzip).
+"""Bounded archive scanning for the WCOS scanner prototype (zip, 7z, cab, uncompressed POSIX tar, gzip, xz).
 
 Everything is decompressed in memory only. Nothing from an archive is ever written to disk and no
 member name is ever used as a filesystem path, so path traversal and symlink tricks have nothing
@@ -142,6 +142,7 @@ class Ctx:
     tar_header_bytes: int = 0
     tar_active_memory: int = 0
     gzip_header_bytes: int = 0
+    xz_header_bytes: int = 0
 
     def tick(self):
         if time.monotonic() > self.deadline:
@@ -179,6 +180,8 @@ def detect_format(data: bytes) -> str | None:
         return "tar"
     if data[:3] == b"\x1f\x8b\x08":
         return "gzip"
+    if data[:6] == b"\xfd7zXZ\x00":
+        return "xz"
     return None
 
 
@@ -487,7 +490,7 @@ def _walk(ctx: Ctx, data: bytes, prefix: str, depth: int, fmt: str | None = None
     fmt = fmt or detect_format(data)
     ctx.formats.add(fmt)
     ctx.deepest = max(ctx.deepest, depth)
-    reader = {"zip": _zip_members, "7z": _7z_members, "cab": _cab_members, "tar": _tar_members, "gzip": _gzip_members}[fmt]
+    reader = {"zip": _zip_members, "7z": _7z_members, "cab": _cab_members, "tar": _tar_members, "gzip": _gzip_members, "xz": _xz_members}[fmt]
     try:
         for name, blob in reader(ctx, data):
             _member(ctx, prefix + name, blob, depth)
@@ -524,6 +527,8 @@ def _member(ctx: Ctx, path: str, blob: bytes, depth: int):
         unopened.discard("tar")
     if detect_format(blob) == "gzip":
         unopened.discard("gzip")
+    if detect_format(blob) == "xz":
+        unopened.discard("xz")
     ctx.not_inspected |= unopened
     found, loose = ([], False) if own else find_embedded(blob, ctx.tick)
     if own or found or loose:
@@ -1963,3 +1968,243 @@ def _gzip_members(ctx: Ctx, data: bytes):
         yield name, blob
     finally:
         ctx.tar_active_memory -= len(blob) + window
+
+
+# --------------------------------------------------------------------------- xz
+
+XZ_MAGIC = b"\xfd7zXZ\x00"
+XZ_DECODER_OVERHEAD = 128 * 1024
+
+
+def _xz_varint(data: bytes, at: int, end: int) -> tuple[int, int]:
+    value = 0
+    for i in range(9):
+        if at >= end:
+            raise ValueError("truncated integer")
+        b = data[at]
+        at += 1
+        value |= (b & 0x7F) << (7 * i)
+        if not b & 0x80:
+            if i and b == 0:
+                raise ValueError("non-minimal integer")
+            return value, at
+    raise ValueError("integer too long")
+
+
+def _xz_block_memory(ctx: Ctx, data: bytes, at: int, end: int) -> tuple[int, int]:
+    """Return the dictionary size and header size of the block at `at`."""
+    if at >= end:
+        raise ValueError("truncated block header")
+    if data[at] == 0:
+        return 0, 0
+    size = (data[at] + 1) * 4
+    if at + size > end:
+        raise ValueError("truncated block header")
+    header_end = at + size - 4
+    if zlib.crc32(data[at:header_end]) != struct.unpack_from("<I", data, header_end)[0]:
+        raise ValueError("block header checksum mismatch")
+    flags = data[at + 1]
+    if flags & 0x3C:
+        raise ValueError("reserved block header flags are set")
+    p = at + 2
+    for flag in (0x40, 0x80):
+        if flags & flag:
+            _, p = _xz_varint(data, p, header_end)
+    dictionary = 0
+    for _ in range((flags & 3) + 1):
+        fid, p = _xz_varint(data, p, header_end)
+        plen, p = _xz_varint(data, p, header_end)
+        if p + plen > header_end:
+            raise ValueError("truncated filter properties")
+        if fid == lzma.FILTER_LZMA2:
+            if plen != 1 or data[p] > 40:
+                raise ValueError("invalid LZMA2 dictionary")
+            bits = data[p]
+            dictionary = 0xFFFFFFFF if bits == 40 else (2 | (bits & 1)) << (bits // 2 + 11)
+        p += plen
+    return dictionary, size
+
+
+def _xz_index(ctx: Ctx, data: bytes, start: int, end: int):
+    """Read the index of a stream ending at `end`; return None if this isn't its footer."""
+    footer = end - 12
+    if footer < start + 12 or data[end - 2:end] != b"YZ":
+        return None
+    if zlib.crc32(data[footer + 4:end - 2]) != struct.unpack_from("<I", data, footer)[0]:
+        return None
+    if data[footer + 8:footer + 10] != data[start + 6:start + 8]:
+        return None
+    index_size = (struct.unpack_from("<I", data, footer + 4)[0] + 1) * 4
+    index = footer - index_size
+    if index < start + 12 or data[index] != 0:
+        return None
+    if index_size > ctx.limits.max_header_bytes:
+        raise ArchiveProblem("limit_memory", "xz index exceeds the header size limit", True)
+    if zlib.crc32(data[index:footer - 4]) != struct.unpack_from("<I", data, footer - 4)[0]:
+        return None
+    try:
+        p = index + 1
+        count, p = _xz_varint(data, p, footer - 4)
+        if count > footer - 4 - p:
+            return None
+        block = start + 12
+        dictionary = 0
+        headers = 24 + index_size
+        for i in range(count):
+            if i % 256 == 0:
+                ctx.tick()
+            unpadded, p = _xz_varint(data, p, footer - 4)
+            _, p = _xz_varint(data, p, footer - 4)
+            padded = (unpadded + 3) & ~3
+            if unpadded == 0 or block + padded > index:
+                return None
+            d, size = _xz_block_memory(ctx, data, block, block + padded)
+            if not size:
+                return None
+            dictionary = max(dictionary, d)
+            headers += size
+            block += padded
+        if block != index:
+            return None
+        return dictionary, headers, index_size
+    except ValueError:
+        return None
+
+
+def _xz_metadata(ctx: Ctx, data: bytes, start: int) -> tuple[int, int]:
+    """Estimate decoder memory and metadata size, inspecting every indexed block."""
+    if len(data) - start < 12:
+        raise ArchiveProblem("corrupt", "xz: truncated header")
+    if data[start:start + 6] != XZ_MAGIC:
+        raise ArchiveProblem("corrupt", "xz: invalid header")
+    if zlib.crc32(data[start + 6:start + 8]) != struct.unpack_from("<I", data, start + 8)[0]:
+        raise ArchiveProblem("corrupt", "xz: stream header checksum mismatch")
+
+    search = start + 30
+    attempts = 0
+    while True:
+        ctx.tick()
+        found = data.find(b"YZ", search)
+        if found < 0:
+            break
+        search = found + 1
+        end = found + 2
+        if (end - start) % 4:
+            continue
+        footer = end - 12
+        if zlib.crc32(data[footer + 4:end - 2]) != struct.unpack_from("<I", data, footer)[0]:
+            continue
+        attempts += 1
+        if attempts > 10000:
+            raise ArchiveProblem("limit_memory", "xz: too many candidate stream footers", True)
+        info = _xz_index(ctx, data, start, end)
+        if info is not None:
+            dictionary, headers, index_size = info
+            return dictionary + XZ_DECODER_OVERHEAD + index_size * 8, headers
+
+    # A damaged or truncated stream may still contain data worth scanning.
+    try:
+        dictionary, size = _xz_block_memory(ctx, data, start + 12, len(data))
+    except ValueError as e:
+        raise ArchiveProblem("corrupt", f"xz: {e}") from None
+    return dictionary + XZ_DECODER_OVERHEAD, 12 + size
+
+
+def _xz_members(ctx: Ctx, data: bytes):
+    """Decompress concatenated xz streams as one logical stream, entirely in memory."""
+    lim = ctx.limits
+    out = bytearray()
+    pos = 0
+    compressed = 0
+
+    try:
+        while pos < len(data):
+            ctx.tick()
+            if pos and data[pos] == 0:
+                end = pos
+                while end < len(data) and data[end] == 0:
+                    end += 1
+                    if (end - pos) % CHUNK == 0:
+                        ctx.tick()
+                if (end - pos) % 4:
+                    ctx.problem("corrupt", "xz: invalid stream padding")
+                    for at in range(end, len(data), CHUNK):
+                        ctx.tick()
+                        _tar_scan_extra(ctx, data[at:min(len(data), at + CHUNK)], UNLISTED)
+                    break
+                pos = end
+                continue
+
+            if pos and data[pos:pos + 6] != XZ_MAGIC:
+                ctx.problem("corrupt", "xz: unexpected trailing data")
+                for at in range(pos, len(data), CHUNK):
+                    ctx.tick()
+                    _tar_scan_extra(ctx, data[at:min(len(data), at + CHUNK)], UNLISTED)
+                break
+
+            ctx.add_member()
+            stream_start = pos
+            decoder_memory, headers = _xz_metadata(ctx, data, pos)
+            ctx.xz_header_bytes += headers
+            if ctx.xz_header_bytes > lim.max_header_bytes:
+                raise ArchiveProblem("limit_memory", "xz headers exceed the header size limit", True)
+            if ctx.tar_active_memory + len(out) + decoder_memory > lim.max_dict_size:
+                raise ArchiveProblem("limit_memory", "xz decoder exceeds memory limit", True)
+
+            dec = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=decoder_memory)
+            while not dec.eof:
+                ctx.tick()
+                inp = b""
+                if dec.needs_input:
+                    if pos >= len(data):
+                        raise ArchiveProblem("corrupt", "xz: truncated data")
+                    inp = data[pos:pos + CHUNK]
+                    pos += len(inp)
+
+                remaining = min(
+                    lim.max_member_size - len(out),
+                    lim.max_total_expanded - ctx.expanded,
+                    lim.max_dict_size - ctx.tar_active_memory - decoder_memory - len(out),
+                )
+                try:
+                    chunk = dec.decompress(inp, max_length=min(CHUNK, max(0, remaining) + 1))
+                except lzma.LZMAError as e:
+                    message = str(e)
+                    if "memory" in message.lower():
+                        raise ArchiveProblem("limit_memory", f"xz: {message}", True) from None
+                    if "unsupported" in message.lower():
+                        raise ArchiveProblem("unsupported", f"xz: {message}") from None
+                    raise ArchiveProblem("corrupt", f"xz: {message}") from None
+                except MemoryError:
+                    raise ArchiveProblem("limit_memory", "xz decoder ran out of memory", True) from None
+
+                if chunk:
+                    if len(out) + len(chunk) > lim.max_member_size:
+                        raise ArchiveProblem("limit_member",
+                                             f"xz data larger than {lim.max_member_size} bytes", True)
+                    if ctx.tar_active_memory + decoder_memory + len(out) + len(chunk) > lim.max_dict_size:
+                        raise ArchiveProblem("limit_memory", "xz data exceeds memory limit", True)
+                    ctx.charge(len(chunk))
+                    out.extend(chunk)
+                    ratio_check(ctx, len(out), len(data), "xz data")
+
+            pos -= len(dec.unused_data)
+            if pos <= stream_start:
+                raise ArchiveProblem("corrupt", "xz: stream made no progress")
+            compressed += pos - stream_start
+            ratio_check(ctx, len(out), compressed, "xz data")
+            del dec
+    except ArchiveProblem as e:
+        if e.fatal:
+            raise
+        ctx.problem(e.code, e.reason)
+        if not out:
+            return
+
+    blob = bytes(out)
+    del out
+    ctx.tar_active_memory += len(blob)
+    try:
+        yield "(xz data)", blob
+    finally:
+        ctx.tar_active_memory -= len(blob)

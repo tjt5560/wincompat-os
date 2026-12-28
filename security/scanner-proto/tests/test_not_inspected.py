@@ -74,7 +74,7 @@ class Recognise(unittest.TestCase):
         for name, data in made.items():
             with self.subTest(name):
                 r = scan(data)
-                if name in ("tar", "gzip"):
+                if name in ("tar", "gzip", "xz"):
                     self.assertEqual(r["verdict"], "clean")
                     self.assertEqual(r["archive"]["format"], name)
                     self.assertNotIn("not_inspected", r)
@@ -83,8 +83,8 @@ class Recognise(unittest.TestCase):
 
     def test_named_inside_an_archive_in_list_order(self):
         made = samples()
-        r = scan(fx.make_zip([("b.xz", made["xz"]), ("a.exe", made["nsis"]), ("c.xz", made["xz"])]))
-        self.assertEqual((r["verdict"], r["not_inspected"]), ("clean", ["nsis", "xz"]))
+        r = scan(fx.make_zip([("b.zst", made["zstd"]), ("a.exe", made["nsis"]), ("c.zst", made["zstd"])]))
+        self.assertEqual((r["verdict"], r["not_inspected"]), ("clean", ["nsis", "zstd"]))
         inner = fx.make_zip([("s.msi", made["msi"])])
         self.assertEqual(scan(fx.make_zip([("in.zip", inner)]))["not_inspected"], ["msi"])
         self.assertEqual(scan(pe(overlay=inner))["not_inspected"], ["msi"])
