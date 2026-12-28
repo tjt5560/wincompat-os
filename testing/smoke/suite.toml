@@ -12303,3 +12303,12 @@ timeout_sec = 180
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "contracts.staged-archive-extract-many-7z-cab-integration"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/contracts/test_staged_archive_extract_many_7z_cab_integration_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
