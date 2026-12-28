@@ -808,6 +808,716 @@ impl SecurityClient {
     }
 }
 
+// BEGIN optional diagnostics reader
+pub mod optional_diagnostics {
+    //! Pure-Rust, fail-closed reader for optional `firewall_live` and
+    //! `hardware_diagnostics` sections inside Security Center `status.json`.
+    //!
+    //! When a section is omitted from `status.json` (and no matching top-level
+    //! reason is present), its field is `None` so default Security Center
+    //! rendering stays unchanged. Missing, stale, inconsistent, or malformed
+    //! fields fail closed to `UNKNOWN`.
+
+    use crate::json::Value;
+    use std::collections::BTreeSet;
+
+    const MAX_COUNT: i64 = i32::MAX as i64;
+    const MAX_UNRECOGNIZED_CPU: i64 = 128;
+
+    pub const FIREWALL_HEADING: &str = "Loaded firewall (read-only)";
+    pub const HARDWARE_HEADING: &str = "Hardware security diagnostics (read-only)";
+
+    pub const FIREWALL_INVALID: &str =
+        "Loaded firewall status is unknown because the diagnostic data is invalid or incomplete.";
+    pub const HARDWARE_INVALID: &str =
+        "Hardware security diagnostics are unknown because the diagnostic data is invalid or incomplete.";
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Severity {
+        Pass,
+        Warn,
+        Unknown,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Section {
+        pub heading: &'static str,
+        pub badge: &'static str,
+        pub severity: Severity,
+        pub lines: Vec<String>,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct Report {
+        pub firewall_live: Option<Section>,
+        pub hardware_diagnostics: Option<Section>,
+    }
+
+    fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+        match v {
+            Value::Obj(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn ensure(ok: bool) -> Result<(), ()> {
+        if ok {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
+    fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, ()> {
+        match get(v, key) {
+            Some(Value::Str(s)) => Ok(s.as_str()),
+            _ => Err(()),
+        }
+    }
+
+    fn nonneg(v: &Value, key: &str, max: i64) -> Result<i64, ()> {
+        match get(v, key) {
+            Some(Value::Int(Some(n))) if *n >= 0 && *n <= max => Ok(*n),
+            _ => Err(()),
+        }
+    }
+
+    fn validate_root(root: &Value) -> Result<(&str, BTreeSet<&str>), ()> {
+        ensure(string(root, "schema")? == "wcos.security_center.status.v1")?;
+        ensure(matches!(
+            get(root, "schema_version"),
+            Some(Value::Int(Some(1)))
+        ))?;
+        ensure(matches!(
+            get(root, "telemetry_enabled"),
+            Some(Value::Bool(false))
+        ))?;
+        ensure(matches!(get(root, "network_io"), Some(Value::Bool(false))))?;
+        let overall = string(root, "overall")?;
+        ensure(matches!(overall, "protected" | "attention" | "degraded"))?;
+        let reasons_val = match get(root, "reasons") {
+            Some(Value::Arr(items)) => items,
+            _ => return Err(()),
+        };
+        let mut reasons = BTreeSet::new();
+        for item in reasons_val {
+            match item {
+                Value::Str(s) => {
+                    reasons.insert(s.as_str());
+                }
+                _ => return Err(()),
+            }
+        }
+        Ok((overall, reasons))
+    }
+
+    fn has_reason_prefix(root: &Value, prefix: &str) -> bool {
+        matches!(
+            get(root, "reasons"),
+            Some(Value::Arr(items)) if items
+                .iter()
+                .any(|item| matches!(item, Value::Str(s) if s.starts_with(prefix)))
+        )
+    }
+
+    fn firewall_unknown_reason_text(reason: &str) -> Option<&'static str> {
+        match reason {
+            "permission_denied" => {
+                Some("Permission was denied while reading loaded firewall rules.")
+            }
+            "rules_unreadable" => Some("Loaded firewall rules could not be read."),
+            "rules_unrecognized" => Some("Loaded firewall rules could not be recognized."),
+            "policy_unavailable" => Some("The saved firewall policy is unavailable."),
+            "expected_rules_unavailable" => {
+                Some("Expected firewall rules could not be derived from the saved policy.")
+            }
+            "firewall_module_unavailable" => Some("The firewall diagnostic module is unavailable."),
+            "diagnostic_unavailable" => Some("The firewall diagnostic is currently unavailable."),
+            "collector_missing" => Some("No collected firewall result was found."),
+            "collector_stale" => {
+                Some("The collected firewall result is stale or from another boot.")
+            }
+            "collector_malformed" => Some("The collected firewall result is malformed."),
+            "collector_untrusted" => {
+                Some("The collected firewall result failed permission or ownership checks.")
+            }
+            _ => None,
+        }
+    }
+
+    fn firewall_unknown_section(detail: Option<&'static str>) -> Section {
+        Section {
+            heading: FIREWALL_HEADING,
+            badge: "UNKNOWN",
+            severity: Severity::Unknown,
+            lines: vec![
+                "Status: UNKNOWN — Loaded firewall status is unknown.".into(),
+                detail.unwrap_or(FIREWALL_INVALID).into(),
+            ],
+        }
+    }
+
+    struct FirewallCounts {
+        expected_rules: i64,
+        loaded_rules: i64,
+        missing_rules: i64,
+        changed_rules: i64,
+        extra_rules: i64,
+        missing_chains: i64,
+        changed_chains: i64,
+        extra_chains: i64,
+        extra_object_lines: i64,
+    }
+
+    fn parse_firewall_counts(v: &Value) -> Result<FirewallCounts, ()> {
+        let fields = match v {
+            Value::Obj(fields) => fields,
+            _ => return Err(()),
+        };
+        ensure(fields.len() == 9)?;
+        Ok(FirewallCounts {
+            expected_rules: nonneg(v, "expected_rules", MAX_COUNT)?,
+            loaded_rules: nonneg(v, "loaded_rules", MAX_COUNT)?,
+            missing_rules: nonneg(v, "missing_rules", MAX_COUNT)?,
+            changed_rules: nonneg(v, "changed_rules", MAX_COUNT)?,
+            extra_rules: nonneg(v, "extra_rules", MAX_COUNT)?,
+            missing_chains: nonneg(v, "missing_chains", MAX_COUNT)?,
+            changed_chains: nonneg(v, "changed_chains", MAX_COUNT)?,
+            extra_chains: nonneg(v, "extra_chains", MAX_COUNT)?,
+            extra_object_lines: nonneg(v, "extra_object_lines", MAX_COUNT)?,
+        })
+    }
+
+    fn parse_firewall_live(root: &Value, fw: &Value) -> Result<Section, ()> {
+        let (overall, reasons) = validate_root(root)?;
+        let fields = match fw {
+            Value::Obj(fields) => fields,
+            _ => return Err(()),
+        };
+        for (k, _) in fields {
+            ensure(matches!(
+                k.as_str(),
+                "schema" | "status" | "state" | "reason" | "counts"
+            ))?;
+        }
+        ensure(string(fw, "schema")? == "wcos.security_firewall_live.v1")?;
+        let state = string(fw, "state")?;
+        let status = string(fw, "status")?;
+        let reason = string(fw, "reason")?;
+
+        let counts = match get(fw, "counts") {
+            Some(c) => Some(parse_firewall_counts(c)?),
+            None => None,
+        };
+
+        let fw_reasons: Vec<&str> = reasons
+            .iter()
+            .copied()
+            .filter(|r| r.starts_with("firewall_live_"))
+            .collect();
+
+        match state {
+            "matching" => {
+                ensure(status == "pass")?;
+                ensure(reason == "policy_matches")?;
+                ensure(fw_reasons.is_empty())?;
+                let c = counts.ok_or(())?;
+                ensure(
+                    c.expected_rules == c.loaded_rules
+                        && c.missing_rules == 0
+                        && c.changed_rules == 0
+                        && c.extra_rules == 0
+                        && c.missing_chains == 0
+                        && c.changed_chains == 0
+                        && c.extra_chains == 0
+                        && c.extra_object_lines == 0,
+                )?;
+                Ok(Section {
+                    heading: FIREWALL_HEADING,
+                    badge: "PASS",
+                    severity: Severity::Pass,
+                    lines: vec![
+                        "Status: PASS — Loaded firewall matches the saved policy.".into(),
+                        format!(
+                            "Rules: {} of {} expected rules loaded.",
+                            c.loaded_rules, c.expected_rules
+                        ),
+                    ],
+                })
+            }
+            "fallback" => {
+                ensure(status == "warn")?;
+                let summary = match reason {
+                    "builtin_fallback" => {
+                        "Status: WARN — Built-in fallback firewall rules are active."
+                    }
+                    "last_resort_fallback" => {
+                        "Status: WARN — Last-resort fallback firewall rules are active."
+                    }
+                    _ => return Err(()),
+                };
+                ensure(
+                    fw_reasons == ["firewall_live_fallback"]
+                        && matches!(overall, "attention" | "degraded"),
+                )?;
+                let mut lines = vec![summary.into()];
+                if let Some(c) = counts {
+                    lines.push(format!(
+                        "Rules: {} loaded ({} expected).",
+                        c.loaded_rules, c.expected_rules
+                    ));
+                }
+                Ok(Section {
+                    heading: FIREWALL_HEADING,
+                    badge: "WARN",
+                    severity: Severity::Warn,
+                    lines,
+                })
+            }
+            "missing" => {
+                ensure(status == "warn")?;
+                let summary = match reason {
+                    "table_missing" => "Status: WARN — The WCOS firewall table is not loaded.",
+                    "rules_missing" => "Status: WARN — Some expected firewall rules are missing.",
+                    _ => return Err(()),
+                };
+                ensure(fw_reasons == ["firewall_live_missing"] && overall == "degraded")?;
+                let mut lines = vec![summary.into()];
+                if let Some(c) = counts {
+                    lines.push(format!(
+                        "Rules: {} of {} expected ({} missing, {} changed, {} extra).",
+                        c.loaded_rules,
+                        c.expected_rules,
+                        c.missing_rules,
+                        c.changed_rules,
+                        c.extra_rules
+                    ));
+                    if c.missing_chains > 0
+                        || c.changed_chains > 0
+                        || c.extra_chains > 0
+                        || c.extra_object_lines > 0
+                    {
+                        lines.push(format!(
+                            "Chains and objects: {} missing chains, {} changed chains, {} extra chains, {} extra objects.",
+                            c.missing_chains, c.changed_chains, c.extra_chains, c.extra_object_lines
+                        ));
+                    }
+                }
+                Ok(Section {
+                    heading: FIREWALL_HEADING,
+                    badge: "WARN",
+                    severity: Severity::Warn,
+                    lines,
+                })
+            }
+            "changed" => {
+                ensure(status == "warn")?;
+                ensure(reason == "rules_changed")?;
+                ensure(fw_reasons == ["firewall_live_changed"] && overall == "degraded")?;
+                let mut lines = vec![
+                    "Status: WARN — Loaded firewall rules differ from the saved policy.".into(),
+                ];
+                if let Some(c) = counts {
+                    lines.push(format!(
+                        "Rules: {} of {} expected ({} missing, {} changed, {} extra).",
+                        c.loaded_rules,
+                        c.expected_rules,
+                        c.missing_rules,
+                        c.changed_rules,
+                        c.extra_rules
+                    ));
+                    if c.missing_chains > 0
+                        || c.changed_chains > 0
+                        || c.extra_chains > 0
+                        || c.extra_object_lines > 0
+                    {
+                        lines.push(format!(
+                            "Chains and objects: {} missing chains, {} changed chains, {} extra chains, {} extra objects.",
+                            c.missing_chains, c.changed_chains, c.extra_chains, c.extra_object_lines
+                        ));
+                    }
+                }
+                Ok(Section {
+                    heading: FIREWALL_HEADING,
+                    badge: "WARN",
+                    severity: Severity::Warn,
+                    lines,
+                })
+            }
+            "unknown" => {
+                ensure(status == "unknown")?;
+                ensure(counts.is_none())?;
+                let detail = firewall_unknown_reason_text(reason).ok_or(())?;
+                ensure(fw_reasons == ["firewall_live_unknown"] && overall == "degraded")?;
+                Ok(firewall_unknown_section(Some(detail)))
+            }
+            _ => Err(()),
+        }
+    }
+
+    fn hw_reason_text(reason: &str) -> Option<&'static str> {
+        match reason {
+            "missing" => Some("Diagnostic file is missing."),
+            "unreadable" => Some("Diagnostic file could not be read."),
+            "invalid" => Some("Diagnostic value was invalid."),
+            "incomplete" => Some("Diagnostic data was incomplete."),
+            "too_many_entries" => Some("Too many entries were present to inspect safely."),
+            "hardware_module_unavailable" => {
+                Some("The hardware diagnostics module is unavailable.")
+            }
+            "diagnostic_unavailable" => {
+                Some("Hardware security diagnostics are currently unavailable.")
+            }
+            _ => None,
+        }
+    }
+
+    fn hw_check_meta(id: &str) -> Option<&'static str> {
+        match id {
+            "address_space_randomization" => Some("Address-space randomization"),
+            "kernel_pointer_restriction" => Some("Kernel pointer restriction"),
+            "ptrace_restriction" => Some("Process tracing (ptrace) restriction"),
+            "kernel_lockdown" => Some("Kernel lockdown"),
+            "cpu_vulnerabilities" => Some("CPU mitigations"),
+            _ => None,
+        }
+    }
+
+    fn hw_value_label(id: &str, status: &str, value: &str) -> Option<&'static str> {
+        match (id, status, value) {
+            ("address_space_randomization", "pass", "full") => Some("Full"),
+            ("address_space_randomization", "warn", "disabled") => Some("Disabled"),
+            ("address_space_randomization", "warn", "partial") => Some("Partial"),
+            ("address_space_randomization", "unknown", "unknown") => Some("Unknown"),
+
+            ("kernel_pointer_restriction", "pass", "restricted") => Some("Restricted"),
+            ("kernel_pointer_restriction", "pass", "hidden") => Some("Hidden"),
+            ("kernel_pointer_restriction", "warn", "unrestricted") => Some("Unrestricted"),
+            ("kernel_pointer_restriction", "unknown", "unknown") => Some("Unknown"),
+
+            ("ptrace_restriction", "pass", "restricted") => Some("Restricted"),
+            ("ptrace_restriction", "pass", "admin_only") => Some("Admin only"),
+            ("ptrace_restriction", "pass", "no_attach") => Some("No attach"),
+            ("ptrace_restriction", "warn", "classic") => Some("Classic permissions only"),
+            ("ptrace_restriction", "unknown", "unknown") => Some("Unknown"),
+
+            ("kernel_lockdown", "pass", "integrity") => Some("Integrity"),
+            ("kernel_lockdown", "pass", "confidentiality") => Some("Confidentiality"),
+            ("kernel_lockdown", "warn", "none") => Some("None"),
+            ("kernel_lockdown", "unknown", "unknown") => Some("Unknown"),
+
+            ("cpu_vulnerabilities", "pass", "mitigated") => Some("Mitigated"),
+            ("cpu_vulnerabilities", "pass", "not_affected") => Some("Not affected"),
+            ("cpu_vulnerabilities", "warn", "vulnerable") => Some("Vulnerable"),
+            ("cpu_vulnerabilities", "unknown", "unknown") => Some("Unknown"),
+
+            _ => None,
+        }
+    }
+
+    fn is_known_cpu_vuln(name: &str) -> bool {
+        matches!(
+            name,
+            "gather_data_sampling"
+                | "ghostwrite"
+                | "indirect_target_selection"
+                | "itlb_multihit"
+                | "l1tf"
+                | "mds"
+                | "meltdown"
+                | "mmio_stale_data"
+                | "old_microcode"
+                | "reg_file_data_sampling"
+                | "retbleed"
+                | "spec_rstack_overflow"
+                | "spec_store_bypass"
+                | "spectre_v1"
+                | "spectre_v2"
+                | "spectre_v2_user"
+                | "srbds"
+                | "tsa"
+                | "tsx_async_abort"
+                | "vmscape"
+        )
+    }
+
+    fn hardware_unknown_section(detail: Option<&'static str>) -> Section {
+        Section {
+            heading: HARDWARE_HEADING,
+            badge: "UNKNOWN",
+            severity: Severity::Unknown,
+            lines: vec![
+                "Status: UNKNOWN — Hardware security diagnostics are unknown.".into(),
+                detail.unwrap_or(HARDWARE_INVALID).into(),
+            ],
+        }
+    }
+
+    const ORDERED_HW_IDS: [&str; 5] = [
+        "address_space_randomization",
+        "kernel_pointer_restriction",
+        "ptrace_restriction",
+        "kernel_lockdown",
+        "cpu_vulnerabilities",
+    ];
+
+    fn parse_hardware_diagnostics(root: &Value, hw: &Value) -> Result<Section, ()> {
+        let (overall, reasons) = validate_root(root)?;
+        let fields = match hw {
+            Value::Obj(fields) => fields,
+            _ => return Err(()),
+        };
+        for (k, _) in fields {
+            ensure(matches!(
+                k.as_str(),
+                "schema" | "status" | "checks" | "counts" | "reason"
+            ))?;
+        }
+        ensure(string(hw, "schema")? == "wcos.security_hardware_diagnostics.v1")?;
+        let status = string(hw, "status")?;
+        ensure(matches!(status, "pass" | "warn" | "unknown"))?;
+
+        let counts_val = get(hw, "counts").ok_or(())?;
+        let counts_fields = match counts_val {
+            Value::Obj(f) => f,
+            _ => return Err(()),
+        };
+        ensure(counts_fields.len() == 3)?;
+        let pass_count = nonneg(counts_val, "pass", 5)?;
+        let warn_count = nonneg(counts_val, "warn", 5)?;
+        let unknown_count = nonneg(counts_val, "unknown", 5)?;
+
+        let checks_raw = match get(hw, "checks") {
+            Some(Value::Arr(items)) => items,
+            _ => return Err(()),
+        };
+
+        let hw_reasons: Vec<&str> = reasons
+            .iter()
+            .copied()
+            .filter(|r| r.starts_with("hardware_diagnostics_"))
+            .collect();
+
+        if checks_raw.is_empty() {
+            ensure(status == "unknown")?;
+            ensure(pass_count == 0 && warn_count == 0 && unknown_count == 0)?;
+            let reason = string(hw, "reason")?;
+            let detail = hw_reason_text(reason).ok_or(())?;
+            ensure(
+                hw_reasons == ["hardware_diagnostics_unknown"]
+                    && matches!(overall, "attention" | "degraded"),
+            )?;
+            return Ok(hardware_unknown_section(Some(detail)));
+        }
+
+        ensure(get(hw, "reason").is_none())?;
+        ensure(checks_raw.len() == ORDERED_HW_IDS.len())?;
+
+        let mut seen_ids = BTreeSet::new();
+        let mut computed_pass = 0i64;
+        let mut computed_warn = 0i64;
+        let mut computed_unknown = 0i64;
+        let mut row_by_id: Vec<(&str, String)> = Vec::with_capacity(ORDERED_HW_IDS.len());
+        let mut cpu_detail_lines: Vec<String> = Vec::new();
+
+        for item in checks_raw {
+            let item_fields = match item {
+                Value::Obj(f) => f,
+                _ => return Err(()),
+            };
+            let id = string(item, "id")?;
+            let title = hw_check_meta(id).ok_or(())?;
+            ensure(seen_ids.insert(id))?;
+            for (k, _) in item_fields {
+                let allowed = match k.as_str() {
+                    "id" | "status" | "value" | "reason" => true,
+                    "vulnerabilities" | "unrecognized_count" => id == "cpu_vulnerabilities",
+                    _ => false,
+                };
+                ensure(allowed)?;
+            }
+            let st = string(item, "status")?;
+            let val = string(item, "value")?;
+            let val_label = hw_value_label(id, st, val).ok_or(())?;
+            let badge = match st {
+                "pass" => {
+                    computed_pass += 1;
+                    "PASS"
+                }
+                "warn" => {
+                    computed_warn += 1;
+                    "WARN"
+                }
+                "unknown" => {
+                    computed_unknown += 1;
+                    "UNKNOWN"
+                }
+                _ => return Err(()),
+            };
+            let reason_note = match get(item, "reason") {
+                Some(Value::Str(r)) => Some(hw_reason_text(r.as_str()).ok_or(())?),
+                Some(_) => return Err(()),
+                None => None,
+            };
+
+            let line = match reason_note {
+                Some(note) => format!("{title}: {val_label} ({badge}) — {note}"),
+                None => format!("{title}: {val_label} ({badge})"),
+            };
+            row_by_id.push((id, line));
+
+            if id == "cpu_vulnerabilities" {
+                if let Some(vulns_val) = get(item, "vulnerabilities") {
+                    let vulns_arr = match vulns_val {
+                        Value::Arr(a) => a,
+                        _ => return Err(()),
+                    };
+                    ensure(vulns_arr.len() <= 20)?;
+                    let unrec = match get(item, "unrecognized_count") {
+                        Some(_) => nonneg(item, "unrecognized_count", MAX_UNRECOGNIZED_CPU)?,
+                        None => 0,
+                    };
+                    let mut seen_vulns = BTreeSet::new();
+                    let mut vulnerable_names = Vec::new();
+                    let mut unknown_names = Vec::new();
+                    for v in vulns_arr {
+                        let v_fields = match v {
+                            Value::Obj(f) => f,
+                            _ => return Err(()),
+                        };
+                        for (k, _) in v_fields {
+                            ensure(matches!(k.as_str(), "name" | "state" | "reason"))?;
+                        }
+                        let vname = string(v, "name")?;
+                        ensure(is_known_cpu_vuln(vname) && seen_vulns.insert(vname))?;
+                        let vstate = string(v, "state")?;
+                        ensure(matches!(
+                            vstate,
+                            "not_affected" | "mitigated" | "vulnerable" | "unknown"
+                        ))?;
+                        if let Some(vr) = get(v, "reason") {
+                            match vr {
+                                Value::Str(s) => {
+                                    hw_reason_text(s.as_str()).ok_or(())?;
+                                }
+                                _ => return Err(()),
+                            }
+                        }
+                        if vstate == "vulnerable" {
+                            vulnerable_names.push(vname);
+                        } else if vstate == "unknown" {
+                            unknown_names.push(vname);
+                        }
+                    }
+                    if !vulnerable_names.is_empty() {
+                        cpu_detail_lines.push(format!(
+                            "Vulnerable CPU mitigations: {}.",
+                            vulnerable_names.join(", ")
+                        ));
+                    }
+                    if !unknown_names.is_empty() {
+                        cpu_detail_lines.push(format!(
+                            "Unknown CPU mitigations: {}.",
+                            unknown_names.join(", ")
+                        ));
+                    }
+                    if unrec > 0 {
+                        cpu_detail_lines
+                            .push(format!("Unrecognized CPU mitigation entries: {unrec}."));
+                    }
+                } else if get(item, "unrecognized_count").is_some() {
+                    return Err(());
+                }
+            }
+        }
+
+        ensure(
+            pass_count == computed_pass
+                && warn_count == computed_warn
+                && unknown_count == computed_unknown,
+        )?;
+        let expected_status = if computed_warn > 0 {
+            "warn"
+        } else if computed_unknown > 0 {
+            "unknown"
+        } else {
+            "pass"
+        };
+        ensure(status == expected_status)?;
+
+        let (badge, severity) = match expected_status {
+            "pass" => {
+                ensure(hw_reasons.is_empty())?;
+                ("PASS", Severity::Pass)
+            }
+            "warn" => {
+                ensure(
+                    hw_reasons == ["hardware_diagnostics_warn"]
+                        && matches!(overall, "attention" | "degraded"),
+                )?;
+                ("WARN", Severity::Warn)
+            }
+            "unknown" => {
+                ensure(
+                    hw_reasons == ["hardware_diagnostics_unknown"]
+                        && matches!(overall, "attention" | "degraded"),
+                )?;
+                ("UNKNOWN", Severity::Unknown)
+            }
+            _ => return Err(()),
+        };
+
+        let mut lines = vec![format!(
+            "Status: {badge} — {computed_pass} passed, {computed_warn} warnings, {computed_unknown} unknown."
+        )];
+        for id in ORDERED_HW_IDS {
+            if let Some((_, line)) = row_by_id.iter().find(|(row_id, _)| *row_id == id) {
+                lines.push(line.clone());
+            }
+        }
+        lines.extend(cpu_detail_lines);
+        Ok(Section {
+            heading: HARDWARE_HEADING,
+            badge,
+            severity,
+            lines,
+        })
+    }
+
+    pub fn parse_report(text: &str) -> Report {
+        let Ok(root @ Value::Obj(_)) = crate::json::parse(text) else {
+            return Report::default();
+        };
+
+        let firewall_live = match get(&root, "firewall_live") {
+            Some(fw) => Some(
+                parse_firewall_live(&root, fw).unwrap_or_else(|()| firewall_unknown_section(None)),
+            ),
+            None if has_reason_prefix(&root, "firewall_live_") => {
+                Some(firewall_unknown_section(None))
+            }
+            None => None,
+        };
+
+        let hardware_diagnostics = match get(&root, "hardware_diagnostics") {
+            Some(hw) => Some(
+                parse_hardware_diagnostics(&root, hw)
+                    .unwrap_or_else(|()| hardware_unknown_section(None)),
+            ),
+            None if has_reason_prefix(&root, "hardware_diagnostics_") => {
+                Some(hardware_unknown_section(None))
+            }
+            None => None,
+        };
+
+        Report {
+            firewall_live,
+            hardware_diagnostics,
+        }
+    }
+}
+// END optional diagnostics reader
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1315,5 +2025,73 @@ mod tests {
         assert!(matches!(tracker.state(), ClientState::Unavailable));
         let bad = glib::Variant::from("not-a-dict");
         assert!(parse_variant(&bad).is_none());
+    }
+
+    #[test]
+    fn optional_diagnostics_omitted_by_default_and_fail_closed_on_malformed() {
+        let base = r#"{
+            "schema": "wcos.security_center.status.v1",
+            "schema_version": 1,
+            "telemetry_enabled": false,
+            "network_io": false,
+            "overall": "protected",
+            "reasons": []
+        }"#;
+        let rep = optional_diagnostics::parse_report(base);
+        assert!(rep.firewall_live.is_none());
+        assert!(rep.hardware_diagnostics.is_none());
+
+        let bad_fw = r#"{
+            "schema": "wcos.security_center.status.v1",
+            "schema_version": 1,
+            "telemetry_enabled": false,
+            "network_io": false,
+            "overall": "protected",
+            "reasons": [],
+            "firewall_live": {"schema": "wcos.security_firewall_live.v1", "status": "pass", "state": "matching", "reason": "policy_matches"}
+        }"#;
+        let rep_bad_fw = optional_diagnostics::parse_report(bad_fw);
+        let fw = rep_bad_fw
+            .firewall_live
+            .expect("present firewall_live renders");
+        assert_eq!(fw.severity, optional_diagnostics::Severity::Unknown);
+        assert_eq!(fw.badge, "UNKNOWN");
+
+        let stale_fw = r#"{
+            "schema": "wcos.security_center.status.v1",
+            "schema_version": 1,
+            "telemetry_enabled": false,
+            "network_io": false,
+            "overall": "degraded",
+            "reasons": ["firewall_live_unknown"],
+            "firewall_live": {
+                "schema": "wcos.security_firewall_live.v1",
+                "status": "unknown",
+                "state": "unknown",
+                "reason": "collector_stale"
+            }
+        }"#;
+        let rep_stale = optional_diagnostics::parse_report(stale_fw);
+        let fw_stale = rep_stale
+            .firewall_live
+            .expect("stale firewall_live renders");
+        assert_eq!(fw_stale.severity, optional_diagnostics::Severity::Unknown);
+        assert!(fw_stale.lines.iter().any(|l| l.contains("stale")));
+
+        let bad_hw = r#"{
+            "schema": "wcos.security_center.status.v1",
+            "schema_version": 1,
+            "telemetry_enabled": false,
+            "network_io": false,
+            "overall": "attention",
+            "reasons": ["hardware_diagnostics_unknown"],
+            "hardware_diagnostics": {"schema": "wcos.security_hardware_diagnostics.v1", "status": "pass", "checks": [], "counts": {"pass": 0, "warn": 0, "unknown": 0}}
+        }"#;
+        let rep_bad_hw = optional_diagnostics::parse_report(bad_hw);
+        let hw = rep_bad_hw
+            .hardware_diagnostics
+            .expect("present hardware_diagnostics renders");
+        assert_eq!(hw.severity, optional_diagnostics::Severity::Unknown);
+        assert_eq!(hw.badge, "UNKNOWN");
     }
 }

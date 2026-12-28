@@ -286,6 +286,38 @@ impl SecurityPanel {
             self.body.append(&card);
         }
         // END monitoring health display
+        // BEGIN optional diagnostics display
+        let opt_diag = optional_diagnostics_from_env();
+        for section in [
+            opt_diag.firewall_live.as_ref(),
+            opt_diag.hardware_diagnostics.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            self.body
+                .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            let card = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(2)
+                .accessible_role(gtk::AccessibleRole::Region)
+                .build();
+            card.add_css_class("wcos-tray-card");
+            card.update_property(&[gtk::accessible::Property::Label(section.heading)]);
+            card.append(&plain_label("wcos-app-name", section.heading));
+            let highlight =
+                section.severity != crate::security_status::optional_diagnostics::Severity::Pass;
+            for (index, line) in section.lines.iter().enumerate() {
+                let class = if highlight && index == 0 {
+                    "wcos-app-name"
+                } else {
+                    "wcos-app-note"
+                };
+                card.append(&plain_label(class, line));
+            }
+            self.body.append(&card);
+        }
+        // END optional diagnostics display
         if let Some(section) = app_permissions::from_env() {
             self.body
                 .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -1633,6 +1665,22 @@ mod monitoring_health {
     }
 }
 // END monitoring health reader
+
+fn optional_diagnostics_from_env() -> crate::security_status::optional_diagnostics::Report {
+    let Some(value) = std::env::var_os("WCOS_SECURITY_STATUS_FILE") else {
+        return crate::security_status::optional_diagnostics::Report::default();
+    };
+    let Some(s) = value.to_str() else {
+        return crate::security_status::optional_diagnostics::Report::default();
+    };
+    if s.trim().is_empty() {
+        return crate::security_status::optional_diagnostics::Report::default();
+    }
+    match app_permissions::read_report(std::path::Path::new(s)) {
+        Some(text) => crate::security_status::optional_diagnostics::parse_report(&text),
+        None => crate::security_status::optional_diagnostics::Report::default(),
+    }
+}
 
 #[cfg(test)]
 mod tests {
