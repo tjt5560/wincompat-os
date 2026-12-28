@@ -644,6 +644,131 @@ def _compare_display_connectors(before, after):
     return result
 
 
+def _module_inventory(report, key):
+    check = report["checks"].get("modules_and_firmware")
+    modules = _get(report, "details", "modules_and_firmware")
+    if check is None or check["status"] not in RANK or not isinstance(modules, dict):
+        return None
+    if modules.get("status") in ("skip", "not_installed", "unknown"):
+        return None
+    data = modules.get(key)
+    if not isinstance(data, dict) or data.get("informational", True) is not True:
+        return None
+    return data
+
+
+def _firmware_inventory(report):
+    data = _module_inventory(report, "firmware_inventory")
+    if data is None:
+        return None
+    status = data.get("status")
+    errors = data.get("unreadable_directory_count")
+    capped = data.get("capped")
+    if not isinstance(status, str) or status not in (
+        "complete", "missing", "unreadable", "capped", "skipped"
+    ):
+        return None
+    if type(errors) is not int or errors < 0 or not isinstance(capped, bool):
+        return None
+    if status == "complete" and (errors or capped):
+        return None
+    return {"status": status, "unreadable_directory_count": errors, "capped": capped}
+
+
+def _compare_firmware_inventory(before, after):
+    a = _firmware_inventory(before)
+    b = _firmware_inventory(after)
+    result = {
+        "change": "unknown",
+        "informational": True,
+        "before": "unknown" if a is None else a,
+        "after": "unknown" if b is None else b,
+        "state_change": "unknown",
+    }
+    if a is not None and b is not None:
+        result["state_change"] = "unchanged" if a["status"] == b["status"] else "changed"
+        if a["status"] == "complete" and b["status"] == "complete":
+            result["change"] = "unchanged" if a == b else "changed"
+    return result
+
+
+def _other_pci_groups(report):
+    data = _module_inventory(report, "other_pci_devices")
+    if data is None:
+        return "unknown", None
+    status = data.get("status")
+    if not isinstance(status, str):
+        return "unknown", None
+    if status not in ("detected", "none_detected"):
+        if status in ("unavailable", "unreadable", "skip", "not_installed"):
+            return status, None
+        return "unknown", None
+    devices = data.get("devices")
+    if not isinstance(devices, list) or (status == "detected") != bool(devices):
+        return "unknown", None
+    groups = {}
+    for item in devices:
+        if not isinstance(item, dict):
+            return "unknown", None
+        cls, vendor, device = item.get("class"), item.get("vendor"), item.get("device")
+        if not all(isinstance(v, str) for v in (cls, vendor, device)):
+            return "unknown", None
+        cls, vendor, device = cls.lower(), vendor.lower(), device.lower()
+        if not (
+            re.fullmatch(r"0x(?:[0-9a-f]{2}|[0-9a-f]{4}|[0-9a-f]{6})", cls)
+            and re.fullmatch(r"0x[0-9a-f]{4}", vendor)
+            and re.fullmatch(r"0x[0-9a-f]{4}", device)
+        ):
+            return "unknown", None
+        if "driver" not in item or "bound" not in item:
+            return "unknown", None
+        driver, bound = item["driver"], item["bound"]
+        if driver is None:
+            if bound is not False:
+                return "unknown", None
+        elif (
+            not isinstance(driver, str) or not driver or bound is not True
+            or "/" in driver or "\\" in driver
+        ):
+            return "unknown", None
+        key = (cls, vendor, device)
+        groups.setdefault(key, []).append({"driver": driver, "bound": bound})
+    for values in groups.values():
+        values.sort(key=_canon)
+    return status, groups
+
+
+def _compare_other_pci(before, after):
+    a_status, a = _other_pci_groups(before)
+    b_status, b = _other_pci_groups(after)
+    result = {"change": "unknown", "informational": True, "devices": []}
+    if a is None or b is None:
+        result["before"] = a_status
+        result["after"] = b_status
+        return result
+
+    def group(values):
+        return {"count": len(values), "drivers": values}
+
+    for key in sorted(set(a) | set(b)):
+        ident = dict(zip(("class", "vendor", "device"), key))
+        if key not in a:
+            result["devices"].append({
+                "device": ident, "change": "added", "before": None, "after": group(b[key]),
+            })
+        elif key not in b:
+            result["devices"].append({
+                "device": ident, "change": "removed", "before": group(a[key]), "after": None,
+            })
+        elif a[key] != b[key]:
+            result["devices"].append({
+                "device": ident, "change": "changed",
+                "before": group(a[key]), "after": group(b[key]),
+            })
+    result["change"] = _aggregate(result["devices"])
+    return result
+
+
 def compare(before, after):
     scrubber = Scrubber([before, after])
     a, b = before, after
@@ -734,6 +859,7 @@ def compare(before, after):
         "network_interfaces": _compare_class_devices(a, b, "network_interfaces", "interface", "network"),
         "storage_devices": _compare_class_devices(a, b, "storage_devices", "disk", "storage"),
         "hid_devices": _compare_class_devices(a, b, "hid_devices", "hidraw", "HID"),
+        "other_pci_devices": _compare_other_pci(a, b),
         "modules": driver_fields,
         "ab_driver_readiness": ab_fields,
         "note": "Loaded modules and USB devices are recorded as limited samples in saved reports.",
@@ -758,7 +884,11 @@ def compare(before, after):
         "checks": checks,
         "unchanged_checks": unchanged,
         "drivers": drivers,
-        "firmware": {"change": _aggregate(list(firmware.values())), "fields": firmware},
+        "firmware": {
+            "change": _aggregate(list(firmware.values())),
+            "fields": firmware,
+            "firmware_inventory": _compare_firmware_inventory(a, b),
+        },
         "pii_scrubbed": True,
     }
     return _scrub_result(result, scrubber)
@@ -810,6 +940,9 @@ def _scrub_result(result, scrubber):
     storage_devices["devices"] = [clean_diff(e) for e in storage_devices["devices"]]
     hid_devices = drivers["hid_devices"]
     hid_devices["devices"] = [clean_diff(e) for e in hid_devices["devices"]]
+    other_pci = drivers["other_pci_devices"]
+    other_pci["devices"] = [clean_diff(e) for e in other_pci["devices"]]
+    result["firmware"]["firmware_inventory"] = clean_diff(result["firmware"]["firmware_inventory"])
     for group in (drivers["modules"], drivers["ab_driver_readiness"], result["firmware"]["fields"]):
         for key, entry in group.items():
             group[key] = clean_diff(entry)
@@ -924,6 +1057,53 @@ def render_text(result, scrubber):
     firmware = result["firmware"]
     lines.extend(["", f"Firmware: {change_label(firmware['change'])}"])
     lines.extend(field_lines(firmware["fields"]))
+
+    lines.extend(["", "Firmware inventory and additional PCI devices (informational):"])
+    inventory = firmware["firmware_inventory"]
+
+    def inventory_text(value):
+        if not isinstance(value, dict):
+            return "unknown"
+        text = safe(value["status"])
+        extra = []
+        if value.get("unreadable_directory_count"):
+            extra.append(f"{safe(value['unreadable_directory_count'])} unreadable")
+        if value.get("capped"):
+            extra.append("capped")
+        if extra:
+            text += " [" + ", ".join(extra) + "]"
+        return text
+
+    inventory_line = (
+        f"  - Firmware inventory: {change_label(inventory['change'])} "
+        f"({inventory_text(inventory['before'])} -> {inventory_text(inventory['after'])})"
+    )
+    if inventory["change"] == "unknown" and inventory["state_change"] != "unknown":
+        inventory_line += f"; recorded state {safe(inventory['state_change'])}"
+    lines.append(inventory_line)
+
+    other_pci = drivers["other_pci_devices"]
+    lines.append(device_line("Additional PCI devices", other_pci))
+
+    def pci_group_text(value):
+        if value is None:
+            return "none"
+        counts = {}
+        for item in value["drivers"]:
+            name = safe(item["driver"]) if item["bound"] else "unbound"
+            counts[name] = counts.get(name, 0) + 1
+        bindings = ", ".join(f"{name} x{count}" for name, count in counts.items())
+        return f"{safe(value['count'])} device(s) [{bindings}]"
+
+    for entry in other_pci["devices"][:20]:
+        ident = entry["device"]
+        lines.append(
+            f"    - class={safe(ident['class'])} vendor={safe(ident['vendor'])} "
+            f"device={safe(ident['device'])}: {change_label(entry['change'])} "
+            f"({pci_group_text(entry['before'])} -> {pci_group_text(entry['after'])})"
+        )
+    if len(other_pci["devices"]) > 20:
+        lines.append(f"    - {len(other_pci['devices']) - 20} more PCI groups; use JSON output to see all")
 
     cleaned = []
     for line in lines:
