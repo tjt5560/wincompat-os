@@ -11664,3 +11664,21 @@ timeout_sec = 120
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.hid-pci-system-check-compare-integration-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/contracts/test_hid_pci_system_check_compare_integration_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.system-check-firmware-inventory-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_system_check_firmware_inventory_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
