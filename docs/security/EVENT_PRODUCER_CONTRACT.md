@@ -385,8 +385,19 @@ The summary also includes `rotation_consumed` and `rotation_lost_events`, the la
 number of events removed since the previous cursor. Only one rotated consumer can run at a time
 for the same set. The consumer holds a shared lock while reading and processing, so the gate's
 background event writer waits during that period; permission decisions do not wait for it.
-If the consumer crashes after writing output but before saving its cursor, the next run can
-repeat that batch.
+Before publishing output, the rotated consumer saves the prepared batch in the private file
+`events.jsonl.consumer-pending`. Normalized events and alerts are published by atomic replacement.
+Receipts are appended in one atomic replacement together with a recovery marker stored as an
+extended attribute, so the receipt format stays unchanged. If extended attributes are unavailable,
+recovery uses the identity of the replacement receipt file instead. In that case, if another writer
+has changed the receipt store before recovery, the consumer stops and keeps the recovery file.
+
+If the consumer stops before saving its cursor, the next `event_consumer.py --rotated` run completes
+the saved batch in its original output files without appending its receipts again, then saves the
+cursor. The recovered summary includes `"rotation_recovered": true`. Newer events are left for the
+following run. A retry that names different output files or a different receipts store is rejected
+while the interrupted batch is pending. A damaged or unsafe recovery file also stops consumption.
+If a receipt write fails, the consumer reports the failure and advances the cursor as before.
 
 If rotation removes a segment containing events the consumer has not read, the monitoring health
 record from Section 11 records `rotation_lost_segments` and `rotation_lost_events`. Security Center
@@ -395,3 +406,5 @@ restarts. If health recording is enabled later, it picks up the loss counts stor
 rotated set. Rotation or output failures do not change the gate's fail-closed permission decisions.
 
 Host contract: `security/scanner-proto/tests/test_open_gate_event_rotation_contract.py`.
+
+Recovery contract: `security/scanner-proto/tests/test_event_consumer_rotation_recovery_contract.py`.

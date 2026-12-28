@@ -545,7 +545,11 @@ class EventConsumer:
                 summary=summary,
                 timestamp_unix=int(rec["ts"]),
             )
-            ar.append_receipt(Path(self.receipts_store), receipt)
+            staged = getattr(self, "_staged", None)
+            if staged is not None:
+                staged["receipts"].append(receipt)
+            else:
+                ar.append_receipt(Path(self.receipts_store), receipt)
             self.stats["receipts_written"] += 1
         except Exception:
             self.stats["receipt_write_failures"] += 1
@@ -722,11 +726,19 @@ class EventConsumer:
             _assert_writable_parent(events_out_path)
         if alerts_out_path is not None:
             _assert_writable_parent(alerts_out_path)
-        ev_fh = bcli._open_output_nosymlink(events_out_path) if events_out_path is not None else None
+        staged = getattr(self, "_staged", None)
+
+        def open_output(path: str, key: str):
+            if staged is None:
+                return bcli._open_output_nosymlink(path)
+            _check_rotated_output(path)
+            return staged[key]
+
+        ev_fh = open_output(events_out_path, "events") if events_out_path is not None else None
         try:
-            al_fh = bcli._open_output_nosymlink(alerts_out_path) if alerts_out_path is not None else None
+            al_fh = open_output(alerts_out_path, "alerts") if alerts_out_path is not None else None
         except Exception:
-            if ev_fh is not None:
+            if ev_fh is not None and staged is None:
                 ev_fh.close()
             raise
         try:
@@ -749,10 +761,11 @@ class EventConsumer:
                     if al_fh is not None:
                         al_fh.write(json.dumps(a, separators=(",", ":"), sort_keys=True, allow_nan=False) + "\n")
         finally:
-            if ev_fh is not None:
-                ev_fh.close()
-            if al_fh is not None:
-                al_fh.close()
+            if staged is None:
+                if ev_fh is not None:
+                    ev_fh.close()
+                if al_fh is not None:
+                    al_fh.close()
 
         summary = {
             "records": self.stats["records"],
@@ -787,7 +800,9 @@ def _cli_same_file(a: str, b: str) -> bool:
 
 
 def _rotation_files(base: str) -> list[str]:
-    return [base] + [f"{base}.{i}" for i in range(1, 16)] + [base + ".rotation", base + ".cursor"]
+    return ([base] + [f"{base}.{i}" for i in range(1, 16)]
+            + [base + ".rotation", base + ".cursor", base + ".consumer-pending"]
+            + [os.path.join(os.path.dirname(base), "." + os.path.basename(base) + ".consumer-pending.tmp")])
 
 
 def _rotation_encode(doc: dict) -> bytes:
@@ -981,6 +996,263 @@ class _RotatedInput:
         os.fsync(self.cursor_fd)
 
 
+_PENDING_MAX_BYTES = 512 * 1024 * 1024
+
+
+def _sync_directory(path: str) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        n = os.write(fd, view)
+        if n <= 0:
+            raise OSError("short write while saving consumer output")
+        view = view[n:]
+
+
+def _check_rotated_output(path: str) -> str:
+    absolute = bcli._assert_safe_path(path, label="output")
+    try:
+        st = os.lstat(absolute)
+    except FileNotFoundError:
+        return absolute
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"output is not a regular file: {_scrub_user_path(path)}")
+    return absolute
+
+
+def _atomic_rotated_output(path: str, content: str, stream: str) -> None:
+    absolute = _check_rotated_output(path)
+    parent = os.path.dirname(absolute)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    tag = hashlib.sha256((stream + "\0" + absolute).encode("utf-8", "surrogateescape")).hexdigest()[:24]
+    temporary = os.path.join(parent, f".wcos-consumer-{tag}.tmp")
+    try:
+        st = os.lstat(temporary)
+    except FileNotFoundError:
+        pass
+    else:
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                or stat.S_IMODE(st.st_mode) != 0o600 or st.st_nlink != 1):
+            raise ValueError("unsafe temporary consumer output")
+        os.unlink(temporary)
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+            _write_all(fd, content.encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        _check_rotated_output(absolute)
+        os.replace(temporary, absolute)
+        _sync_directory(parent)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
+        raise
+
+
+class _ConsumerRecovery:
+    """Durable record of a rotated batch, saved before any of its output is published."""
+
+    def __init__(self, rotated: "_RotatedInput"):
+        self.rotated = rotated
+        self.directory = rotated.directory
+        self.name = rotated.name + ".consumer-pending"
+        self.temporary = "." + self.name + ".tmp"
+
+    def _private(self, st: os.stat_result) -> None:
+        if (not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600
+                or st.st_nlink != 1 or st.st_uid != self.rotated.owner):
+            raise ValueError("consumer recovery file must be a private regular file")
+
+    def load(self) -> dict | None:
+        try:
+            st = os.stat(self.temporary, dir_fd=self.directory, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            self._private(st)
+            os.unlink(self.temporary, dir_fd=self.directory)
+
+        try:
+            fd = os.open(self.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                         dir_fd=self.directory)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            self._private(st)
+            if st.st_size > _PENDING_MAX_BYTES:
+                raise ValueError("consumer recovery file is too large")
+            raw = fh.read(_PENDING_MAX_BYTES + 1)
+        try:
+            envelope = json.loads(raw.decode("utf-8"))
+            if not isinstance(envelope, dict) or set(envelope) != {"batch", "checksum"}:
+                raise ValueError("invalid consumer recovery file")
+            batch = envelope["batch"]
+            encoded = json.dumps(batch, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            if hashlib.sha256(encoded).hexdigest() != envelope["checksum"]:
+                raise ValueError("invalid consumer recovery file")
+        except (UnicodeError, ValueError, RecursionError) as exc:
+            raise ValueError("invalid consumer recovery file") from exc
+        keys = {"schema", "stream", "transaction", "start", "generation", "next",
+                "outputs", "receipts_store", "receipts", "receipts_done",
+                "receipts_prepared", "summary"}
+        if not isinstance(batch, dict) or set(batch) != keys or batch["schema"] != "wcos.security.consumer-pending.v1":
+            raise ValueError("invalid consumer recovery file")
+        for key in ("start", "generation", "next"):
+            if type(batch[key]) is not int or batch[key] < 0:
+                raise ValueError("invalid consumer recovery file")
+        if batch["next"] <= batch["start"]:
+            raise ValueError("invalid consumer recovery file")
+        if (not isinstance(batch["stream"], str) or not re.fullmatch("[0-9a-f]{32}", batch["stream"])
+                or not isinstance(batch["transaction"], str)
+                or not re.fullmatch("[0-9a-f]{32}", batch["transaction"])):
+            raise ValueError("invalid consumer recovery file")
+        if not isinstance(batch["outputs"], dict) or not set(batch["outputs"]) <= {"events", "alerts"}:
+            raise ValueError("invalid consumer recovery file")
+        for output in batch["outputs"].values():
+            if (not isinstance(output, dict) or set(output) != {"path", "content", "done"}
+                    or not isinstance(output["path"], str) or not os.path.isabs(output["path"])
+                    or not isinstance(output["content"], str) or type(output["done"]) is not bool):
+                raise ValueError("invalid consumer recovery file")
+        store = batch["receipts_store"]
+        if store is not None and (not isinstance(store, str) or not os.path.isabs(store)):
+            raise ValueError("invalid consumer recovery file")
+        if (not isinstance(batch["receipts"], list) or type(batch["receipts_done"]) is not bool
+                or not isinstance(batch["summary"], dict)
+                or (batch["receipts_prepared"] is not None and not isinstance(batch["receipts_prepared"], dict))):
+            raise ValueError("invalid consumer recovery file")
+        if batch["receipts"] and store is None:
+            raise ValueError("invalid consumer recovery file")
+        return batch
+
+    def save(self, batch: dict) -> None:
+        encoded = json.dumps(batch, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        envelope = b'{"batch":' + encoded + b',"checksum":"' + hashlib.sha256(encoded).hexdigest().encode("ascii") + b'"}'
+        if len(envelope) > _PENDING_MAX_BYTES:
+            raise ValueError("consumer recovery file is too large")
+        fd = os.open(self.temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o600, dir_fd=self.directory)
+        try:
+            try:
+                if os.geteuid() == 0 and self.rotated.owner != 0:
+                    os.fchown(fd, self.rotated.owner, -1)
+                os.fchmod(fd, 0o600)
+                _write_all(fd, envelope)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(self.temporary, self.name, src_dir_fd=self.directory, dst_dir_fd=self.directory)
+            os.fsync(self.directory)
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(self.temporary, dir_fd=self.directory)
+            raise
+
+    def remove(self) -> None:
+        os.unlink(self.name, dir_fd=self.directory)
+        os.fsync(self.directory)
+
+    def validate_destinations(self, batch: dict, args: argparse.Namespace) -> None:
+        destinations = [output["path"] for output in batch["outputs"].values()]
+        if batch["receipts_store"] is not None:
+            destinations.append(batch["receipts_store"])
+        for i, destination in enumerate(destinations):
+            for protected in _rotation_files(args.input):
+                if _cli_same_file(protected, destination):
+                    raise ValueError("consumer recovery output overlaps rotated input")
+            try:
+                st = os.stat(destination)
+            except FileNotFoundError:
+                pass
+            else:
+                if (st.st_dev, st.st_ino) in self.rotated.seen:
+                    raise ValueError("consumer recovery output overlaps rotated input")
+            if args.wine_map is not None and _cli_same_file(args.wine_map, destination):
+                raise ValueError("wine mapping must be different from output files")
+            for other in destinations[:i]:
+                if _cli_same_file(other, destination):
+                    raise ValueError("consumer recovery outputs overlap")
+
+    def finish(self, batch: dict) -> dict:
+        for key in ("events", "alerts"):
+            output = batch["outputs"].get(key)
+            if output is not None and not output["done"]:
+                _atomic_rotated_output(output["path"], output["content"], batch["stream"])
+                output["done"] = True
+                self.save(batch)
+
+        if batch["receipts"] and not batch["receipts_done"]:
+            ar = _load_app_receipts()
+            path = Path(batch["receipts_store"])
+            written = 0
+            failed = 0
+
+            def prepare(info: dict) -> None:
+                batch["receipts_prepared"] = info
+                self.save(batch)
+
+            try:
+                if ar.receipt_batch_applied(path, batch["stream"], batch["transaction"],
+                                            batch["receipts_prepared"]):
+                    failed = sum(1 for receipt in batch["receipts"] if ar.validate_receipt(receipt))
+                    written = len(batch["receipts"]) - failed
+                else:
+                    written, failed = ar.append_receipt_batch(
+                        path, batch["receipts"], stream=batch["stream"],
+                        transaction=batch["transaction"], prepare=prepare)
+            except Exception:
+                # An error after the atomic replacement must not cause a second append.
+                try:
+                    applied = ar.receipt_batch_applied(path, batch["stream"], batch["transaction"],
+                                                       batch["receipts_prepared"])
+                except Exception:
+                    if batch["receipts_prepared"] is not None:
+                        raise
+                    applied = False
+                if applied:
+                    failed = sum(1 for receipt in batch["receipts"] if ar.validate_receipt(receipt))
+                    written = len(batch["receipts"]) - failed
+                else:
+                    written = 0
+                    failed = len(batch["receipts"])
+            summary = batch["summary"]
+            summary["receipts_written"] = summary.get("receipts_written", 0) + written
+            summary["receipt_write_failures"] = summary.get("receipt_write_failures", 0) + failed
+            if failed:
+                summary["last_receipt_error"] = "receipt_write_failed"
+                logging.getLogger(__name__).warning(
+                    "app receipt write failed (receipt_write_failures=%d)",
+                    summary["receipt_write_failures"])
+            batch["receipts_done"] = True
+            self.save(batch)
+
+        self.rotated.cursor = dict(self.rotated.cursor)
+        self.rotated.next_offset = batch["next"]
+        self.rotated.commit()
+        self.cleanup(batch)
+        return batch["summary"]
+
+    def cleanup(self, batch: dict) -> None:
+        if batch["receipts"] and batch["receipts_store"] is not None:
+            try:
+                ar = _load_app_receipts()
+                ar.finish_receipt_batch(Path(batch["receipts_store"]), batch["stream"], batch["transaction"])
+            except Exception:
+                # The cursor is committed; a leftover marker cannot cause another append.
+                pass
+        self.remove()
+
+
 def main(argv: list[str] | None = None) -> int:
     """Consume a bounded JSONL event stream on the host and print a JSON summary."""
     p = argparse.ArgumentParser(
@@ -1043,9 +1315,49 @@ def main(argv: list[str] | None = None) -> int:
             # and is removed when closed.
             buffered = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
             rotation_summary = {}
+            recovered = False
+            recovery = None
             if args.rotated:
                 rotated = _RotatedInput(stack, args.input)
-                rotation_summary = rotated.snapshot(buffered, args.max_input_bytes, args.max_lines)
+                recovery = _ConsumerRecovery(rotated)
+                pending = recovery.load()
+                if pending is not None:
+                    _, cursor = _rotation_read(rotated.cursor_fd)
+                    _, meta = _rotation_read(rotated.meta_fd)
+                    if (set(cursor) != {"schema", "generation", "stream", "offset", "checksum"}
+                            or cursor["schema"] != "wcos.security.event-cursor.v1"
+                            or cursor["stream"] != pending["stream"]
+                            or meta.get("stream") != pending["stream"]):
+                        raise ValueError("consumer recovery file does not match rotated input")
+                    if cursor["offset"] == pending["start"] and cursor["generation"] == pending["generation"]:
+                        recovery.validate_destinations(pending, args)
+                        requested = {
+                            "events": args.events_out,
+                            "alerts": args.alerts_out,
+                        }
+                        for key, value in requested.items():
+                            saved = pending["outputs"].get(key)
+                            if value is not None and (saved is None or not _cli_same_file(value, saved["path"])):
+                                raise ValueError("interrupted consumer batch used different output files")
+                        if args.receipts_store is not None and (
+                                pending["receipts_store"] is None
+                                or not _cli_same_file(args.receipts_store, pending["receipts_store"])):
+                            raise ValueError("interrupted consumer batch used a different receipts store")
+                        rotated.cursor = cursor
+                        previous_umask = os.umask(0o077)
+                        try:
+                            summary = recovery.finish(pending)
+                        finally:
+                            os.umask(previous_umask)
+                        summary["rotation_recovered"] = True
+                        recovered = True
+                    elif (cursor["offset"] == pending["next"]
+                          and cursor["generation"] == pending["generation"] + 1):
+                        recovery.cleanup(pending)
+                    else:
+                        raise ValueError("consumer recovery file does not match event cursor")
+                if not recovered:
+                    rotation_summary = rotated.snapshot(buffered, args.max_input_bytes, args.max_lines)
                 source = None
             elif args.input == "-":
                 source = sys.stdin.buffer
@@ -1076,20 +1388,62 @@ def main(argv: list[str] | None = None) -> int:
                     if (st.st_dev, st.st_ino) in rotated.seen:
                         raise ValueError(f"{label} must be different from rotated input")
             buffered.seek(0)
-            previous_umask = os.umask(0o077)
-            try:
-                summary = consumer.consume_jsonl_stream(
-                    buffered,
-                    events_out_path=args.events_out,
-                    alerts_out_path=args.alerts_out,
-                    max_line_bytes=args.max_line_bytes,
-                    max_lines=args.max_lines,
-                )
-            finally:
-                os.umask(previous_umask)
-            if rotated is not None:
-                rotated.commit()
-                summary.update(rotation_summary)
+            if not recovered:
+                transactional = rotated is not None and rotated.next_offset > rotated.cursor["offset"]
+                previous_umask = os.umask(0o077)
+                try:
+                    if transactional:
+                        staged = {
+                            "events": stack.enter_context(tempfile.TemporaryFile(mode="w+t", encoding="utf-8")),
+                            "alerts": stack.enter_context(tempfile.TemporaryFile(mode="w+t", encoding="utf-8")),
+                            "receipts": [],
+                        }
+                        consumer._staged = staged
+                    try:
+                        summary = consumer.consume_jsonl_stream(
+                            buffered,
+                            events_out_path=args.events_out,
+                            alerts_out_path=args.alerts_out,
+                            max_line_bytes=args.max_line_bytes,
+                            max_lines=args.max_lines,
+                        )
+                    finally:
+                        consumer._staged = None
+                    if transactional:
+                        saved_outputs = {}
+                        for key, value in (("events", args.events_out), ("alerts", args.alerts_out)):
+                            if value is not None:
+                                staged[key].seek(0)
+                                saved_outputs[key] = {
+                                    "path": os.path.abspath(value),
+                                    "content": staged[key].read(),
+                                    "done": False,
+                                }
+                        summary.update(rotation_summary)
+                        if args.receipts_store is not None:
+                            summary["receipts_written"] = 0
+                        batch = {
+                            "schema": "wcos.security.consumer-pending.v1",
+                            "stream": rotated.cursor["stream"],
+                            "transaction": os.urandom(16).hex(),
+                            "start": rotated.cursor["offset"],
+                            "generation": rotated.cursor["generation"],
+                            "next": rotated.next_offset,
+                            "outputs": saved_outputs,
+                            "receipts_store": os.path.abspath(args.receipts_store) if args.receipts_store is not None else None,
+                            "receipts": staged["receipts"],
+                            "receipts_done": False,
+                            "receipts_prepared": None,
+                            "summary": summary,
+                        }
+                        recovery.validate_destinations(batch, args)
+                        recovery.save(batch)
+                        summary = recovery.finish(batch)
+                    elif rotated is not None:
+                        rotated.commit()
+                        summary.update(rotation_summary)
+                finally:
+                    os.umask(previous_umask)
     except (OSError, ValueError, RecursionError) as exc:
         print(f"error: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2

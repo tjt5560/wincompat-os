@@ -754,6 +754,11 @@ def _check_monitoring_health_path(cfg: "GateConfig", config_path: str = "") -> s
     rotation_files = []
     if cfg.events_out and (cfg.events_rotation or os.path.lexists(cfg.events_out + ".rotation")):
         rotation_files = _rotation_paths(cfg.events_out)[1:]
+        rotation_files += [
+            cfg.events_out + ".consumer-pending",
+            os.path.join(os.path.dirname(cfg.events_out),
+                         "." + os.path.basename(cfg.events_out) + ".consumer-pending.tmp"),
+        ]
     for other in (cfg.events_out, cfg.pending_file, cfg.deny_log, cfg.broker_socket, config_path,
                   *rotation_files):
         if not other:
@@ -1135,6 +1140,14 @@ class GateEventRotation:
                 except FileNotFoundError:
                     return False
 
+            recovery_files = [
+                base + ".consumer-pending",
+                os.path.join(os.path.dirname(base), "." + os.path.basename(base) + ".consumer-pending.tmp"),
+            ]
+            for path in recovery_files:
+                for other in others:
+                    if other and os.path.realpath(path) == os.path.realpath(other):
+                        raise ValueError("rotation file overlaps another gate file")
             existing = exists(base + ".rotation")
             if not existing and any(exists(p) for p in paths[1:]):
                 raise ValueError("rotation files exist without rotation metadata")

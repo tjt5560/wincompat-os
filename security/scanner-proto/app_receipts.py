@@ -21,6 +21,8 @@ Design invariants:
 from __future__ import annotations
 
 import argparse
+import fcntl
+import functools
 import errno
 import json
 import os
@@ -347,13 +349,51 @@ def _read_lines_no_follow(path: Path, max_bytes: int) -> list[bytes]:
         os.close(fd)
 
 
-def _write_lines_atomic(path: Path, lines: list[bytes], mode: int = 0o640) -> None:
+RECEIPT_TRANSACTION_XATTR = "user.wcos.receipt_transactions"
+
+
+def _receipt_transactions(path: Path) -> dict[str, str]:
+    """Read commit markers stored atomically with the receipt file."""
+    if not hasattr(os, "getxattr"):
+        return {}
+    try:
+        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return {}
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("receipts path is not a regular file")
+        try:
+            raw = os.getxattr(fd, RECEIPT_TRANSACTION_XATTR)
+        except OSError as exc:
+            if exc.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
+                return {}
+            raise
+    finally:
+        os.close(fd)
+    try:
+        data = json.loads(raw.decode("ascii"))
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError("invalid receipt transaction markers") from exc
+    if not isinstance(data, dict) or any(
+        not isinstance(k, str) or not isinstance(v, str) for k, v in data.items()
+    ):
+        raise ValueError("invalid receipt transaction markers")
+    return data
+
+
+def _write_lines_atomic(path: Path, lines: list[bytes], mode: int = 0o640, *,
+                        transactions: dict[str, str] | None = None,
+                        prepare: Any = None) -> None:
     _reject_system_path(path)
     if path.is_dir():
         raise ValueError(f"refusing to overwrite directory: {path}")
     _assert_writable_dir(path.parent, "receipts_dir")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = b"".join(ln.rstrip(b"\r\n") + b"\n" for ln in lines)
+    if transactions is None:
+        transactions = _receipt_transactions(path)
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-receipts-", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)
     try:
@@ -375,6 +415,28 @@ def _write_lines_atomic(path: Path, lines: list[bytes], mode: int = 0o640) -> No
                 if n <= 0:
                     raise OSError("short write while persisting receipts")
                 written += n
+        if transactions:
+            try:
+                os.setxattr(fd, RECEIPT_TRANSACTION_XATTR,
+                            json.dumps(transactions, sort_keys=True, separators=(",", ":")).encode("ascii"))
+                marked = True
+            except OSError as exc:
+                if exc.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP):
+                    raise
+                marked = False
+        else:
+            marked = False
+        if prepare is not None:
+            st = os.fstat(fd)
+            info: dict[str, Any] = {"marked": marked, "dev": st.st_dev, "ino": st.st_ino}
+            if not marked:
+                try:
+                    previous = os.lstat(path)
+                except FileNotFoundError:
+                    info["previous"] = None
+                else:
+                    info["previous"] = [previous.st_dev, previous.st_ino]
+            prepare(info)
         os.fsync(fd)
         os.close(fd)
         fd = -1
@@ -401,6 +463,28 @@ def _trim_to_cap(lines: list[bytes], max_bytes: int) -> list[bytes]:
     return kept
 
 
+def _serialized_receipts(fn):
+    """Serialize receipt store changes made through this module."""
+    @functools.wraps(fn)
+    def wrapper(path: Path, *args, **kwargs):
+        fd = -1
+        try:
+            parent = Path(path).parent
+            fd = os.open(str(parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                         | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+        except (OSError, TypeError, ValueError):
+            fd = -1
+        try:
+            if fd >= 0:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            return fn(path, *args, **kwargs)
+        finally:
+            if fd >= 0:
+                os.close(fd)
+    return wrapper
+
+
+@_serialized_receipts
 def append_receipt(
     path: Path,
     receipt: dict[str, Any],
@@ -418,6 +502,90 @@ def append_receipt(
     trimmed = _trim_to_cap(lines, max_bytes)
     _write_lines_atomic(path, trimmed)
     return receipt
+
+
+def receipt_batch_applied(path: Path, stream: str, transaction: str, prepared: dict | None) -> bool:
+    _reject_system_path(path)
+    if _receipt_transactions(path).get(stream) == transaction:
+        return True
+    if prepared and not prepared.get("marked"):
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            current = None
+        else:
+            if (st.st_dev, st.st_ino) == (prepared.get("dev"), prepared.get("ino")):
+                return True
+            current = [st.st_dev, st.st_ino]
+        if "previous" in prepared and current != prepared["previous"]:
+            raise ValueError("receipt store changed during recovery; cannot determine whether receipts were written")
+    return False
+
+
+@_serialized_receipts
+def append_receipt_batch(
+    path: Path,
+    receipts: list[dict[str, Any]],
+    *,
+    stream: str,
+    transaction: str,
+    prepare: Any = None,
+) -> tuple[int, int]:
+    """Atomically append a rotated consumer batch and its recovery marker."""
+    encoded: list[bytes] = []
+    failed = 0
+    for receipt in receipts:
+        if validate_receipt(receipt):
+            failed += 1
+            continue
+        data = json.dumps(receipt, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        if len(data) + 1 > DEFAULT_MAX_BYTES:
+            failed += 1
+            continue
+        encoded.append(data)
+    if not encoded:
+        return 0, failed
+    lines = _read_lines_no_follow(path, max_bytes=DEFAULT_MAX_BYTES)
+    lines.extend(encoded)
+    markers = _receipt_transactions(path)
+    markers[stream] = transaction
+    if len(markers) > 64:
+        raise ValueError("too many receipt transaction markers")
+    _write_lines_atomic(path, _trim_to_cap(lines, DEFAULT_MAX_BYTES),
+                        transactions=markers, prepare=prepare)
+    dfd = os.open(str(path.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+    return len(encoded), failed
+
+
+@_serialized_receipts
+def finish_receipt_batch(path: Path, stream: str, transaction: str) -> None:
+    """Remove a completed batch marker without changing receipt contents."""
+    _reject_system_path(path)
+    if not hasattr(os, "getxattr"):
+        return
+    try:
+        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return
+        markers = _receipt_transactions(path)
+        if markers.get(stream) != transaction:
+            return
+        del markers[stream]
+        if markers:
+            os.setxattr(fd, RECEIPT_TRANSACTION_XATTR,
+                        json.dumps(markers, sort_keys=True, separators=(",", ":")).encode("ascii"))
+        else:
+            os.removexattr(fd, RECEIPT_TRANSACTION_XATTR)
+    finally:
+        os.close(fd)
 
 
 def query_receipts(
@@ -452,6 +620,7 @@ def query_receipts(
     return results[: max(0, limit)]
 
 
+@_serialized_receipts
 def prune_receipts(
     path: Path,
     *,
@@ -481,6 +650,7 @@ def prune_receipts(
     return removed
 
 
+@_serialized_receipts
 def clear_receipts(path: Path) -> bool:
     _reject_system_path(path)
     if path.is_symlink():
