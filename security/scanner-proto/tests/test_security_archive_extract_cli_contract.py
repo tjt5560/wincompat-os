@@ -203,7 +203,16 @@ class TestArchiveExtractCliContract(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         old_umask = os.umask(0o077)
         try:
-            with mock.patch.object(hook.subprocess, "run", side_effect=fake):
+            def start(cmd, **kwargs):
+                result = fake(cmd, **kwargs)
+                process = mock.Mock()
+                process.returncode = result.returncode
+                process.stdout = io.StringIO()
+                process.stderr = io.StringIO()
+                process.communicate.return_value = (result.stdout, result.stderr)
+                return process
+
+            with mock.patch.object(hook.subprocess, "Popen", side_effect=start):
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     rc = hook.main(self._args(self.zip, "docs/clean.txt"))
         finally:

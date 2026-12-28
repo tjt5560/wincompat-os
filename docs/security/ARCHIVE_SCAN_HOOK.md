@@ -106,7 +106,7 @@ If the receipt cannot be written, the command prints `archive-scan-hook: receipt
 4. For any other result, show an error and do not open a file.
 5. Remove the private `wcos-arc-*` directory after the application has finished using the clean file.
 
-If the file manager needs to cancel an extraction, send `SIGTERM` to the hook and wait for it to remove the staged file. Do not open any file while the command is still running.
+If the file manager needs to cancel an extraction, send `SIGTERM` to the hook and wait for it to remove the staged file. Do not open any file while the command is still running. On `SIGTERM` or `SIGINT`, the hook stops the scanner and its child processes, removes the staged file, and exits with status 2 without returning a file. The scanner remains in the hook's process group.
 
 ## Installation
 

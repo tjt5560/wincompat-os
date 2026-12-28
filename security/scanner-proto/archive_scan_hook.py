@@ -771,11 +771,22 @@ def _extract_and_scan_member(
     if _is_readonly_dir(stage_path):
         raise OSError(errno.EROFS, f"staging_root is read-only or unwritable: {_scrub_user_path(stage_path)}")
     stage_path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    work_dir = Path(tempfile.mkdtemp(prefix="wcos-arc-", dir=str(stage_path)))
-    _best_effort_chmod(work_dir, 0o700)
+    cancellation = getattr(scanner_fn, "_cancellation", None)
+    if cancellation is not None:
+        cancellation.deferred = True
+    try:
+        work_dir = Path(tempfile.mkdtemp(prefix="wcos-arc-", dir=str(stage_path)))
+        if cancellation is not None:
+            cancellation.staged_dirs.append(work_dir)
+    finally:
+        if cancellation is not None:
+            cancellation.deferred = False
     out_file = work_dir / Path(wanted).name
 
     try:
+        if cancellation is not None:
+            cancellation.check()
+        _best_effort_chmod(work_dir, 0o700)
         data: bytes | None = None
         if compressed_tar:
             # Use the same validated snapshot that was checked by the listing parser.
@@ -993,6 +1004,150 @@ def _reject_json_constant(value: str) -> Any:
     raise ValueError("non-finite number in scanner output")
 
 
+class _ExtractionCancelled(Exception):
+    """Unlike InterruptedError, this exception is not retried by selectors."""
+
+
+class _CliCancellation:
+    def __init__(self) -> None:
+        self.requested = False
+        self.deferred = False
+        self.delivered = False
+        self.signum: int | None = None
+        self.staged_dirs: list[Path] = []
+
+    def handle(self, signum: int, frame: Any) -> None:
+        # Repeated cancellation must not interrupt cleanup.
+        if self.requested:
+            return
+        self.requested = True
+        self.signum = signum
+        if not self.deferred:
+            self._raise()
+
+    def _raise(self) -> None:
+        self.delivered = True
+        if self.signum == signal.SIGINT:
+            raise KeyboardInterrupt
+        raise _ExtractionCancelled("extraction interrupted")
+
+    def check(self) -> None:
+        if self.requested and not self.delivered:
+            self._raise()
+
+
+def _process_stat(pid: int) -> tuple[bytes, int, bytes] | None:
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            fields = fh.read().rsplit(b")", 1)[1].split()
+        return fields[0], int(fields[1]), fields[19]
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _send_process_signal(pid: int, signum: int) -> None:
+    try:
+        os.kill(pid, signum)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _stop_cli_scanner(proc: subprocess.Popen) -> None:
+    """Stop the scanner and its descendants while keeping the caller's process group."""
+    descendants: dict[int, bytes] = {}
+    if proc.returncode is None:
+        _send_process_signal(proc.pid, signal.SIGSTOP)
+        for _ in range(20):
+            parents: dict[int, list[tuple[int, bytes]]] = {}
+            try:
+                names = os.listdir("/proc")
+            except OSError:
+                break
+            for name in names:
+                if name.isdigit():
+                    pid = int(name)
+                    info = _process_stat(pid)
+                    if info is not None:
+                        parents.setdefault(info[1], []).append((pid, info[2]))
+            queue = [proc.pid, *descendants]
+            seen: set[int] = set()
+            added = False
+            while queue:
+                parent = queue.pop()
+                if parent in seen:
+                    continue
+                seen.add(parent)
+                for child, started in parents.get(parent, []):
+                    if child not in descendants:
+                        descendants[child] = started
+                        _send_process_signal(child, signal.SIGSTOP)
+                        added = True
+                    queue.append(child)
+            if not added:
+                break
+
+    for child, started in reversed(list(descendants.items())):
+        info = _process_stat(child)
+        if info is not None and info[2] == started:
+            _send_process_signal(child, signal.SIGKILL)
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        pass
+    proc.wait()
+
+    deadline = time.monotonic() + 1.0
+    for child, started in descendants.items():
+        while True:
+            info = _process_stat(child)
+            if info is None or info[2] != started or info[0] in (b"Z", b"X"):
+                break
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+
+
+def _run_cli_scanner(cmd: list[str], cancellation: _CliCancellation | None = None) -> subprocess.CompletedProcess:
+    proc = None
+    try:
+        # Record the child before delivering a cancellation received during startup.
+        if cancellation is not None:
+            cancellation.deferred = True
+        try:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        finally:
+            if cancellation is not None:
+                cancellation.deferred = False
+        if cancellation is not None:
+            cancellation.check()
+        stdout, stderr = proc.communicate(timeout=SCANNER_TIMEOUT_SECONDS)
+        if cancellation is not None:
+            cancellation.check()
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+    except BaseException:
+        if cancellation is not None:
+            cancellation.deferred = True
+        try:
+            if proc is not None:
+                _stop_cli_scanner(proc)
+        finally:
+            if proc is not None:
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None:
+                        stream.close()
+            if cancellation is not None:
+                cancellation.deferred = False
+        if cancellation is not None:
+            cancellation.check()
+        raise
+    finally:
+        if proc is not None:
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+
+
 def _cli_scanner(args: argparse.Namespace, state: dict[str, Any]) -> Callable[[Path], str]:
     def scan(path: Path) -> str:
         state["verdict"] = "error"
@@ -1016,9 +1171,7 @@ def _cli_scanner(args: argparse.Namespace, state: dict[str, Any]) -> Callable[[P
                 cmd.append("--keys=" + args.keys)
         cmd.extend(["--", absolute])
         try:
-            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
-                                  text=True, encoding="utf-8", timeout=SCANNER_TIMEOUT_SECONDS,
-                                  check=False)
+            proc = _run_cli_scanner(cmd, state.get("cancellation"))
         except subprocess.TimeoutExpired:
             raise ValueError("scanner timed out") from None
 
@@ -1090,7 +1243,8 @@ def _remove_cli_staging(work_dir: Path) -> None:
 
 
 def _run_extract_unrecorded(args: argparse.Namespace) -> int:
-    state: dict[str, Any] = {"verdict": "error"}
+    cancellation = _CliCancellation()
+    state: dict[str, Any] = {"verdict": "error", "cancellation": cancellation}
     staged_dirs: list[Path] = []
     tracking = getattr(args, "_receipt_tracking", None)
     if tracking is not None:
@@ -1102,15 +1256,19 @@ def _run_extract_unrecorded(args: argparse.Namespace) -> int:
         staged_dirs.append(path.parent)
         return scanner(path)
 
-    def terminated(signum: int, frame: Any) -> None:
-        raise InterruptedError("extraction interrupted")
+    tracked_scan._cancellation = cancellation  # type: ignore[attr-defined]
 
     previous = None
+    previous_int = None
     installed = False
+    installed_int = False
     try:
         try:
-            previous = signal.signal(signal.SIGTERM, terminated)
+            previous = signal.signal(signal.SIGTERM, cancellation.handle)
             installed = True
+            if signal.getsignal(signal.SIGINT) == signal.default_int_handler:
+                previous_int = signal.signal(signal.SIGINT, cancellation.handle)
+                installed_int = True
         except ValueError:
             # main() may be called from a non-main thread by an embedding caller.
             pass
@@ -1130,6 +1288,9 @@ def _run_extract_unrecorded(args: argparse.Namespace) -> int:
         )
         if doc.get("verdict") != "clean" or state["verdict"] != "clean":
             raise PermissionError("archive member was not reported clean")
+        cancellation.check()
+        if cancellation.requested:
+            raise _ExtractionCancelled("extraction interrupted")
         doc["extracted_path"] = os.path.abspath(doc["extracted_path"])
         doc["telemetry_enabled"] = False
         output = json.dumps(doc, indent=2, sort_keys=True, allow_nan=False)
@@ -1137,8 +1298,12 @@ def _run_extract_unrecorded(args: argparse.Namespace) -> int:
         sys.stdout.flush()
         return 0
     except (Exception, KeyboardInterrupt) as exc:
+        cancellation.deferred = True
         try:
-            for work_dir in staged_dirs:
+            cleanup_dirs = list(staged_dirs)
+            if cancellation.requested:
+                cleanup_dirs.extend(d for d in cancellation.staged_dirs if d not in cleanup_dirs)
+            for work_dir in cleanup_dirs:
                 _remove_cli_staging(work_dir)
         except OSError as cleanup_exc:
             print(f"archive-scan-hook: {_scrub_user_path(cleanup_exc)}", file=sys.stderr)
@@ -1150,10 +1315,16 @@ def _run_extract_unrecorded(args: argparse.Namespace) -> int:
             code = 3
         else:
             code = 2
-        message = "extraction interrupted" if isinstance(exc, KeyboardInterrupt) else str(exc)
+        if cancellation.requested or isinstance(exc, KeyboardInterrupt):
+            message = "extraction interrupted"
+            code = 2
+        else:
+            message = str(exc)
         print(f"archive-scan-hook: {_scrub_user_path(message)}", file=sys.stderr)
         return code
     finally:
+        if installed_int:
+            signal.signal(signal.SIGINT, previous_int)
         if installed:
             signal.signal(signal.SIGTERM, previous)
 
