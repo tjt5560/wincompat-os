@@ -1600,11 +1600,30 @@ def inspect_ab_driver_readiness(
     cmdline_path = Path(proc_root) / "cmdline"
     cmdline = _read_small_text(cmdline_path)
 
+    boot_permission_denied = False
     if auto and live:
         for cand in (Path("/efi"), Path("/boot/efi")):
-            if os.path.lexists(cand / "loader"):
+            try:
+                os.lstat(cand / "loader")
+            except PermissionError:
+                esp_dir = cand
+                boot_permission_denied = True
+                break
+            except OSError:
+                # Preserve the previous discovery behavior for other errors.
+                if os.path.lexists(cand / "loader"):
+                    esp_dir = cand
+                    break
+            else:
                 esp_dir = cand
                 break
+
+    if boot_permission_denied:
+        return finish(
+            "warn", "unknown",
+            "Boot information is unknown because the current user does not have permission to read the boot partition.",
+            None,
+        )
 
     if esp_dir is None:
         nvidia_running = any(
@@ -1898,7 +1917,32 @@ def inspect_ab_driver_readiness(
             f"Inactive slot {target.upper()} has a verified NVIDIA driver extension matching "
             f"kernel {driver['kernel_release']}.",
         )
-    except (SystemCheckError, ValueError, OSError, RuntimeError, ImportError, SyntaxError, KeyError, TypeError, AttributeError):
+    except (SystemCheckError, ValueError, OSError, RuntimeError, ImportError, SyntaxError, KeyError, TypeError, AttributeError) as exc:
+        denied: BaseException | None = exc
+        seen: set[int] = set()
+        while denied is not None and id(denied) not in seen:
+            seen.add(id(denied))
+            if isinstance(denied, PermissionError) or (
+                isinstance(denied, OSError) and denied.errno in (errno.EACCES, errno.EPERM)
+            ):
+                filename = denied.filename
+                if filename is not None:
+                    denied_path = Path(os.path.abspath(os.fsdecode(filename)))
+                    boot_path = Path(os.path.abspath(esp_dir))
+                    related = denied_path == boot_path or boot_path in denied_path.parents
+                else:
+                    related = str(denied).startswith("refusing unreadable ") and stage in ("boot", "active", "inactive")
+                    if related:
+                        related = str(Path(esp_dir)) + os.sep in str(denied)
+                if related:
+                    result["reason"] = "permission_denied"
+                    return finish(
+                        "warn", "unknown",
+                        "Boot information is unknown because the current user does not have permission to read the boot partition.",
+                        None,
+                    )
+                break
+            denied = denied.__cause__
         if stage in ("inactive", "candidate"):
             return finish(
                 "warn", "blocked",
@@ -2486,6 +2530,7 @@ def run_system_check(
         sysfs_dir=sysfs_root,
         proc_dir=proc_root,
         dev_dir=dev_root,
+        allow_unreadable_esp=True,
     )
 
     hw_sections = hw_report.get("sections") if isinstance(hw_report.get("sections"), dict) else hw_report
@@ -2583,6 +2628,9 @@ def run_system_check(
         },
     }
 
+    boot_section = hw_sections.get("ab_rollback", {}) if isinstance(hw_sections, dict) else {}
+    boot_unreadable = isinstance(boot_section, dict) and boot_section.get("status") == "unknown" and boot_section.get("reason") == "permission_denied"
+
     ab_driver_readiness = inspect_ab_driver_readiness(
         proc_root=proc_root,
         esp_dir=esp_dir,
@@ -2594,6 +2642,16 @@ def run_system_check(
         driver_sha256=ab_driver_sha256,
         new_kernel_abi_sha256=ab_new_kernel_abi_sha256,
     )
+
+    if boot_unreadable or (
+        ab_driver_readiness.get("readiness") == "unknown"
+        and ab_driver_readiness.get("reason") == "permission_denied"
+    ):
+        # The desktop launcher accepts pass, warn and fail for checklist entries.
+        checks["boot_information"] = {
+            "status": "warn",
+            "summary": "Boot information is unknown because the current user does not have permission to read the boot partition.",
+        }
 
     if usb_mounts is None:
         eff_mounts = tuple(Path(p) for p in DEFAULT_USB_MOUNTS)

@@ -391,6 +391,81 @@ def _write_atomic_0600(path: Path, payload: str) -> None:
         raise
 
 
+def _is_boot_permission_error(exc: BaseException, esp_dir: Path) -> bool:
+    """Return True only for permission failures while reading boot partition data."""
+    frames: set[str] = set()
+    tb = exc.__traceback__
+    while tb is not None:
+        frames.add(tb.tb_frame.f_code.co_name)
+        tb = tb.tb_next
+    if "_read_state" in frames or not frames.intersection({"scan_slots", "_read_loader_default"}):
+        return False
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, PermissionError) or (
+            isinstance(current, OSError) and current.errno in (errno.EACCES, errno.EPERM)
+        ):
+            filename = current.filename
+            if filename is None:
+                return True
+            denied = Path(os.path.abspath(os.fsdecode(filename)))
+            base = Path(os.path.abspath(esp_dir))
+            return denied == base or base in denied.parents
+        current = current.__cause__
+    return False
+
+
+def _unknown_boot_status(ab_mod: Any, esp_dir: Path, cmdline: str | None) -> dict[str, Any]:
+    message = "Boot information is unknown because the current user does not have permission to read the boot partition."
+    data: dict[str, Any] = {
+        "schema": ab_mod.SCHEMA_VERSION,
+        "status": "unknown",
+        "reason": "permission_denied",
+        "esp_dir": str(esp_dir),
+        "loader_default": None,
+        "active_slot": None,
+        "previous_slot": None,
+        "slots": {},
+        "rollback_available": None,
+        "rollback_armed": None,
+        "rollback_reason": message,
+        "armed_receipt": None,
+        "safe_mode_entry": None,
+        "user_data_protected": True,
+        "wcos_data_partuuid": ab_mod.WCOS_DATA_PARTUUID,
+        "boot_menu_hint": message,
+    }
+    # Keep boot information that is still readable, including the running slot
+    # identified by the kernel command line.
+    active = None
+    if cmdline:
+        for slot, uuid in ab_mod.SLOT_PARTUUIDS.items():
+            if f"root=PARTUUID={uuid}" in cmdline:
+                active = slot
+                break
+    try:
+        slots, safe_entry = ab_mod.scan_slots(esp_dir)
+    except (ValueError, OSError) as exc:
+        if not _is_boot_permission_error(exc, esp_dir):
+            raise
+    else:
+        from dataclasses import asdict
+        data["slots"] = {k: asdict(v) for k, v in sorted(slots.items())}
+        data["safe_mode_entry"] = safe_entry
+        active = ab_mod.detect_active_slot(slots, cmdline=cmdline)
+    try:
+        data["loader_default"] = ab_mod._read_loader_default(esp_dir)
+    except (ValueError, OSError) as exc:
+        if not _is_boot_permission_error(exc, esp_dir):
+            raise
+    data["active_slot"] = active
+    if active in ("a", "b"):
+        data["previous_slot"] = "b" if active == "a" else "a"
+    return data
+
+
 def collect_hw_report(
     *,
     sysfs_dir: Path = Path("/sys"),
@@ -406,6 +481,7 @@ def collect_hw_report(
     disk_total_gib: float | None = None,
     disk_free_gib: float | None = None,
     extra_redact: list[str] | None = None,
+    allow_unreadable_esp: bool = False,
 ) -> dict[str, Any]:
     hwcheck_mod = _load_sibling_module("wcos-hwcheck.py", "wcos_hwcheck_mod")
     sleep_mod = _load_sibling_module("wcos_sleep_check.py", "wcos_sleep_check_mod")
@@ -429,11 +505,16 @@ def collect_hw_report(
     if effective_cmdline is None:
         cmdline_file = proc_dir / "cmdline"
         effective_cmdline = _read_cmdline_safe(cmdline_file)
-    ab_data = ab_mod.build_status(
-        esp_dir=esp_dir,
-        cmdline=effective_cmdline,
-        state_file=ab_state_file,
-    )
+    try:
+        ab_data = ab_mod.build_status(
+            esp_dir=esp_dir,
+            cmdline=effective_cmdline,
+            state_file=ab_state_file,
+        )
+    except (ValueError, OSError) as exc:
+        if not allow_unreadable_esp or not _is_boot_permission_error(exc, esp_dir):
+            raise
+        ab_data = _unknown_boot_status(ab_mod, esp_dir, effective_cmdline)
 
     fw_path = firmware_manifest
     if fw_path is None:
@@ -467,6 +548,7 @@ def format_summary(report: dict[str, Any]) -> str:
     dp = sec.get("display", {})
     ab = sec.get("ab_rollback", {})
     fw = sec.get("firmware", {})
+    rollback_text = "unknown" if ab.get("status") == "unknown" else ab.get("rollback_available", False)
     return (
         f"WCOS-HW-REPORT: schema={report.get('schema')} offline_only={report.get('offline_only')} "
         f"pii_scrubbed={report.get('pii_scrubbed')} "
@@ -474,7 +556,7 @@ def format_summary(report: dict[str, Any]) -> str:
         f"sleep_status={sl.get('status', 'unknown')} "
         f"displays={dp.get('connected_count', len(dp.get('outputs', [])))} "
         f"ab_active={ab.get('active_slot', 'none')} "
-        f"ab_rollback_available={ab.get('rollback_available', False)} "
+        f"ab_rollback_available={rollback_text} "
         f"firmware_blobs={fw.get('blob_count', 0)}"
     )
 
