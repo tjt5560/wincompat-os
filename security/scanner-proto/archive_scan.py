@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Bounded archive scanning for the WCOS scanner prototype (zip, 7z, cab, uncompressed POSIX tar, gzip, xz).
+"""Bounded archive scanning for the WCOS scanner prototype (zip, 7z, cab, uncompressed POSIX tar, gzip, xz, bzip2).
 
 Everything is decompressed in memory only. Nothing from an archive is ever written to disk and no
 member name is ever used as a filesystem path, so path traversal and symlink tricks have nothing
@@ -143,6 +143,7 @@ class Ctx:
     tar_active_memory: int = 0
     gzip_header_bytes: int = 0
     xz_header_bytes: int = 0
+    bzip2_header_bytes: int = 0
 
     def tick(self):
         if time.monotonic() > self.deadline:
@@ -182,6 +183,11 @@ def detect_format(data: bytes) -> str | None:
         return "gzip"
     if data[:6] == b"\xfd7zXZ\x00":
         return "xz"
+    if data[:3] == b"BZh":
+        if len(data) == 3 or ord("1") <= data[3] <= ord("9"):
+            return "bzip2"
+        if data[4:10] in (b"\x31\x41\x59\x26\x53\x59", b"\x17\x72\x45\x38\x50\x90"):
+            return "bzip2"
     return None
 
 
@@ -490,7 +496,7 @@ def _walk(ctx: Ctx, data: bytes, prefix: str, depth: int, fmt: str | None = None
     fmt = fmt or detect_format(data)
     ctx.formats.add(fmt)
     ctx.deepest = max(ctx.deepest, depth)
-    reader = {"zip": _zip_members, "7z": _7z_members, "cab": _cab_members, "tar": _tar_members, "gzip": _gzip_members, "xz": _xz_members}[fmt]
+    reader = {"zip": _zip_members, "7z": _7z_members, "cab": _cab_members, "tar": _tar_members, "gzip": _gzip_members, "xz": _xz_members, "bzip2": _bzip2_members}[fmt]
     try:
         for name, blob in reader(ctx, data):
             _member(ctx, prefix + name, blob, depth)
@@ -2206,5 +2212,98 @@ def _xz_members(ctx: Ctx, data: bytes):
     ctx.tar_active_memory += len(blob)
     try:
         yield "(xz data)", blob
+    finally:
+        ctx.tar_active_memory -= len(blob)
+
+
+# --------------------------------------------------------------------------- bzip2
+
+def _bzip2_members(ctx: Ctx, data: bytes):
+    """Decompress concatenated bzip2 streams as one logical stream, entirely in memory."""
+    lim = ctx.limits
+    out = bytearray()
+    pos = 0
+    compressed = 0
+
+    try:
+        while pos < len(data):
+            ctx.tick()
+            if pos and data[pos:pos + 3] != b"BZh":
+                ctx.problem("corrupt", "bzip2: unexpected trailing data")
+                for at in range(pos, len(data), CHUNK):
+                    ctx.tick()
+                    _tar_scan_extra(ctx, data[at:min(len(data), at + CHUNK)], UNLISTED)
+                break
+
+            ctx.add_member()
+            stream_start = pos
+            if len(data) - pos < 4:
+                raise ArchiveProblem("corrupt", "bzip2: truncated header")
+            if data[pos:pos + 3] != b"BZh":
+                raise ArchiveProblem("corrupt", "bzip2: invalid header")
+            if data[pos + 3] < ord("1") or data[pos + 3] > ord("9"):
+                raise ArchiveProblem("corrupt", "bzip2: invalid block size")
+            level = data[pos + 3] - ord("0")
+            ctx.bzip2_header_bytes += 4
+            if ctx.bzip2_header_bytes > lim.max_header_bytes:
+                raise ArchiveProblem("limit_memory", "bzip2 headers exceed the header size limit", True)
+
+            # libbz2 decompression uses about 100 KB plus 400 KB per block-size level.
+            decoder_memory = level * 400 * 1024 + 256 * 1024
+            if ctx.tar_active_memory + len(out) + decoder_memory > lim.max_dict_size:
+                raise ArchiveProblem("limit_memory", "bzip2 decoder exceeds memory limit", True)
+
+            dec = bz2.BZ2Decompressor()
+            while not dec.eof:
+                ctx.tick()
+                inp = b""
+                if dec.needs_input:
+                    if pos >= len(data):
+                        raise ArchiveProblem("corrupt", "bzip2: truncated data")
+                    inp = data[pos:pos + CHUNK]
+                    pos += len(inp)
+
+                remaining = min(
+                    lim.max_member_size - len(out),
+                    lim.max_total_expanded - ctx.expanded,
+                    lim.max_dict_size - ctx.tar_active_memory - decoder_memory - len(out),
+                )
+                try:
+                    chunk = dec.decompress(inp, max_length=min(CHUNK, max(0, remaining) + 1))
+                except (OSError, EOFError, ValueError) as e:
+                    raise ArchiveProblem("corrupt", f"bzip2: corrupt data: {e}") from None
+                except MemoryError:
+                    raise ArchiveProblem("limit_memory", "bzip2 decoder ran out of memory", True) from None
+
+                if chunk:
+                    if len(out) + len(chunk) > lim.max_member_size:
+                        raise ArchiveProblem("limit_member",
+                                             f"bzip2 data larger than {lim.max_member_size} bytes", True)
+                    if ctx.tar_active_memory + decoder_memory + len(out) + len(chunk) > lim.max_dict_size:
+                        raise ArchiveProblem("limit_memory", "bzip2 data exceeds memory limit", True)
+                    ctx.charge(len(chunk))
+                    out.extend(chunk)
+                    ratio_check(ctx, len(out), len(data), "bzip2 data")
+
+            pos -= len(dec.unused_data)
+            if pos <= stream_start:
+                raise ArchiveProblem("corrupt", "bzip2: stream made no progress")
+            compressed += pos - stream_start
+            ratio_check(ctx, len(out), compressed, "bzip2 data")
+            del dec
+    except ArchiveProblem as e:
+        if e.fatal:
+            raise
+        ctx.problem(e.code, e.reason)
+        if not out:
+            return
+    except MemoryError:
+        raise ArchiveProblem("limit_memory", "bzip2 decoder ran out of memory", True) from None
+
+    blob = bytes(out)
+    del out
+    ctx.tar_active_memory += len(blob)
+    try:
+        yield "(bzip2 data)", blob
     finally:
         ctx.tar_active_memory -= len(blob)
