@@ -69,6 +69,7 @@ static const char *g_cmdline = "";
 #define WIN32_HMOD_CRYPT32 ((HANDLE)0x43)
 #define WIN32_HMOD_UXTHEME ((HANDLE)0x44)
 #define WIN32_HMOD_DWMAPI ((HANDLE)0x45)
+#define WIN32_HMOD_IMM32 ((HANDLE)0x46)
 
 typedef struct {
     DWORD dwLowDateTime;
@@ -326,6 +327,7 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
     if (strcasecmp(name, "crypt32.dll") == 0 || strcasecmp(name, "crypt32") == 0) return WIN32_HMOD_CRYPT32;
     if (strcasecmp(name, "uxtheme.dll") == 0 || strcasecmp(name, "uxtheme") == 0) return WIN32_HMOD_UXTHEME;
     if (strcasecmp(name, "dwmapi.dll") == 0 || strcasecmp(name, "dwmapi") == 0) return WIN32_HMOD_DWMAPI;
+    if (strcasecmp(name, "imm32.dll") == 0 || strcasecmp(name, "imm32") == 0) return WIN32_HMOD_IMM32;
     g_last_error = ERROR_MOD_NOT_FOUND;
     return NULL;
 }
@@ -375,6 +377,7 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
     else if (hModule == WIN32_HMOD_CRYPT32) dll = "crypt32.dll";
     else if (hModule == WIN32_HMOD_UXTHEME) dll = "uxtheme.dll";
     else if (hModule == WIN32_HMOD_DWMAPI) dll = "dwmapi.dll";
+    else if (hModule == WIN32_HMOD_IMM32) dll = "imm32.dll";
     else {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -4842,6 +4845,63 @@ static WINAPI int32_t fc_DwmSetWindowAttribute(void * a0, uint32_t a1, const voi
     return (int32_t)0x80004001U;
 }
 
+/* Unavailable input method calls. No caller memory is read, changed, or freed. */
+static WINAPI int fc_ImmAssociateContextEx(void * a0, void * a1, uint32_t a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI void * fc_ImmGetContext(void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return NULL;
+}
+
+static WINAPI int fc_ImmGetConversionStatus(void * a0, void * a1, void * a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI uint32_t fc_ImmGetVirtualKey(void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_ImmIsIME(void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_ImmReleaseContext(void * a0, void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_ImmSetConversionStatus(void * a0, uint32_t a1, uint32_t a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_ImmSetOpenStatus(void * a0, int a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return 0;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -5111,6 +5171,14 @@ static const export_entry exports[] = {
     {"dwmapi.dll", "DwmGetWindowAttribute", (void *)fc_DwmGetWindowAttribute},
     {"dwmapi.dll", "DwmIsCompositionEnabled", (void *)fc_DwmIsCompositionEnabled},
     {"dwmapi.dll", "DwmSetWindowAttribute", (void *)fc_DwmSetWindowAttribute},
+    {"imm32.dll", "ImmAssociateContextEx", (void *)fc_ImmAssociateContextEx},
+    {"imm32.dll", "ImmGetContext", (void *)fc_ImmGetContext},
+    {"imm32.dll", "ImmGetConversionStatus", (void *)fc_ImmGetConversionStatus},
+    {"imm32.dll", "ImmGetVirtualKey", (void *)fc_ImmGetVirtualKey},
+    {"imm32.dll", "ImmIsIME", (void *)fc_ImmIsIME},
+    {"imm32.dll", "ImmReleaseContext", (void *)fc_ImmReleaseContext},
+    {"imm32.dll", "ImmSetConversionStatus", (void *)fc_ImmSetConversionStatus},
+    {"imm32.dll", "ImmSetOpenStatus", (void *)fc_ImmSetOpenStatus},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)
