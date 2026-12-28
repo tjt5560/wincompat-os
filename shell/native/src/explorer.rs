@@ -3435,6 +3435,13 @@ impl Explorer {
             self.compressed_archive_browser(&row.path);
             return;
         }
+        if !row.is_dir
+            && !self.in_trash()
+            && wcos_shell::files_tabs_archive::is_supported_archive(&row.path)
+        {
+            self.archive_preview_row(row);
+            return;
+        }
         if is_windows_program_path(&row.path) {
             self.open_windows(row.path.clone(), row.name.clone(), false);
             return;
@@ -3829,8 +3836,6 @@ impl Explorer {
     }
 
     fn archive_preview_selection(self: &Rc<Self>) {
-        use wcos_shell::files_tabs_archive::{ArchiveExtractPreview, ARCHIVE_PREVIEW_ENV};
-
         if self.in_trash() {
             return;
         }
@@ -3843,6 +3848,12 @@ impl Explorer {
             self.say("Select one archive to preview extraction.");
             return;
         }
+        self.archive_preview_row(row);
+    }
+
+    fn archive_preview_row(self: &Rc<Self>, row: &Row) {
+        use wcos_shell::files_tabs_archive::{ArchiveExtractPreview, ARCHIVE_PREVIEW_ENV};
+
         let input = std::env::var_os(ARCHIVE_PREVIEW_ENV);
         if input.is_none()
             && (wcos_shell::files_tabs_archive::archive_extract::is_compressed_tar(&row.path)
