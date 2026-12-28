@@ -24,7 +24,7 @@ Consumers must ignore unknown fields.
 | `sha256` | string or null | hash of the whole file |
 | `size`, `ms`, `pe` | | as before (`pe` only for PE files) |
 | `reason`, `reason_code` | string | for `unscannable`, `skipped`, `error`: human text and (unscannable only) the stable code |
-| `archive` | object | present only for zip/7z/cab/uncompressed POSIX tar and files with one inside: `format`, `embedded` (how many archives were found behind other data; absent if the file itself is one), `members` (scanned), `expanded_bytes`, `max_depth`, and `problems` (array of `{"code", "reason", "member"?}`) when something could not be inspected |
+| `archive` | object | present only for zip/7z/cab/uncompressed POSIX tar/gzip and files with one inside: `format`, `embedded` (how many archives were found behind other data; absent if the file itself is one), `members` (scanned), `expanded_bytes`, `max_depth`, and `problems` (array of `{"code", "reason", "member"?}`) when something could not be inspected |
 | `not_inspected` | array | only with `clean`, and never empty: packed contents we recognised but can't open, each once: `nsis`, `inno`, `msi`, `upx`, `tar`, `rar`, `iso`, `gzip`, `xz`, `zstd` (see [DN-0004](../../docs/design-notes/DN-0004-contents-not-inspected.md)) |
 | `quarantined_as`, `quarantine_error` | string | with `--quarantine` |
 

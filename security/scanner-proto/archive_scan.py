@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Bounded archive scanning for the WCOS scanner prototype (zip, 7z, cab, uncompressed POSIX tar).
+"""Bounded archive scanning for the WCOS scanner prototype (zip, 7z, cab, uncompressed POSIX tar, gzip).
 
 Everything is decompressed in memory only. Nothing from an archive is ever written to disk and no
 member name is ever used as a filesystem path, so path traversal and symlink tricks have nothing
@@ -141,6 +141,7 @@ class Ctx:
     not_inspected: set = field(default_factory=set)
     tar_header_bytes: int = 0
     tar_active_memory: int = 0
+    gzip_header_bytes: int = 0
 
     def tick(self):
         if time.monotonic() > self.deadline:
@@ -176,6 +177,8 @@ def detect_format(data: bytes) -> str | None:
         return "cab"
     if _is_posix_tar(data):
         return "tar"
+    if data[:3] == b"\x1f\x8b\x08":
+        return "gzip"
     return None
 
 
@@ -484,7 +487,7 @@ def _walk(ctx: Ctx, data: bytes, prefix: str, depth: int, fmt: str | None = None
     fmt = fmt or detect_format(data)
     ctx.formats.add(fmt)
     ctx.deepest = max(ctx.deepest, depth)
-    reader = {"zip": _zip_members, "7z": _7z_members, "cab": _cab_members, "tar": _tar_members}[fmt]
+    reader = {"zip": _zip_members, "7z": _7z_members, "cab": _cab_members, "tar": _tar_members, "gzip": _gzip_members}[fmt]
     try:
         for name, blob in reader(ctx, data):
             _member(ctx, prefix + name, blob, depth)
@@ -519,6 +522,8 @@ def _member(ctx: Ctx, path: str, blob: bytes, depth: int):
     own = detect_format(blob) is not None
     if _is_posix_tar(blob) and detect_format(blob) == "tar":
         unopened.discard("tar")
+    if detect_format(blob) == "gzip":
+        unopened.discard("gzip")
     ctx.not_inspected |= unopened
     found, loose = ([], False) if own else find_embedded(blob, ctx.tick)
     if own or found or loose:
@@ -1815,3 +1820,146 @@ def _tar_members(ctx: Ctx, data: bytes):
         elif regular:
             yield name, b""
         pos = start + padded
+
+
+# --------------------------------------------------------------------------- gzip
+
+def _gzip_header_metadata(ctx: Ctx, data: bytes, pos: int) -> list[bytes]:
+    """Validate and return optional gzip header fields without using them as paths."""
+    if pos + 10 > len(data):
+        raise ArchiveProblem("corrupt", "gzip: truncated header")
+    if data[pos:pos + 2] != b"\x1f\x8b":
+        raise ArchiveProblem("corrupt", "gzip: invalid header")
+    if data[pos + 2] != 8:
+        raise ArchiveProblem("unsupported", "gzip: unsupported compression method")
+    flags = data[pos + 3]
+    if flags & 0xE0:
+        raise ArchiveProblem("corrupt", "gzip: reserved header flags are set")
+    at = pos + 10
+    fields: list[bytes] = []
+    limit = ctx.limits.max_header_bytes
+
+    def check(end: int):
+        if end - pos > limit:
+            raise ArchiveProblem("limit_memory", "gzip header exceeds the header size limit", True)
+
+    if flags & 0x04:
+        if at + 2 > len(data):
+            raise ArchiveProblem("corrupt", "gzip: truncated extra field")
+        size = struct.unpack_from("<H", data, at)[0]
+        at += 2
+        if at + size > len(data):
+            raise ArchiveProblem("corrupt", "gzip: truncated extra field")
+        check(at + size)
+        fields.append(data[at:at + size])
+        at += size
+    for flag in (0x08, 0x10):
+        if flags & flag:
+            end = data.find(b"\x00", at, min(len(data), pos + limit))
+            if end < 0:
+                if len(data) >= pos + limit:
+                    raise ArchiveProblem("limit_memory", "gzip header exceeds the header size limit", True)
+                raise ArchiveProblem("corrupt", "gzip: truncated header text")
+            fields.append(data[at:end])
+            at = end + 1
+    if flags & 0x02:
+        if at + 2 > len(data):
+            raise ArchiveProblem("corrupt", "gzip: truncated header checksum")
+        expected = struct.unpack_from("<H", data, at)[0]
+        if (zlib.crc32(data[pos:at]) & 0xFFFF) != expected:
+            raise ArchiveProblem("corrupt", "gzip: header checksum mismatch")
+        at += 2
+    check(at)
+    ctx.gzip_header_bytes += at - pos
+    if ctx.gzip_header_bytes > limit:
+        raise ArchiveProblem("limit_memory", "gzip headers exceed the header size limit", True)
+    return fields
+
+
+def _gzip_members(ctx: Ctx, data: bytes):
+    """Decompress concatenated gzip members as one logical stream, entirely in memory."""
+    lim = ctx.limits
+    name = "(gzip data)"
+    out = bytearray()
+    pos = 0
+    compressed = 0
+    window = 32 * 1024
+
+    if ctx.tar_active_memory + window > lim.max_dict_size:
+        raise ArchiveProblem("limit_memory", "gzip decompression window exceeds memory limit", True)
+
+    try:
+        while pos < len(data):
+            ctx.tick()
+            if pos and data[pos:pos + 2] != b"\x1f\x8b":
+                ctx.problem("corrupt", "gzip: unexpected trailing data")
+                for at in range(pos, len(data), CHUNK):
+                    ctx.tick()
+                    _tar_scan_extra(ctx, data[at:min(len(data), at + CHUNK)], UNLISTED)
+                break
+
+            ctx.add_member()
+            member_start = pos
+            for field_data in _gzip_header_metadata(ctx, data, pos):
+                if field_data:
+                    _tar_scan_extra(ctx, field_data, UNLISTED)
+
+            dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            tail = b""
+            while not dec.eof:
+                ctx.tick()
+                if tail:
+                    inp = tail
+                elif pos < len(data):
+                    inp = data[pos:pos + CHUNK]
+                    pos += len(inp)
+                else:
+                    inp = b""
+
+                remaining = min(
+                    lim.max_member_size - len(out),
+                    lim.max_total_expanded - ctx.expanded,
+                    lim.max_dict_size - ctx.tar_active_memory - window - len(out),
+                )
+                max_length = min(CHUNK, max(0, remaining) + 1)
+                try:
+                    chunk = dec.decompress(inp, max_length)
+                except zlib.error as e:
+                    raise ArchiveProblem("corrupt", f"gzip: {e}") from None
+                tail = dec.unconsumed_tail
+
+                if chunk:
+                    if len(out) + len(chunk) > lim.max_member_size:
+                        raise ArchiveProblem("limit_member",
+                                             f"gzip data larger than {lim.max_member_size} bytes", True)
+                    if ctx.tar_active_memory + window + len(out) + len(chunk) > lim.max_dict_size:
+                        raise ArchiveProblem("limit_memory", "gzip data exceeds memory limit", True)
+                    ctx.charge(len(chunk))
+                    out.extend(chunk)
+                    # The whole input is an upper bound on compressed bytes. Check the
+                    # exact compressed size when each member finishes.
+                    ratio_check(ctx, len(out), len(data), "gzip data")
+
+                if not inp and not chunk and not tail and not dec.eof:
+                    raise ArchiveProblem("corrupt", "gzip: truncated data")
+
+            pos -= len(dec.unused_data)
+            if pos <= member_start:
+                raise ArchiveProblem("corrupt", "gzip: member made no progress")
+            compressed += pos - member_start
+            ratio_check(ctx, len(out), compressed, "gzip data")
+            del dec
+    except ArchiveProblem as e:
+        if e.fatal:
+            raise
+        ctx.problem(e.code, e.reason)
+        if not out:
+            return
+
+    blob = bytes(out)
+    del out
+    ctx.tar_active_memory += len(blob) + window
+    try:
+        yield name, blob
+    finally:
+        ctx.tar_active_memory -= len(blob) + window

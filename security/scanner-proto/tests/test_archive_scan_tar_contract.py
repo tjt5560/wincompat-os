@@ -221,14 +221,18 @@ class TestArchiveScanTarContract(unittest.TestCase):
         self.assertEqual(scan(tar([("link", b"", tarfile.SYMTYPE)]))["verdict"], "unscannable")
 
         compressed = gzip.compress(clean)
-        self.assertIsNone(ascan.scan_archive(compressed, lambda b: []))
-        self.assertEqual(scan(compressed).get("not_inspected"), ["gzip"])
+        result = ascan.scan_archive(compressed, lambda b: [])
+        self.assertEqual(result["format"], "gzip")
+        self.assertEqual(result["problems"], [])
+        self.assertEqual(scan(compressed)["verdict"], "clean")
+        self.assertNotIn("not_inspected", scan(compressed))
 
         gnu = tar([("a", b"hello")], fmt=tarfile.GNU_FORMAT)
         self.assertIsNone(ascan.scan_archive(gnu, lambda b: []))
         self.assertEqual(scan(gnu).get("not_inspected"), ["tar"])
-        nested = self.scan(tar([("legacy.tar", gnu), ("compressed.gz", compressed)]))
-        self.assertEqual(nested["not_inspected"], {"tar", "gzip"})
+        import lzma
+        nested = self.scan(tar([("legacy.tar", gnu), ("compressed.xz", lzma.compress(clean))]))
+        self.assertEqual(nested["not_inspected"], {"tar", "xz"})
 
 
 if __name__ == "__main__":
