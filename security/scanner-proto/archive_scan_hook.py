@@ -1473,6 +1473,226 @@ def extract_and_scan_member(
     return doc
 
 
+def _batch_digest(path: Path, check: Callable[[], None]) -> tuple[int, str]:
+    fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0))
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("staged file changed during scanning")
+        digest = hashlib.sha256()
+        size = 0
+        while True:
+            check()
+            chunk = f.read(_LISTING_CHUNK)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > MAX_MEMBER_BYTES:
+                raise ValueError("extracted member exceeds MAX_MEMBER_BYTES")
+            digest.update(chunk)
+        return size, digest.hexdigest()
+
+
+def extract_and_scan_members(
+    archive_path: str | Path,
+    member_names: list[str] | tuple[str, ...],
+    *,
+    staging_root: str | Path,
+    scanner_fn: Callable[[Path], str],
+) -> dict[str, Any]:
+    """Extract selected members into one private tree only if every member is clean."""
+    if not callable(scanner_fn):
+        raise TypeError("scanner_fn must be callable")
+    if not isinstance(member_names, (list, tuple)) or not member_names:
+        raise ValueError("select at least one archive member")
+    if len(member_names) > MAX_ENTRIES:
+        raise ValueError(f"selection exceeds {MAX_ENTRIES} entries")
+    names: list[str] = []
+    selected: set[str] = set()
+    for member in member_names:
+        name = validate_member_name(member)
+        if name == ".":
+            raise ValueError("invalid archive member name")
+        if name in selected:
+            raise ValueError(f"duplicate selected archive member: {_scrub_user_path(name)!r}")
+        selected.add(name)
+        names.append(name)
+    for name in names:
+        parts = name.split("/")
+        for i in range(1, len(parts)):
+            if "/".join(parts[:i]) in selected:
+                raise ValueError(f"conflicting selected archive member: {_scrub_user_path(name)!r}")
+
+    arc_path = _parse_cli_path(archive_path)
+    stage_path = _parse_cli_path(staging_root)
+    _reject_system_path(stage_path)
+    if stage_path.is_symlink() or stage_path.parent.is_symlink():
+        raise ValueError(f"refusing symlinked staging_root: {_scrub_user_path(stage_path)}")
+    if os.path.lexists(str(stage_path)) and not stat.S_ISDIR(os.lstat(str(stage_path)).st_mode):
+        raise ValueError(f"staging_root must be a directory: {_scrub_user_path(stage_path)}")
+    if _is_readonly_dir(stage_path):
+        raise OSError(errno.EROFS, f"staging_root is read-only or unwritable: {_scrub_user_path(stage_path)}")
+
+    cancellation = getattr(scanner_fn, "_cancellation", None)
+    tracked = getattr(scanner_fn, "_batch_dirs", None)
+
+    def check() -> None:
+        if cancellation is not None:
+            cancellation.check()
+            if cancellation.requested:
+                raise _ExtractionCancelled("extraction interrupted")
+
+    def verify(path: Path, doc: dict[str, Any]) -> None:
+        if _batch_digest(path, check) != (doc["byte_size"], doc["sha256"]):
+            raise ValueError("staged file changed during scanning")
+
+    def scan(path: Path) -> str:
+        check()
+        before = _batch_digest(path, check)
+        verdict = scanner_fn(path)
+        check()
+        if not isinstance(verdict, str) or verdict != "clean":
+            raise PermissionError(f"archive member blocked by scanner verdict: {verdict!r}")
+        if _batch_digest(path, check) != before:
+            raise ValueError("staged file changed during scanning")
+        if os.listdir(path.parent) != [path.name]:
+            raise ValueError("unexpected files remain in the staging directory")
+        return verdict
+
+    scan._cancellation = cancellation  # type: ignore[attr-defined]
+
+    # Validate the input before creating any staging directory.
+    _check_archive_path(arc_path)
+    batch: Path | None = None
+    try:
+        check()
+        stage_path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if cancellation is not None:
+            cancellation.deferred = True
+        try:
+            batch = Path(tempfile.mkdtemp(prefix="wcos-arc-", dir=str(stage_path)))
+            if cancellation is not None:
+                cancellation.staged_dirs.append(batch)
+            if tracked is not None:
+                tracked.insert(0, batch)
+        finally:
+            if cancellation is not None:
+                cancellation.deferred = False
+        check()
+        _best_effort_chmod(batch, 0o700)
+
+        tops = {name.split("/")[0].casefold() for name in names}
+        private_name = ".wcos-batch-private"
+        while private_name.casefold() in tops:
+            private_name += "_"
+        private = batch / private_name
+        private.mkdir(mode=0o700)
+        source_dir = private / "source"
+        source_dir.mkdir(mode=0o700)
+        scan_dir = private / "scan"
+        scan_dir.mkdir(mode=0o700)
+
+        # Every member is read from the same private copy of the archive.
+        snapshot = source_dir / arc_path.name
+        _, src = _open_regular_archive(arc_path)
+        with src:
+            before_st = os.fstat(src.fileno())
+            fd = os.open(str(snapshot), os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                         | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o600)
+            with os.fdopen(fd, "wb") as dst:
+                copied = 0
+                while True:
+                    check()
+                    chunk = src.read(_LISTING_CHUNK)
+                    if not chunk:
+                        break
+                    copied += len(chunk)
+                    if copied > MAX_ARCHIVE_BYTES:
+                        raise ValueError(f"archive exceeds {MAX_ARCHIVE_BYTES} bytes")
+                    dst.write(chunk)
+            after_st = os.fstat(src.fileno())
+        if (before_st.st_size, before_st.st_mtime_ns, before_st.st_ctime_ns) != (
+                after_st.st_size, after_st.st_mtime_ns, after_st.st_ctime_ns) or copied != before_st.st_size:
+            raise ValueError("archive changed while preparing extraction")
+
+        report = list_archive_readonly(snapshot)
+        check()
+        available: dict[str, list[dict[str, Any]]] = {}
+        for entry in report["entries"]:
+            available.setdefault(entry["name"], []).append(entry)
+        declared = 0
+        for name in names:
+            matches = available.get(name, [])
+            if not matches:
+                raise KeyError(f"member not found: {name}")
+            if len(matches) != 1:
+                raise ValueError(f"ambiguous archive member: {_scrub_user_path(name)!r}")
+            declared += matches[0]["size"]
+            if declared > MAX_TOTAL_UNCOMPRESSED:
+                raise ValueError("selected members exceed total uncompressed size cap")
+
+        results: list[dict[str, Any]] = []
+        total = 0
+        for member, name in zip(member_names, names):
+            check()
+            doc = _extract_and_scan_member(
+                snapshot, member, staging_root=scan_dir, scanner_fn=scan)
+            check()
+            if doc.get("verdict") != "clean" or doc.get("member") != name:
+                raise PermissionError("archive member was not reported clean")
+            total += doc["byte_size"]
+            if total > MAX_TOTAL_UNCOMPRESSED:
+                raise ValueError("selected members exceed total uncompressed size cap")
+            results.append(doc)
+
+        # No selected file is arranged for return until every scan is clean.
+        for doc in results:
+            check()
+            source = Path(doc["extracted_path"])
+            verify(source, doc)
+            parts = doc["member"].split("/")
+            parent = batch
+            for part in parts[:-1]:
+                parent = parent / part
+                if os.path.lexists(str(parent)):
+                    if not stat.S_ISDIR(os.lstat(str(parent)).st_mode):
+                        raise ValueError("staging directory changed during extraction")
+                else:
+                    parent.mkdir(mode=0o700)
+                    _best_effort_chmod(parent, 0o700)
+            dest = parent / parts[-1]
+            if os.path.lexists(str(dest)):
+                raise FileExistsError(errno.EEXIST, "staged member already exists")
+            os.rename(str(source), str(dest))
+            doc["extracted_path"] = str(dest)
+
+        _remove_cli_staging(private)
+        for doc in results:
+            check()
+            verify(Path(doc["extracted_path"]), doc)
+        check()
+        return {
+            "schema": SCHEMA_ID,
+            "verdict": "clean",
+            "extracted_dir": str(batch),
+            "members": results,
+            "total_bytes": total,
+        }
+    except BaseException:
+        if cancellation is not None:
+            cancellation.deferred = True
+        try:
+            if batch is not None:
+                _remove_cli_staging(batch)
+        finally:
+            if cancellation is not None:
+                cancellation.deferred = False
+        if cancellation is not None:
+            cancellation.check()
+        raise
+
+
 SCANNER_TIMEOUT_SECONDS = 120
 INSTALLED_HOOK_DIR = Path("/usr/libexec/wcos")
 INSTALLED_SCANNER = Path("/usr/lib/wcos/security/wcos_scan.py")
@@ -1776,18 +1996,37 @@ def _run_extract_unrecorded(args: argparse.Namespace) -> int:
             value = getattr(args, label)
             if value is not None:
                 _parse_cli_path(value)
-        doc = extract_and_scan_member(
-            _parse_cli_path(args.archive),
-            args.member,
-            staging_root=_parse_cli_path(args.staging_root),
-            scanner_fn=tracked_scan,
-        )
+        batch = getattr(args, "cmd", None) == "extract-many"
+        if batch:
+            def batch_scan(path: Path) -> str:
+                return scanner(path)
+
+            batch_scan._cancellation = cancellation  # type: ignore[attr-defined]
+            batch_scan._batch_dirs = staged_dirs  # type: ignore[attr-defined]
+            doc = extract_and_scan_members(
+                _parse_cli_path(args.archive),
+                args.members,
+                staging_root=_parse_cli_path(args.staging_root),
+                scanner_fn=batch_scan,
+            )
+        else:
+            doc = extract_and_scan_member(
+                _parse_cli_path(args.archive),
+                args.member,
+                staging_root=_parse_cli_path(args.staging_root),
+                scanner_fn=tracked_scan,
+            )
         if doc.get("verdict") != "clean" or state["verdict"] != "clean":
             raise PermissionError("archive member was not reported clean")
         cancellation.check()
         if cancellation.requested:
             raise _ExtractionCancelled("extraction interrupted")
-        doc["extracted_path"] = os.path.abspath(doc["extracted_path"])
+        if batch:
+            doc["extracted_dir"] = os.path.abspath(doc["extracted_dir"])
+            for item in doc["members"]:
+                item["extracted_path"] = os.path.abspath(item["extracted_path"])
+        else:
+            doc["extracted_path"] = os.path.abspath(doc["extracted_path"])
         doc["telemetry_enabled"] = False
         output = json.dumps(doc, indent=2, sort_keys=True, allow_nan=False)
         sys.stdout.write(output + "\n")
@@ -1873,9 +2112,20 @@ def main(argv: list[str] | None = None) -> int:
     p_ex.add_argument("--receipts-store", metavar="PATH", default=None,
                       help="write an optional redacted receipt to this absolute path (host-only; disabled by default)")
 
+    p_many = sub.add_parser(
+        "extract-many",
+        help="Extract selected members with their folders only if every offline scan is clean.")
+    p_many.add_argument("archive", type=str)
+    p_many.add_argument("members", nargs="+", metavar="member", help="member names as listed by inspect")
+    p_many.add_argument("--staging-root", required=True, help="directory in which to create a private staging directory")
+    p_many.add_argument("--rules", action="append", help="YARA rule file or directory (repeatable)")
+    p_many.add_argument("--hashes", help="SHA-256 block list (JSON)")
+    p_many.add_argument("--definitions", metavar="STORE", help="use the active signed definition set in STORE")
+    p_many.add_argument("--keys", help="trusted definition-signing keys (with --definitions)")
+
     os.umask(0o077)
     args = parser.parse_args(argv)
-    if args.cmd == "extract":
+    if args.cmd in ("extract", "extract-many"):
         return _run_extract(args)
     if args.cmd == "inspect":
         try:
