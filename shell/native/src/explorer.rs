@@ -2920,7 +2920,8 @@ impl Explorer {
     fn open_file(self: &Rc<Self>, row: &Row) {
         if !row.is_dir
             && !self.in_trash()
-            && wcos_shell::files_tabs_archive::archive_extract::is_compressed_tar(&row.path)
+            && (wcos_shell::files_tabs_archive::archive_extract::is_compressed_tar(&row.path)
+                || wcos_shell::files_tabs_archive::archive_extract::is_7z_archive(&row.path))
         {
             self.compressed_archive_browser(&row.path);
             return;
@@ -3335,7 +3336,8 @@ impl Explorer {
         }
         let input = std::env::var_os(ARCHIVE_PREVIEW_ENV);
         if input.is_none()
-            && wcos_shell::files_tabs_archive::archive_extract::is_compressed_tar(&row.path)
+            && (wcos_shell::files_tabs_archive::archive_extract::is_compressed_tar(&row.path)
+                || wcos_shell::files_tabs_archive::archive_extract::is_7z_archive(&row.path))
         {
             self.compressed_archive_browser(&row.path);
             return;

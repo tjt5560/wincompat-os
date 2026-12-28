@@ -617,6 +617,11 @@ fn execute(request: &Request, shared: &Shared) -> Result<ArchiveScanState, Strin
             let detail = String::from_utf8_lossy(&err.bytes);
             let detail = detail.trim();
             if status.code() != Some(0) && !detail.is_empty() {
+                if is_7z_archive(&request.archive) {
+                    if let Some(message) = seven_zip_error(detail) {
+                        return Err(message);
+                    }
+                }
                 Err(format!(
                     "{reason}: {}",
                     crate::text::clean(&preview_display(detail), 300)
@@ -1263,6 +1268,52 @@ pub fn is_compressed_tar(path: &Path) -> bool {
         .any(|ext| lower.len() > ext.len() && lower.ends_with(ext))
 }
 
+/// 7z archives are listed through the same archive hook.
+pub fn is_7z_archive(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|name| name.len() > 3 && name.ends_with(".7z"))
+}
+
+fn seven_zip_error(detail: &str) -> Option<String> {
+    let message = detail.trim().strip_prefix("archive-scan-hook: 7z: ")?;
+    if message.starts_with("encrypted:") {
+        return Some(
+            "this 7z archive is encrypted. Files cannot open encrypted 7z archives. Use an unencrypted copy of the archive".into(),
+        );
+    }
+    if message.starts_with("unsupported:") {
+        let reason = message
+            .strip_prefix("unsupported:")
+            .unwrap_or(message)
+            .trim();
+        let reason = reason.strip_prefix("7z:").unwrap_or(reason).trim();
+        return Some(format!(
+            "this 7z archive uses an unsupported feature ({})",
+            crate::text::clean(&preview_display(reason), 200)
+        ));
+    }
+    if message.starts_with("corrupt:")
+        || message.starts_with("missing or truncated")
+        || message.starts_with("invalid archive")
+    {
+        return Some(
+            "this 7z archive is damaged or incomplete. Get another copy of the archive and try again".into(),
+        );
+    }
+    if message.starts_with("limit_") || message == "archive exceeds memory limit" {
+        return Some("this 7z archive exceeds the limits for opening archives in Files".into());
+    }
+    if message.starts_with("archive reader is unavailable") {
+        return Some("the 7z archive reader is not installed or cannot be read".into());
+    }
+    Some(format!(
+        "this 7z archive could not be read safely: {}",
+        crate::text::clean(&preview_display(message), 300)
+    ))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ArchiveStamp {
     id: (u64, u64),
@@ -1585,6 +1636,11 @@ fn run_compressed_inspect(
     }
     if status.code() != Some(0) {
         let detail = String::from_utf8_lossy(&err);
+        if is_7z_archive(archive) {
+            if let Some(message) = seven_zip_error(&detail) {
+                return Err(message);
+            }
+        }
         let detail = crate::text::clean(&preview_display(detail.trim()), 300);
         return Err(if detail.is_empty() {
             match status.code() {
@@ -1598,11 +1654,14 @@ fn run_compressed_inspect(
     String::from_utf8(out).map_err(|_| "the archive listing is not valid UTF-8".into())
 }
 
-fn parse_compressed_listing(raw: &str) -> Result<ArchiveListing, String> {
+fn parse_compressed_listing(raw: &str, archive: &Path) -> Result<ArchiveListing, String> {
     use crate::json::{self, Value};
     let listing = super::parse_archive_hook_json(raw)?;
-    if listing.format != "tar" {
-        return Err("the archive scan hook did not return a tar listing".into());
+    let expected = if is_7z_archive(archive) { "7z" } else { "tar" };
+    if listing.format != expected {
+        return Err(format!(
+            "the archive scan hook did not return a {expected} listing"
+        ));
     }
     let value = json::parse(raw).map_err(|e| format!("invalid archive hook JSON: {e}"))?;
     let Value::Obj(root) = value else {
@@ -1662,9 +1721,9 @@ impl CompressedArchive {
         let home = home.to_path_buf();
         let hook = hook.to_path_buf();
         CompressedJob::spawn(move |control| {
-            if !is_compressed_tar(&archive) {
+            if !is_compressed_tar(&archive) && !is_7z_archive(&archive) {
                 return Err(
-                    "this is not a .tar.gz, .tgz, .tar.xz, .tar.bz2, or .tbz2 archive".into(),
+                    "this is not a .tar.gz, .tgz, .tar.xz, .tar.bz2, .tbz2, or .7z archive".into(),
                 );
             }
             let mut tab = super::FilesTab::folder(
@@ -1679,7 +1738,7 @@ impl CompressedArchive {
             let staging_root = home.join(".cache").join("wcos").join("archive-staging");
             let _ = staging_entries(&staging_root)?;
             let raw = run_compressed_inspect(&archive, &hook, control)?;
-            let listing = parse_compressed_listing(&raw)?;
+            let listing = parse_compressed_listing(&raw, &archive)?;
             if archive_stamp(&archive)? != stamp {
                 return Err("the archive changed while it was being listed".into());
             }

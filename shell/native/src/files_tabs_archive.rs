@@ -577,10 +577,14 @@ impl ArchiveExtractPlan {
             require_regular_file(hook_script)?;
         }
         require_regular_file(archive_path)?;
-        if !is_supported_archive(archive_path)
-            || !matches!(listing.format.as_str(), "zip" | "tar")
-            || arc_s.to_ascii_lowercase().ends_with(".7z")
-        {
+        let is_7z = archive_extract::is_7z_archive(archive_path);
+        let supported_format = if is_7z {
+            listing.format == "7z"
+        } else {
+            matches!(listing.format.as_str(), "zip" | "tar")
+                && !arc_s.to_ascii_lowercase().ends_with(".7z")
+        };
+        if !is_supported_archive(archive_path) || !supported_format {
             return Err("unsupported archive format for extraction".into());
         }
         if listing.entries.len() > MAX_ARCHIVE_ENTRIES {
