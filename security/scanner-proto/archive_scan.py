@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Bounded archive scanning for the WCOS scanner prototype (zip, 7z, cab).
+"""Bounded archive scanning for the WCOS scanner prototype (zip, 7z, cab, uncompressed POSIX tar).
 
 Everything is decompressed in memory only. Nothing from an archive is ever written to disk and no
 member name is ever used as a filesystem path, so path traversal and symlink tricks have nothing
@@ -139,6 +139,8 @@ class Ctx:
     problems: list = field(default_factory=list)
     formats: set = field(default_factory=set)
     not_inspected: set = field(default_factory=set)
+    tar_header_bytes: int = 0
+    tar_active_memory: int = 0
 
     def tick(self):
         if time.monotonic() > self.deadline:
@@ -164,12 +166,16 @@ class Ctx:
 
 
 def detect_format(data: bytes) -> str | None:
+    if data[257:265] == b"ustar\x0000" and _tar_checksum_ok(data[:512]):
+        return "tar"
     if data[:4] in ZIP_MAGICS or (data[:4] in ZIP_SPLIT_MARKERS and data[4:8] == ZIP_LOCAL):
         return "zip"
     if data[:6] == SEVENZ_MAGIC:
         return "7z"
     if data[:4] == CAB_MAGIC:
         return "cab"
+    if _is_posix_tar(data):
+        return "tar"
     return None
 
 
@@ -478,7 +484,7 @@ def _walk(ctx: Ctx, data: bytes, prefix: str, depth: int, fmt: str | None = None
     fmt = fmt or detect_format(data)
     ctx.formats.add(fmt)
     ctx.deepest = max(ctx.deepest, depth)
-    reader = {"zip": _zip_members, "7z": _7z_members, "cab": _cab_members}[fmt]
+    reader = {"zip": _zip_members, "7z": _7z_members, "cab": _cab_members, "tar": _tar_members}[fmt]
     try:
         for name, blob in reader(ctx, data):
             _member(ctx, prefix + name, blob, depth)
@@ -509,8 +515,11 @@ def _member(ctx: Ctx, path: str, blob: bytes, depth: int):
             ctx.detections.append({**d, "member": path})
     except ScanBlobError as e:
         ctx.problem("engine_error", str(e), path)
-    ctx.not_inspected |= recognise_unopened(blob)
+    unopened = recognise_unopened(blob)
     own = detect_format(blob) is not None
+    if _is_posix_tar(blob) and detect_format(blob) == "tar":
+        unopened.discard("tar")
+    ctx.not_inspected |= unopened
     found, loose = ([], False) if own else find_embedded(blob, ctx.tick)
     if own or found or loose:
         if depth + 1 > ctx.limits.max_depth:
@@ -1555,3 +1564,254 @@ def _cab_blocks(ctx: Ctx, data: bytes, coff: int, ndata: int, method: int, res: 
                 raise ArchiveProblem("corrupt", f"cab: MSZIP data error: {e}") from None
         window = (window + out)[-32768:]
         yield out
+
+
+# --------------------------------------------------------------------------- tar
+
+def _is_posix_tar(data: bytes) -> bool:
+    if data[257:265] == b"ustar\x0000":
+        return True
+    # A truncated first header is still recognisable once the ustar marker is present.
+    return (262 <= len(data) < 512 and data[257:262] == b"ustar"
+            and b"ustar\x0000".startswith(data[257:265]))
+
+
+def _tar_octal(field: bytes, what: str, allow_empty: bool = False) -> int:
+    if field and field[0] & 0x80:
+        raise ArchiveProblem("unsupported", f"tar: non-octal {what} field")
+    value = field.strip(b"\x00 ")
+    if not value:
+        if allow_empty:
+            return 0
+        raise ArchiveProblem("corrupt", f"tar: missing {what} field")
+    if any(c < 48 or c > 55 for c in value):
+        raise ArchiveProblem("corrupt", f"tar: invalid {what} field")
+    return int(value, 8)
+
+
+def _tar_checksum_ok(header: bytes) -> bool:
+    if len(header) != 512:
+        return False
+    try:
+        expected = _tar_octal(header[148:156], "checksum")
+    except ArchiveProblem:
+        return False
+    return expected == sum(header[:148]) + 8 * 32 + sum(header[156:])
+
+
+def _tar_string(field: bytes) -> str:
+    return field.split(b"\x00", 1)[0].decode("utf-8", "replace")
+
+
+def _tar_pax(ctx: Ctx, blob: bytes) -> dict[str, str]:
+    out: dict[str, str] = {}
+    pos = 0
+    while pos < len(blob):
+        ctx.tick()
+        space = blob.find(b" ", pos, min(len(blob), pos + 12))
+        if space < 0:
+            raise ArchiveProblem("corrupt", "tar: invalid pax record length")
+        length_raw = blob[pos:space]
+        if not length_raw or any(c < 48 or c > 57 for c in length_raw):
+            raise ArchiveProblem("corrupt", "tar: invalid pax record length")
+        length = int(length_raw)
+        end = pos + length
+        if length <= space - pos + 1 or end > len(blob) or blob[end - 1:end] != b"\n":
+            raise ArchiveProblem("corrupt", "tar: invalid pax record")
+        key_raw, sep, value_raw = blob[space + 1:end - 1].partition(b"=")
+        if not sep or not key_raw:
+            raise ArchiveProblem("corrupt", "tar: invalid pax record")
+        try:
+            key = key_raw.decode("utf-8")
+            value = value_raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ArchiveProblem("corrupt", "tar: invalid pax text encoding") from None
+        if key in out or "\x00" in key or "\x00" in value:
+            raise ArchiveProblem("corrupt", "tar: duplicate or invalid pax field")
+        out[key] = value
+        pos = end
+    return out
+
+
+_TAR_PAX_KEYS = {
+    "path", "linkpath", "size", "uid", "gid", "uname", "gname",
+    "mtime", "atime", "ctime", "comment", "charset", "hdrcharset",
+}
+
+
+def _tar_scan_extra(ctx: Ctx, blob: bytes, name: str):
+    try:
+        dets = ctx.scan_blob(blob)
+        if dets is None or isinstance(dets, (str, bytes, dict)):
+            raise ScanBlobError("scan_blob returned non-sequence detections")
+        for d in dets:
+            if not isinstance(d, dict):
+                raise ScanBlobError("scan_blob returned non-object detection entry")
+            ctx.detections.append({**d, "member": name})
+    except ScanBlobError as e:
+        ctx.problem("engine_error", str(e), name)
+
+
+def _tar_nonzero(ctx: Ctx, data: bytes, start: int, end: int) -> bool:
+    for at in range(start, end, CHUNK):
+        ctx.tick()
+        if data[at:min(end, at + CHUNK)].strip(b"\x00"):
+            return True
+    return False
+
+
+def _tar_members(ctx: Ctx, data: bytes):
+    lim = ctx.limits
+    zero = bytes(512)
+    pos = 0
+    global_pax: dict[str, str] = {}
+    local_pax: dict[str, str] = {}
+    pending_local = False
+    extensions = 0
+
+    def header_charge(n: int):
+        ctx.tar_header_bytes += n
+        if ctx.tar_header_bytes > lim.max_header_bytes:
+            raise ArchiveProblem("limit_memory", "tar headers exceed the header size limit", True)
+
+    while True:
+        ctx.tick()
+        if pos + 512 > len(data):
+            raise ArchiveProblem("corrupt", "tar: truncated archive or missing end marker")
+        header = data[pos:pos + 512]
+        if header == zero:
+            if data[pos + 512:pos + 1024] != zero:
+                raise ArchiveProblem("corrupt", "tar: truncated or invalid end marker")
+            if pending_local:
+                raise ArchiveProblem("corrupt", "tar: extended header without a following member")
+            end = pos + 1024
+            if _tar_nonzero(ctx, data, end, len(data)):
+                ctx.problem("corrupt", "tar: unexpected data after the end marker")
+                for at in range(end, len(data), CHUNK):
+                    ctx.tick()
+                    chunk = data[at:min(len(data), at + CHUNK)]
+                    if chunk.strip(b"\x00"):
+                        _tar_scan_extra(ctx, chunk, UNLISTED)
+            return
+
+        header_charge(512)
+        if not _tar_checksum_ok(header):
+            raise ArchiveProblem("corrupt", f"tar: header checksum mismatch at offset {pos}")
+        if header[257:265] != b"ustar\x0000":
+            raise ArchiveProblem("unsupported", "tar: member is not a POSIX ustar or pax header")
+
+        kind = header[156:157]
+        start = pos + 512
+
+        if kind in (b"x", b"g"):
+            extensions += 1
+            if extensions > max(2, lim.max_members * 2):
+                raise ArchiveProblem("limit_members", "tar has too many extended headers", True)
+            if kind == b"x" and pending_local:
+                raise ArchiveProblem("corrupt", "tar: repeated local extended header")
+            size = _tar_octal(header[124:136], "size")
+            header_charge(size)
+            if size > lim.max_member_size:
+                raise ArchiveProblem("limit_member", "tar extended header exceeds member size limit", True)
+            if ctx.tar_active_memory + size > lim.max_dict_size:
+                raise ArchiveProblem("limit_memory", "tar extended header exceeds memory limit", True)
+            padded = (size + 511) // 512 * 512
+            if start + padded > len(data):
+                raise ArchiveProblem("corrupt", "tar: truncated extended header")
+            blob = data[start:start + size]
+            ctx.charge(size)
+            if _tar_nonzero(ctx, data, start + size, start + padded):
+                ctx.problem("corrupt", "tar: nonzero padding in extended header")
+                _tar_scan_extra(ctx, data[start + size:start + padded], UNLISTED)
+            records = _tar_pax(ctx, blob)
+            if blob:
+                _tar_scan_extra(ctx, blob, UNLISTED)
+            for key, value in records.items():
+                if key not in _TAR_PAX_KEYS:
+                    ctx.problem("unsupported", "tar: unsupported extended header field")
+                if key == "size" and value:
+                    if len(value) > 20 or any(c < "0" or c > "9" for c in value):
+                        raise ArchiveProblem("corrupt", "tar: invalid extended file size")
+            if kind == b"g":
+                for key, value in records.items():
+                    if value:
+                        global_pax[key] = value
+                    else:
+                        global_pax.pop(key, None)
+            else:
+                local_pax = records
+                pending_local = True
+            metadata_size = sum(len(k) + len(v) for d in (global_pax, local_pax) for k, v in d.items())
+            if ctx.tar_active_memory + metadata_size > lim.max_dict_size:
+                raise ArchiveProblem("limit_memory", "tar metadata exceeds memory limit", True)
+            pos = start + padded
+            continue
+
+        effective = dict(global_pax)
+        for key, value in local_pax.items():
+            if value:
+                effective[key] = value
+            else:
+                effective.pop(key, None)
+        local_pax = {}
+        pending_local = False
+
+        raw_name = _tar_string(header[:100])
+        prefix = _tar_string(header[345:500])
+        if prefix:
+            raw_name = prefix + "/" + raw_name
+        if "path" in effective:
+            raw_name = effective["path"]
+        name = clean_name(raw_name, lim.max_name_len)
+        if not raw_name:
+            raise ArchiveProblem("corrupt", "tar: member has no name")
+
+        if "size" in effective:
+            size = int(effective["size"])
+        else:
+            size = _tar_octal(header[124:136], "size", allow_empty=kind not in (b"0", b"\x00", b"7"))
+
+        regular = kind in (b"0", b"\x00", b"7")
+        if not (kind == b"5" and size == 0):
+            ctx.add_member()
+        if size > lim.max_member_size:
+            raise ArchiveProblem("limit_member", f"member {name} declares {size} bytes", True)
+
+        padded = (size + 511) // 512 * 512
+        if start + padded > len(data):
+            if regular and start < len(data):
+                available = min(size, len(data) - start)
+                if available and ctx.tar_active_memory + available <= lim.max_dict_size:
+                    ctx.charge(available)
+                    _tar_scan_extra(ctx, data[start:start + available], name)
+            raise ArchiveProblem("corrupt", f"tar: truncated member {name}")
+
+        if _tar_nonzero(ctx, data, start + size, start + padded):
+            ctx.problem("corrupt", f"tar: nonzero padding after member {name}", name)
+            _tar_scan_extra(ctx, data[start + size:start + padded], UNLISTED)
+
+        if not regular and kind != b"5":
+            ctx.problem("unsupported", "tar: link, special, or unknown entry cannot be fully inspected", name)
+        elif kind == b"5" and size:
+            ctx.problem("corrupt", "tar: directory entry contains data", name)
+
+        if size:
+            metadata_size = sum(len(k.encode("utf-8")) + len(v.encode("utf-8"))
+                                for k, v in global_pax.items())
+            if ctx.tar_active_memory + size + metadata_size > lim.max_dict_size:
+                raise ArchiveProblem("limit_memory", f"tar member {name} exceeds memory limit", True)
+            if ctx.expanded + size > lim.max_total_expanded:
+                raise ArchiveProblem("limit_expanded",
+                                     f"expanded size exceeds {lim.max_total_expanded} bytes", True)
+            ctx.charge(size)
+            ratio_check(ctx, size, size, f"member {name}")
+            blob = data[start:start + size]
+            ctx.tar_active_memory += size
+            try:
+                yield name, blob
+            finally:
+                ctx.tar_active_memory -= size
+            del blob
+        elif regular:
+            yield name, b""
+        pos = start + padded

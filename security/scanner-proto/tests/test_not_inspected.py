@@ -74,6 +74,11 @@ class Recognise(unittest.TestCase):
         for name, data in made.items():
             with self.subTest(name):
                 r = scan(data)
+                if name == "tar":
+                    self.assertEqual(r["verdict"], "clean")
+                    self.assertEqual(r["archive"]["format"], "tar")
+                    self.assertNotIn("not_inspected", r)
+                    continue
                 self.assertEqual((r["verdict"], r.get("not_inspected")), ("clean", [name]))
 
     def test_named_inside_an_archive_in_list_order(self):

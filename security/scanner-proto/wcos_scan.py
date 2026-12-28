@@ -8,7 +8,7 @@ PE files get basic header info (machine, section count) attached to the verdict.
   wcos_scan.py scan PATH [PATH...] [--quarantine] [--store DIR] [--json] [--rules FILE] [--hashes FILE]
   wcos_scan.py quarantine list|restore|delete [--store DIR] [ID] [--to PATH] [--overwrite]
 
-Archives (zip, 7z, cab) are unpacked in memory under hard limits (see archive_scan.py) and every
+Archives (zip, 7z, cab, uncompressed POSIX tar) are unpacked in memory under hard limits (see archive_scan.py) and every
 member is scanned, including nested archives. An archive that cannot be scanned completely gets the
 verdict "unscannable" with a reason_code; it is never reported clean.
 
@@ -447,7 +447,10 @@ def scan_data(res: dict, data: bytes, t0: float, rules, hashes: dict, limits=Non
             res["verdict"] = "error"
             res["reason"] = f"rule engine: {e}"
             return res
-    unopened = ascan.recognise_unopened(data) | scan_archive_result(res, data, rules, hashes, limits)
+    unopened = ascan.recognise_unopened(data)
+    if ascan.detect_format(data) == "tar":
+        unopened.discard("tar")
+    unopened |= scan_archive_result(res, data, rules, hashes, limits)
     if res["detections"]:
         res["verdict"] = "malicious"
     elif res.get("archive", {}).get("problems"):
