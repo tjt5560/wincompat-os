@@ -924,6 +924,26 @@ def compare(before, after):
             "after_status": after_hw["status"],
             "checks": compared,
         }
+    if "firewall_live" in a or "firewall_live" in b:
+        before_fw = SC.normalize_firewall_live(a.get("firewall_live"))
+        after_fw = SC.normalize_firewall_live(b.get("firewall_live"))
+        if before_fw["status"] == "unknown" or after_fw["status"] == "unknown":
+            change = "unknown"
+        elif before_fw == after_fw:
+            change = "unchanged"
+        elif before_fw["status"] == "pass" and after_fw["status"] == "warn":
+            change = "regressed"
+        elif before_fw["status"] == "warn" and after_fw["status"] == "pass":
+            change = "improved"
+        else:
+            change = "changed"
+        result["firewall_live"] = {
+            "change": change,
+            "before_status": before_fw["status"],
+            "after_status": after_fw["status"],
+            "before": before_fw,
+            "after": after_fw,
+        }
     return _scrub_result(result, scrubber)
 
 
@@ -1166,6 +1186,16 @@ def render_text(result, scrubber):
             yc = entry["after"].get("unrecognized_count", 0)
             if xc != yc:
                 lines.append(f"    - unrecognized entries: {safe(xc)} -> {safe(yc)}")
+
+    if "firewall_live" in result:
+        firewall = result["firewall_live"]
+        before_fw = SC.normalize_firewall_live(firewall.get("before"))
+        after_fw = SC.normalize_firewall_live(firewall.get("after"))
+        lines.append(
+            f"Loaded firewall: {safe(firewall['change'])} "
+            f"({before_fw['state']} [{before_fw['reason']}] -> "
+            f"{after_fw['state']} [{after_fw['reason']}])"
+        )
 
     cleaned = []
     for line in lines:

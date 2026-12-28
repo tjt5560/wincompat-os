@@ -2419,6 +2419,142 @@ def _render_hardware_diagnostics(data: Any) -> list[str]:
     return lines
 
 
+_FIREWALL_LIVE_REASONS = {
+    "matching": {"policy_matches"},
+    "fallback": {"builtin_fallback", "last_resort_fallback"},
+    "missing": {"table_missing", "rules_missing"},
+    "changed": {"rules_changed"},
+    "unknown": {
+        "permission_denied", "rules_unreadable", "rules_unrecognized",
+        "policy_unavailable", "expected_rules_unavailable",
+        "firewall_module_unavailable", "diagnostic_unavailable",
+    },
+}
+_FIREWALL_LIVE_COUNTS = (
+    "expected_rules", "loaded_rules", "missing_rules", "changed_rules",
+    "extra_rules", "missing_chains", "changed_chains", "extra_chains",
+    "extra_object_lines",
+)
+
+
+def normalize_firewall_live(data: Any) -> dict[str, Any]:
+    """Keep only fixed firewall categories and counts; invalid data is unknown."""
+    unknown = {
+        "schema": "wcos.security_firewall_live.v1",
+        "status": "unknown",
+        "state": "unknown",
+        "reason": "diagnostic_unavailable",
+    }
+    if not isinstance(data, dict) or data.get("schema") != unknown["schema"]:
+        return unknown
+    state, reason, status = data.get("state"), data.get("reason"), data.get("status")
+    if not isinstance(state, str) or state not in _FIREWALL_LIVE_REASONS:
+        return unknown
+    if not isinstance(reason, str) or reason not in _FIREWALL_LIVE_REASONS[state]:
+        return unknown
+    expected = "pass" if state == "matching" else "unknown" if state == "unknown" else "warn"
+    if status != expected:
+        return unknown
+    result: dict[str, Any] = {
+        "schema": unknown["schema"],
+        "status": expected,
+        "state": state,
+        "reason": reason,
+    }
+    if "counts" in data:
+        counts = data["counts"]
+        if not isinstance(counts, dict):
+            return unknown
+        cleaned = {}
+        for key in _FIREWALL_LIVE_COUNTS:
+            value = counts.get(key)
+            if type(value) is not int or value < 0:
+                return unknown
+            cleaned[key] = value
+        if state == "matching" and (
+            any(cleaned[key] for key in _FIREWALL_LIVE_COUNTS[2:])
+            or cleaned["expected_rules"] != cleaned["loaded_rules"]
+        ):
+            return unknown
+        if state != "unknown":
+            result["counts"] = cleaned
+    return result
+
+
+_FIREWALL_LIVE_READER = """
+import importlib.util, json, sys
+sys.dont_write_bytecode = True
+try:
+    spec = importlib.util.spec_from_file_location("wcos_firewall_security", sys.argv[1])
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    check = getattr(module, "check_firewall_live", None)
+    options = json.loads(sys.argv[2])
+    result = check(options["policy"], cgroup_root=options["cgroup"]) if callable(check) else None
+except PermissionError:
+    result = {
+        "schema": "wcos.security_firewall_live.v1",
+        "status": "unknown",
+        "state": "unknown",
+        "reason": "permission_denied",
+    }
+except Exception:
+    result = None
+print(json.dumps(result))
+"""
+
+
+def _collect_firewall_live(
+    security_hook: Path | None,
+    policy: Path | str | None,
+    cgroup_root: Path | str | None,
+) -> dict[str, Any]:
+    hook = security_hook
+    try:
+        if hook is None:
+            for candidate in (
+                REPO_ROOT / "security" / "scanner-proto" / "security_system_check.py",
+                Path("/usr/libexec/wcos/security_system_check.py"),
+            ):
+                if candidate.is_file() and not candidate.is_symlink():
+                    hook = candidate
+                    break
+        if hook is None:
+            return normalize_firewall_live(None)
+        hook = Path(hook)
+        _assert_no_traversal_or_symlink(hook, "security hook")
+        if not hook.is_file():
+            return normalize_firewall_live(None)
+        options = {
+            "policy": os.fspath(policy) if policy is not None else None,
+            "cgroup": os.fspath(cgroup_root) if cgroup_root is not None else None,
+        }
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", _FIREWALL_LIVE_READER,
+             str(hook.absolute()), json.dumps(options)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            check=False, timeout=45,
+        )
+        if result.returncode != 0:
+            return normalize_firewall_live(None)
+        return normalize_firewall_live(_strict_json_loads(result.stdout))
+    except PermissionError:
+        return normalize_firewall_live({
+            "schema": "wcos.security_firewall_live.v1",
+            "status": "unknown",
+            "state": "unknown",
+            "reason": "permission_denied",
+        })
+    except (SystemCheckError, OSError, subprocess.SubprocessError, ValueError, RecursionError):
+        return normalize_firewall_live(None)
+
+
+def _render_firewall_live(data: Any) -> str:
+    live = normalize_firewall_live(data)
+    return f"Loaded firewall: {live['state']} ({live['reason']})"
+
+
 def render_summary_text(report: dict[str, Any], *, bundle_dir_display: str) -> str:
     lines = [
         "WCOS System Check Summary",
@@ -2451,6 +2587,9 @@ def render_summary_text(report: dict[str, Any], *, bundle_dir_display: str) -> s
     if "hardware_diagnostics" in report:
         lines.append("")
         lines.extend(_render_hardware_diagnostics(report["hardware_diagnostics"]))
+    if "firewall_live" in report:
+        lines.append("")
+        lines.append(_render_firewall_live(report["firewall_live"]))
     hints = report.get("remediation_hints")
     if isinstance(hints, list) and hints:
         lines.append("")
@@ -2494,7 +2633,14 @@ def run_system_check(
     ab_new_kernel_abi_sha256: str | None = None,
     hardware_diagnostics: bool = False,
     hardware_root: Path | None = None,
+    firewall_live: bool = False,
+    firewall_policy: Path | str | None = None,
+    firewall_cgroup_root: Path | str | None = None,
 ) -> dict[str, Any]:
+    if not isinstance(firewall_live, bool):
+        raise SystemCheckError("firewall_live must be a boolean")
+    if not firewall_live and (firewall_policy is not None or firewall_cgroup_root is not None):
+        raise SystemCheckError("--firewall-policy and --firewall-cgroup-root require --firewall-live")
     if not isinstance(hardware_diagnostics, bool):
         raise SystemCheckError("hardware_diagnostics must be a boolean")
     if hardware_root is not None:
@@ -2676,6 +2822,20 @@ def run_system_check(
         resolved_bundle = bundle_dir.resolve(strict=False)
         if resolved_bundle == resolved_esp or resolved_esp in resolved_bundle.parents:
             raise SystemCheckError("refusing to write a diagnostic bundle to the boot partition")
+    if firewall_live:
+        resolved_bundle = bundle_dir.resolve(strict=False)
+        try:
+            policy_path = Path(firewall_policy if firewall_policy is not None else "/etc/wcos/firewall.toml").resolve(strict=False)
+            cgroup_path = Path(firewall_cgroup_root if firewall_cgroup_root is not None else "/sys/fs/cgroup").resolve(strict=False)
+        except (OSError, ValueError, RuntimeError):
+            policy_path = None
+            cgroup_path = None
+        if policy_path is not None and policy_path in (
+            resolved_bundle, resolved_bundle / "report.json", resolved_bundle / "summary.txt"
+        ):
+            raise SystemCheckError("refusing to overwrite the firewall policy with a diagnostic bundle")
+        if cgroup_path is not None and (resolved_bundle == cgroup_path or cgroup_path in resolved_bundle.parents):
+            raise SystemCheckError("refusing to write a diagnostic bundle to the firewall cgroup root")
     bundle_dir.mkdir(mode=0o700, parents=False, exist_ok=True)
     try:
         os.chmod(bundle_dir, 0o700)
@@ -2728,7 +2888,11 @@ def run_system_check(
         raw_report["hardware_diagnostics"] = _collect_hardware_diagnostics(
             security_hook, sysfs_root, proc_root, hardware_root
         )
+    if firewall_live:
+        firewall_result = _collect_firewall_live(security_hook, firewall_policy, firewall_cgroup_root)
     scrubbed_report = scrub_obj(raw_report, extra_tokens=extra_tokens)
+    if firewall_live:
+        scrubbed_report["firewall_live"] = firewall_result
     if hardware_diagnostics:
         scrubbed_report["hardware_diagnostics"] = normalize_hardware_diagnostics(
             scrubbed_report.get("hardware_diagnostics")
@@ -2788,6 +2952,12 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Add optional read-only kernel and CPU security diagnostics.")
     p.add_argument("--hardware-root", type=Path, default=None,
                    help="Read hardware diagnostics from an offline root containing proc/ and sys/.")
+    p.add_argument("--firewall-live", action="store_true",
+                   help="Add an optional read-only comparison of loaded firewall rules with the saved policy.")
+    p.add_argument("--firewall-policy", type=str, default=None,
+                   help="Saved firewall policy for --firewall-live (default: /etc/wcos/firewall.toml).")
+    p.add_argument("--firewall-cgroup-root", type=str, default=None,
+                   help="Cgroup root for --firewall-live (default: /sys/fs/cgroup).")
     p.add_argument("--json", action="store_true", help="Print full machine-readable JSON to stdout.")
     p.add_argument("--quiet", action="store_true", help="Suppress human-readable stdout summary.")
     return p
@@ -2801,6 +2971,7 @@ def main(argv: list[str] | None = None) -> int:
         "--sysfs-root", "--proc-root", "--dev-root", "--firmware-root",
         "--dmesg-file", "--compat-hook", "--security-hook", "--hardware-root",
         "--esp-dir", "--ab-active-extension", "--ab-driver-extension",
+        "--firewall-policy", "--firewall-cgroup-root",
     }
     for idx, tok in enumerate(raw_argv):
         if tok in path_flags and idx + 1 < len(raw_argv) and not raw_argv[idx + 1].strip():
@@ -2838,6 +3009,9 @@ def main(argv: list[str] | None = None) -> int:
             ab_new_kernel_abi_sha256=args.ab_new_kernel_abi_sha256,
             hardware_diagnostics=args.hardware_diagnostics,
             hardware_root=args.hardware_root,
+            firewall_live=args.firewall_live,
+            firewall_policy=args.firewall_policy,
+            firewall_cgroup_root=args.firewall_cgroup_root,
         )
     except (SystemCheckError, ValueError, OSError) as exc:
         safe_err = scrub_text(str(exc), extra_tokens=_runtime_pii_tokens())
