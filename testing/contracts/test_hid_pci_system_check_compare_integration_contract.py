@@ -401,15 +401,131 @@ class HIDPCISystemCheckCompareIntegrationContract(unittest.TestCase):
         self.assertEqual(self.compare(before, variant)[0], self.compare(before, after)[0])
         self.assertEqual(self.compare(variant, before)[0], self.compare(after, before)[0])
 
-    @unittest.expectedFailure
     def test_comparison_includes_additional_pci_devices(self):
-        """Known gap: saved-report comparison does not yet include additional PCI devices."""
+        ident = {"class": "0x080501", "vendor": "0x10ec", "device": "0x5227"}
+
+        def group(*drivers):
+            return {"count": len(drivers), "drivers": [binding(d) for d in drivers]}
+
+        def pci(before, after, informational=True):
+            return self.compare(before, after, informational=informational)[1]["drivers"]["other_pci_devices"]
+
+        def changed(change, before, after):
+            return {"change": "changed", "informational": True, "devices": [
+                {"device": ident, "change": change, "before": before, "after": after}]}
+
+        def text(before, after):
+            f = self.fixture
+            result = f.ok(f.run_cmd(
+                "wcos_system_check_compare.py", "--before", before, "--after", after,
+                "--format", "text"))
+            self.assertEqual(result.stderr, "")
+            self.assert_private(result.stdout.encode())
+            return result.stdout
+
+        empty = self.generate()
         self.add_pci(1)
         before = self.generate()
+        self.assertEqual(pci(empty, before), changed("added", None, group("rtsx_pci")))
+
         self.bind(self.pcis[1], "pci", None)
         after = self.generate()
-        _, doc = self.compare(before, after)
-        self.assertIn("other_pci_devices", json.dumps(doc))
+        self.assertEqual(pci(before, after),
+                         changed("changed", group("rtsx_pci"), group(None)))
+        self.assertIn(
+            "class=0x080501 vendor=0x10ec device=0x5227: changed "
+            "(1 device(s) [rtsx_pci x1] -> 1 device(s) [unbound x1])",
+            text(before, after))
+
+        self.add_pci(2)
+        duplicate = self.generate()
+        both = group(None, "rtsx_pci")
+        self.assertEqual(pci(after, duplicate), changed("changed", group(None), both))
+        self.assertEqual(pci(duplicate, empty), changed("removed", both, None))
+
+        report = self.report(duplicate)
+        report["details"]["modules_and_firmware"]["other_pci_devices"]["devices"].reverse()
+        reordered = self.save_variant(report)
+        self.assertEqual(pci(duplicate, reordered), inventory_unchanged())
+
+        report = self.report(duplicate)
+        del report["details"]["modules_and_firmware"]["other_pci_devices"]
+        old = self.save_variant(report)
+        report = self.report(duplicate)
+        del report["details"]["modules_and_firmware"]["other_pci_devices"]["devices"][0]["driver"]
+        incomplete = self.save_variant(report)
+        for unknown in (old, incomplete):
+            self.assertEqual(pci(unknown, duplicate), {
+                "change": "unknown", "informational": True, "devices": [],
+                "before": "unknown", "after": "detected"})
+            self.assertEqual(pci(duplicate, unknown), {
+                "change": "unknown", "informational": True, "devices": [],
+                "before": "detected", "after": "unknown"})
+            self.assertIn("Additional PCI devices: unknown", text(unknown, duplicate))
+
+        report = self.report(duplicate)
+        report["details"]["modules_and_firmware"]["other_pci_devices"]["status"] = "unreadable"
+        unreadable = self.save_variant(report)
+        self.assertEqual(pci(duplicate, unreadable), {
+            "change": "unknown", "informational": True, "devices": [],
+            "before": "detected", "after": "unreadable"})
+
+    def test_comparison_includes_firmware_inventory(self):
+        self.add_pci(1)
+        base = self.generate()
+
+        def firmware(value=None, missing=False):
+            report = self.report(base)
+            modules = report["details"]["modules_and_firmware"]
+            if missing:
+                modules.pop("firmware_inventory", None)
+            else:
+                modules["firmware_inventory"] = value
+            return self.save_variant(report)
+
+        def state(status, errors=0, capped=False):
+            return {"status": status, "unreadable_directory_count": errors, "capped": capped}
+
+        complete_state = state("complete")
+        complete = firmware({"informational": True, **complete_state})
+        same = firmware({"informational": True, **complete_state})
+        unreadable_state = state("unreadable", errors=1)
+        unreadable = firmware({"informational": True, **unreadable_state})
+        old = firmware(missing=True)
+        incomplete = firmware({"informational": True, "status": "complete"})
+
+        def compared(left, right):
+            doc = self.compare(left, right)[1]
+            self.assertEqual(doc["firmware"]["change"], "unchanged")
+            return doc["firmware"]["firmware_inventory"]
+
+        self.assertEqual(compared(complete, same), {
+            "change": "unchanged", "informational": True,
+            "before": complete_state, "after": complete_state,
+            "state_change": "unchanged"})
+        self.assertEqual(compared(complete, unreadable), {
+            "change": "unknown", "informational": True,
+            "before": complete_state, "after": unreadable_state,
+            "state_change": "changed"})
+        for unknown in (old, incomplete):
+            self.assertEqual(compared(unknown, complete), {
+                "change": "unknown", "informational": True,
+                "before": "unknown", "after": complete_state,
+                "state_change": "unknown"})
+            self.assertEqual(compared(complete, unknown), {
+                "change": "unknown", "informational": True,
+                "before": complete_state, "after": "unknown",
+                "state_change": "unknown"})
+
+        f = self.fixture
+        result = f.ok(f.run_cmd(
+            "wcos_system_check_compare.py", "--before", complete, "--after", unreadable,
+            "--format", "text"))
+        self.assertEqual(result.stderr, "")
+        self.assert_private(result.stdout.encode())
+        self.assertIn(
+            "Firmware inventory: unknown (cannot compare) (complete -> unreadable [1 unreadable])",
+            result.stdout)
 
 
 def inventory_unchanged():
