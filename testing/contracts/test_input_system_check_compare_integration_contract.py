@@ -196,9 +196,6 @@ class InputSystemCheckCompareIntegrationContract(unittest.TestCase):
                     "before": "none_detected", "after": status,
                 })
 
-    def generate_unreadable(self):
-        raise NotImplementedError
-
 
 if __name__ == "__main__":
     unittest.main()
