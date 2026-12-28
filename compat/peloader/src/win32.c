@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <sys/types.h>
@@ -911,6 +912,7 @@ static void oa_release_all(void);
 static void crt_release_all(void);
 static void vm_release_all(void);
 static void crt_stdio_reset(void);
+static void crt_runtime_release(void);
 static void wcos_release_objects(void)
 {
     for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++) {
@@ -924,6 +926,7 @@ static void wcos_release_objects(void)
     crt_release_all();
     vm_release_all();
     crt_stdio_reset();
+    crt_runtime_release();
 }
 
 static void wcos_cleanup_at_exit(void)
@@ -5747,6 +5750,239 @@ static WINAPI int crt_fgetc(void *stream)
     return -1;
 }
 
+/* Working msvcrt.dll startup and exit functions. */
+extern char **environ;
+typedef void (WINAPI *crt_callback)(void);
+typedef struct {
+    char **items;
+    size_t count, capacity;
+} crt_vector;
+typedef struct crt_startup {
+    struct crt_startup *next;
+    crt_vector args, env;
+} crt_startup;
+static crt_startup *crt_startups;
+static crt_callback *crt_exit_callbacks;
+static size_t crt_exit_count, crt_exit_capacity;
+
+static void crt_vector_free(crt_vector *v)
+{
+    for (size_t i = 0; i < v->count; i++) free(v->items[i]);
+    free(v->items);
+    memset(v, 0, sizeof *v);
+}
+
+static void crt_startup_free(crt_startup *s)
+{
+    crt_vector_free(&s->args);
+    crt_vector_free(&s->env);
+    free(s);
+}
+
+static void crt_runtime_release(void)
+{
+    while (crt_startups) {
+        crt_startup *next = crt_startups->next;
+        crt_startup_free(crt_startups);
+        crt_startups = next;
+    }
+    free(crt_exit_callbacks);
+    crt_exit_callbacks = NULL;
+    crt_exit_count = crt_exit_capacity = 0;
+}
+
+static int crt_vector_add(crt_vector *v, const char *s)
+{
+    if (v->count >= (size_t)INT_MAX - 1) return 0;
+    if (v->count + 2 > v->capacity) {
+        size_t cap = v->capacity ? v->capacity * 2 : 8;
+        if (cap > SIZE_MAX / sizeof(char *)) return 0;
+        char **next = realloc(v->items, cap * sizeof(char *));
+        if (!next) return 0;
+        v->items = next;
+        v->capacity = cap;
+    }
+    char *copy = strdup(s);
+    if (!copy) return 0;
+    v->items[v->count++] = copy;
+    v->items[v->count] = NULL;
+    return 1;
+}
+
+static int crt_space(char c) { return c == ' ' || c == '\t'; }
+
+static int crt_add_argument(crt_vector *v, const char *arg, int wildcards)
+{
+    if (!wildcards || !v->count || !strpbrk(arg, "*?")) return crt_vector_add(v, arg);
+    size_t len = strlen(arg);
+    char *pattern = malloc(len * 2 + 1);
+    if (!pattern) return 0;
+    size_t n = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (arg[i] == '\\' || arg[i] == '[' || arg[i] == ']') pattern[n++] = '\\';
+        pattern[n++] = arg[i];
+    }
+    pattern[n] = 0;
+    glob_t matches;
+    memset(&matches, 0, sizeof matches);
+    int rc = glob(pattern, 0, NULL, &matches);
+    free(pattern);
+    int ok = 1;
+    if (rc == 0) {
+        for (size_t i = 0; i < matches.gl_pathc && ok; i++)
+            ok = crt_vector_add(v, matches.gl_pathv[i]);
+    } else if (rc == GLOB_NOMATCH) ok = crt_vector_add(v, arg);
+    else ok = 0;
+    globfree(&matches);
+    return ok;
+}
+
+static WINAPI int crt_getmainargs(int *argc, char ***argv, char ***envp, int wildcards, void *startinfo)
+{
+    (void)startinfo;
+    if (!argc || !argv || !envp) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return -1;
+    }
+    if (!wcos_register_cleanup()) {
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return -1;
+    }
+    crt_startup *s = calloc(1, sizeof *s);
+    const char *p = g_cmdline ? g_cmdline : "";
+    char *buf = malloc(strlen(p) + 1);
+    int ok = s && buf;
+    if (ok) {
+        while (crt_space(*p)) p++;
+        size_t n = 0;
+        int quoted = 0;
+        /* The program name treats backslashes literally. */
+        while (*p && (quoted || !crt_space(*p))) {
+            if (*p == '"') quoted = !quoted;
+            else buf[n++] = *p;
+            p++;
+        }
+        buf[n] = 0;
+        ok = crt_vector_add(&s->args, buf);
+    }
+    while (ok) {
+        while (crt_space(*p)) p++;
+        if (!*p) break;
+        size_t n = 0;
+        int quoted = 0;
+        while (*p && (quoted || !crt_space(*p))) {
+            if (*p == '\\') {
+                size_t slashes = 0;
+                while (*p == '\\') { slashes++; p++; }
+                if (*p == '"') {
+                    for (size_t i = 0; i < slashes / 2; i++) buf[n++] = '\\';
+                    if (slashes % 2) { buf[n++] = '"'; p++; }
+                } else {
+                    for (size_t i = 0; i < slashes; i++) buf[n++] = '\\';
+                }
+            } else if (*p == '"') {
+                if (quoted && p[1] == '"') {
+                    buf[n++] = '"';
+                    p += 2;
+                } else {
+                    quoted = !quoted;
+                    p++;
+                }
+            } else buf[n++] = *p++;
+        }
+        buf[n] = 0;
+        ok = crt_add_argument(&s->args, buf, wildcards == 1);
+    }
+    if (ok && environ) {
+        for (char **e = environ; *e && ok; e++) ok = crt_vector_add(&s->env, *e);
+    }
+    if (ok && !s->env.items) {
+        s->env.items = calloc(1, sizeof(char *));
+        if (!s->env.items) ok = 0;
+        else s->env.capacity = 1;
+    }
+    free(buf);
+    if (!ok) {
+        if (s) crt_startup_free(s);
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return -1;
+    }
+    s->next = crt_startups;
+    crt_startups = s;
+    *argc = (int)s->args.count;
+    *argv = s->args.items;
+    *envp = s->env.items;
+    return 0;
+}
+
+static WINAPI void crt_initterm(crt_callback *start, crt_callback *end)
+{
+    if (start == end) return;
+    if (!start || !end || (uintptr_t)start > (uintptr_t)end ||
+        ((uintptr_t)end - (uintptr_t)start) % sizeof(crt_callback) != 0) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return;
+    }
+    for (crt_callback *p = start; p < end; p++) {
+        crt_callback fn;
+        memcpy(&fn, p, sizeof fn);
+        if (fn) fn();
+    }
+}
+
+static WINAPI crt_callback crt_onexit(crt_callback fn)
+{
+    if (!fn) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    if (!wcos_register_cleanup()) {
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return NULL;
+    }
+    if (crt_exit_count == crt_exit_capacity) {
+        size_t cap = crt_exit_capacity ? crt_exit_capacity * 2 : 32;
+        if (cap > 65536) {
+            g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+            return NULL;
+        }
+        crt_callback *next = realloc(crt_exit_callbacks, cap * sizeof *next);
+        if (!next) {
+            g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+            return NULL;
+        }
+        crt_exit_callbacks = next;
+        crt_exit_capacity = cap;
+    }
+    crt_exit_callbacks[crt_exit_count++] = fn;
+    return fn;
+}
+
+static WINAPI __attribute__((noreturn)) void crt_exit(int code)
+{
+    while (crt_exit_count) {
+        crt_callback fn = crt_exit_callbacks[--crt_exit_count];
+        fn();
+    }
+    DWORD error = g_last_error;
+    crt_fflush(NULL);
+    fflush(stdout);
+    fflush(stderr);
+    g_last_error = error;
+    g_exit_code = code;
+    if (g_in_run) longjmp(g_exit_jmp, 1);
+    wcos_release_objects();
+    _exit(code);
+}
+
+static WINAPI __attribute__((noreturn)) void crt_quick_exit(int code)
+{
+    g_exit_code = code;
+    if (g_in_run) longjmp(g_exit_jmp, 1);
+    wcos_release_objects();
+    _exit(code);
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -6062,6 +6298,11 @@ static const export_entry exports[] = {
     {"msvcrt.dll", "fputc", (void *)crt_fputc},
     {"msvcrt.dll", "fputs", (void *)crt_fputs},
     {"msvcrt.dll", "fgetc", (void *)crt_fgetc},
+    {"msvcrt.dll", "__getmainargs", (void *)crt_getmainargs},
+    {"msvcrt.dll", "_initterm", (void *)crt_initterm},
+    {"msvcrt.dll", "_onexit", (void *)crt_onexit},
+    {"msvcrt.dll", "exit", (void *)crt_exit},
+    {"msvcrt.dll", "_exit", (void *)crt_quick_exit},
     {"kernel32.dll", "CompareFileTime", (void *)k32_CompareFileTime},
     {"kernel32.dll", "FileTimeToSystemTime", (void *)k32_FileTimeToSystemTime},
     {"kernel32.dll", "FileTimeToDosDateTime", (void *)k32_FileTimeToDosDateTime},
