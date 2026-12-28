@@ -88,3 +88,38 @@ interface, designed so Wine can use it optionally (fallback to wineserver).
 4. Enable ntsync; run Wine conformance tests (`make test` in Wine) on the WCOS kernel in the farm.
 5. Wayland driver default + Xwayland fallback; menu/association/tray integration with the shell.
 6. Corpus runs; upstream every fix possible.
+
+## 8. Optional Wine attribution mapping
+
+The root-owned launcher configuration `/etc/wcos/launcher.conf` can enable a private mapping file:
+
+```toml
+wine_mapping = "/run/wcos/wine-mapping/wine-map.json"
+```
+
+`wine_mapping` defaults to an empty string, which disables the writer. Only this trusted configuration
+enables it; the calling application cannot set it. The file follows section 10 of
+[the event producer contract](../security/EVENT_PRODUCER_CONTRACT.md). The launcher creates the final
+directory with mode `0700` if its parent exists, and writes the file with mode `0600`. The directory
+and file must belong to root (or to the user running a host test). Symbolic links, hard-linked files,
+unsafe permissions, and invalid existing mappings are refused and left unchanged.
+
+The launcher records a process only after observing that it is running Wine, so a process waiting for
+or blocked by the launch scan is not attributed. It reads the process ID, start time, and real user ID
+from `/proc`, checks them again, and finds the wineserver in its own cgroup. Each observed Wine
+descendant in the application's cgroup gets a separate entry for the application that launched it.
+Concurrent launchers serialize updates with a lock on the private directory and publish each update
+by renaming a new file in that directory.
+
+When a process exits or is observed running a program other than Wine, its entry is closed with
+`valid_until`. Closed entries remain available for offline attribution until the file reaches its
+limits, when the oldest closed entries are removed. A mapping from a previous boot is replaced.
+Mapping errors produce a warning and do not change launch-scan decisions or the application's exit code.
+
+The monitor polls approximately every 0.1 seconds, so very short-lived processes or transitions can be
+missed. If the launched process exits while its children continue running, those children keep their
+entries until a later mapping update observes that they have exited. If the launcher itself is killed,
+a later update likewise closes entries for exited processes.
+
+Host contract: `compat/launcher/tests/test_launcher_wine_mapping_contract.py`. This writer has been
+tested on the host with temporary data; it has not been verified with Wine in a guest.

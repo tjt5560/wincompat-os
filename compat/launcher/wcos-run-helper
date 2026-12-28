@@ -18,8 +18,8 @@ missing = launch blocked). See docs/compat/SCAN_HOOK.md section 10.
 
 Python 3.11+ (tomllib); standard library only, except dbus-next for the scan hook.
 """
-import argparse, errno, fcntl, importlib.util, json, os, pwd, re, shlex, shutil, signal
-import socket, stat, subprocess, sys, time, tomllib
+import argparse, contextlib, copy, errno, fcntl, importlib.util, json, math, os, posixpath, pwd, re, shlex, shutil, signal
+import socket, stat, subprocess, sys, threading, time, tomllib
 
 CONF_PATH = "/etc/wcos/launcher.conf"
 DEFAULTS = {
@@ -46,6 +46,7 @@ DEFAULTS = {
     "display_user": "wcos-user",  # the signed-in desktop account, which owns the socket and its folder
     "hwcheck_path": "/run/wcos-hwcheck.json",
     "compat_center_path": "/usr/share/wcos/compat_center.json",
+    "wine_mapping": "",           # optional private attribution file; empty = disabled
 }
 ARG_MAX_COUNT, ARG_MAX_BYTES = 1024, 128 * 1024
 PATH_MAX = 4096
@@ -236,6 +237,10 @@ def load_conf(path, plan_mode):
         if k not in DEFAULTS:
             raise Reject("conf-key", "unknown config key %r" % k)
         if type(v) is not type(DEFAULTS[k]):
+            if k == "wine_mapping":
+                # An invalid optional mapping setting must not change the launch or its scan.
+                conf[k] = v
+                continue
             raise Reject("conf-type", "config key %r has wrong type" % k)
         conf[k] = v
     if not re.fullmatch(r"[a-z0-9_]+\.slice", conf["slice"]):
@@ -1094,6 +1099,619 @@ def _open_gate_fifo(fifo):
     return wfd
 
 
+# ------------------------------------------------------------ optional Wine attribution mapping
+# Format: docs/security/EVENT_PRODUCER_CONTRACT.md, section 10.
+_WM_PROC = "/proc"
+_WM_SCHEMA = "wcos.wine.mapping.v1"
+_WM_MAX_BYTES = 1024 * 1024
+_WM_MAX_ENTRIES = 4096
+_WM_INTERVAL = 0.1
+_WM_BOOT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+class _WMUnstable(Exception):
+    pass
+
+
+def _wm_text(value):
+    if not isinstance(value, str) or not value or len(value) > 512:
+        return False
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _wm_int(value, minimum=0):
+    return type(value) is int and value >= minimum
+
+
+def _wm_time(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
+def _wm_key(entry):
+    return entry["pid"], entry["process_start_time"]
+
+
+def _wm_validate(doc):
+    if not isinstance(doc, dict) or set(doc) != {"schema", "boot_id", "processes"}:
+        raise ValueError("invalid mapping document")
+    if doc["schema"] != _WM_SCHEMA or not isinstance(doc["boot_id"], str) or not _WM_BOOT.fullmatch(doc["boot_id"]):
+        raise ValueError("invalid mapping header")
+    entries = doc["processes"]
+    if not isinstance(entries, list) or len(entries) > _WM_MAX_ENTRIES:
+        raise ValueError("invalid mapping entries")
+    required = {"pid", "process_start_time", "uid", "wineserver_pid", "prefix", "pe_path"}
+    groups = {}
+    for e in entries:
+        if not isinstance(e, dict) or not required <= set(e) or set(e) - required - {"valid_from", "valid_until"}:
+            raise ValueError("invalid mapping entry")
+        if not (_wm_int(e["pid"], 1) and _wm_int(e["process_start_time"]) and _wm_int(e["uid"])
+                and _wm_int(e["wineserver_pid"], 1) and _wm_text(e["prefix"]) and _wm_text(e["pe_path"])):
+            raise ValueError("invalid mapping entry")
+        prefix, pe = e["prefix"], e["pe_path"]
+        if not prefix.startswith("/") or prefix.startswith("//") or posixpath.normpath(prefix) != prefix:
+            raise ValueError("invalid mapping prefix")
+        if not (pe.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", pe) or pe.startswith("\\\\")):
+            raise ValueError("invalid mapping program")
+        if pe.replace("\\", "/").rsplit("/", 1)[-1].strip() in ("", ".", ".."):
+            raise ValueError("invalid mapping program")
+        for k in ("valid_from", "valid_until"):
+            if k in e and not _wm_time(e[k]):
+                raise ValueError("invalid mapping time")
+        begin = e.get("valid_from", -math.inf)
+        end = e.get("valid_until", math.inf)
+        if begin >= end:
+            raise ValueError("empty mapping interval")
+        groups.setdefault(_wm_key(e), []).append((begin, end))
+    for group in groups.values():
+        group.sort()
+        for previous, current in zip(group, group[1:]):
+            if previous[1] > current[0]:
+                raise ValueError("overlapping mapping entries")
+    return doc
+
+
+def _wm_basic(pid):
+    """Return (start time, parent pid), or None if the process has exited."""
+    try:
+        with open(os.path.join(_WM_PROC, str(pid), "stat"), "rb") as f:
+            raw = f.read(65536)
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    end = raw.rfind(b")")
+    if end < 0:
+        raise _WMUnstable()
+    fields = raw[end + 2:].split()
+    if len(fields) < 20:
+        raise _WMUnstable()
+    if fields[0] in (b"Z", b"X", b"x"):
+        return None
+    return int(fields[19]), int(fields[1])
+
+
+def _wm_process(pid):
+    """Read one stable identity and executable snapshot from the kernel."""
+    base = os.path.join(_WM_PROC, str(pid))
+    try:
+        first = _wm_basic(pid)
+        if first is None:
+            return None
+        with open(os.path.join(base, "status"), "rb") as f:
+            status = f.read(65536)
+        uid = None
+        for line in status.splitlines():
+            if line.startswith(b"Uid:"):
+                uid = int(line.split()[1])
+                break
+        if uid is None:
+            raise _WMUnstable()
+        exe = os.readlink(os.path.join(base, "exe"))
+        with open(os.path.join(base, "cmdline"), "rb") as f:
+            cmdline = f.read(65536)
+        with open(os.path.join(base, "cgroup"), "rb") as f:
+            cgroup = f.read(65536).decode("utf-8", "replace")
+        second = _wm_basic(pid)
+        if second is None:
+            return None
+        with open(os.path.join(base, "status"), "rb") as f:
+            status2 = f.read(65536)
+        uid2 = next((int(line.split()[1]) for line in status2.splitlines() if line.startswith(b"Uid:")), None)
+        with open(os.path.join(base, "cmdline"), "rb") as f:
+            cmdline2 = f.read(65536)
+        if first != second or uid != uid2 or exe != os.readlink(os.path.join(base, "exe")) or cmdline != cmdline2:
+            raise _WMUnstable()
+        args = [os.fsdecode(a) for a in cmdline.rstrip(b"\0").split(b"\0")] if cmdline else []
+        return {"pid": pid, "start": first[0], "ppid": first[1], "uid": uid,
+                "exe": exe, "args": args, "cgroup": cgroup}
+    except (FileNotFoundError, ProcessLookupError):
+        # The process may have exited, or be in the middle of exec. Retry unless it is gone.
+        if _wm_basic(pid) is None:
+            return None
+        raise _WMUnstable() from None
+
+
+def _wm_members(directory):
+    try:
+        with open(os.path.join(directory, "cgroup.procs"), "r", encoding="ascii") as f:
+            data = f.read(1024 * 1024 + 1)
+    except FileNotFoundError:
+        return set()
+    if len(data) > 1024 * 1024:
+        raise ValueError("cgroup process list too large")
+    return {int(x) for x in data.split() if x.isdigit() and int(x) > 0}
+
+
+class _WMProgram:
+    """Recognize a configured Wine executable, its distribution wrapper, and its loaders."""
+
+    def __init__(self, configured, server=False):
+        self.configured = configured
+        self.native = set()
+        self.scripts = []
+        names = ("wineserver", "wineserver32", "wineserver64") if server else (
+            "wine", "wine32", "wine64", "wine-preloader", "wine64-preloader")
+        candidates = [configured]
+        default = DEFAULTS["wineserver" if server else "wine"]
+        dirs = []
+        if configured == default:
+            dirs = ["/usr/lib/wine", "/usr/lib64/wine", "/usr/lib32/wine",
+                    "/usr/lib/x86_64-linux-gnu/wine", "/usr/lib/i386-linux-gnu/wine"]
+        resolved = os.path.realpath(configured)
+        parent = os.path.dirname(resolved)
+        dirs.append(parent)
+        # A custom installation can keep its loader in ../lib/wine.
+        if os.path.basename(parent) == "bin":
+            dirs.append(os.path.join(os.path.dirname(parent), "lib", "wine"))
+        for d in dirs:
+            for sub in ("", "x86_64-unix", "i386-unix"):
+                for n in names:
+                    candidates.append(os.path.join(d, sub, n) if sub else os.path.join(d, n))
+        seen = set()
+        for c in candidates:
+            if c in seen:
+                continue
+            seen.add(c)
+            real = os.path.realpath(c)
+            script = self._script(real)
+            if script:
+                self.scripts.append((script, {c, real}))
+            elif c == configured or os.path.isfile(real):
+                self.native.add(real)
+
+    @staticmethod
+    def _script(path):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return None
+                head = os.read(fd, 512)
+            finally:
+                os.close(fd)
+        except OSError:
+            return None
+        if not head.startswith(b"#!"):
+            return None
+        parts = os.fsdecode(head[2:].split(b"\n", 1)[0]).split()
+        if not parts or not parts[0].startswith("/"):
+            return None
+        if os.path.basename(parts[0]) == "env" and len(parts) == 2:
+            found = shutil.which(parts[1], path=FIXED_PATH)
+            if found:
+                return os.path.realpath(found), 1
+            return None
+        return os.path.realpath(parts[0]), 2 if len(parts) > 1 else 1
+
+    def matches(self, p):
+        if p["exe"] in self.native:
+            return True
+        args = p["args"]
+        for (interpreter, index), scripts in self.scripts:
+            if p["exe"] == interpreter and len(args) > index and args[index] in scripts:
+                return True
+        return False
+
+
+@contextlib.contextmanager
+def _wm_locked_directory(path):
+    if (not isinstance(path, str) or not path.startswith("/") or path.startswith("//")
+            or posixpath.normpath(path) != path or path == "/"
+            or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path)):
+        raise ValueError("wine_mapping must be a normalized absolute file path")
+    parts = path.split("/")[1:]
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open("/", flags)
+    try:
+        dirs = parts[:-1]
+        for i, part in enumerate(dirs):
+            created = False
+            try:
+                nxt = os.open(part, flags, dir_fd=fd)
+            except FileNotFoundError:
+                if i != len(dirs) - 1:
+                    raise
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                    created = True
+                except FileExistsError:
+                    pass
+                nxt = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+            if created:
+                os.fchmod(fd, 0o700)
+        st = os.fstat(fd)
+        if st.st_uid not in (0, os.geteuid()) or stat.S_IMODE(st.st_mode) != 0o700:
+            raise ValueError("wine mapping directory must be private (0700) and trusted")
+        deadline = time.monotonic() + 1.0
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("wine mapping lock timed out") from None
+                time.sleep(0.01)
+        try:
+            yield fd, parts[-1]
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _wm_load(fd, name):
+    try:
+        f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+    except FileNotFoundError:
+        return None
+    try:
+        st = os.fstat(f)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid not in (0, os.geteuid())
+                or stat.S_IMODE(st.st_mode) != 0o600 or st.st_nlink != 1):
+            raise ValueError("wine mapping must be a private regular file (0600) with one link")
+        chunks, total = [], 0
+        while total <= _WM_MAX_BYTES:
+            chunk = os.read(f, min(65536, _WM_MAX_BYTES + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > _WM_MAX_BYTES:
+            raise ValueError("wine mapping exceeds maximum size")
+        return _wm_validate(_strict_json_loads(b"".join(chunks).decode("utf-8")))
+    finally:
+        os.close(f)
+
+
+def _wm_encode(doc):
+    return (json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+
+
+def _wm_publish(fd, name, doc):
+    entries = doc["processes"]
+    data = _wm_encode(doc)
+    if len(entries) > _WM_MAX_ENTRIES or len(data) > _WM_MAX_BYTES:
+        # Drop the oldest completed entries first; never discard another live process.
+        closed = sorted((e for e in entries if "valid_until" in e), key=lambda e: e["valid_until"])
+        drop = set()
+        count, size = len(entries), len(data)
+        for e in closed:
+            if count <= _WM_MAX_ENTRIES and size <= _WM_MAX_BYTES:
+                break
+            drop.add(id(e))
+            count -= 1
+            size -= len(json.dumps(e, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")) + 1
+        doc["processes"] = [e for e in entries if id(e) not in drop]
+        data = _wm_encode(doc)
+        if len(doc["processes"]) > _WM_MAX_ENTRIES or len(data) > _WM_MAX_BYTES:
+            raise ValueError("wine mapping is full")
+    _wm_validate(doc)
+    tmp = ".wcos-wine-map-%s.tmp" % os.urandom(12).hex()
+    f = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=fd)
+    try:
+        try:
+            os.fchmod(f, 0o600)
+            view = memoryview(data)
+            while view:
+                n = os.write(f, view)
+                if n <= 0:
+                    raise OSError(errno.EIO, "short write")
+                view = view[n:]
+            os.fsync(f)
+        finally:
+            os.close(f)
+        os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+        tmp = None
+        os.fsync(fd)
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+
+
+def _wm_close(entries, entry, now):
+    """Close an entry, or remove it if the clock leaves no positive interval."""
+    if now > entry.get("valid_from", -math.inf):
+        entry["valid_until"] = now
+    else:
+        entries[:] = [e for e in entries if e is not entry]
+
+
+class WineMappingMonitor:
+    def __init__(self, child, plan, conf):
+        self.path = conf.get("wine_mapping", "")
+        self.plan = plan
+        self.conf = conf
+        self.root_pid = child.pid
+        self.tracked = {}
+        self.owned = set()
+        self.warnings = set()
+        self.stop = threading.Event()
+        self.thread = None
+        self.wine = _WMProgram(conf["wine"])
+        self.server = _WMProgram(conf["wineserver"], server=True)
+        prefix, pe = plan["prefix"], plan["exe"]
+        if not _wm_text(prefix) or not _wm_text(pe):
+            raise ValueError("invalid mapping path")
+        self.prefix = posixpath.normpath(prefix)
+        if not self.prefix.startswith("/") or self.prefix.startswith("//"):
+            raise ValueError("invalid mapping prefix")
+        self.pe = pe
+        self.boot = self._boot()
+        root = _wm_basic(child.pid)
+        if root is not None:
+            self.tracked[(child.pid, root[0])] = child.pid
+        self.app_cg = plan["_cg_dir"]
+        self.server_cg = os.path.join(conf["cgroup_root"], plan["wineserver_cgroup"])
+
+    def _boot(self):
+        with open(os.path.join(_WM_PROC, "sys", "kernel", "random", "boot_id"), "r", encoding="ascii") as f:
+            boot = f.read(128).strip()
+        if not _WM_BOOT.fullmatch(boot):
+            raise ValueError("invalid boot id")
+        return boot
+
+    def warn(self, error):
+        # Do not include program or user paths in the warning.
+        if isinstance(error, OSError):
+            reason = errno.errorcode.get(error.errno, "I/O error")
+        elif isinstance(error, ValueError) and not isinstance(error, (json.JSONDecodeError, UnicodeError)):
+            reason = str(error)
+            if reason.startswith("duplicate JSON key"):
+                reason = "duplicate JSON key"
+        else:
+            reason = type(error).__name__
+        if reason not in self.warnings:
+            self.warnings.add(reason)
+            try:
+                sys.stderr.write("wcos-run-helper: warning: wine mapping unavailable: %s\n" % reason)
+            except Exception:
+                pass
+
+    def _in_kernel_cgroup(self, p, cgroup):
+        if self.conf["cgroup_root"] != DEFAULTS["cgroup_root"]:
+            return True  # alternate cgroup trees are used by host tests
+        expected = "/" + cgroup
+        for line in p["cgroup"].splitlines():
+            parts = line.split(":", 2)
+            if len(parts) == 3 and (parts[2] == expected or parts[2].startswith(expected + "/")):
+                return True
+        return False
+
+    def _wineserver(self):
+        found = []
+        for pid in sorted(_wm_members(self.server_cg)):
+            try:
+                p = _wm_process(pid)
+            except _WMUnstable:
+                raise
+            if (p and p["uid"] == self.plan["uid"] and self.server.matches(p)
+                    and self._in_kernel_cgroup(p, self.plan["wineserver_cgroup"])):
+                found.append(p)
+        if len(found) > 1:
+            raise ValueError("multiple wineserver processes")
+        return found[0] if found else None
+
+    def update(self, final=False):
+        with _wm_locked_directory(self.path) as (fd, name):
+            if self._boot() != self.boot:
+                raise ValueError("boot id changed")
+            original = _wm_load(fd, name)
+            if original is None or original["boot_id"] != self.boot:
+                doc = {"schema": _WM_SCHEMA, "boot_id": self.boot, "processes": []}
+            else:
+                doc = copy.deepcopy(original)
+            entries = doc["processes"]
+            now = time.time()
+
+            # Close entries left by exited processes, including those of earlier launches.
+            for e in list(entries):
+                if "valid_until" in e:
+                    continue
+                basic = _wm_basic(e["pid"])
+                dead = basic is None or basic[0] != e["process_start_time"]
+                if final and e["pid"] == self.root_pid and _wm_key(e) in self.owned:
+                    dead = True
+                if not dead:
+                    try:
+                        p = _wm_process(e["pid"])
+                    except _WMUnstable:
+                        p = None
+                        unstable = True
+                    else:
+                        unstable = False
+                    if not unstable:
+                        dead = (p is None or p["start"] != e["process_start_time"] or p["uid"] != e["uid"])
+                if dead:
+                    _wm_close(entries, e, now)
+
+            members = _wm_members(self.app_cg)
+            snapshots = {}
+            unstable_pids = set()
+            for pid in members:
+                try:
+                    p = _wm_process(pid)
+                except _WMUnstable:
+                    unstable_pids.add(pid)
+                    continue
+                if p is not None:
+                    snapshots[pid] = p
+
+            # Follow only descendants of this launch; another launch may share the same scope.
+            changed = True
+            while changed:
+                changed = False
+                for pid, p in snapshots.items():
+                    key = (pid, p["start"])
+                    if key in self.tracked:
+                        continue
+                    parent = snapshots.get(p["ppid"])
+                    if parent and (parent["pid"], parent["start"]) in self.tracked and p["start"] >= parent["start"]:
+                        self.tracked[key] = pid
+                        changed = True
+
+            server_unstable = False
+            try:
+                server = self._wineserver()
+            except _WMUnstable:
+                server = None
+                server_unstable = True
+
+            # A restarted wineserver can reuse the previous server's PID.
+            previous_server = getattr(self, "server_identity", None)
+            if server is not None and previous_server is not None:
+                identity = (server["pid"], server["start"])
+                if previous_server != identity and previous_server[0] == identity[0]:
+                    for e in list(entries):
+                        if _wm_key(e) in self.owned and "valid_until" not in e:
+                            _wm_close(entries, e, now)
+
+            for key, pid in list(self.tracked.items()):
+                current = next((e for e in entries if _wm_key(e) == key and "valid_until" not in e), None)
+                p = snapshots.get(pid)
+                if pid in unstable_pids or server_unstable:
+                    continue
+                if final and pid == self.root_pid:
+                    p = None
+                if p is not None and p["start"] != key[1]:
+                    p = None
+                eligible = bool(
+                    p is not None and server is not None and p["uid"] == self.plan["uid"]
+                    and self.wine.matches(p) and self._in_kernel_cgroup(p, self.plan["cgroup"])
+                )
+                if current is not None and key not in self.owned:
+                    # Preserve an entry already written for this process by another launcher.
+                    continue
+                if current is not None and (not eligible or current["wineserver_pid"] != server["pid"]):
+                    _wm_close(entries, current, now)
+                    current = None
+                if eligible and current is None:
+                    # Recheck both processes immediately before publishing the new identity.
+                    try:
+                        again = _wm_process(pid)
+                        server_again = _wm_process(server["pid"])
+                    except _WMUnstable:
+                        continue
+                    if (again is None or server_again is None
+                            or (again["start"], again["uid"], again["exe"]) != (p["start"], p["uid"], p["exe"])
+                            or (server_again["start"], server_again["uid"], server_again["exe"])
+                            != (server["start"], server["uid"], server["exe"])
+                            or pid not in _wm_members(self.app_cg)
+                            or server["pid"] not in _wm_members(self.server_cg)):
+                        continue
+                    begin = time.time()
+                    previous_ends = [e["valid_until"] for e in entries if _wm_key(e) == key and "valid_until" in e]
+                    if previous_ends:
+                        begin = max(begin, max(previous_ends))
+                    entries.append({
+                        "pid": pid, "process_start_time": p["start"], "uid": p["uid"],
+                        "wineserver_pid": server["pid"], "prefix": self.prefix, "pe_path": self.pe,
+                        "valid_from": begin,
+                    })
+                    self.owned.add(key)
+
+            for key, pid in list(self.tracked.items()):
+                basic = _wm_basic(pid)
+                if basic is None or basic[0] != key[1]:
+                    if pid != self.root_pid:
+                        del self.tracked[key]
+
+            if doc != original and (original is not None or doc["processes"]):
+                _wm_publish(fd, name, doc)
+            if server is not None:
+                self.server_identity = (server["pid"], server["start"])
+
+    def safe_update(self, final=False):
+        try:
+            self.update(final=final)
+        except _WMUnstable:
+            pass
+        except Exception as e:
+            self.warn(e)
+
+    def start(self):
+        def loop():
+            while not self.stop.is_set():
+                self.safe_update()
+                self.stop.wait(_WM_INTERVAL)
+        self.thread = threading.Thread(target=loop, name="wcos-wine-mapping", daemon=True)
+        self.thread.start()
+
+    def finish(self):
+        self.stop.set()
+        if self.thread is not None and self.thread.is_alive():
+            self.thread.join(timeout=3)
+            if self.thread.is_alive():
+                self.warn(TimeoutError("wine mapping monitor timed out"))
+                return
+        self.safe_update(final=True)
+
+
+def wait_with_wine_mapping(child, plan, conf):
+    setting = conf.get("wine_mapping", "")
+    if type(setting) is str and setting == "":
+        return exit_code(child)
+    monitor = None
+    try:
+        monitor = WineMappingMonitor(child, plan, conf)
+        monitor.start()
+    except Exception as e:
+        if monitor is not None:
+            monitor.warn(e)
+        else:
+            try:
+                sys.stderr.write("wcos-run-helper: warning: wine mapping unavailable: cannot start monitor\n")
+            except Exception:
+                pass
+        if monitor is not None:
+            try:
+                monitor.stop.set()
+            except Exception:
+                pass
+        monitor = None
+    try:
+        return exit_code(child)
+    finally:
+        if monitor is not None:
+            try:
+                monitor.finish()
+            except Exception as e:
+                monitor.warn(e)
+
+
 def run_real(plan, conf, pw, S, bus):
     # Scan hook, part 1 (SCAN_HOOK 10.6.1): open+fstat, State, Scan with retry and verdict
     # validation run BEFORE the launch lock, so a slow scan does not stall other launches.
@@ -1141,7 +1759,7 @@ def run_real(plan, conf, pw, S, bus):
         hook.close()
         lock.close()
         forward_signals(child)
-        return exit_code(child)
+        return wait_with_wine_mapping(child, plan, conf)
     try:
         ensure_wineserver(plan, conf)
     except BaseException:
@@ -1176,7 +1794,7 @@ def run_real(plan, conf, pw, S, bus):
             hook.close()
             lock.close()
             forward_signals(child)
-            return exit_code(child)
+            return wait_with_wine_mapping(child, plan, conf)
         # Re-stat once more right before "go" (the apply ran in between), then release the gate.
         hook.recheck()
         deadline = time.time() + 10
@@ -1212,7 +1830,7 @@ def run_real(plan, conf, pw, S, bus):
     hook.close()
     lock.close()
     forward_signals(child)
-    return exit_code(child)
+    return wait_with_wine_mapping(child, plan, conf)
 
 
 def plan_scan(plan, S, bus, as_json):
