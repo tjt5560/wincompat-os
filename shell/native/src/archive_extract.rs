@@ -1895,6 +1895,149 @@ fn read_compressed_content(
         size,
     })
 }
+/// A verified copy saved from a compressed archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompressedSavedCopy {
+    pub path: PathBuf,
+    pub warning: Option<String>,
+}
+
+type CompressedSaveOutcome = Arc<Mutex<Option<Result<CompressedSavedCopy, String>>>>;
+
+/// Background save from a compressed archive. Dropping it requests cancellation.
+/// The final result preserves a copy that was already committed before cancellation.
+pub struct CompressedSaveJob {
+    job: CompressedJob<()>,
+    outcome: CompressedSaveOutcome,
+}
+
+impl CompressedSaveJob {
+    pub fn poll(&self) -> Option<Result<CompressedSavedCopy, String>> {
+        let finished = self.job.poll()?;
+        let outcome = match self.outcome.lock() {
+            Ok(mut g) => g.take(),
+            Err(e) => e.into_inner().take(),
+        };
+        Some(match outcome {
+            Some(result) => result,
+            None => Err(finished
+                .err()
+                .unwrap_or_else(|| "saving the copy stopped unexpectedly".into())),
+        })
+    }
+
+    pub fn cancel(&self) {
+        self.job.cancel();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.job.is_cancelled()
+    }
+}
+
+impl CompressedArchive {
+    pub fn original_folder(&self) -> Option<PathBuf> {
+        self.preview.original_archive_folder()
+    }
+
+    /// Scan and extract one member, then save it only to a new destination.
+    pub fn start_save_copy(
+        &self,
+        index: usize,
+        destination: &Path,
+    ) -> Result<CompressedSaveJob, String> {
+        if self.entries().get(index).is_none() {
+            return Err("no archive member is selected".into());
+        }
+        let _ = validate_save_destination(destination)?;
+        match fs::symlink_metadata(destination) {
+            Ok(_) => return Err("the destination already exists. Choose another name.".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("could not check the destination file".into()),
+        }
+        let this = self.clone();
+        let destination = destination.to_path_buf();
+        let outcome: CompressedSaveOutcome = Arc::new(Mutex::new(None));
+        let worker_outcome = outcome.clone();
+        let job = CompressedJob::spawn(move |control| {
+            let result = save_compressed_member(&this, index, &destination, control);
+            match worker_outcome.lock() {
+                Ok(mut g) => *g = Some(result),
+                Err(e) => *e.into_inner() = Some(result),
+            }
+            Ok(())
+        })?;
+        Ok(CompressedSaveJob { job, outcome })
+    }
+}
+
+fn save_compressed_member(
+    archive: &CompressedArchive,
+    index: usize,
+    destination: &Path,
+    control: &CompressedControl,
+) -> Result<CompressedSavedCopy, String> {
+    let cancelled = || "saving the copy was cancelled".to_string();
+    if control.cancelled() {
+        return Err(cancelled());
+    }
+    if archive_stamp(&archive.archive)? != archive.stamp {
+        return Err("the archive changed after it was listed. Open the archive again.".into());
+    }
+    let job = archive
+        .preview
+        .start_scan_extract_with_hook(index, &archive.hook)?;
+    {
+        let mut extraction = match control.extraction.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        *extraction = Some(job.shared.clone());
+        if control.cancelled() {
+            job.cancel();
+        }
+    }
+    let state = job.wait();
+    let result = (|| {
+        if control.cancelled() {
+            return Err(cancelled());
+        }
+        match state {
+            ArchiveScanState::Clean { .. } => {}
+            ArchiveScanState::Blocked(reason) => return Err(reason),
+            ArchiveScanState::Cancelled => return Err(cancelled()),
+            ArchiveScanState::Running | ArchiveScanState::Cancelling => {
+                return Err("the archive scan did not complete".into())
+            }
+        }
+        if archive_stamp(&archive.archive)? != archive.stamp {
+            return Err(
+                "the archive changed while the file was being scanned. Open the archive again."
+                    .into(),
+            );
+        }
+        job.save_copy(destination)
+    })();
+    drop(job);
+    let mut extraction = match control.extraction.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    let leftover = extraction
+        .take()
+        .is_some_and(|shared| shared.lock().directory.is_some());
+    match result {
+        Ok(path) => Ok(CompressedSavedCopy {
+            path,
+            warning: leftover.then(|| "could not remove the staged archive files".to_string()),
+        }),
+        Err(reason) if leftover => Err(format!(
+            "{reason}; could not remove the staged archive files"
+        )),
+        Err(reason) => Err(reason),
+    }
+}
+
 // END compressed archive browsing
 
 impl ArchiveScanJob {

@@ -1503,6 +1503,14 @@ struct CompressedArchiveUi {
     open: gtk::Button,
     cancel: gtk::Button,
     closed: Cell<bool>,
+    save: gtk::Button,
+    save_panel: gtk::Box,
+    save_folder: gtk::Entry,
+    save_name: gtk::Entry,
+    save_browser: Rc<ArchiveSaveBrowser>,
+    save_index: Cell<Option<usize>>,
+    saving: RefCell<Option<wcos_shell::files_tabs_archive::archive_extract::CompressedSaveJob>>,
+    explorer: std::rc::Weak<Explorer>,
 }
 
 impl CompressedArchiveUi {
@@ -1536,21 +1544,43 @@ impl CompressedArchiveUi {
     fn update_buttons(&self) {
         let listing = self.listing.borrow().is_some();
         let opening = self.opening.borrow().is_some();
-        self.open.set_sensitive(
-            !self.closed.get()
-                && !listing
-                && !opening
-                && self.archive.borrow().is_some()
-                && self.selected().is_some(),
-        );
-        self.cancel
-            .set_sensitive(!self.closed.get() && (listing || opening));
+        let saving = self.saving.borrow();
+        let is_saving = saving.is_some();
+        let choosing = self.save_index.get().is_some();
+        let available = !self.closed.get()
+            && !listing
+            && !opening
+            && !is_saving
+            && self.archive.borrow().is_some()
+            && self.selected().is_some();
+        self.open.set_sensitive(available && !choosing);
+        self.save.set_sensitive(available && !choosing);
+        let cancellable = match saving.as_ref() {
+            Some(job) => !job.is_cancelled(),
+            None => listing || opening,
+        };
+        self.cancel.set_sensitive(!self.closed.get() && cancellable);
         self.list
-            .set_sensitive(!listing && self.archive.borrow().is_some());
+            .set_sensitive(!listing && !is_saving && !choosing && self.archive.borrow().is_some());
+        self.search.set_sensitive(
+            !listing
+                && !is_saving
+                && !choosing
+                && self
+                    .archive
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|a| !a.entries().is_empty()),
+        );
     }
 
     fn open_selected(&self) {
-        if self.closed.get() || self.listing.borrow().is_some() || self.opening.borrow().is_some() {
+        if self.closed.get()
+            || self.listing.borrow().is_some()
+            || self.opening.borrow().is_some()
+            || self.saving.borrow().is_some()
+            || self.save_index.get().is_some()
+        {
             return;
         }
         let Some(index) = self.selected() else {
@@ -1574,6 +1604,149 @@ impl CompressedArchiveUi {
             Err(reason) => self.error("Could not open the file", &reason),
         }
         self.update_buttons();
+    }
+
+    fn choose_save_destination(&self) {
+        if self.closed.get()
+            || self.listing.borrow().is_some()
+            || self.opening.borrow().is_some()
+            || self.saving.borrow().is_some()
+            || self.save_index.get().is_some()
+        {
+            return;
+        }
+        let Some(index) = self.selected() else {
+            return;
+        };
+        let Some(archive) = self.archive.borrow().clone() else {
+            return;
+        };
+        let Some(entry) = archive.entries().get(index) else {
+            return;
+        };
+        let name = entry.name.rsplit('/').next().unwrap_or(&entry.name);
+        self.save_name.set_text(name);
+        let folder = archive
+            .original_folder()
+            .or_else(|| self.explorer.upgrade().map(|e| e.home.clone()))
+            .unwrap_or_default();
+        self.save_browser.load(&folder);
+        self.save_index.set(Some(index));
+        self.save_panel.set_visible(true);
+        self.status.set_text(&format!(
+            "Choose where to save {}. The file will be scanned before saving.",
+            clean(&entry.name, 1024)
+        ));
+        self.update_buttons();
+        self.save_name.grab_focus();
+    }
+
+    fn hide_save_panel(&self) {
+        self.save_index.set(None);
+        self.save_panel.set_visible(false);
+    }
+
+    fn cancel_save_choice(&self) {
+        self.hide_save_panel();
+        self.status.set_text("Cancelled. No copy was saved.");
+        self.update_buttons();
+        self.save.grab_focus();
+    }
+
+    fn save_error(&self, reason: &str) {
+        let mut text = clean(&wcos_shell::text::scrub_user_path(reason), 500);
+        if !text.ends_with(['.', '!', '?']) {
+            text.push('.');
+        }
+        self.status.set_text(&format!("Copy not saved: {text}"));
+    }
+
+    fn confirm_save(&self) {
+        use wcos_shell::files_tabs_archive::archive_extract::save_destination;
+        if self.closed.get() || self.saving.borrow().is_some() {
+            return;
+        }
+        let Some(index) = self.save_index.get() else {
+            return;
+        };
+        let Some(archive) = self.archive.borrow().clone() else {
+            return;
+        };
+        let destination = match save_destination(
+            Path::new(self.save_folder.text().as_str()),
+            self.save_name.text().as_str(),
+        ) {
+            Ok(path) => path,
+            Err(reason) => {
+                self.save_browser.message.set_text(&clean(&reason, 500));
+                return;
+            }
+        };
+        match archive.start_save_copy(index, &destination) {
+            Ok(job) => {
+                *self.saving.borrow_mut() = Some(job);
+                self.hide_save_panel();
+                self.status
+                    .set_text("Scanning the file before saving a copy…");
+                self.update_buttons();
+                self.cancel.grab_focus();
+            }
+            Err(reason) => {
+                self.save_browser
+                    .message
+                    .set_text(&clean(&wcos_shell::text::scrub_user_path(&reason), 500));
+            }
+        }
+    }
+
+    fn poll_save(&self) {
+        let result = self.saving.borrow().as_ref().and_then(|job| job.poll());
+        let Some(result) = result else {
+            return;
+        };
+        let cancelled = self
+            .saving
+            .borrow_mut()
+            .take()
+            .is_some_and(|job| job.is_cancelled());
+        match result {
+            Ok(saved) => {
+                let mut message = format!(
+                    "Scan clean. Saved a verified copy to {}. It has not been opened.",
+                    wcos_shell::files_tabs_archive::archive_extract::display_path(&saved.path)
+                );
+                if let Some(warning) = saved.warning {
+                    message.push_str(&format!(" Warning: {warning}."));
+                }
+                self.status.set_text(&message);
+                if let Some(explorer) = self.explorer.upgrade() {
+                    let current = explorer.current_folder();
+                    if current.as_deref().is_some() && current.as_deref() == saved.path.parent() {
+                        let selected: Vec<PathBuf> =
+                            explorer.selected().into_iter().map(|r| r.path).collect();
+                        explorer.reload();
+                        for pos in 0..explorer.selection.n_items() {
+                            if explorer
+                                .row_at(pos)
+                                .is_some_and(|r| selected.contains(&r.path))
+                            {
+                                explorer.selection.select_item(pos, false);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(reason) => {
+                if cancelled
+                    && (reason == "saving the copy was cancelled"
+                        || reason == "the archive operation was cancelled")
+                {
+                    self.status.set_text("Cancelled. No copy was saved.");
+                } else {
+                    self.save_error(&reason);
+                }
+            }
+        }
     }
 
     fn poll(&self) {
@@ -1618,6 +1791,7 @@ impl CompressedArchiveUi {
                 }
             }
         }
+        self.poll_save();
         let opened = self.opening.borrow().as_ref().and_then(|job| job.poll());
         if let Some(result) = opened {
             self.opening.borrow_mut().take();
@@ -1652,6 +1826,14 @@ impl CompressedArchiveUi {
     }
 
     fn cancel_work(&self) {
+        if let Some(saving) = self.saving.borrow().as_ref() {
+            saving.cancel();
+        }
+        if self.saving.borrow().is_some() {
+            self.status.set_text("Cancelling the copy…");
+            self.update_buttons();
+            return;
+        }
         let listing = self.listing.borrow_mut().take();
         let opening = self.opening.borrow_mut().take();
         if listing.is_some() || opening.is_some() {
@@ -1665,6 +1847,8 @@ impl CompressedArchiveUi {
 
     fn close(&self) {
         self.closed.set(true);
+        self.saving.borrow_mut().take();
+        self.hide_save_panel();
         self.listing.borrow_mut().take();
         self.opening.borrow_mut().take();
         self.clear_viewer();
@@ -1737,7 +1921,7 @@ impl Explorer {
         title.add_css_class("heading");
         root.append(&title);
         root.append(&archive_save_label(
-            "Files are scanned before they open in the read-only viewer.",
+            "Files are scanned before they open in the read-only viewer or are saved as a copy.",
         ));
 
         let search = gtk::Entry::new();
@@ -1785,6 +1969,50 @@ impl Explorer {
         status.set_selectable(true);
         root.append(&status);
 
+        let save = gtk::Button::with_label("Save a copy");
+        let save_panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        save_panel.set_visible(false);
+        save_panel.append(&archive_save_label(
+            "Choose a folder and a new file name. Existing files are never replaced.",
+        ));
+        save_panel.append(&archive_save_label("Destination folder"));
+        let save_folder = gtk::Entry::new();
+        save_folder.set_hexpand(true);
+        save_folder.update_property(&[gtk::accessible::Property::Label("Destination folder")]);
+        let save_up = gtk::Button::with_label("Up one folder");
+        let save_folder_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        save_folder_row.append(&save_folder);
+        save_folder_row.append(&save_up);
+        save_panel.append(&save_folder_row);
+        let save_folders = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let save_scroll = gtk::ScrolledWindow::new();
+        save_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+        save_scroll.set_min_content_height(70);
+        save_scroll.set_max_content_height(120);
+        save_scroll.set_propagate_natural_height(true);
+        save_scroll.set_child(Some(&save_folders));
+        save_panel.append(&save_scroll);
+        save_panel.append(&archive_save_label("File name"));
+        let save_name = gtk::Entry::new();
+        save_name.update_property(&[gtk::accessible::Property::Label("File name")]);
+        save_panel.append(&save_name);
+        let save_message = archive_save_label("");
+        save_panel.append(&save_message);
+        let save_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        save_buttons.set_halign(gtk::Align::End);
+        let save_cancel = gtk::Button::with_label("Cancel saving");
+        let save_confirm = gtk::Button::with_label("Scan and save copy");
+        save_confirm.add_css_class("wcos-action");
+        save_buttons.append(&save_cancel);
+        save_buttons.append(&save_confirm);
+        save_panel.append(&save_buttons);
+        root.append(&save_panel);
+        let save_browser = Rc::new(ArchiveSaveBrowser {
+            folder: save_folder.clone(),
+            folders: save_folders,
+            message: save_message,
+        });
+
         let open = gtk::Button::with_label("Scan and open");
         open.add_css_class("wcos-action");
         let cancel = gtk::Button::new();
@@ -1792,6 +2020,7 @@ impl Explorer {
         let close = gtk::Button::with_label("Close");
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         actions.append(&open);
+        actions.append(&save);
         actions.append(&cancel);
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
@@ -1819,10 +2048,58 @@ impl Explorer {
             open: open.clone(),
             cancel: cancel.clone(),
             closed: Cell::new(false),
+            save: save.clone(),
+            save_panel,
+            save_folder: save_folder.clone(),
+            save_name: save_name.clone(),
+            save_browser: save_browser.clone(),
+            save_index: Cell::new(None),
+            saving: RefCell::new(None),
+            explorer: Rc::downgrade(self),
         });
         if let Some(e) = initial_error {
             ui.error("Could not list the archive", &e);
         }
+
+        let weak = Rc::downgrade(&ui);
+        save.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.choose_save_destination();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        save_confirm.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.confirm_save();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        save_name.connect_activate(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.confirm_save();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        save_cancel.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.cancel_save_choice();
+            }
+        });
+        let browser = Rc::downgrade(&save_browser);
+        save_up.connect_clicked(move |_| {
+            if let Some(browser) = browser.upgrade() {
+                let current = PathBuf::from(browser.folder.text().as_str());
+                if let Some(parent) = current.parent() {
+                    browser.load(parent);
+                }
+            }
+        });
+        let browser = Rc::downgrade(&save_browser);
+        save_folder.connect_activate(move |entry| {
+            if let Some(browser) = browser.upgrade() {
+                browser.load(Path::new(entry.text().as_str()));
+            }
+        });
 
         let weak = Rc::downgrade(&ui);
         open.connect_clicked(move |_| {
