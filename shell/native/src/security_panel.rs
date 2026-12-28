@@ -291,6 +291,7 @@ impl SecurityPanel {
         for section in [
             opt_diag.firewall_live.as_ref(),
             opt_diag.hardware_diagnostics.as_ref(),
+            opt_diag.pack_status.as_ref(),
         ]
         .into_iter()
         .flatten()

@@ -826,11 +826,15 @@ pub mod optional_diagnostics {
 
     pub const FIREWALL_HEADING: &str = "Loaded firewall (read-only)";
     pub const HARDWARE_HEADING: &str = "Hardware security diagnostics (read-only)";
+    pub const PACK_HEADING: &str = "Compiled rule pack (read-only)";
 
     pub const FIREWALL_INVALID: &str =
         "Loaded firewall status is unknown because the diagnostic data is invalid or incomplete.";
     pub const HARDWARE_INVALID: &str =
         "Hardware security diagnostics are unknown because the diagnostic data is invalid or incomplete.";
+    pub const PACK_INVALID: &str =
+        "Compiled rule pack status is unknown because the diagnostic data is invalid or incomplete.";
+    const MAX_PACK_BYTES: i64 = 128 * 1024 * 1024;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Severity {
@@ -851,6 +855,7 @@ pub mod optional_diagnostics {
     pub struct Report {
         pub firewall_live: Option<Section>,
         pub hardware_diagnostics: Option<Section>,
+        pub pack_status: Option<Section>,
     }
 
     fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
@@ -1484,6 +1489,281 @@ pub mod optional_diagnostics {
         })
     }
 
+    fn is_hex64(s: &str) -> bool {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+
+    fn is_safe_short_text(s: &str, max_chars: usize) -> bool {
+        !s.trim().is_empty() && s.chars().count() <= max_chars && !s.chars().any(char::is_control)
+    }
+
+    fn opt_nullable_bool(v: &Value, key: &str) -> Result<Option<bool>, ()> {
+        match get(v, key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(*b)),
+            _ => Err(()),
+        }
+    }
+
+    fn opt_nullable_nonneg(v: &Value, key: &str, max: i64) -> Result<Option<i64>, ()> {
+        match get(v, key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Int(Some(n))) if *n >= 0 && *n <= max => Ok(Some(*n)),
+            _ => Err(()),
+        }
+    }
+
+    fn opt_nullable_hex64(v: &Value, key: &str) -> Result<(), ()> {
+        match get(v, key) {
+            None | Some(Value::Null) => Ok(()),
+            Some(Value::Str(s)) if is_hex64(s) => Ok(()),
+            _ => Err(()),
+        }
+    }
+
+    fn opt_nullable_short_text(v: &Value, key: &str, max_chars: usize) -> Result<(), ()> {
+        match get(v, key) {
+            None | Some(Value::Null) => Ok(()),
+            Some(Value::Str(s)) if is_safe_short_text(s, max_chars) => Ok(()),
+            _ => Err(()),
+        }
+    }
+
+    fn pack_invalid_reason_text(reason: &str) -> Option<&'static str> {
+        match reason {
+            "bad_sig" => Some("The compiled rule pack signature failed verification."),
+            "unknown_key" => Some("The compiled rule pack was signed by an untrusted key."),
+            "bad_pack" => Some("The compiled rule pack metadata is malformed."),
+            "corrupt" => Some("A compiled rule pack file is corrupt."),
+            "not_a_directory" => Some("The configured compiled pack path is not a directory."),
+            "io" => Some("The compiled rule pack could not be read."),
+            "size_limit" | "rules_size_limit" => {
+                Some("The compiled rule pack exceeds the allowed size limit.")
+            }
+            "rules_missing" => Some("The compiled rules binary is missing."),
+            "rules_unreadable" => Some("The compiled rules binary could not be read."),
+            "rules_not_regular" => Some("The compiled rules binary is not a regular file."),
+            "rules_size_mismatch" => {
+                Some("The compiled rules binary size does not match its signed metadata.")
+            }
+            "rules_sha256_mismatch" => {
+                Some("The compiled rules binary hash does not match its signed metadata.")
+            }
+            "rule_count_mismatch" => {
+                Some("The compiled rule count does not match the active definitions.")
+            }
+            "skip_record" => Some("The bad-pack skip record could not be verified safely."),
+            "yara_error" => {
+                Some("The local YARA engine reported an error while checking the pack.")
+            }
+            "memfd_seal" => Some("The compiled rule pack could not be sealed in memory."),
+            _ => None,
+        }
+    }
+
+    fn pack_unknown_reason_text(reason: &str) -> Option<&'static str> {
+        match reason {
+            "diagnostic_unavailable" => {
+                Some("Compiled rule pack inspection is currently unavailable.")
+            }
+            "pack_module_unavailable" => {
+                Some("The compiled rule pack inspection module is unavailable.")
+            }
+            "no_definitions" => {
+                Some("No verified active definition slot is available to compare against.")
+            }
+            "permission_denied" => {
+                Some("Permission was denied while inspecting the compiled rule pack.")
+            }
+            "unreadable" => Some("Compiled rule pack status could not be read."),
+            "invalid" => Some("Compiled rule pack status data was invalid."),
+            _ => None,
+        }
+    }
+
+    fn pack_unknown_section(detail: Option<&'static str>) -> Section {
+        Section {
+            heading: PACK_HEADING,
+            badge: "UNKNOWN",
+            severity: Severity::Unknown,
+            lines: vec![
+                "Status: UNKNOWN — Compiled rule pack status is unknown.".into(),
+                detail.unwrap_or(PACK_INVALID).into(),
+            ],
+        }
+    }
+
+    fn parse_pack_status(root: &Value, ps: &Value) -> Result<Section, ()> {
+        let (_overall, reasons) = validate_root(root)?;
+        let fields = match ps {
+            Value::Obj(fields) => fields,
+            _ => return Err(()),
+        };
+        for (k, _) in fields {
+            ensure(matches!(
+                k.as_str(),
+                "schema"
+                    | "status"
+                    | "reason"
+                    | "active_slot"
+                    | "active_sequence"
+                    | "active_version"
+                    | "active_definitions_sha256"
+                    | "local_yara_build"
+                    | "pack_yara_build"
+                    | "yara_build_match"
+                    | "rule_count"
+                    | "pack_sha256"
+                    | "pack_size"
+                    | "skip_record_checked"
+                    | "skipped"
+            ))?;
+        }
+        let schema = string(ps, "schema")?;
+        ensure(matches!(
+            schema,
+            "wcos.defs.pack_status.v1" | "wcos.security_pack_status.v1"
+        ))?;
+        let status = string(ps, "status")?;
+        let reason = string(ps, "reason")?;
+
+        if let Some(slot_val) = get(ps, "active_slot") {
+            match slot_val {
+                Value::Null => {}
+                Value::Str(s) if matches!(s.as_str(), "a" | "b") => {}
+                _ => return Err(()),
+            }
+        }
+        let _ = opt_nullable_nonneg(ps, "active_sequence", MAX_COUNT)?;
+        opt_nullable_short_text(ps, "active_version", 64)?;
+        opt_nullable_hex64(ps, "active_definitions_sha256")?;
+        opt_nullable_short_text(ps, "local_yara_build", 64)?;
+        opt_nullable_short_text(ps, "pack_yara_build", 64)?;
+        let yara_build_match = opt_nullable_bool(ps, "yara_build_match")?;
+        let rule_count = opt_nullable_nonneg(ps, "rule_count", MAX_COUNT)?;
+        opt_nullable_hex64(ps, "pack_sha256")?;
+        let _ = opt_nullable_nonneg(ps, "pack_size", MAX_PACK_BYTES)?;
+        if let Some(checked) = get(ps, "skip_record_checked") {
+            ensure(matches!(checked, Value::Bool(_)))?;
+        }
+        let skipped = match get(ps, "skipped") {
+            None => None,
+            Some(Value::Bool(b)) => Some(*b),
+            _ => return Err(()),
+        };
+
+        let pack_reasons: Vec<&str> = reasons
+            .iter()
+            .copied()
+            .filter(|r| r.starts_with("pack_status_"))
+            .collect();
+
+        match status {
+            "valid" => {
+                ensure(reason == "ok")?;
+                ensure(pack_reasons.is_empty())?;
+                if let Some(m) = yara_build_match {
+                    ensure(m)?;
+                }
+                if let Some(s) = skipped {
+                    ensure(!s)?;
+                }
+                if let Some(rc) = rule_count {
+                    ensure(rc >= 1)?;
+                }
+                let mut lines = vec![
+                    "Status: PASS — Signed compiled rule pack matches the active definitions."
+                        .into(),
+                ];
+                if let Some(rc) = rule_count {
+                    lines.push(format!("Rules: {rc} compiled rules."));
+                }
+                if yara_build_match == Some(true) {
+                    lines.push("YARA build: matches local engine.".into());
+                }
+                Ok(Section {
+                    heading: PACK_HEADING,
+                    badge: "PASS",
+                    severity: Severity::Pass,
+                    lines,
+                })
+            }
+            "absent" => {
+                ensure(reason == "pack_absent")?;
+                if let Some(s) = skipped {
+                    ensure(!s)?;
+                }
+                Ok(Section {
+                    heading: PACK_HEADING,
+                    badge: "ABSENT",
+                    severity: Severity::Pass,
+                    lines: vec![
+                        "Status: ABSENT — No optional compiled rule pack is installed; source rules are used.".into(),
+                    ],
+                })
+            }
+            "skipped" => {
+                ensure(reason == "bad_pack_skipped")?;
+                if let Some(s) = skipped {
+                    ensure(s)?;
+                }
+                let mut lines = vec![
+                    "Status: WARN — Compiled rule pack is skipped after a previous load failure; source rules are used.".into(),
+                ];
+                if let Some(rc) = rule_count {
+                    lines.push(format!("Rules: {rc} compiled rules (not loaded)."));
+                }
+                Ok(Section {
+                    heading: PACK_HEADING,
+                    badge: "WARN",
+                    severity: Severity::Warn,
+                    lines,
+                })
+            }
+            "mismatch" => {
+                let summary = match reason {
+                    "definitions_mismatch" => {
+                        "Status: WARN — Compiled rule pack does not match the active definitions; source rules are used."
+                    }
+                    "yara_build_mismatch" => {
+                        ensure(yara_build_match != Some(true))?;
+                        "Status: WARN — Compiled rule pack was built for a different YARA version; source rules are used."
+                    }
+                    _ => return Err(()),
+                };
+                let mut lines = vec![summary.into()];
+                if let Some(rc) = rule_count {
+                    lines.push(format!("Rules: {rc} compiled rules (not loaded)."));
+                }
+                Ok(Section {
+                    heading: PACK_HEADING,
+                    badge: "WARN",
+                    severity: Severity::Warn,
+                    lines,
+                })
+            }
+            "invalid" => {
+                let detail = pack_invalid_reason_text(reason).ok_or(())?;
+                Ok(Section {
+                    heading: PACK_HEADING,
+                    badge: "WARN",
+                    severity: Severity::Warn,
+                    lines: vec![
+                        "Status: WARN — Compiled rule pack failed verification; source rules are used.".into(),
+                        detail.into(),
+                    ],
+                })
+            }
+            "unknown" => {
+                let detail = pack_unknown_reason_text(reason).ok_or(())?;
+                Ok(pack_unknown_section(Some(detail)))
+            }
+            _ => Err(()),
+        }
+    }
+
     pub fn parse_report(text: &str) -> Report {
         let Ok(root @ Value::Obj(_)) = crate::json::parse(text) else {
             return Report::default();
@@ -1510,9 +1790,18 @@ pub mod optional_diagnostics {
             None => None,
         };
 
+        let pack_status = match get(&root, "pack_status") {
+            Some(ps) => {
+                Some(parse_pack_status(&root, ps).unwrap_or_else(|()| pack_unknown_section(None)))
+            }
+            None if has_reason_prefix(&root, "pack_status_") => Some(pack_unknown_section(None)),
+            None => None,
+        };
+
         Report {
             firewall_live,
             hardware_diagnostics,
+            pack_status,
         }
     }
 }
@@ -2093,5 +2382,40 @@ mod tests {
             .expect("present hardware_diagnostics renders");
         assert_eq!(hw.severity, optional_diagnostics::Severity::Unknown);
         assert_eq!(hw.badge, "UNKNOWN");
+        assert!(rep.pack_status.is_none());
+
+        let valid_pack = r#"{
+            "schema": "wcos.security_center.status.v1",
+            "schema_version": 1,
+            "telemetry_enabled": false,
+            "network_io": false,
+            "overall": "protected",
+            "reasons": [],
+            "pack_status": {
+                "schema": "wcos.defs.pack_status.v1",
+                "status": "valid",
+                "reason": "ok",
+                "rule_count": 42,
+                "yara_build_match": true,
+                "skipped": false
+            }
+        }"#;
+        let rep_pack = optional_diagnostics::parse_report(valid_pack);
+        let ps = rep_pack.pack_status.expect("valid pack_status renders");
+        assert_eq!(ps.badge, "PASS");
+        assert!(ps.lines.iter().any(|l| l.contains("42 compiled rules")));
+
+        let bad_pack = r#"{
+            "schema": "wcos.security_center.status.v1",
+            "schema_version": 1,
+            "telemetry_enabled": false,
+            "network_io": false,
+            "overall": "protected",
+            "reasons": [],
+            "pack_status": {"schema": "wcos.defs.pack_status.v1", "status": "valid", "reason": "ok", "yara_build_match": false}
+        }"#;
+        let rep_bad_pack = optional_diagnostics::parse_report(bad_pack);
+        let ps_bad = rep_bad_pack.pack_status.expect("bad pack_status renders");
+        assert_eq!(ps_bad.badge, "UNKNOWN");
     }
 }
