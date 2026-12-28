@@ -31,6 +31,29 @@ def load(name, path):
 SC = load("hardware_diagnostics_system_check", CLI)
 
 
+FIXED_DISK_WRAPPER = """
+import os, runpy, sys, types
+original = os.statvfs
+
+def fixed_statvfs(path):
+    st = original(path)
+    fields = {name: getattr(st, name) for name in (
+        "f_bsize", "f_frsize", "f_blocks", "f_bfree", "f_bavail",
+        "f_files", "f_ffree", "f_favail", "f_flag", "f_namemax")}
+    block = 4096
+    fields.update(f_bsize=block, f_frsize=block,
+                  f_blocks=128 * 1024**3 // block,
+                  f_bfree=64 * 1024**3 // block,
+                  f_bavail=64 * 1024**3 // block)
+    return types.SimpleNamespace(**fields)
+
+os.statvfs = fixed_statvfs
+sys.argv = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[0])))
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
 class SystemCheckHardwareDiagnosticsContract(unittest.TestCase):
     def setUp(self):
         td = tempfile.TemporaryDirectory()
@@ -62,7 +85,8 @@ class SystemCheckHardwareDiagnosticsContract(unittest.TestCase):
         out = self.root / f"out-{self.count}"
         out.mkdir()
         args = [
-            sys.executable, "-B", "-W", "error::ResourceWarning", str(CLI),
+            sys.executable, "-B", "-W", "error::ResourceWarning",
+            "-c", FIXED_DISK_WRAPPER, str(CLI),
             "--out-dir", str(out), "--tmp-dir", str(out),
             "--desktop-dir", str(self.root / "desktop"),
             "--timestamp", "20261228T120000Z",
@@ -114,9 +138,27 @@ class SystemCheckHardwareDiagnosticsContract(unittest.TestCase):
         self.assertNotIn("Hardware Security Diagnostics", (bundle / "summary.txt").read_text())
         enabled, _ = self.report("--hardware-diagnostics")
         self.assertEqual(enabled["hardware_diagnostics"]["status"], "pass")
-        for key in ("schema", "overall_status", "checks", "details", "remediation_hints"):
-            self.assertEqual(default[key], enabled[key], key)
-        self.assertEqual(set(enabled) - set(default), {"hardware_diagnostics"})
+        expected_disk = {
+            "path": "/",
+            "total_gib": 128.0,
+            "free_gib": 64.0,
+            "min_disk_gib": 20.0,
+            "meets_min": True,
+            "meets_baremetal_min": True,
+            "status": "pass",
+        }
+        for report in (default, enabled):
+            self.assertEqual(report["details"]["hw_report"]["sections"]["hwcheck"]["disk"], expected_disk)
+        remaining = copy.deepcopy(enabled)
+        del remaining["hardware_diagnostics"]
+        # Each run saves its bundle in a separate output directory.
+        self.assertEqual(default["bundle_dir"], SC.scrub_text(
+            str(bundle), extra_tokens=SC._runtime_pii_tokens()))
+        enabled_bundle = self.root / f"out-{self.count}" / bundle.name
+        self.assertEqual(remaining["bundle_dir"], SC.scrub_text(
+            str(enabled_bundle), extra_tokens=SC._runtime_pii_tokens()))
+        remaining["bundle_dir"] = default["bundle_dir"]
+        self.assertEqual(default, remaining)
 
         out = self.root / "direct"
         out.mkdir()
