@@ -735,7 +735,11 @@ def _streams_info(r: _R, ctx: Ctx):
             if t2 == 0x09:
                 pack_sizes = [r.num() for _ in range(n)]
             elif t2 == 0x0A:
-                r.digests(n)
+                digests = r.digests(n)
+                if getattr(ctx, "strict_7z", False):
+                    if ctx.pack_digests is not None:
+                        raise ArchiveProblem("corrupt", "7z: duplicate packed checksums")
+                    ctx.pack_digests = digests
             else:
                 raise ArchiveProblem("corrupt", "7z: unexpected pack info property")
         t = r.byte()
@@ -1007,6 +1011,8 @@ def _decode_folder(ctx: Ctx, packs: list, f: _Folder, limit: int, code: str = "l
     """Yield the folder's output in chunks, at most f's declared size and never more than limit.
     packs: the folder's pack streams, in order."""
     total = _folder_size(f)
+    if getattr(ctx, "strict_7z", False):
+        _strict_7z_decode_check(ctx, packs, f, code)
     if any(c[0] == BCJ2_ID for c in f.coders):
         if total > limit:
             raise ArchiveProblem(code, f"7z folder declares {total} bytes", True)
@@ -1101,14 +1107,186 @@ def _stream_zlib(dec, packed: bytes, total: int):
         raise ArchiveProblem("corrupt", f"7z: data error: {e}") from None
 
 
+@dataclass
+class _Strict7zContext(Ctx):
+    """Additional checks used when 7z members are listed or extracted by the hook."""
+    strict_7z: bool = True
+    memory_limit: int = 64 * 1024 * 1024
+    header_memory: int = 0
+    decoder_memory: int = 0
+    pack_digests: object = None
+    regions: list = field(default_factory=list)
+    names: list = field(default_factory=list)
+    directories: list = field(default_factory=list)
+    validate_metadata: object = None
+
+    def check_memory(self):
+        if self.expanded + self.header_memory + self.decoder_memory > self.memory_limit:
+            raise ArchiveProblem("limit_memory", "7z: archive exceeds memory limit", True)
+
+    def charge(self, n: int):
+        super().charge(n)
+        self.check_memory()
+
+
+def _strict_7z_end(r: _R, what: str):
+    if r.p != len(r.b):
+        raise ArchiveProblem("corrupt", f"7z: unexpected data in {what}")
+
+
+def _strict_7z_defined(r: _R, n: int) -> list:
+    flag = r.byte()
+    if flag not in (0, 1):
+        raise ArchiveProblem("corrupt", "7z: invalid metadata bit vector")
+    return [True] * n if flag else r.bits(n)
+
+
+def _strict_7z_streams(ctx: _Strict7zContext, r: _R, data: bytes, boundary: int):
+    ctx.pack_digests = None
+    info = _streams_info(r, ctx)
+    pack_pos, pack_sizes, folders, sub_n, sub_sizes, sub_crcs = info
+    used = sum(len(f.packed) for f in folders)
+    if used != len(pack_sizes):
+        raise ArchiveProblem("corrupt", "7z: packed stream counts disagree")
+    if folders and (len(sub_n) != len(folders) or len(sub_sizes) != len(folders)):
+        raise ArchiveProblem("corrupt", "7z: folder and substream counts disagree")
+    pos = 32 + pack_pos
+    end = pos + sum(pack_sizes)
+    if end > boundary:
+        raise ArchiveProblem("corrupt", "7z: packed stream out of range")
+    if end > pos:
+        ctx.regions.append((pos, end))
+    if ctx.pack_digests is not None:
+        at = pos
+        for size, want in zip(pack_sizes, ctx.pack_digests):
+            ctx.tick()
+            if want is not None and zlib.crc32(memoryview(data)[at:at + size]) != want:
+                raise ArchiveProblem("corrupt", "7z: packed stream checksum mismatch")
+            at += size
+    for f in folders:
+        if any(c[0] == AES_ID for c in f.coders):
+            raise ArchiveProblem("encrypted", "7z: encrypted data")
+    return info
+
+
+def _strict_7z_decode_check(ctx: _Strict7zContext, packs: list, f: _Folder, code: str):
+    ctx.tick()
+    if any(c[0] == AES_ID for c in f.coders):
+        raise ArchiveProblem("encrypted", "7z: encrypted data")
+    memory = 0
+    for cid, _nin, _nout, props in f.coders:
+        if cid == b"\x00":
+            continue
+        if cid == b"\x04\x01\x08":
+            memory += 64 * 1024
+        elif cid == b"\x04\x02\x02":
+            memory += 9 * 400 * 1024 + 256 * 1024
+        elif cid == BCJ2_ID:
+            continue
+        else:
+            flt = _lzma_filter(cid, props, ctx)
+            if flt is None:
+                raise ArchiveProblem("unsupported", f"7z: codec {cid.hex()} not supported")
+            if "dict_size" in flt:
+                memory += flt["dict_size"] + 128 * 1024
+    total = _folder_size(f)
+    if any(c[0] == BCJ2_ID for c in f.coders):
+        memory += sum(f.sizes) - total
+    ctx.decoder_memory = memory
+    if code == "limit_member":
+        ctx.header_memory += total
+    else:
+        if ctx.expanded + total > ctx.limits.max_total_expanded:
+            raise ArchiveProblem("limit_expanded", "7z: expanded size exceeds limit", True)
+        if ctx.expanded + total + ctx.header_memory + memory > ctx.memory_limit:
+            raise ArchiveProblem("limit_memory", "7z: archive exceeds memory limit", True)
+    ctx.check_memory()
+    if len(f.coders) == 1 and f.coders[0][0] == b"\x00":
+        if len(packs) != 1 or len(packs[0]) != total:
+            raise ArchiveProblem("corrupt", "7z: stored data length mismatch")
+
+
+def _strict_7z_property(pt: int, body: _R, nfiles: int, empty: list, props: dict):
+    if pt == 0x19:  # padding
+        return
+    if pt in props:
+        raise ArchiveProblem("corrupt", f"7z: duplicate file property {pt:#x}")
+    if pt == 0x0E:
+        if len(body.b) != (nfiles + 7) // 8:
+            raise ArchiveProblem("corrupt", "7z: invalid empty stream table")
+        props[pt] = body.bits(nfiles)
+    elif pt in (0x0F, 0x10):
+        if 0x0E not in props:
+            raise ArchiveProblem("corrupt", "7z: empty file table without empty streams")
+        n = sum(props[0x0E])
+        if len(body.b) != (n + 7) // 8:
+            raise ArchiveProblem("corrupt", "7z: invalid empty file table")
+        props[pt] = body.bits(n)
+        if pt == 0x10 and any(props[pt]):
+            raise ArchiveProblem("unsupported", "7z: anti-item entries are not supported")
+    elif pt == 0x11:
+        props[pt] = True
+        return
+    elif pt in (0x12, 0x13, 0x14, 0x15, 0x18):
+        defined = _strict_7z_defined(body, nfiles)
+        if body.byte() != 0:
+            raise ArchiveProblem("unsupported", "7z: external file metadata")
+        width = 4 if pt == 0x15 else 8
+        values = [int.from_bytes(body.take(width), "little") if d else None for d in defined]
+        props[pt] = values
+    else:
+        raise ArchiveProblem("unsupported", f"7z: unsupported file property {pt:#x}")
+    _strict_7z_end(body, "file metadata")
+
+
+def _strict_7z_files(ctx: _Strict7zContext, props: dict, names: list, nfiles: int,
+                     empty: list, empty_file: list):
+    if nfiles and 0x11 not in props:
+        raise ArchiveProblem("corrupt", "7z: file names missing")
+    attrs = props.get(0x15, [None] * nfiles)
+    directories = []
+    k = 0
+    for i in range(nfiles):
+        ctx.tick()
+        directory = False
+        if empty[i]:
+            directory = not (empty_file[k] if k < len(empty_file) else False)
+            k += 1
+        attr = attrs[i]
+        if attr is not None:
+            if attr & 0x400:
+                raise ArchiveProblem("unsupported", "7z: link or reparse point rejected")
+            mode = (attr >> 16) & 0xFFFF
+            kind = stat.S_IFMT(mode)
+            if kind and kind != (stat.S_IFDIR if directory else stat.S_IFREG):
+                raise ArchiveProblem("unsupported", "7z: link, special, or inconsistent member rejected")
+            if attr & 0x10 and not directory:
+                raise ArchiveProblem("corrupt", "7z: file has directory attributes")
+        directories.append(directory)
+    ctx.names = list(names)
+    ctx.directories = directories
+    if ctx.validate_metadata is not None:
+        ctx.validate_metadata(ctx.names, ctx.directories)
+
+
 def _7z_members(ctx: Ctx, data: bytes):
     lim = ctx.limits
+    strict = getattr(ctx, "strict_7z", False)
     if len(data) < 32:
         raise ArchiveProblem("corrupt", "7z: file too short")
     start_crc, nh_off, nh_size, nh_crc = struct.unpack_from("<IQQI", data, 8)
     if zlib.crc32(data[12:32]) != start_crc:
         raise ArchiveProblem("corrupt", "7z: start header checksum mismatch")
+    if strict:
+        if data[:6] != SEVENZ_MAGIC:
+            raise ArchiveProblem("corrupt", "7z: missing signature")
+        if data[6] != 0 or data[7] > 4:
+            raise ArchiveProblem("unsupported", "7z: unsupported format version")
+        if 32 + nh_off + nh_size != len(data):
+            raise ArchiveProblem("corrupt", "7z: truncated archive or unexpected trailing data")
     if nh_size == 0:
+        if strict and (nh_off != 0 or nh_crc != 0):
+            raise ArchiveProblem("corrupt", "7z: invalid empty archive")
         return
     if nh_size > lim.max_header_bytes or 32 + nh_off + nh_size > len(data):
         raise ArchiveProblem("corrupt", "7z: next header out of range")
@@ -1122,7 +1300,12 @@ def _7z_members(ctx: Ctx, data: bytes):
             break
         if t != 0x17:
             raise ArchiveProblem("corrupt", "7z: unknown header type")
-        pack_pos, pack_sizes, folders, _n, _s, _c = _streams_info(r, ctx)
+        if strict:
+            pack_pos, pack_sizes, folders, _n, _s, _c = _strict_7z_streams(
+                ctx, r, data, 32 + nh_off)
+            _strict_7z_end(r, "encoded header")
+        else:
+            pack_pos, pack_sizes, folders, _n, _s, _c = _streams_info(r, ctx)
         if len(folders) != 1:
             raise ArchiveProblem("corrupt", "7z: encoded header must have one folder")
         f = folders[0]
@@ -1137,24 +1320,40 @@ def _7z_members(ctx: Ctx, data: bytes):
         raise ArchiveProblem("corrupt", "7z: header nesting too deep")
     folders, sub_n, sub_sizes, sub_crcs, pack_pos, pack_sizes = [], [], [], [], 0, []
     nfiles, empty, empty_file, names = 0, [], [], []
+    sections = set()
+    file_props = {}
     while True:
         t = r.byte()
         if t == 0x00:
             break
+        if strict:
+            ctx.tick()
+            if t in sections:
+                raise ArchiveProblem("corrupt", "7z: duplicate header section")
+            sections.add(t)
         if t == 0x02:   # archive properties
             while r.byte() != 0:
                 r.take(r.num())
         elif t == 0x03:  # additional streams: not used by writers we care about
             raise ArchiveProblem("unsupported", "7z: additional streams")
         elif t == 0x04:
-            pack_pos, pack_sizes, folders, sub_n, sub_sizes, sub_crcs = _streams_info(r, ctx)
+            if strict:
+                pack_pos, pack_sizes, folders, sub_n, sub_sizes, sub_crcs = _strict_7z_streams(
+                    ctx, r, data, 32 + nh_off)
+            else:
+                pack_pos, pack_sizes, folders, sub_n, sub_sizes, sub_crcs = _streams_info(r, ctx)
         elif t == 0x05:
             nfiles = _count(r, ctx, "files")
+            if strict and nfiles > lim.max_members:
+                raise ArchiveProblem("limit_members", f"7z: more than {lim.max_members} entries", True)
             while True:
                 pt = r.byte()
                 if pt == 0x00:
                     break
                 body = _R(bytes(r.take(r.num())))
+                if strict:
+                    _strict_7z_property(pt, body, nfiles, empty, file_props)
+                    body.p = 0
                 if pt == 0x0E:
                     empty = body.bits(nfiles)
                 elif pt == 0x0F:
@@ -1165,7 +1364,16 @@ def _7z_members(ctx: Ctx, data: bytes):
                     raw = body.b[body.p:]
                     if len(raw) % 2:
                         raise ArchiveProblem("corrupt", "7z: bad name table")
-                    names = raw.decode("utf-16-le", "replace").split("\x00")[:nfiles]
+                    if strict:
+                        try:
+                            parts = raw.decode("utf-16-le", "strict").split("\x00")
+                        except UnicodeDecodeError:
+                            raise ArchiveProblem("corrupt", "7z: invalid file name encoding") from None
+                        if len(parts) != nfiles + 1 or parts[-1] != "":
+                            raise ArchiveProblem("corrupt", "7z: bad name table")
+                        names = parts[:-1]
+                    else:
+                        names = raw.decode("utf-16-le", "replace").split("\x00")[:nfiles]
         else:
             raise ArchiveProblem("corrupt", f"7z: unexpected header property {t:#x}")
     sub_n, sub_sizes, sub_crcs = sub_n or [], sub_sizes or [], sub_crcs or []
@@ -1176,6 +1384,35 @@ def _7z_members(ctx: Ctx, data: bytes):
     stream_files = [i for i in range(nfiles) if not empty[i]]
     if len(stream_files) != sum(sub_n):
         raise ArchiveProblem("corrupt", "7z: file and stream counts disagree")
+    if strict:
+        _strict_7z_end(r, "header")
+        _strict_7z_files(ctx, file_props, names, nfiles, empty, empty_file)
+        regions = sorted(ctx.regions)
+        at = 32
+        for begin, end in regions:
+            if begin != at:
+                raise ArchiveProblem("corrupt", "7z: overlapping packed streams or unexpected data")
+            at = end
+        if at != 32 + nh_off:
+            raise ArchiveProblem("corrupt", "7z: unexpected data outside packed streams")
+        declared = 0
+        k = 0
+        for f, n, sizes in zip(folders, sub_n, sub_sizes):
+            ctx.tick()
+            if n == 0:
+                raise ArchiveProblem("corrupt", "7z: data without a file entry")
+            if sum(sizes) != _folder_size(f):
+                raise ArchiveProblem("corrupt", "7z: folder and member sizes disagree")
+            for size in sizes:
+                if size > lim.max_member_size:
+                    raise ArchiveProblem("limit_member", f"7z member of {size} bytes", True)
+                declared += size
+                want = sub_crcs[k] if k < len(sub_crcs) else None
+                if size and want is None and f.crc is None:
+                    raise ArchiveProblem("corrupt", "7z: member checksum missing")
+                k += 1
+        if declared > lim.max_total_expanded:
+            raise ArchiveProblem("limit_expanded", "7z: expanded size exceeds limit", True)
     # empty files: scan as empty blobs (cheap) so a name-only member is still counted
     idx_in_empty = {}
     k = 0
@@ -1186,7 +1423,7 @@ def _7z_members(ctx: Ctx, data: bytes):
     for i in range(nfiles):
         if empty[i] and idx_in_empty[i]:
             ctx.add_member()
-            yield clean_name(names[i], lim.max_name_len), b""
+            yield (names[i] if strict else clean_name(names[i], lim.max_name_len)), b""
     # pack stream offsets
     offs, pos = [], 32 + pack_pos
     for s in pack_sizes:
@@ -1217,9 +1454,12 @@ def _7z_members(ctx: Ctx, data: bytes):
             continue
         crc_base = sum(sub_n[:fidx])
         buf, produced, si = bytearray(), 0, 0
+        folder_crc = 0
         for chunk in _decode_folder(ctx, packed, f, lim.max_total_expanded):
             ctx.charge(len(chunk))
             produced += len(chunk)
+            if strict and f.crc is not None:
+                folder_crc = zlib.crc32(chunk, folder_crc)
             ratio_check(ctx, produced, psize, "7z folder")
             buf += chunk
             while si < n_streams and len(buf) >= sizes[si]:
@@ -1237,11 +1477,16 @@ def _7z_members(ctx: Ctx, data: bytes):
                                 clean_name(names[fno], lim.max_name_len))
                     continue
                 ctx.add_member()
-                yield clean_name(names[fno], lim.max_name_len), blob
+                yield (names[fno] if strict else clean_name(names[fno], lim.max_name_len)), blob
             if len(buf) > lim.max_member_size:
                 raise ArchiveProblem("limit_member", "7z member over size limit", True)
         if si != n_streams:
             raise ArchiveProblem("corrupt", "7z: folder ended before all members")
+        if strict:
+            if buf:
+                raise ArchiveProblem("corrupt", "7z: unexpected data after folder members")
+            if f.crc is not None and folder_crc != f.crc:
+                raise ArchiveProblem("corrupt", "7z: folder checksum mismatch")
     check_unread(data, 32, 32 + pack_pos, "7z")
     check_unread(data, pos, 32 + nh_off, "7z")
     check_unread(data, 32 + nh_off + nh_size, len(data), "7z")

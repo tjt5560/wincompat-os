@@ -1,7 +1,7 @@
 # Archive Scan-Before-Open Hook
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 
-`security/scanner-proto/archive_scan_hook.py` lists `.zip`, `.tar`, `.tar.gz`, `.tar.xz`, `.tar.bz2`, and `.tbz2` archives and extracts one member for opening only after an offline scan. It makes no network requests and sends no telemetry.
+`security/scanner-proto/archive_scan_hook.py` lists `.zip`, `.tar`, `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tbz2`, and `.7z` archives and extracts one member for opening only after an offline scan. It makes no network requests and sends no telemetry.
 
 ## Listing an archive
 
@@ -87,6 +87,36 @@ python3 -B security/scanner-proto/archive_scan_hook.py extract --staging-root "$
 The `extract` command and `extract_and_scan_member()` extract one regular file from a gzip, xz, or bzip2 tar archive. Before creating a staging directory, they validate the entire archive using the same checks and limits as the compressed listing described above. The selected file is taken from that same validated data and written to the isolated staging directory. Directories and missing members cannot be extracted.
 
 The file is returned only after the scanner reports it as clean. If the scan detects a threat, fails, or cannot fully inspect the file, or if the staged file changes during scanning, the staged file and its directory are removed. Exit statuses and optional receipts are the same as for other archives. This extraction support has not been added to the guest image.
+
+## Listing and extracting 7z archives
+
+```sh
+python3 -B security/scanner-proto/archive_scan_hook.py inspect archive.7z
+python3 -B security/scanner-proto/archive_scan_hook.py extract --staging-root "$STAGING" -- archive.7z docs/readme.txt
+```
+
+The same commands are available to library callers as `list_archive_readonly(archive_path)` and `extract_and_scan_member(archive_path, member_name, staging_root=..., scanner_fn=...)`. Both use the existing 7z reader in `security/scanner-proto/archive_scan.py`. The older `inspect_archive_readonly()` function is unchanged; use `list_archive_readonly()` or `inspect` for 7z.
+
+The listing uses `wcos-archive-hook-v1` with `format` set to `"7z"`. Entries follow the order in the archive. Directories are checked but omitted, and empty regular files are included. Because several members of a solid 7z archive can share one compressed stream, each entry's `compressed_size` equals its uncompressed `size`, as with tar archives. Listing decodes and checks the archive in memory but is not a malware scan.
+
+Supported compression is stored data, LZMA, LZMA2, Deflate, and bzip2, including solid archives and compressed headers. The reader's existing LZMA filter chains and BCJ2 decoding are also supported. A file named `.7z` must contain 7z data. A 7z archive named as a zip or tar archive is rejected.
+
+Both operations reject the entire archive if its contents or header are encrypted, if it uses an unsupported feature, or if it is damaged or truncated. Every nonempty file must have a checksum. The hook also rejects unsafe paths, duplicate names, files used as parent directories, links, special files, and deletion entries. No partial listing is returned.
+
+The limits are the same as those for compressed tar listing and extraction above: at most 4,096 entries including directories, 512 MiB for the input archive, 512 MiB of total uncompressed data, 128 MiB per member, 16 MiB per header, 1,024 bytes per member name, and 60 seconds. Decoded contents, decoded headers, and estimated decoder memory together are limited to 64 MiB. Above 8 MiB, the expansion ratio is limited to 100:1. Archives that need a larger decoder dictionary, such as those created with high LZMA compression settings, are rejected.
+
+Extraction validates the whole archive before creating a staging directory and takes the selected member from the same decoded data. The member is returned only after a clean scan. Exit statuses, cancellation, and optional receipts are the same as for other archives.
+
+### Staging 7z support
+
+No external 7z program or third-party Python package is needed. The reader uses only the Python standard library, including `lzma`, `bz2`, `zlib`, and `dataclasses`.
+
+- In a source checkout, keep `security/scanner-proto/archive_scan.py` beside `security/scanner-proto/archive_scan_hook.py`.
+- For an installed hook at `/usr/libexec/wcos/archive_scan_hook.py`, stage the updated `archive_scan.py` as `/usr/lib/wcos/security/archive_scan.py`, beside `/usr/lib/wcos/security/wcos_scan.py`.
+- Extraction also needs the existing scanner and its rules. Listing needs only the hook and `archive_scan.py`.
+- If `archive_scan.py` is missing, 7z listing and extraction fail closed. Listing and extracting zip and tar archives do not require the hook to load `archive_scan.py`; the separate malware scanner may still use it.
+
+The desktop file manager can use the same procedure described below, checking for `format` equal to `"7z"` when it needs to identify this format. This support has been tested on the host only; the desktop file manager and guest image have not been changed to enable it.
 
 ## Optional extraction receipts
 

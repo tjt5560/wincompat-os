@@ -706,8 +706,180 @@ def _listing_tar(data: bytearray, tick: Callable[[], None],
     return entries, total
 
 
+_7Z_MAGIC = b"7z\xbc\xaf\x27\x1c"
+_7z_reader_module = None
+
+
+def _7z_reader_path() -> Path:
+    here = Path(__file__).resolve().parent
+    return (INSTALLED_SCANNER.parent if here == INSTALLED_HOOK_DIR else here) / "archive_scan.py"
+
+
+def _load_7z_reader():
+    global _7z_reader_module
+    if _7z_reader_module is not None:
+        return _7z_reader_module
+    import importlib.util
+
+    path = _7z_reader_path()
+    name = "_wcos_archive_hook_reader"
+    try:
+        spec = importlib.util.spec_from_file_location(name, path)
+        if spec is None:
+            raise ImportError("cannot load 7z reader")
+        mod = importlib.util.module_from_spec(spec)
+        with open(path, "rb") as f:
+            source = f.read()
+        previous = sys.modules.get(name)
+        sys.modules[name] = mod
+        try:
+            exec(compile(source, str(path), "exec"), mod.__dict__)
+        except BaseException:
+            if previous is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = previous
+            raise
+    except _ExtractionCancelled:
+        raise
+    except (OSError, ImportError, SyntaxError) as exc:
+        raise ValueError(f"7z: archive reader is unavailable: {_scrub_user_path(exc)}") from None
+    _7z_reader_module = mod
+    return mod
+
+
+def _7z_member_name(name: str, directory: bool = False) -> str:
+    if not isinstance(name, str) or not name:
+        raise ValueError("7z: invalid archive member name")
+    if "\\" in name:
+        raise ValueError("7z: backslash in member path rejected")
+    if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in name):
+        raise ValueError("7z: control character in member path rejected")
+    try:
+        encoded = name.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("7z: invalid member name encoding") from None
+    if len(encoded) > LISTING_MAX_NAME_LEN:
+        raise ValueError("7z: member name exceeds length limit")
+    if ".." in name.split("/"):
+        raise ValueError(f"7z: path traversal rejected in archive member: {_scrub_user_path(name)!r}")
+    clean = validate_member_name(name)
+    if clean == ".":
+        raise ValueError("7z: invalid member name")
+    if not directory and name.endswith("/"):
+        raise ValueError("7z: file name ends with a directory separator")
+    return clean
+
+
+def _read_7z_listing(fobj: Any, selection: dict[str, Any] | None) -> dict[str, Any]:
+    reader = _load_7z_reader()
+    limits = reader.Limits(
+        max_members=MAX_ENTRIES,
+        max_total_expanded=MAX_TOTAL_UNCOMPRESSED,
+        max_member_size=MAX_MEMBER_BYTES,
+        max_ratio=int(MAX_COMPRESSION_RATIO),
+        ratio_floor=LISTING_RATIO_FLOOR,
+        max_seconds=LISTING_MAX_SECONDS,
+        max_name_len=LISTING_MAX_NAME_LEN,
+        max_header_bytes=LISTING_MAX_HEADER_BYTES,
+        max_dict_size=LISTING_MAX_MEMORY,
+    )
+    ctx = reader._Strict7zContext(
+        limits=limits,
+        scan_blob=lambda _blob: [],
+        deadline=time.monotonic() + LISTING_MAX_SECONDS,
+        memory_limit=LISTING_MAX_MEMORY,
+    )
+    normalized: list[str] = []
+
+    def validate(names: list[str], directories: list[bool]) -> None:
+        seen: dict[str, str] = {}
+        for name, directory in zip(names, directories):
+            ctx.tick()
+            clean = _7z_member_name(name, directory)
+            if clean in seen:
+                raise ValueError(f"7z: duplicate member rejected: {_scrub_user_path(clean)}")
+            seen[clean] = "dir" if directory else "file"
+            normalized.append(clean)
+        for name in seen:
+            ctx.tick()
+            parent = posixpath.dirname(name)
+            while parent and parent != ".":
+                if seen.get(parent) == "file":
+                    raise ValueError("7z: member is nested under a regular file")
+                parent = posixpath.dirname(parent)
+
+    ctx.validate_metadata = validate
+    try:
+        fobj.seek(0)
+        data = fobj.read(MAX_ARCHIVE_BYTES + 1)
+        if len(data) > MAX_ARCHIVE_BYTES:
+            raise ValueError(f"archive exceeds {MAX_ARCHIVE_BYTES} bytes")
+        wanted = None
+        if selection is not None:
+            wanted = _7z_member_name(selection["name"])
+        contents: dict[str, bytes] = {}
+        sizes: dict[str, int] = {}
+        for name, blob in reader._7z_members(ctx, data):
+            ctx.tick()
+            if ctx.problems:
+                break
+            clean = _7z_member_name(name)
+            if clean in sizes:
+                raise ValueError("7z: duplicate member rejected")
+            if len(blob) > MAX_MEMBER_BYTES:
+                raise ValueError("member exceeds size cap")
+            sizes[clean] = len(blob)
+            if selection is not None and clean == wanted:
+                contents[clean] = blob
+            del blob
+        if ctx.problems:
+            problem = ctx.problems[0]
+            raise ValueError(f"7z: {problem['code']}: {problem['reason']}")
+        entries = []
+        total = 0
+        for clean, directory in zip(normalized, ctx.directories):
+            ctx.tick()
+            if directory:
+                continue
+            if clean not in sizes:
+                raise ValueError("7z: member data missing")
+            size = sizes[clean]
+            total += size
+            if total > MAX_TOTAL_UNCOMPRESSED:
+                raise ValueError("archive total uncompressed size exceeds cap")
+            # Solid 7z archives share compressed data between members.
+            entries.append({"name": clean, "size": size, "compressed_size": size})
+        if len(entries) != len(sizes):
+            raise ValueError("7z: member list does not match decoded data")
+        ctx.tick()
+        if selection is not None:
+            selection["compressed"] = True
+            if wanted in contents:
+                selection["data"] = contents[wanted]
+    except _ExtractionCancelled:
+        raise
+    except reader.ArchiveProblem as exc:
+        raise ValueError(f"7z: {exc.code}: {_scrub_user_path(exc.reason)}") from None
+    except MemoryError:
+        raise ValueError("7z: archive exceeds memory limit") from None
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"7z: invalid archive ({type(exc).__name__})") from None
+    return {
+        "schema": SCHEMA_ID,
+        "schema_version": SCHEMA_VERSION,
+        "telemetry_enabled": False,
+        "format": "7z",
+        "entry_count": len(entries),
+        "total_uncompressed_bytes": total,
+        "entries": entries,
+    }
+
+
 def list_archive_readonly(archive_path: str | Path) -> dict[str, Any]:
-    """List zip, tar, tar.gz, tar.xz, or tar.bz2 without extracting; use strict checks for compressed tar."""
+    """List zip, tar, tar.gz, tar.xz, tar.bz2, or 7z without extracting; use strict checks for compressed tar and 7z."""
     return _read_archive_listing(archive_path)
 
 
@@ -718,6 +890,12 @@ def _read_archive_listing(archive_path: str | Path,
         magic = fobj.read(6)
         compressed = magic[:2] == b"\x1f\x8b" or magic == _LISTING_XZ_MAGIC or magic[:3] == b"BZh"
         filename = _p.name.lower()
+        if magic == _7Z_MAGIC or filename.endswith(".7z"):
+            if magic != _7Z_MAGIC:
+                raise ValueError("7z: missing or truncated archive header")
+            if filename.endswith((".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2")):
+                raise ValueError("7z: file extension does not match archive contents")
+            return _read_7z_listing(fobj, selection)
         if filename.endswith((".tar.gz", ".tgz")) and magic[:2] != b"\x1f\x8b":
             raise ValueError("gzip: missing or truncated compressed archive header")
         if filename.endswith((".tar.xz", ".txz")) and magic != _LISTING_XZ_MAGIC:
@@ -786,6 +964,8 @@ def _extract_and_scan_member(
     report = _read_archive_listing(arc_path, selection)
     compressed_tar = bool(selection["compressed"])
     wanted = validate_member_name(member_name)
+    if report["format"] == "7z" and "data" not in selection:
+        raise KeyError(f"member not found: {wanted}")
     _reject_system_path(stage_path)
     if stage_path.is_symlink() or stage_path.parent.is_symlink():
         raise ValueError(f"refusing symlinked staging_root: {_scrub_user_path(stage_path)}")
@@ -915,7 +1095,7 @@ def _write_extraction_receipt(store: Any, verdict: Any, *, archive_path: Any,
 
         here = Path(__file__).resolve().parent
         others = [archive_path, *protected, Path(__file__).resolve(),
-                  here / "app_receipts.py", _scanner_script()]
+                  here / "app_receipts.py", _scanner_script(), _7z_reader_path()]
         for other in others:
             if other is None:
                 continue
@@ -1386,7 +1566,7 @@ def main(argv: list[str] | None = None) -> int:
         description="WCOS P7-18 clean-room read-only archive browser & scan-before-open hook.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
-    p_ls = sub.add_parser("inspect", help="Inspect .zip/.tar/.tar.gz/.tar.xz/.tar.bz2/.tbz2 archive read-only with zip-slip/bomb checks.")
+    p_ls = sub.add_parser("inspect", help="Inspect .zip/.tar/.tar.gz/.tar.xz/.tar.bz2/.tbz2/.7z archive read-only with zip-slip/bomb checks.")
     p_ls.add_argument("archive", type=str)
 
     p_ex = sub.add_parser("extract", help="Extract one member and keep it only if the offline scan is clean.")
