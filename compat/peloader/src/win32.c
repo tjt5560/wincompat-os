@@ -74,6 +74,7 @@ static const char *g_cmdline = "";
 #define WIN32_HMOD_SHELL32 ((HANDLE)0x48)
 #define WIN32_HMOD_WTSAPI32 ((HANDLE)0x49)
 #define WIN32_HMOD_WINDOWSCODECS ((HANDLE)0x4a)
+#define WIN32_HMOD_MSVCRT ((HANDLE)0x4b)
 
 typedef struct {
     DWORD dwLowDateTime;
@@ -336,6 +337,7 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
     if (strcasecmp(name, "shell32.dll") == 0 || strcasecmp(name, "shell32") == 0) return WIN32_HMOD_SHELL32;
     if (strcasecmp(name, "wtsapi32.dll") == 0 || strcasecmp(name, "wtsapi32") == 0) return WIN32_HMOD_WTSAPI32;
     if (strcasecmp(name, "windowscodecs.dll") == 0 || strcasecmp(name, "windowscodecs") == 0) return WIN32_HMOD_WINDOWSCODECS;
+    if (strcasecmp(name, "msvcrt.dll") == 0 || strcasecmp(name, "msvcrt") == 0) return WIN32_HMOD_MSVCRT;
     g_last_error = ERROR_MOD_NOT_FOUND;
     return NULL;
 }
@@ -390,6 +392,7 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
     else if (hModule == WIN32_HMOD_SHELL32) dll = "shell32.dll";
     else if (hModule == WIN32_HMOD_WTSAPI32) dll = "wtsapi32.dll";
     else if (hModule == WIN32_HMOD_WINDOWSCODECS) dll = "windowscodecs.dll";
+    else if (hModule == WIN32_HMOD_MSVCRT) dll = "msvcrt.dll";
     else {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -5071,6 +5074,74 @@ static WINAPI int32_t fc_VariantCopy(void *dest, const void *src)
     return (int32_t)0x80004001U;
 }
 
+/* Working msvcrt.dll memory and string functions for Windows x64.
+ * Windows wchar_t is 16 bits; Linux wchar_t is 32 bits. */
+static WINAPI void *crt_memmove(void *dest, const void *src, uint64_t n)
+{
+    if (n == 0 || dest == src) return dest;
+    unsigned char *d = dest;
+    const unsigned char *s = src;
+    uintptr_t da = (uintptr_t)dest, sa = (uintptr_t)src;
+    if (da > sa && da - sa < n) {
+        for (uint64_t i = n; i > 0; i--) d[i - 1] = s[i - 1];
+    } else {
+        for (uint64_t i = 0; i < n; i++) d[i] = s[i];
+    }
+    return dest;
+}
+
+/* ISO C leaves overlapping memcpy undefined; this implementation copies as memmove does. */
+static WINAPI void *crt_memcpy(void *dest, const void *src, uint64_t n)
+{
+    return crt_memmove(dest, src, n);
+}
+
+static WINAPI void *crt_memset(void *dest, int value, uint64_t n)
+{
+    unsigned char *d = dest;
+    for (uint64_t i = 0; i < n; i++) d[i] = (unsigned char)value;
+    return dest;
+}
+
+static WINAPI int crt_memcmp(const void *a, const void *b, uint64_t n)
+{
+    const unsigned char *x = a, *y = b;
+    for (uint64_t i = 0; i < n; i++) {
+        if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+static WINAPI uint64_t crt_strlen(const char *s)
+{
+    uint64_t n = 0;
+    while (s[n]) n++;
+    return n;
+}
+
+static WINAPI int crt_strcmp(const char *a, const char *b)
+{
+    const unsigned char *x = (const unsigned char *)a, *y = (const unsigned char *)b;
+    while (*x && *x == *y) { x++; y++; }
+    return *x == *y ? 0 : (*x < *y ? -1 : 1);
+}
+
+static WINAPI int crt_wcscmp(const uint16_t *a, const uint16_t *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b ? 0 : (*a < *b ? -1 : 1);
+}
+
+static WINAPI uint16_t *crt_wcsstr(const uint16_t *s, const uint16_t *sub)
+{
+    for (size_t i = 0;; i++) {
+        size_t j = 0;
+        while (sub[j] && s[i + j] == sub[j]) j++;
+        if (!sub[j]) return (uint16_t *)(uintptr_t)(s + i);
+        if (!s[i]) return NULL;
+    }
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -5370,6 +5441,14 @@ static const export_entry exports[] = {
     {"oleaut32.dll", "SysAllocStringLen", (void *)fc_SysAllocStringLen},
     {"oleaut32.dll", "SysStringLen", (void *)fc_SysStringLen},
     {"oleaut32.dll", "VariantCopy", (void *)fc_VariantCopy},
+    {"msvcrt.dll", "memcpy", (void *)crt_memcpy},
+    {"msvcrt.dll", "memmove", (void *)crt_memmove},
+    {"msvcrt.dll", "memset", (void *)crt_memset},
+    {"msvcrt.dll", "memcmp", (void *)crt_memcmp},
+    {"msvcrt.dll", "strlen", (void *)crt_strlen},
+    {"msvcrt.dll", "strcmp", (void *)crt_strcmp},
+    {"msvcrt.dll", "wcscmp", (void *)crt_wcscmp},
+    {"msvcrt.dll", "wcsstr", (void *)crt_wcsstr},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

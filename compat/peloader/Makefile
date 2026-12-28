@@ -133,6 +133,10 @@ $(B)/test_win32_7za_oleaut32: $(SRC) tests/test_win32_7za_oleaut32.c $(HDR) | $(
 	$(CC) $(CFLAGS) -Werror -Isrc -o $@ $(SRC) tests/test_win32_7za_oleaut32.c
 $(B)/test_win32_7za_oleaut32_asan: $(SRC) tests/test_win32_7za_oleaut32.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -Werror $(SAN) -Isrc -o $@ $(SRC) tests/test_win32_7za_oleaut32.c
+$(B)/test_win32_msvcrt_memory: $(SRC) tests/test_win32_msvcrt_memory.c $(HDR) | $(B)
+	$(CC) $(CFLAGS) -Werror -Isrc -o $@ $(SRC) tests/test_win32_msvcrt_memory.c
+$(B)/test_win32_msvcrt_memory_asan: $(SRC) tests/test_win32_msvcrt_memory.c $(HDR) | $(B)
+	$(CC) $(CFLAGS) -Werror $(SAN) -Isrc -o $@ $(SRC) tests/test_win32_msvcrt_memory.c
 # synthetic images for the CLI tests and as extra fuzz seeds (regenerated every run)
 synth: $(B)/test_pe_dirs
 	rm -rf $(B)/synth && mkdir -p $(B)/synth && $(B)/test_pe_dirs --emit $(B)/synth
@@ -169,7 +173,7 @@ fuzz-hour:
 	  echo "fuzz-hour: $(FUZZ_JOBS) jobs x $(FUZZ_JOB_SECONDS) s, exit $$rc, crash artifacts: $$(ls crash-* oom-* timeout-* 2>/dev/null | wc -l)"; exit $$rc; \
 	else echo "SKIP fuzz-hour: clang not installed"; fi
 
-test: $(B)/test_pe $(B)/test_pe_asan $(B)/test_pe_dirs $(B)/test_pe_dirs_asan $(B)/test_win32_k32_batch $(B)/test_win32_k32_batch_asan $(B)/test_delay_binding $(B)/test_delay_binding_asan $(B)/test_win32_k32_io $(B)/test_win32_k32_io_asan $(B)/test_win32_shlwapi $(B)/test_win32_shlwapi_asan $(B)/test_win32_bcrypt $(B)/test_win32_bcrypt_asan $(B)/test_win32_msimg32 $(B)/test_win32_msimg32_asan $(B)/test_win32_shlwapi_registry $(B)/test_win32_shlwapi_registry_asan $(B)/test_win32_wininet $(B)/test_win32_wininet_asan $(B)/test_win32_oleaut32 $(B)/test_win32_oleaut32_asan $(B)/test_win32_failclosed $(B)/test_win32_failclosed_asan $(B)/test_win32_uia_offline $(B)/test_win32_uia_offline_asan $(B)/test_win32_gdiplus_lifecycle $(B)/test_win32_gdiplus_lifecycle_asan $(B)/test_win32_gdiplus_create $(B)/test_win32_gdiplus_create_asan $(B)/test_win32_gdiplus_query $(B)/test_win32_gdiplus_query_asan $(B)/test_win32_gdiplus_state $(B)/test_win32_gdiplus_state_asan $(B)/test_win32_gdiplus_transform $(B)/test_win32_gdiplus_transform_asan $(B)/test_win32_gdiplus_image_text $(B)/test_win32_gdiplus_image_text_asan $(B)/test_win32_gdiplus_drawing $(B)/test_win32_gdiplus_drawing_asan $(B)/test_win32_winscp_delay $(B)/test_win32_winscp_delay_asan $(B)/test_win32_winscp_remaining $(B)/test_win32_winscp_remaining_asan $(B)/test_win32_7za_advapi_user32 $(B)/test_win32_7za_advapi_user32_asan $(B)/test_win32_7za_oleaut32 $(B)/test_win32_7za_oleaut32_asan $(B)/test_win32_imm32 $(B)/test_win32_imm32_asan $(B)/test_win32_dwmapi $(B)/test_win32_dwmapi_asan $(B)/test_win32_user32 $(B)/test_win32_user32_asan $(B)/test_win32_uxtheme $(B)/test_win32_uxtheme_asan $(B)/test_win32_crypt32 $(B)/test_win32_crypt32_asan $(B)/wcos-peload synth
+test: $(B)/test_pe $(B)/test_pe_asan $(B)/test_pe_dirs $(B)/test_pe_dirs_asan $(B)/test_win32_k32_batch $(B)/test_win32_k32_batch_asan $(B)/test_delay_binding $(B)/test_delay_binding_asan $(B)/test_win32_k32_io $(B)/test_win32_k32_io_asan $(B)/test_win32_shlwapi $(B)/test_win32_shlwapi_asan $(B)/test_win32_bcrypt $(B)/test_win32_bcrypt_asan $(B)/test_win32_msimg32 $(B)/test_win32_msimg32_asan $(B)/test_win32_shlwapi_registry $(B)/test_win32_shlwapi_registry_asan $(B)/test_win32_wininet $(B)/test_win32_wininet_asan $(B)/test_win32_oleaut32 $(B)/test_win32_oleaut32_asan $(B)/test_win32_failclosed $(B)/test_win32_failclosed_asan $(B)/test_win32_uia_offline $(B)/test_win32_uia_offline_asan $(B)/test_win32_gdiplus_lifecycle $(B)/test_win32_gdiplus_lifecycle_asan $(B)/test_win32_gdiplus_create $(B)/test_win32_gdiplus_create_asan $(B)/test_win32_gdiplus_query $(B)/test_win32_gdiplus_query_asan $(B)/test_win32_gdiplus_state $(B)/test_win32_gdiplus_state_asan $(B)/test_win32_gdiplus_transform $(B)/test_win32_gdiplus_transform_asan $(B)/test_win32_gdiplus_image_text $(B)/test_win32_gdiplus_image_text_asan $(B)/test_win32_gdiplus_drawing $(B)/test_win32_gdiplus_drawing_asan $(B)/test_win32_winscp_delay $(B)/test_win32_winscp_delay_asan $(B)/test_win32_winscp_remaining $(B)/test_win32_winscp_remaining_asan $(B)/test_win32_7za_advapi_user32 $(B)/test_win32_7za_advapi_user32_asan $(B)/test_win32_7za_oleaut32 $(B)/test_win32_7za_oleaut32_asan $(B)/test_win32_msvcrt_memory $(B)/test_win32_msvcrt_memory_asan $(B)/test_win32_imm32 $(B)/test_win32_imm32_asan $(B)/test_win32_dwmapi $(B)/test_win32_dwmapi_asan $(B)/test_win32_user32 $(B)/test_win32_user32_asan $(B)/test_win32_uxtheme $(B)/test_win32_uxtheme_asan $(B)/test_win32_crypt32 $(B)/test_win32_crypt32_asan $(B)/wcos-peload synth
 	$(B)/test_pe fixtures/bin
 	ASAN_OPTIONS=detect_leaks=0 $(B)/test_pe_asan fixtures/bin
 	$(B)/test_pe_dirs
@@ -218,6 +222,8 @@ test: $(B)/test_pe $(B)/test_pe_asan $(B)/test_pe_dirs $(B)/test_pe_dirs_asan $(
 	ASAN_OPTIONS=detect_leaks=0 $(B)/test_win32_7za_advapi_user32_asan
 	$(B)/test_win32_7za_oleaut32
 	ASAN_OPTIONS=detect_leaks=0 $(B)/test_win32_7za_oleaut32_asan
+	$(B)/test_win32_msvcrt_memory
+	ASAN_OPTIONS=detect_leaks=0 $(B)/test_win32_msvcrt_memory_asan
 	$(B)/test_win32_imm32
 	ASAN_OPTIONS=detect_leaks=0 $(B)/test_win32_imm32_asan
 	$(B)/test_win32_dwmapi

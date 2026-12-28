@@ -219,7 +219,7 @@ if command -v python3 >/dev/null 2>&1; then
     check "json valid: $(basename "$f")" jq_py "$rc == 0 and d['schema']=='wcos-peload/report-v1' and d['imports']['error'] is None and d['coverage']['complete']" <<<"$out"
   done
   out=$("$BIN" --coverage --json "$FIX/hello_crt.exe")
-  check "json coverage hello_crt 9/47" jq_py "(d['coverage']['implemented'], d['coverage']['total'], d['coverage']['missing']) == (9, 47, 38)" <<<"$out"
+  check "json coverage hello_crt 12/47" jq_py "(d['coverage']['implemented'], d['coverage']['total'], d['coverage']['missing']) == (12, 47, 35)" <<<"$out"
   out=$("$BIN" --json "$FIX/hello_crt32.exe")
   check "json PE32 machine, no coverage block" jq_py "d['format']=='PE32' and d['machine']=='i386' and d['coverage'] is None" <<<"$out"
   check "json report without --coverage has no implemented flags" bash -c '! grep -q implemented' <<<"$out"
