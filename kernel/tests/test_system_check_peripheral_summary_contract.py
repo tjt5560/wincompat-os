@@ -77,6 +77,7 @@ class SystemCheckPeripheralSummaryContract(unittest.TestCase):
             "  - Input devices: 2 detected, 1 without a bound driver",
             "  - Bluetooth adapters: 2 detected, 1 without a bound driver",
             "  - Network interfaces: 2 detected, 1 without a bound driver",
+            "  - Storage devices: missing",
             "  - Display connectors: 2 connected, 1 disconnected, 1 unknown",
         ]))
         self.assertEqual(self.report, original)
@@ -94,6 +95,7 @@ class SystemCheckPeripheralSummaryContract(unittest.TestCase):
             "  - Input devices: missing",
             "  - Bluetooth adapters: unavailable",
             "  - Network interfaces: unreadable",
+            "  - Storage devices: missing",
             "  - Display connectors: none detected",
         ]))
 
@@ -106,7 +108,7 @@ class SystemCheckPeripheralSummaryContract(unittest.TestCase):
                 else:
                     report["details"] = details
                 lines = self.summary(report).splitlines()[1:]
-                self.assertEqual(len(lines), 5)
+                self.assertEqual(len(lines), 6)
                 self.assertTrue(all(line.endswith(": missing") for line in lines))
 
     def test_unknown_or_malformed_data_is_not_reported_as_empty(self):

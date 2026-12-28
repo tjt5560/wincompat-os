@@ -1946,6 +1946,7 @@ def _render_peripheral_summary(details: Any) -> list[str]:
         ("input_devices", "Input devices"),
         ("bluetooth", "Bluetooth adapters"),
         ("network_interfaces", "Network interfaces"),
+        ("storage_devices", "Storage devices"),
         ("display_connectors", "Display connectors"),
     )
     lines = ["Peripherals (informational):"]
