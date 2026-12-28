@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Host contract for the injectable Security Center --hardware-diagnostics guest bundle."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.dont_write_bytecode = True
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+BUNDLE_DIR = REPO_ROOT / "security" / "scanner-proto" / "guest_hardware_diagnostics"
+VERIFIER = BUNDLE_DIR / "verify_hardware_diagnostics.py"
+UNIT_FILE = BUNDLE_DIR / "wcos-hardware-diagnostics-test.service"
+DOC_FILE = REPO_ROOT / "docs" / "security" / "GUEST_HARDWARE_DIAGNOSTICS.md"
+
+_MOD = None
+
+
+def _load_verifier():
+    global _MOD
+    if _MOD is not None:
+        return _MOD
+    spec = importlib.util.spec_from_file_location("_wcos_guest_hw_diag_test", VERIFIER)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    _MOD = mod
+    return mod
+
+
+def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return subprocess.run(
+        [sys.executable, "-B", "-W", "error::ResourceWarning", *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+
+
+class TestGuestHardwareDiagnosticsContract(unittest.TestCase):
+    def test_unit_and_doc_structure(self) -> None:
+        self.assertTrue(UNIT_FILE.is_file())
+        unit_text = UNIT_FILE.read_text(encoding="utf-8")
+        self.assertIn("SPDX-License-Identifier: MPL-2.0", unit_text)
+        self.assertIn("Before=wcos-selftest.service", unit_text)
+        self.assertNotIn("[Install]", unit_text)
+        self.assertIn("/usr/local/lib/wcos-hardware-diagnostics-test/verify_hardware_diagnostics.py --guest", unit_text)
+
+        self.assertTrue(DOC_FILE.is_file())
+        doc_text = DOC_FILE.read_text(encoding="utf-8")
+        self.assertIn("--stage", doc_text)
+        self.assertIn("--extra-units", doc_text)
+        self.assertIn("wcos-hardware-diagnostics-test.service", doc_text)
+
+    def test_stage_and_run_staged_host_checks(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wcos-guest-hwdiag-") as td:
+            stage_dir = Path(td) / "stage"
+            p_stage = _run([str(VERIFIER), "--stage", str(stage_dir)])
+            self.assertEqual(p_stage.returncode, 0, p_stage.stdout + p_stage.stderr)
+            self.assertIn("HARDWARE-DIAGNOSTICS: STAGED", p_stage.stdout)
+
+            # Refuses existing destination
+            p_again = _run([str(VERIFIER), "--stage", str(stage_dir)])
+            self.assertNotEqual(p_again.returncode, 0)
+
+            staged_verifier = stage_dir / "usr/local/lib/wcos-hardware-diagnostics-test/verify_hardware_diagnostics.py"
+            staged_manifest = stage_dir / "usr/local/lib/wcos-hardware-diagnostics-test/manifest.json"
+            staged_unit = stage_dir / "etc/systemd/system/wcos-hardware-diagnostics-test.service"
+            staged_want = stage_dir / "etc/systemd/system/multi-user.target.wants/wcos-hardware-diagnostics-test.service"
+
+            self.assertTrue(staged_verifier.is_file())
+            self.assertEqual(stat.S_IMODE(os.lstat(staged_verifier).st_mode), 0o755)
+            self.assertTrue(staged_manifest.is_file())
+            self.assertTrue(staged_unit.is_file())
+            self.assertTrue(staged_want.is_symlink())
+            self.assertEqual(os.readlink(staged_want), "/etc/systemd/system/wcos-hardware-diagnostics-test.service")
+
+            # Run staged verifier in host mode
+            p_host = _run([str(staged_verifier)])
+            self.assertEqual(p_host.returncode, 0, p_host.stdout + p_host.stderr)
+            for check in (
+                "CHECK bundle-integrity PASS",
+                "CHECK default-omits-hardware-diagnostics PASS",
+                "CHECK matches-system-check PASS",
+                "CHECK synthetic-roots-and-guardrails PASS",
+                "RESULT HOST PASS",
+            ):
+                self.assertIn(f"HARDWARE-DIAGNOSTICS: {check}", p_host.stdout)
+
+            # Tampering with a staged file must fail bundle-integrity
+            sc_copy = stage_dir / "usr/local/lib/wcos-hardware-diagnostics-test/security_center_status.py"
+            sc_copy.write_text(sc_copy.read_text(encoding="utf-8") + "\n# tampered\n", encoding="utf-8")
+            p_tamper = _run([str(staged_verifier)])
+            self.assertNotEqual(p_tamper.returncode, 0)
+            self.assertIn("sha256 mismatch", p_tamper.stdout)
+
+    def test_desktop_service_restrictions_check(self) -> None:
+        mod = _load_verifier()
+        good_props = "\n".join([
+            "LoadState=loaded",
+            "NoNewPrivileges=yes",
+            "ProtectSystem=strict",
+            "ProtectHome=yes",
+            "PrivateNetwork=yes",
+            "RestrictAddressFamilies=AF_UNIX",
+            "ProtectKernelTunables=yes",
+            "ProtectKernelModules=yes",
+            "ProtectControlGroups=yes",
+            "LockPersonality=yes",
+            "ExecStart={ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -B /usr/libexec/wcos/wcos_security_status_publisher.py run }",
+            "DropInPaths=",
+        ]) + "\n"
+        with mock.patch.object(mod, "run_cmd", return_value=subprocess.CompletedProcess(["systemctl"], 0, good_props, "")):
+            mod.check_desktop_service_restrictions()
+
+        for bad_line in (
+            ("PrivateNetwork=yes", "PrivateNetwork=no"),
+            ("RestrictAddressFamilies=AF_UNIX", "RestrictAddressFamilies=AF_UNIX AF_NETLINK"),
+            ("wcos_security_status_publisher.py run", "wcos_security_status_publisher.py run --hardware-diagnostics"),
+            ("DropInPaths=", "DropInPaths=/etc/systemd/system/wcos-security-status.service.d/override.conf"),
+        ):
+            mutated = good_props.replace(bad_line[0], bad_line[1], 1)
+            with mock.patch.object(mod, "run_cmd", return_value=subprocess.CompletedProcess(["systemctl"], 0, mutated, "")):
+                with self.assertRaises(mod.CheckFailed):
+                    mod.check_desktop_service_restrictions()
+
+    def test_live_status_untouched_check(self) -> None:
+        mod = _load_verifier()
+        with tempfile.TemporaryDirectory(prefix="wcos-hwdiag-live-") as td:
+            status_file = Path(td) / "status.json"
+            base_doc = {
+                "schema": "wcos.security_center.status.v1",
+                "generated_at": 1000,
+                "overall": "protected",
+                "reasons": [],
+            }
+            status_file.write_text(json.dumps(base_doc), encoding="utf-8")
+            with mock.patch.object(mod, "LIVE_STATUS_PATH", status_file):
+                before = mod._snapshot_live_status()
+                mod.check_live_status_untouched(before)
+
+                # Benign 60s publisher tick updating only generated_at still passes
+                ticked = {**base_doc, "generated_at": 1060}
+                status_file.write_text(json.dumps(ticked), encoding="utf-8")
+                mod.check_live_status_untouched(before)
+
+                # Unexpectedly adding hardware_diagnostics fails
+                bad = {**base_doc, "hardware_diagnostics": {"schema": "wcos.security_hardware_diagnostics.v1", "status": "pass"}}
+                status_file.write_text(json.dumps(bad), encoding="utf-8")
+                with self.assertRaises(mod.CheckFailed):
+                    mod.check_live_status_untouched(before)
+
+
+if __name__ == "__main__":
+    unittest.main()

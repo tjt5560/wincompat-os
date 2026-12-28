@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MPL-2.0
+[Unit]
+Description=WCOS Security Center optional hardware diagnostics guest test (test-only, injected with --extra-units)
+After=dbus.service multi-user.target wcos-security-status.service wcos-boot-check.service boot-complete.target systemd-bless-boot.service
+Before=wcos-selftest.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -u -I -B /usr/local/lib/wcos-hardware-diagnostics-test/verify_hardware_diagnostics.py --guest
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=300
+KillMode=control-group
