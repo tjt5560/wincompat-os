@@ -238,6 +238,7 @@ class TestNotreadyBrokerPeloaderAndCompatListStrictParityContract(unittest.TestC
             "compat/peloader/tests/test_win32_kernel32_find.c",
             "compat/peloader/tests/test_win32_kernel32_filepos.c",
             "compat/peloader/tests/test_win32_kernel32_sysinfo.c",
+            "compat/peloader/tests/test_win32_kernel32_mapsync.c",
             "compat/peloader/tests/test_win32_imm32.c",
             "compat/peloader/tests/test_win32_dwmapi.c",
             "compat/peloader/tests/test_win32_user32.c",

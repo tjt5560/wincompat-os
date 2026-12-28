@@ -897,6 +897,21 @@ static WINAPI int u32_MessageBoxA(HANDLE hwnd, const char *text, const char *cap
 #define WCOS_MAX_OBJECTS 64
 #define WCOS_OBJ_FILE 1
 #define WCOS_OBJ_EVENT 2
+#define WCOS_OBJ_MAPPING 3
+#define WCOS_OBJ_SEMAPHORE 4
+
+typedef struct ms_shared {
+    struct ms_shared *next;
+    int kind;
+    unsigned refs, handles;
+    int fd;
+    uint64_t size;
+    int writable;
+    int32_t count, maximum;
+    int named;
+    size_t name_len;
+    uint16_t name[260];
+} ms_shared;
 
 typedef struct {
     uintptr_t id;
@@ -907,6 +922,8 @@ typedef struct {
     dev_t dev;
     ino_t ino;
     int manual, signaled;
+    ms_shared *shared;
+    DWORD access;
 } wcos_object;
 
 static wcos_object g_objects[WCOS_MAX_OBJECTS];
@@ -925,12 +942,15 @@ static void crt_stdio_reset(void);
 static void crt_runtime_release(void);
 static void fs_restore_cwd(void);
 static void find_release_all(void);
+static void ms_drop(ms_shared *m);
+static void ms_release_all(void);
 static void wcos_release_objects(void)
 {
     for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++) {
         if (g_objects[i].kind == WCOS_OBJ_FILE && g_objects[i].fd >= 0) close(g_objects[i].fd);
         memset(&g_objects[i], 0, sizeof g_objects[i]);
     }
+    ms_release_all();
     bc_release_all();
     gd_release_all();
     reg_release_all();
@@ -1368,8 +1388,12 @@ static WINAPI DWORD k32_WaitForSingleObject(HANDLE h, DWORD ms)
 {
     wcos_object *o = wcos_find_object(h);
     if (!o) { g_last_error = ERROR_INVALID_HANDLE; return 0xFFFFFFFFu; }
-    if (o->kind != WCOS_OBJ_EVENT) { g_last_error = 50; return 0xFFFFFFFFu; }
-    if (o->signaled) {
+    if (o->kind == WCOS_OBJ_SEMAPHORE && o->shared->count > 0) {
+        o->shared->count--;
+        return 0;
+    }
+    if (o->kind != WCOS_OBJ_EVENT && o->kind != WCOS_OBJ_SEMAPHORE) { g_last_error = 50; return 0xFFFFFFFFu; }
+    if (o->kind == WCOS_OBJ_EVENT && o->signaled) {
         if (!o->manual) o->signaled = 0;
         return 0;
     }
@@ -1400,6 +1424,10 @@ static BOOL wcos_close_object(HANDLE h)
     if (!o) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
     int rc = 0, saved = 0;
     if (o->kind == WCOS_OBJ_FILE) { rc = close(o->fd); saved = errno; }
+    if (o->shared) {
+        o->shared->handles--;
+        ms_drop(o->shared);
+    }
     memset(o, 0, sizeof *o);
     if (rc < 0) { g_last_error = wcos_errno(saved); return 0; }
     return 1;
@@ -7236,6 +7264,379 @@ static WINAPI BOOL k32_LocalFileTimeToFileTime(const WCOS_FILETIME *in, WCOS_FIL
     return si_convert_time(in, out, 0);
 }
 
+/* Working kernel32.dll file mappings, semaphores and multiple-object waits.
+ * Named objects are visible only within the current diagnostic process. */
+#define MS_MAP_COPY 0x0001u
+#define MS_MAP_WRITE 0x0002u
+#define MS_MAP_READ 0x0004u
+#define MS_MAP_ALL 0x000f001fu
+#define MS_MAX_ANON (UINT64_C(1024) * 1024u * 1024u)
+
+typedef struct ms_view {
+    struct ms_view *next;
+    void *base;
+    size_t len;
+    ms_shared *shared;
+} ms_view;
+
+static ms_shared *ms_objects;
+static ms_view *ms_views;
+
+static void ms_drop(ms_shared *m)
+{
+    if (--m->refs) return;
+    for (ms_shared **p = &ms_objects; *p; p = &(*p)->next) {
+        if (*p == m) { *p = m->next; break; }
+    }
+    if (m->fd >= 0) close(m->fd);
+    free(m);
+}
+
+static void ms_release_all(void)
+{
+    while (ms_views) {
+        ms_view *v = ms_views;
+        ms_views = v->next;
+        munmap(v->base, v->len);
+        free(v);
+    }
+    while (ms_objects) {
+        ms_shared *m = ms_objects;
+        ms_objects = m->next;
+        if (m->fd >= 0) close(m->fd);
+        free(m);
+    }
+}
+
+static void *ms_fail(DWORD error)
+{
+    g_last_error = error;
+    return NULL;
+}
+
+typedef struct {
+    const uint16_t *text;
+    size_t len;
+    int named;
+} ms_name;
+
+static int ms_prefix(const uint16_t *s, const char *prefix)
+{
+    size_t i = 0;
+    for (; prefix[i]; i++) if (s[i] != (uint16_t)(unsigned char)prefix[i]) return 0;
+    return (int)i;
+}
+
+static int ms_parse_name(const uint16_t *name, ms_name *out)
+{
+    memset(out, 0, sizeof *out);
+    if (!name) return 1;
+    size_t n = 0;
+    while (n <= 260 && name[n]) n++;
+    if (n > 260) { g_last_error = 206; return 0; }
+    if (!n) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+    int prefix = ms_prefix(name, "Local\\");
+    if (!prefix) prefix = ms_prefix(name, "Global\\");
+    out->text = name + prefix;
+    out->len = n - (size_t)prefix;
+    out->named = 1;
+    if (!out->len) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+    for (size_t i = 0; i < out->len; i++) {
+        if (out->text[i] == '\\') { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+    }
+    return 1;
+}
+
+static ms_shared *ms_lookup(const ms_name *n)
+{
+    if (!n->named) return NULL;
+    for (ms_shared *m = ms_objects; m; m = m->next) {
+        if (m->named && m->handles && m->name_len == n->len &&
+            !memcmp(m->name, n->text, n->len * sizeof(uint16_t))) return m;
+    }
+    return NULL;
+}
+
+static ms_shared *ms_new(int kind, const ms_name *n)
+{
+    ms_shared *m = calloc(1, sizeof *m);
+    if (!m) return ms_fail(ERROR_NOT_ENOUGH_MEMORY);
+    m->kind = kind;
+    m->fd = -1;
+    m->named = n->named;
+    m->name_len = n->len;
+    if (n->len) memcpy(m->name, n->text, n->len * sizeof(uint16_t));
+    m->next = ms_objects;
+    ms_objects = m;
+    return m;
+}
+
+static HANDLE ms_handle(wcos_object *slot, ms_shared *m, DWORD access)
+{
+    memset(slot, 0, sizeof *slot);
+    slot->kind = m->kind;
+    slot->fd = -1;
+    slot->shared = m;
+    slot->access = access;
+    m->refs++;
+    m->handles++;
+    return wcos_publish_object(slot);
+}
+
+/* Normalize requested mapping access to read, write or copy. */
+static DWORD ms_access(DWORD access)
+{
+    if (access == MS_MAP_ALL || access == 0x10000000u) return MS_MAP_WRITE;
+    if (access == 0x80000000u) return MS_MAP_READ;
+    if (access == 0x40000000u || access == 0xc0000000u) return MS_MAP_WRITE;
+    if (access == MS_MAP_READ || access == MS_MAP_COPY) return access;
+    if (access == MS_MAP_WRITE || access == (MS_MAP_WRITE | MS_MAP_READ)) return MS_MAP_WRITE;
+    if (access == (MS_MAP_COPY | MS_MAP_READ)) return MS_MAP_COPY;
+    return 0;
+}
+
+static DWORD ms_access_error(DWORD access)
+{
+    if (!access) return ERROR_INVALID_PARAMETER;
+    if (access & (0x20u | 0x80000000u)) return 50;
+    return ERROR_INVALID_PARAMETER;
+}
+
+static WINAPI HANDLE k32_CreateFileMappingW(HANDLE file, void *security, DWORD protect,
+                                            DWORD high, DWORD low, const uint16_t *name)
+{
+    if (security) return ms_fail(50);
+    DWORD prot = protect & ~0x08000000u; /* SEC_COMMIT */
+    if (prot != 0x02 && prot != 0x04 && prot != 0x08) {
+        DWORD base = protect & 0xffu;
+        if (base == 0x02 || base == 0x04 || base == 0x08 || base == 0x10 ||
+            base == 0x20 || base == 0x40 || base == 0x80) return ms_fail(50);
+        return ms_fail(ERROR_INVALID_PARAMETER);
+    }
+    ms_name n;
+    if (!ms_parse_name(name, &n)) return NULL;
+    wcos_object *slot = wcos_free_object();
+    if (!slot) return NULL;
+    ms_shared *existing = ms_lookup(&n);
+    if (existing) {
+        if (existing->kind != WCOS_OBJ_MAPPING) return ms_fail(ERROR_INVALID_HANDLE);
+        if (prot == 0x04 && !existing->writable) return ms_fail(5);
+        HANDLE h = ms_handle(slot, existing, prot == 0x04 ? MS_MAP_WRITE : MS_MAP_READ);
+        g_last_error = 183;
+        return h;
+    }
+
+    uint64_t size = ((uint64_t)high << 32) | low;
+    int fd = -1;
+    if (file == WIN32_INVALID_HANDLE) {
+        if (!size) return ms_fail(ERROR_INVALID_PARAMETER);
+        if (size > MS_MAX_ANON) return ms_fail(ERROR_NOT_ENOUGH_MEMORY);
+        fd = memfd_create("wcos-file-mapping", MFD_CLOEXEC);
+        if (fd < 0) return ms_fail(wcos_errno(errno));
+        int rc;
+        do { rc = ftruncate(fd, (off_t)size); } while (rc < 0 && errno == EINTR);
+        if (rc < 0) { int e = errno; close(fd); return ms_fail(wcos_errno(e)); }
+    } else {
+        wcos_object *f = wcos_find_object(file);
+        if (!f || f->kind != WCOS_OBJ_FILE) return ms_fail(ERROR_INVALID_HANDLE);
+        if (!f->readable || (prot == 0x04 && !f->writable)) return ms_fail(5);
+        struct stat st;
+        if (fstat(f->fd, &st) != 0) return ms_fail(wcos_errno(errno));
+        if (!S_ISREG(st.st_mode)) return ms_fail(50);
+        if (!size) size = (uint64_t)st.st_size;
+        if (!size) return ms_fail(1006); /* ERROR_FILE_INVALID */
+        if (size > (uint64_t)INT64_MAX) return ms_fail(ERROR_INVALID_PARAMETER);
+        if (size > (uint64_t)st.st_size) {
+            if (prot != 0x04) return ms_fail(1006);
+            int rc;
+            do { rc = ftruncate(f->fd, (off_t)size); } while (rc < 0 && errno == EINTR);
+            if (rc < 0) return ms_fail(wcos_errno(errno));
+        }
+        fd = fcntl(f->fd, F_DUPFD_CLOEXEC, 3);
+        if (fd < 0) return ms_fail(wcos_errno(errno));
+    }
+    ms_shared *m = ms_new(WCOS_OBJ_MAPPING, &n);
+    if (!m) { close(fd); return NULL; }
+    m->fd = fd;
+    m->size = size;
+    m->writable = prot == 0x04;
+    HANDLE h = ms_handle(slot, m, m->writable ? MS_MAP_WRITE : MS_MAP_READ);
+    if (n.named) g_last_error = 0;
+    return h;
+}
+
+static WINAPI HANDLE k32_OpenFileMappingW(DWORD desired, BOOL inherit, const uint16_t *name)
+{
+    if (!name) return ms_fail(ERROR_INVALID_PARAMETER);
+    DWORD access = ms_access(desired);
+    if (!access) return ms_fail(ms_access_error(desired));
+    if (inherit) return ms_fail(50);
+    ms_name n;
+    if (!ms_parse_name(name, &n)) return NULL;
+    ms_shared *m = ms_lookup(&n);
+    if (!m) return ms_fail(2);
+    if (m->kind != WCOS_OBJ_MAPPING) return ms_fail(ERROR_INVALID_HANDLE);
+    if (access == MS_MAP_WRITE && !m->writable) return ms_fail(5);
+    wcos_object *slot = wcos_free_object();
+    if (!slot) return NULL;
+    return ms_handle(slot, m, access);
+}
+
+static WINAPI void *k32_MapViewOfFile(HANDLE mapping, DWORD desired, DWORD high, DWORD low, size_t bytes)
+{
+    wcos_object *o = wcos_find_object(mapping);
+    if (!o || o->kind != WCOS_OBJ_MAPPING) return ms_fail(ERROR_INVALID_HANDLE);
+    DWORD access = ms_access(desired);
+    if (!access) return ms_fail(ms_access_error(desired));
+    ms_shared *m = o->shared;
+    if (access == MS_MAP_WRITE && (!m->writable || o->access != MS_MAP_WRITE)) return ms_fail(5);
+    uint64_t offset = ((uint64_t)high << 32) | low;
+    if (offset % VM_GRANULARITY) return ms_fail(1132); /* ERROR_MAPPED_ALIGNMENT */
+    if (offset >= m->size) return ms_fail(ERROR_INVALID_PARAMETER);
+    uint64_t len = bytes ? (uint64_t)bytes : m->size - offset;
+    if (len > m->size - offset) return ms_fail(8);
+    if (len > UINT64_MAX - 2u * VM_GRANULARITY) return ms_fail(ERROR_NOT_ENOUGH_MEMORY);
+
+    ms_view *v = calloc(1, sizeof *v);
+    if (!v) return ms_fail(ERROR_NOT_ENOUGH_MEMORY);
+    size_t rounded = (size_t)((len + VM_PAGE - 1) & ~(uint64_t)(VM_PAGE - 1));
+    size_t reserve = rounded + VM_GRANULARITY;
+    void *area = mmap(NULL, reserve, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (area == MAP_FAILED) { int e = errno; free(v); return ms_fail(wcos_errno(e)); }
+    uintptr_t start = (uintptr_t)area;
+    uintptr_t aligned = (start + VM_GRANULARITY - 1) & ~(uintptr_t)(VM_GRANULARITY - 1);
+    uintptr_t end = start + reserve;
+    if (aligned > start) munmap(area, aligned - start);
+    if (end > aligned + rounded) munmap((void *)(aligned + rounded), end - (aligned + rounded));
+
+    int prot = PROT_READ;
+    int flags = MAP_SHARED;
+    if (access == MS_MAP_WRITE) prot |= PROT_WRITE;
+    if (access == MS_MAP_COPY) { prot |= PROT_WRITE; flags = MAP_PRIVATE; }
+    void *p = mmap((void *)aligned, rounded, prot, flags | MAP_FIXED, m->fd, (off_t)offset);
+    if (p == MAP_FAILED) {
+        int e = errno;
+        munmap((void *)aligned, rounded);
+        free(v);
+        return ms_fail(wcos_errno(e));
+    }
+    v->base = p;
+    v->len = rounded;
+    v->shared = m;
+    m->refs++;
+    v->next = ms_views;
+    ms_views = v;
+    return p;
+}
+
+static WINAPI BOOL k32_UnmapViewOfFile(const void *address)
+{
+    for (ms_view **p = &ms_views; *p; p = &(*p)->next) {
+        ms_view *v = *p;
+        if (v->base != address) continue;
+        if (munmap(v->base, v->len) != 0) { g_last_error = wcos_errno(errno); return 0; }
+        *p = v->next;
+        ms_drop(v->shared);
+        free(v);
+        return 1;
+    }
+    g_last_error = 487; /* ERROR_INVALID_ADDRESS */
+    return 0;
+}
+
+static WINAPI HANDLE k32_CreateSemaphoreW(void *security, int32_t initial, int32_t maximum,
+                                          const uint16_t *name)
+{
+    if (security) return ms_fail(50);
+    ms_name n;
+    if (!ms_parse_name(name, &n)) return NULL;
+    ms_shared *existing = ms_lookup(&n);
+    if (existing) {
+        if (existing->kind != WCOS_OBJ_SEMAPHORE) return ms_fail(ERROR_INVALID_HANDLE);
+        wcos_object *slot = wcos_free_object();
+        if (!slot) return NULL;
+        HANDLE h = ms_handle(slot, existing, 0);
+        g_last_error = 183;
+        return h;
+    }
+    if (initial < 0 || maximum <= 0 || initial > maximum) return ms_fail(ERROR_INVALID_PARAMETER);
+    wcos_object *slot = wcos_free_object();
+    if (!slot) return NULL;
+    ms_shared *m = ms_new(WCOS_OBJ_SEMAPHORE, &n);
+    if (!m) return NULL;
+    m->count = initial;
+    m->maximum = maximum;
+    HANDLE h = ms_handle(slot, m, 0);
+    if (n.named) g_last_error = 0;
+    return h;
+}
+
+static WINAPI BOOL k32_ReleaseSemaphore(HANDLE semaphore, int32_t count, int32_t *previous)
+{
+    wcos_object *o = wcos_find_object(semaphore);
+    if (!o || o->kind != WCOS_OBJ_SEMAPHORE) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+    if (count <= 0) return ft_invalid();
+    ms_shared *m = o->shared;
+    if (count > m->maximum - m->count) { g_last_error = 298; return 0; } /* ERROR_TOO_MANY_POSTS */
+    int32_t before = m->count;
+    m->count += count;
+    if (previous) memcpy(previous, &before, sizeof before);
+    return 1;
+}
+
+static int ms_signaled(const wcos_object *o)
+{
+    return o->kind == WCOS_OBJ_SEMAPHORE ? o->shared->count > 0 : o->signaled != 0;
+}
+
+static void ms_consume(wcos_object *o)
+{
+    if (o->kind == WCOS_OBJ_SEMAPHORE) o->shared->count--;
+    else if (!o->manual) o->signaled = 0;
+}
+
+static WINAPI DWORD k32_WaitForMultipleObjects(DWORD count, const HANDLE *handles, BOOL all, DWORD ms)
+{
+    if (!count || count > 64 || !handles) { g_last_error = ERROR_INVALID_PARAMETER; return 0xFFFFFFFFu; }
+    wcos_object *objs[64];
+    for (DWORD i = 0; i < count; i++) {
+        HANDLE h;
+        memcpy(&h, (const unsigned char *)handles + (size_t)i * sizeof h, sizeof h);
+        objs[i] = wcos_find_object(h);
+        if (!objs[i]) { g_last_error = ERROR_INVALID_HANDLE; return 0xFFFFFFFFu; }
+        if (objs[i]->kind != WCOS_OBJ_EVENT && objs[i]->kind != WCOS_OBJ_SEMAPHORE) {
+            g_last_error = 50;
+            return 0xFFFFFFFFu;
+        }
+        for (DWORD j = 0; j < i; j++) {
+            if (objs[j] == objs[i] || (objs[i]->shared && objs[j]->shared == objs[i]->shared)) {
+                g_last_error = ERROR_INVALID_PARAMETER;
+                return 0xFFFFFFFFu;
+            }
+        }
+    }
+    if (all) {
+        DWORD i = 0;
+        while (i < count && ms_signaled(objs[i])) i++;
+        if (i == count) {
+            for (i = 0; i < count; i++) ms_consume(objs[i]);
+            return 0;
+        }
+    } else {
+        for (DWORD i = 0; i < count; i++) {
+            if (ms_signaled(objs[i])) { ms_consume(objs[i]); return i; }
+        }
+    }
+    if (!ms) return 258;
+    /* No guest threads exist to signal an object while this call waits. */
+    if (ms == 0xFFFFFFFFu || ms > WIN32_MAX_SLEEP_MS) { g_last_error = 50; return 0xFFFFFFFFu; }
+    struct timespec req = {(time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L};
+    while (nanosleep(&req, &req) < 0) {
+        if (errno != EINTR) { g_last_error = wcos_errno(errno); return 0xFFFFFFFFu; }
+    }
+    return 258;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -7573,6 +7974,13 @@ static const export_entry exports[] = {
     {"kernel32.dll", "GetDiskFreeSpaceW", (void *)k32_GetDiskFreeSpaceW},
     {"kernel32.dll", "FileTimeToLocalFileTime", (void *)k32_FileTimeToLocalFileTime},
     {"kernel32.dll", "LocalFileTimeToFileTime", (void *)k32_LocalFileTimeToFileTime},
+    {"kernel32.dll", "CreateFileMappingW", (void *)k32_CreateFileMappingW},
+    {"kernel32.dll", "OpenFileMappingW", (void *)k32_OpenFileMappingW},
+    {"kernel32.dll", "MapViewOfFile", (void *)k32_MapViewOfFile},
+    {"kernel32.dll", "UnmapViewOfFile", (void *)k32_UnmapViewOfFile},
+    {"kernel32.dll", "WaitForMultipleObjects", (void *)k32_WaitForMultipleObjects},
+    {"kernel32.dll", "CreateSemaphoreW", (void *)k32_CreateSemaphoreW},
+    {"kernel32.dll", "ReleaseSemaphore", (void *)k32_ReleaseSemaphore},
     {"kernel32.dll", "CreateDirectoryW", (void *)k32_CreateDirectoryW},
     {"kernel32.dll", "RemoveDirectoryW", (void *)k32_RemoveDirectoryW},
     {"kernel32.dll", "DeleteFileW", (void *)k32_DeleteFileW},
