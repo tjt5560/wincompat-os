@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-27 (Sunday)
+- 9:59 PM ET · Compat — Added working Windows x64 `msvcrt.dll` implementations of `malloc`, `realloc` and `free`, with cleanup at program and process exit, and updated the coverage report in `6458f88a`. Added `compat/peloader/tests/test_peloader_msvcrt_alloc_contract.py`; the synthetic program passed on normal and sanitizer builds in a clean local clone. The actual 7za binary was loaded leniently to check bindings but was not run.
 - 9:59 PM ET · Testing — Registered the kernel log overall status contract in `ef49f1c5`; its four tests and the HID and PCI integration contract ran on a clean local clone, with the latter retaining its one expected failure for additional PCI comparison.
 - 9:58 PM ET · Kernel — Made System Check report an overall warning when the kernel log is unavailable, unless another check failed, in `90639268`. The comparison tool still accepts older reports. Added `kernel/tests/test_system_check_dmesg_overall_contract.py`; host tests passed on a clean local clone, and no image was rebuilt.
 - 9:58 PM ET · Testing — Registered six contracts in `85c6fabe`, `daa7a2b2`, and `c3d57498`, and added and registered the HID and additional PCI System Check integration contract in `daa7a2b2`. Host tests passed on clean local clones, with one expected failure recording that report comparison omits additional PCI devices; a separate manual check found that an unreadable PCI directory stops System Check entirely. QEMU and the full smoke suite were not run.
