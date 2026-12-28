@@ -116,6 +116,31 @@ DMESG_SUBSYSTEM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("audio", re.compile(r"(?i)\b(snd[-_]|sof[-_]|hda[-_]|alsa|pipewire|audio)\b")),
     ("usb", re.compile(r"(?i)\b(xhci|ehci|ohci|uhci|usb\s+\d|hid[-_]|xpad|dualsense|gamepad|controller)\b")),
     ("power_thermal", re.compile(r"(?i)\b(thermal_zone\d+|thermal|acpi\s+thermal|power_supply|overheat|throttl)\b")),
+    ("storage", re.compile(
+        r"(?ixs)"
+        # Anchor each alternative so long log lines are scanned a bounded number of times.
+        r"\A(?:"
+        # Block-layer and buffer I/O errors.
+        r"(?=.*\b(?:i/o|io)\s+error\b)(?=.*\bdev(?:ice)?\b)"
+        r"|(?=.*\b(?:critical\s+(?:target|medium)|medium)\s+error\b)"
+        r"|(?=.*\b(?:blk_update_request|end_request)\b)(?=.*\b(?:error|fail(?:ed|ure)?)\b)"
+        # Disk, NVMe, SATA, MMC and virtio block errors.
+        r"|(?=.*\b(?:sd[a-z]+[0-9]*|hd[a-z][0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*"
+        r"|nvme(?:[0-9]+(?:c[0-9]+)?(?:n[0-9]+)?(?:p[0-9]+)?)?|ata[0-9]+(?:\.[0-9]+)*"
+        r"|ahci|sata|libata|mmcblk[0-9]+(?:p[0-9]+)?|mmc[0-9]+|virtio[-_]blk|usb-storage|uas)\b)"
+        r"(?=.*\b(?:errors?|failed|failure|fail|timeout|timed\s+out|aborted|aborting"
+        r"|not\s+ready|down|unc|uncorrectable|serror|hard\s+resetting|soft\s+resetting"
+        r"|resetting\s+controller|reset\s+controller|can.t\s+change\s+power\s+state)\b)"
+        # Filesystem corruption, I/O errors and forced read-only remounts.
+        r"|(?=.*\b(?:file\s*system|fs)\b)(?=.*\b(?:remount(?:ing|ed)?|forcing|forced)\b)"
+        r"(?=.*\bread[- ]only\b)"
+        r"|(?=.*\b(?:ext[234]-fs|xfs|btrfs|f2fs-fs|fat-fs|exfat-fs|ntfs(?:3|-fs)?|jbd2"
+        r"|squashfs|erofs|overlayfs|udf-fs|isofs)\b)"
+        r"(?=.*\b(?:errors?|failed|failure|corrupt(?:ed|ion)?"
+        r"|shut\s*down|shutting\s+down|abort(?:ed|ing)?|unable\s+to\s+read|bad\s+superblock)\b)"
+        r"|(?=.*\baborting\s+journal\b)"
+        r")"
+    )),
     ("firmware", re.compile(r"(?i)\b(direct firmware load|failed to load firmware|firmware: failed|missing firmware)\b")),
 )
 
@@ -1126,7 +1151,7 @@ def inspect_dmesg_errors(
 
     missing_fw_errors = by_subsystem["firmware"]
     status = "pass"
-    if missing_fw_errors or any(by_subsystem[k] for k in ("gpu", "network", "bluetooth", "audio", "usb", "power_thermal")):
+    if missing_fw_errors or any(by_subsystem[k] for k in ("gpu", "network", "bluetooth", "audio", "usb", "power_thermal", "storage")):
         status = "warn"
 
     return {
@@ -1854,6 +1879,15 @@ def build_remediation_hints(
             "verify that compressed linux-firmware blobs for your GPU, Wi-Fi, Bluetooth, or audio chipset are staged.",
         )
 
+    if dmesg_by_sub.get("storage"):
+        _add(
+            "storage",
+            "warn",
+            "Kernel log reported disk, storage controller, or filesystem errors; "
+            "back up important files, review the saved kernel log entries, and check drive health "
+            "and connections without changing or repairing the disk before the backup is complete.",
+        )
+
     rfkill = peripherals.get("rfkill", {}) if isinstance(peripherals.get("rfkill"), dict) else {}
     if rfkill.get("hard_blocked_count", 0) or rfkill.get("soft_blocked_count", 0):
         _add(
@@ -1948,6 +1982,7 @@ def _render_peripheral_summary(details: Any) -> list[str]:
         ("bluetooth", "Bluetooth adapters"),
         ("network_interfaces", "Network interfaces"),
         ("storage_devices", "Storage devices"),
+        ("hid_devices", "HID devices"),
         ("display_connectors", "Display connectors"),
     )
     lines = ["Peripherals (informational):"]
