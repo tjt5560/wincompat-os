@@ -3,8 +3,8 @@
 # Copyright (c) 2026 tjt5560
 """Read-only, host-only comparison of two saved WCOS System Check reports.
 
-Prints scrubbed JSON describing changes in overall status, checks, drivers,
-and firmware. Missing results are reported as unknown.
+Prints scrubbed JSON (default) or a short text summary describing changes in
+overall status, checks, drivers, peripherals, and firmware. Missing results are reported as unknown.
 
 Exit codes: 0 = comparison printed, 2 = invalid input.
 """
@@ -803,6 +803,121 @@ def _scrub_result(result, scrubber):
     return result
 
 
+def render_text(result, scrubber):
+    """Render an already scrubbed comparison as a short text summary."""
+    def safe(value):
+        if value is None:
+            text = "none"
+        elif isinstance(value, bool):
+            text = "true" if value else "false"
+        elif isinstance(value, list):
+            text = f"{len(value)} item" + ("" if len(value) == 1 else "s")
+        elif isinstance(value, dict):
+            text = f"{len(value)} field" + ("" if len(value) == 1 else "s")
+        else:
+            text = str(value)
+        text = scrubber.text(text)
+        text = "".join(c if c.isprintable() else " " for c in text)
+        if len(text) > 120:
+            text = text[:117] + "..."
+        return text
+
+    def change_label(change):
+        return "unknown (cannot compare)" if change == "unknown" else safe(change)
+
+    def device_line(label, data, key="devices"):
+        entries = data.get(key, [])
+        change = data["change"]
+        if change == "unknown" and not entries:
+            if "before" in data or "after" in data:
+                return (f"  - {label}: unknown (cannot compare; "
+                        f"before: {safe(data.get('before', 'unknown'))}, "
+                        f"after: {safe(data.get('after', 'unknown'))})")
+            return f"  - {label}: unknown (cannot compare)"
+        if not entries:
+            return f"  - {label}: {change_label(change)}"
+        counts = {}
+        for entry in entries:
+            kind = entry["change"]
+            counts[kind] = counts.get(kind, 0) + 1
+        order = ("changed", "added", "removed", "regression", "improved", "resolved", "unknown")
+        parts = [f"{counts[k]} {k}" for k in order if k in counts]
+        parts.extend(f"{v} {safe(k)}" for k, v in counts.items() if k not in order)
+        return f"  - {label}: {change_label(change)} ({', '.join(parts)})"
+
+    def field_lines(fields, prefix=""):
+        lines = []
+        unknown = []
+        for name, entry in fields.items():
+            label = prefix + safe(name)
+            if entry["change"] == "unknown":
+                sides = [side for side in ("before", "after") if entry.get(side) == "unknown"]
+                where = " and ".join(sides) if sides else "saved reports"
+                unknown.append(f"{label} ({where})")
+            elif entry["change"] != "unchanged":
+                lines.append(
+                    f"  - {label}: {change_label(entry['change'])} "
+                    f"({safe(entry.get('before'))} -> {safe(entry.get('after'))})"
+                )
+        if unknown:
+            lines.append("  - Unknown data: " + ", ".join(unknown))
+        return lines
+
+    overall = result["overall_status"]
+    lines = [
+        "WCOS System Check Comparison",
+        "",
+        f"Overall status: {change_label(overall['change'])} "
+        f"({safe(overall['before'])} -> {safe(overall['after'])})",
+        "",
+        f"Checks: {len(result['checks'])} changed or unknown, "
+        f"{len(result['unchanged_checks'])} unchanged",
+    ]
+    checks = list(result["checks"].items())
+    for name, entry in checks[:20]:
+        before = entry["before"].get("status", "unknown")
+        after = entry["after"].get("status", "unknown")
+        line = f"  - {safe(name)}: {change_label(entry['change'])} ({safe(before)} -> {safe(after)})"
+        if entry["change"] == "changed" and before == after:
+            line += ", details changed"
+        lines.append(line)
+    if len(checks) > 20:
+        lines.append(f"  - {len(checks) - 20} more checks; use JSON output to see all")
+
+    drivers = result["drivers"]
+    lines.extend(["", f"Drivers: {change_label(drivers['change'])}"])
+    for key, label, entries in (
+        ("pci_devices", "PCI devices", "devices"),
+        ("usb_devices", "USB devices", "devices"),
+        ("usb_interface_drivers", "USB interface drivers", "interfaces"),
+    ):
+        lines.append(device_line(label, drivers[key], entries))
+    lines.extend(field_lines(drivers["modules"], "Modules / "))
+    lines.extend(field_lines(drivers["ab_driver_readiness"], "A/B driver readiness / "))
+
+    lines.extend(["", "Peripherals (informational):"])
+    for key, label, entries in (
+        ("audio_cards", "Audio cards", "cards"),
+        ("webcams", "Webcams", "devices"),
+        ("input_devices", "Input devices", "devices"),
+        ("display_connectors", "Display connectors", "devices"),
+        ("bluetooth", "Bluetooth adapters", "devices"),
+        ("network_interfaces", "Network interfaces", "devices"),
+        ("storage_devices", "Storage devices", "devices"),
+    ):
+        lines.append(device_line(label, drivers[key], entries))
+
+    firmware = result["firmware"]
+    lines.extend(["", f"Firmware: {change_label(firmware['change'])}"])
+    lines.extend(field_lines(firmware["fields"]))
+
+    cleaned = []
+    for line in lines:
+        scrubbed = scrubber.text(line)
+        cleaned.append("".join(c if c.isprintable() else " " for c in scrubbed))
+    return "\n".join(cleaned)
+
+
 def main(argv=None):
     os.umask(0o077)
     scrubber = Scrubber([])
@@ -818,13 +933,18 @@ def main(argv=None):
     )
     parser.add_argument("--before", required=True, help="Earlier saved report.json")
     parser.add_argument("--after", required=True, help="Later saved report.json")
+    parser.add_argument("--format", choices=("json", "text"), default="json",
+                        help="Output format (default: json)")
     args = parser.parse_args(argv)
     try:
         before = load_report(args.before, "before report")
         after = load_report(args.after, "after report")
         scrubber = Scrubber([before, after])
         result = compare(before, after)
-        output = json.dumps(result, indent=2, sort_keys=True, allow_nan=False)
+        if args.format == "text":
+            output = render_text(result, scrubber)
+        else:
+            output = json.dumps(result, indent=2, sort_keys=True, allow_nan=False)
     except OSError as exc:
         message = exc.strerror or "cannot read report"
         print(f"SYSTEM-CHECK-COMPARE: ERROR - {message}", file=sys.stderr)
