@@ -1258,7 +1258,7 @@ pub fn is_compressed_tar(path: &Path) -> bool {
         .and_then(|n| n.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
-    [".tar.gz", ".tgz", ".tar.xz"]
+    [".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tbz2"]
         .iter()
         .any(|ext| lower.len() > ext.len() && lower.ends_with(ext))
 }
@@ -1663,7 +1663,9 @@ impl CompressedArchive {
         let hook = hook.to_path_buf();
         CompressedJob::spawn(move |control| {
             if !is_compressed_tar(&archive) {
-                return Err("this is not a .tar.gz, .tgz, or .tar.xz archive".into());
+                return Err(
+                    "this is not a .tar.gz, .tgz, .tar.xz, .tar.bz2, or .tbz2 archive".into(),
+                );
             }
             let mut tab = super::FilesTab::folder(
                 1,

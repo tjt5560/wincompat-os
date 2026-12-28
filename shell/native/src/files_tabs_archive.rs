@@ -284,7 +284,7 @@ pub fn is_supported_archive(path: &Path) -> bool {
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     for ext in [
-        ".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".7z",
+        ".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tbz2", ".7z",
     ] {
         if lower.ends_with(ext) && lower.len() > ext.len() {
             return true;
