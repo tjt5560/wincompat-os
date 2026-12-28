@@ -320,12 +320,16 @@ fi
 rm -f "$LOG.host"; SOCK=""; [ "$STALL" -gt 0 ] && SOCK="$RUN/mon.sock"
 python3 "$HERE/host-watch.py" "$RUN/overlay.qcow2" "$LOG" "$LOG.host" ${SOCK:+"$SOCK"} &
 HOSTWATCH=$!
-# shellcheck disable=SC2086
+# The script's IFS excludes spaces, so split these argument lists explicitly.
+EXTRA_DRIVE_ARGS=(); MONITOR_ARGS=(); USER_QEMU_ARGS=()
+IFS=$' \t\n' read -r -d '' -a EXTRA_DRIVE_ARGS <<< "$EXTRADRIVE" || true
+IFS=$' \t\n' read -r -d '' -a MONITOR_ARGS <<< "$MON" || true
+IFS=$' \t\n' read -r -d '' -a USER_QEMU_ARGS <<< "${QEMU_EXTRA:-}" || true
 timeout "${QEMU_TIMEOUT:-900}" qemu-system-x86_64 \
   -machine q35,accel="${QEMU_ACCEL:-tcg}" -cpu max -smp "${QEMU_SMP:-4}" -m "${QEMU_MEM:-2G}" \
   -drive if=pflash,format=raw,unit=0,readonly=on,file="$CODE" \
   -drive if=pflash,format=raw,unit=1,file="$RUN/OVMF_VARS_4M.fd" \
   -drive file="$RUN/overlay.qcow2",if=virtio,format=qcow2 \
   -device i6300esb -nic none \
-  $EXTRADRIVE \
-  -nographic $MON -serial file:"$LOG" $NOREBOOT ${QEMU_EXTRA:-} < /dev/null
+  "${EXTRA_DRIVE_ARGS[@]}" \
+  -nographic "${MONITOR_ARGS[@]}" -serial file:"$LOG" $NOREBOOT "${USER_QEMU_ARGS[@]}" < /dev/null
