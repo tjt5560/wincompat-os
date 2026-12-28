@@ -180,10 +180,12 @@ class InstalledSystemCheckDiagnosticsIntegration(unittest.TestCase):
         ):
             self.assertEqual(source.read_bytes(), target.read_bytes(), str(target))
 
-        # The full image build installs these firewall files separately from System Check.
+        # --stage-system-check-only installs the firewall helpers directly.
         for name, mode in (("wcos_fw.py", 0o755), ("fw_policy.py", 0o644)):
-            shutil.copyfile(ROOT / "security/firewall" / name, self.libexec / name)
-            (self.libexec / name).chmod(mode)
+            target = self.libexec / name
+            self.assertEqual((ROOT / "security/firewall" / name).read_bytes(),
+                             target.read_bytes(), str(target))
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), mode, str(target))
         # The comparison tool is host-only; run it beside the installed System Check.
         self.compare_cli = self.stage / "usr/bin/wcos_system_check_compare.py"
         shutil.copyfile(BASE / "wcos_system_check_compare.py", self.compare_cli)
