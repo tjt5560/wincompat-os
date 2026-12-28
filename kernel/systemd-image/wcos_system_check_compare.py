@@ -502,6 +502,10 @@ def _class_devices(report, label, section, prefix, kind):
         video = item.get(prefix)
         if section == "network_interfaces":
             valid = _valid_network_interface(video)
+        elif section == "storage_devices":
+            valid = (isinstance(video, str) and 0 < len(video) <= 64
+                     and video not in (".", "..")
+                     and re.fullmatch(r"[A-Za-z0-9_.!+-]+", video) is not None)
         else:
             valid = isinstance(video, str) and re.fullmatch(prefix + r"[0-9]+", video)
         if not valid:
@@ -718,6 +722,7 @@ def compare(before, after):
         "display_connectors": _compare_display_connectors(a, b),
         "bluetooth": _compare_class_devices(a, b, "bluetooth", "hci", "bluetooth"),
         "network_interfaces": _compare_class_devices(a, b, "network_interfaces", "interface", "network"),
+        "storage_devices": _compare_class_devices(a, b, "storage_devices", "disk", "storage"),
         "modules": driver_fields,
         "ab_driver_readiness": ab_fields,
         "note": "Loaded modules and USB devices are recorded as limited samples in saved reports.",
@@ -790,6 +795,8 @@ def _scrub_result(result, scrubber):
     bluetooth["devices"] = [clean_diff(e) for e in bluetooth["devices"]]
     network_interfaces = drivers["network_interfaces"]
     network_interfaces["devices"] = [clean_diff(e) for e in network_interfaces["devices"]]
+    storage_devices = drivers["storage_devices"]
+    storage_devices["devices"] = [clean_diff(e) for e in storage_devices["devices"]]
     for group in (drivers["modules"], drivers["ab_driver_readiness"], result["firmware"]["fields"]):
         for key, entry in group.items():
             group[key] = clean_diff(entry)

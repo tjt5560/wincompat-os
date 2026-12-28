@@ -729,6 +729,154 @@ def _inspect_network_interfaces(sysfs_root: Path) -> dict[str, Any]:
     return result("detected" if devices else "none_detected", devices)
 
 
+def _inspect_storage_devices(sysfs_root: Path) -> dict[str, Any]:
+    """Read hardware disk and controller links without opening device or sysfs files."""
+    def result(status: str, devices: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        return {"status": status, "informational": True, "devices": devices or []}
+
+    root = sysfs_root / "block"
+    try:
+        mode = os.lstat(root).st_mode
+    except FileNotFoundError:
+        return result("unavailable")
+    except OSError:
+        return result("unreadable")
+    if not stat.S_ISDIR(mode):
+        return result("unavailable")
+    try:
+        names = os.listdir(root)
+    except FileNotFoundError:
+        return result("unavailable")
+    except OSError:
+        return result("unreadable")
+
+    def exists(path: Path) -> bool:
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return False
+        return True
+
+    def link_name(path: Path) -> str | None:
+        try:
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISLNK(mode):
+            raise OSError("expected a sysfs link")
+        value = Path(os.readlink(path)).name
+        if not value or value in (".", ".."):
+            raise OSError("invalid sysfs link")
+        return value
+
+    devices_root = sysfs_root.resolve() / "devices"
+
+    def ancestors(node: Path) -> list[Path]:
+        chain = []
+        for parent in node.parents:
+            if devices_root not in parent.parents:
+                break
+            chain.append(parent)
+        return chain
+
+    controller_buses = {
+        "pci", "virtio", "platform", "acpi", "vmbus", "xen", "xen-backend",
+        "amba", "usb", "firewire", "sdio", "spi", "i2c", "fsl-mc",
+    }
+    disk_buses = {"scsi", "mmc", "nvme", "nvme-subsystem", "block"}
+
+    def controller_driver(node: Path) -> str | None:
+        chain = ancestors(node)
+        for parent in chain:
+            bus = link_name(parent / "subsystem")
+            if bus not in controller_buses:
+                continue
+            # USB devices use the generic usb driver; the interface identifies storage.
+            if bus == "usb" and ":" not in parent.name:
+                continue
+            return link_name(parent / "driver")
+        # Other buses: use the nearest driver above the disk itself.
+        direct = link_name(node / "driver")
+        if direct is not None:
+            return direct
+        for parent in chain:
+            bus = link_name(parent / "subsystem")
+            if bus in disk_buses:
+                continue
+            driver = link_name(parent / "driver")
+            if driver is not None:
+                return driver
+        return None
+
+    virtual_name = re.compile(
+        r"(?:loop|ram|zram|nbd|rbd|zd|nullb|brd|pktcdvd|md|rnbd|ublkb)[0-9]+(?:.*)"
+        r"|(?:dm-|md_d|ubiblock|drbd|aoe|etherd).*|md[0-9]+"
+    )
+    devices: list[dict[str, Any]] = []
+    try:
+        for name in sorted(names, key=lambda n: (len(n), n)):
+            if virtual_name.fullmatch(name) or re.fullmatch(r"mmcblk[0-9]+(?:boot[0-9]+|rpmb)", name):
+                continue
+            resolved = (root / name).resolve(strict=True)
+            if not stat.S_ISDIR(os.stat(resolved).st_mode):
+                return result("unreadable")
+            if devices_root not in resolved.parents:
+                return result("unreadable")
+            relative = resolved.relative_to(devices_root).parts
+            chain = ancestors(resolved)
+
+            # Partitions have a partition attribute and sit below their parent disk.
+            if exists(resolved / "partition"):
+                continue
+            if any(parent.parent.name == "block" for parent in chain[:-1]):
+                continue
+
+            multipath = relative[:2] == ("virtual", "nvme-subsystem")
+            if relative[:1] == ("virtual",) and not multipath:
+                continue
+
+            try:
+                encoded_name = name.encode("utf-8")
+            except UnicodeEncodeError:
+                return result("unreadable")
+            if (not name or len(encoded_name) > 64 or name in (".", "..")
+                    or not re.fullmatch(r"[A-Za-z0-9_.!+-]+", name)):
+                return result("unreadable")
+
+            if multipath:
+                paths_dir = resolved / "multipath"
+                if not exists(paths_dir):
+                    return result("unreadable")
+                drivers = []
+                for entry in sorted(os.listdir(paths_dir)):
+                    path = (paths_dir / entry).resolve(strict=True)
+                    if devices_root not in path.parents:
+                        return result("unreadable")
+                    path_relative = path.relative_to(devices_root).parts
+                    if path_relative[:1] == ("virtual",):
+                        continue
+                    drivers.append(controller_driver(path))
+                if not drivers:
+                    return result("unreadable")
+                driver = next((d for d in drivers if d is not None), None)
+            else:
+                # Block devices without a hardware parent are virtual.
+                if not chain or (not exists(resolved / "device")
+                                 and not any(exists(parent / "subsystem") for parent in chain)):
+                    continue
+                device_link = resolved / "device"
+                if exists(device_link):
+                    device = device_link.resolve(strict=True)
+                    if not stat.S_ISDIR(os.stat(device).st_mode) or devices_root not in device.parents:
+                        return result("unreadable")
+                driver = controller_driver(resolved)
+
+            devices.append({"disk": name, "driver": driver, "bound": driver is not None})
+    except (OSError, RuntimeError):
+        return result("unreadable")
+    return result("detected" if devices else "none_detected", devices)
+
+
 def inspect_peripherals(*, sysfs_root: Path, dev_root: Path) -> dict[str, Any]:
     """Inspect bare-metal audio, rfkill radios, thermal zones, and power supplies safely.
 
@@ -901,6 +1049,7 @@ def inspect_peripherals(*, sysfs_root: Path, dev_root: Path) -> dict[str, Any]:
         "display_connectors": _inspect_display_connectors(sysfs_root),
         "bluetooth": _inspect_class_drivers(sysfs_root, "bluetooth", "hci", prefer_direct=True),
         "network_interfaces": _inspect_network_interfaces(sysfs_root),
+        "storage_devices": _inspect_storage_devices(sysfs_root),
     }
 
 def inspect_dmesg_errors(
