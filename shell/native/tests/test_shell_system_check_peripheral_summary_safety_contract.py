@@ -102,6 +102,7 @@ CATEGORIES = {
     "network_interfaces": "Network interfaces",
     "storage_devices": "Storage devices",
     "display_connectors": "Display connectors",
+    "hid_devices": "HID devices",
 }
 
 
@@ -219,6 +220,10 @@ class SystemCheckPeripheralSummarySafetyContractTest(unittest.TestCase):
                 {"connector": "card0-HDMI-A-1", "status": "disconnected", "enabled": False},
                 {"connector": "card0-VGA-1", "status": "unknown", "enabled": None},
             ]),
+            "hid_devices": self.section([
+                self.driver("hidraw", "hidraw0", "private_hid_driver"),
+                self.driver("hidraw", "hidraw1", None),
+            ]),
         }
 
     def report(self, peripherals=None):
@@ -270,14 +275,15 @@ class SystemCheckPeripheralSummarySafetyContractTest(unittest.TestCase):
             "Network interfaces: 1 detected, 0 without a bound driver",
             "Storage devices: 2 detected, 1 without a bound driver",
             "Display connectors: 2 connected, 1 disconnected, 1 unknown",
+            "HID devices: 2 detected, 1 without a bound driver",
         ]
         out = self.run_view(report)
         self.assertEqual(out["summary"], expected)
-        self.assertEqual(out["reloaded"], self.expected(["Missing"] * 6))
+        self.assertEqual(out["reloaded"], self.expected(["Missing"] * len(CATEGORIES)))
         text = "\n".join(out["summary"])
         for private in (
             "private", "Private", "video0", "input0", "hci0", "sda", "sdb",
-            "card0", "02:00:00:00:00:01", "123e4567",
+            "card0", "hidraw", "02:00:00:00:00:01", "123e4567",
         ):
             self.assertNotIn(private, text)
 
@@ -290,12 +296,12 @@ class SystemCheckPeripheralSummarySafetyContractTest(unittest.TestCase):
 
     def test_02_no_devices_missing_unavailable_and_unreadable(self):
         self.assertEqual(
-            self.run_view(self.report())["summary"], self.expected(["Missing"] * 6)
+            self.run_view(self.report())["summary"], self.expected(["Missing"] * len(CATEGORIES))
         )
         empty = {key: self.section() for key in CATEGORIES}
         self.assertEqual(
             self.run_view(self.report(empty))["summary"],
-            self.expected(["None detected"] * 6),
+            self.expected(["None detected"] * len(CATEGORIES)),
         )
         mixed = {
             "webcams": self.section(),
@@ -308,7 +314,7 @@ class SystemCheckPeripheralSummarySafetyContractTest(unittest.TestCase):
             self.run_view(self.report(mixed))["summary"],
             self.expected([
                 "None detected", "Missing", "Unavailable",
-                "Unreadable", "Missing", "Unavailable",
+                "Unreadable", "Missing", "Unavailable", "Missing",
             ]),
         )
 
@@ -343,13 +349,13 @@ class SystemCheckPeripheralSummarySafetyContractTest(unittest.TestCase):
             peripherals["status"] = status
             self.assertEqual(
                 self.run_view(self.report(peripherals))["summary"],
-                self.expected([expected] * 6),
+                self.expected([expected] * len(CATEGORIES)),
             )
             report = self.report(self.populated())
             report["checks"]["peripherals"] = {"status": status, "summary": "Synthetic check."}
             if status == "skip":
                 self.assertEqual(
-                    self.run_view(report)["summary"], self.expected([expected] * 6)
+                    self.run_view(report)["summary"], self.expected([expected] * len(CATEGORIES))
                 )
             else:
                 self.assert_report_rejected(report)
@@ -439,6 +445,7 @@ class SystemCheckPeripheralSummarySafetyContractTest(unittest.TestCase):
             "network_interfaces": module._inspect_network_interfaces(sysfs),
             "storage_devices": module._inspect_storage_devices(sysfs),
             "display_connectors": module._inspect_display_connectors(sysfs),
+            "hid_devices": module._inspect_class_drivers(sysfs, "hidraw", "hidraw"),
         }
         # Keep the synthetic sysfs outside the report directory checked for changes.
         report_dir = self.dir
@@ -455,6 +462,7 @@ class SystemCheckPeripheralSummarySafetyContractTest(unittest.TestCase):
                 "2 detected, 2 without a bound driver",
                 "None detected", "None detected", "None detected", "None detected",
                 "1 connected, 1 disconnected, 1 unknown",
+                "Unavailable",
             ]),
         )
 

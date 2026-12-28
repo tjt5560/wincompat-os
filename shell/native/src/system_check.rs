@@ -1151,6 +1151,11 @@ fn parse_peripheral_summary(val: &Value) -> Vec<String> {
             drivers(parse_storage_device_drivers(val)),
         ),
         ("display_connectors", "Display connectors", displays),
+        (
+            "hid_devices",
+            "HID devices",
+            drivers(parse_class_drivers(val, "hid_devices", "hidraw")),
+        ),
     ];
     categories
         .into_iter()
@@ -1224,8 +1229,39 @@ fn peripheral_summary_problem(val: &Value, key: &str) -> &'static str {
     }
 }
 
+/// Retain only counts, never the kernel log lines themselves.
+fn parse_kernel_log_counts(val: &Value) -> Vec<(HardwareSubsystem, String)> {
+    let Some(groups) = nested(val, &["details", "dmesg_errors", "by_subsystem"]) else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    for (key, name, subsystem) in [
+        ("storage", "Storage", HardwareSubsystem::Storage),
+        ("bluetooth", "Bluetooth", HardwareSubsystem::Network),
+        ("usb", "USB", HardwareSubsystem::Input),
+        ("firmware", "Firmware", HardwareSubsystem::Acpi),
+    ] {
+        let Some(data) = obj_get(groups, key) else {
+            continue;
+        };
+        match val_arr(data) {
+            Some(lines) if lines.iter().all(|line| val_str(line).is_some()) => {
+                if !lines.is_empty() {
+                    result.push((
+                        subsystem,
+                        format!("{name} kernel log errors: {}", lines.len()),
+                    ));
+                }
+            }
+            _ => result.push((subsystem, format!("{name} kernel log errors: Unreadable"))),
+        }
+    }
+    result
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckSummary {
+    pub kernel_log_counts: Vec<(HardwareSubsystem, String)>,
     pub peripheral_summary: Vec<String>,
     pub display_connectors: Option<Vec<DisplayConnector>>,
     pub bluetooth_drivers: Option<Vec<PeripheralDriver>>,
@@ -1821,6 +1857,7 @@ fn adapt_launcher_report(
         network_private_values: network_private_values(val),
         storage_device_drivers: parse_storage_device_drivers(val),
         storage_private_values: storage_private_values(val),
+        kernel_log_counts: parse_kernel_log_counts(val),
         peripheral_summary: parse_peripheral_summary(val),
         driver_readiness,
         overall,
@@ -1950,6 +1987,7 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         network_private_values: network_private_values(&val),
         storage_device_drivers: parse_storage_device_drivers(&val),
         storage_private_values: storage_private_values(&val),
+        kernel_log_counts: parse_kernel_log_counts(&val),
         peripheral_summary: parse_peripheral_summary(&val),
         driver_readiness,
         overall,

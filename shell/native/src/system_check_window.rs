@@ -344,7 +344,12 @@ impl Widgets {
             top.append(&name);
             top.append(&badge);
             card.append(&top);
-            card.append(&label(&row.detail));
+            if !row.detail.is_empty() {
+                card.append(&label(&row.detail));
+            }
+            for line in &row.kernel_log_counts {
+                card.append(&label(line));
+            }
             card.update_property(&[gtk::accessible::Property::Label(&row.accessible_name)]);
             let column = i32::try_from(index % 2).unwrap_or(0);
             let line = i32::try_from(index / 2).unwrap_or(0);

@@ -32,6 +32,7 @@ pub struct SubsystemViewRow {
     pub verdict: CheckVerdict,
     pub badge: &'static str,
     pub detail: String,
+    pub kernel_log_counts: Vec<String>,
     pub accessible_name: String,
     pub selected: bool,
 }
@@ -353,19 +354,53 @@ impl SystemCheckViewModel {
                         "No checks reported for this subsystem.".to_string(),
                     ),
                 };
+                let kernel_log_counts: Vec<String> = if self.closed {
+                    Vec::new()
+                } else {
+                    self.comparison_source
+                        .as_ref()
+                        .map(|summary| {
+                            summary
+                                .kernel_log_counts
+                                .iter()
+                                .filter(|(target, _)| *target == subsystem)
+                                .map(|(_, line)| line.clone())
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let verdict = if kernel_log_counts.is_empty() {
+                    verdict
+                } else {
+                    worst(verdict, CheckVerdict::Warn)
+                };
+                let detail = if !kernel_log_counts.is_empty()
+                    && detail == "No checks reported for this subsystem."
+                {
+                    String::new()
+                } else {
+                    detail
+                };
+                let mut accessible_name = format!(
+                    "{}: {}. {}",
+                    subsystem.label(),
+                    verdict_word(verdict),
+                    detail
+                );
+                for line in &kernel_log_counts {
+                    accessible_name.push(' ');
+                    accessible_name.push_str(line);
+                    accessible_name.push('.');
+                }
                 combined = worst(combined, verdict);
                 subsystems.push(SubsystemViewRow {
                     subsystem,
                     label: subsystem.label(),
                     verdict,
                     badge: verdict.as_badge_label(),
-                    accessible_name: format!(
-                        "{}: {}. {}",
-                        subsystem.label(),
-                        verdict_word(verdict),
-                        detail
-                    ),
+                    accessible_name,
                     detail,
+                    kernel_log_counts,
                     selected: self.selected == subsystem,
                 });
             }
