@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import configparser
+import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 PROTO = Path(__file__).resolve().parents[1]
@@ -159,6 +162,128 @@ class GuestMonitoringRecoveryContract(unittest.TestCase):
         r = self.run_script(SCRIPT, "--guest")
         self.assertEqual(r.returncode, 1)
         self.assertIn("--guest requires a staged bundle", r.stdout)
+
+
+class RotationSizeRegression(unittest.TestCase):
+    def setUp(self):
+        td = tempfile.TemporaryDirectory(prefix="wcos-rotation-size-", dir="/tmp")
+        self.addCleanup(td.cleanup)
+        self.root = Path(td.name).resolve()
+        os.chmod(self.root, 0o700)
+        spec = importlib.util.spec_from_file_location("monitoring_recovery_regression", SCRIPT)
+        self.bundle = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.bundle)
+        self.og = self.bundle.load("wcos_open_gate")
+        patch = mock.patch.object(self.og, "EVENT_MAX_FILE", 1100)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    @contextlib.contextmanager
+    def fixture(self, name, pid, ppid, padding=0):
+        root = self.root / name
+        root.mkdir(mode=0o700)
+        v = self.bundle.Verification.__new__(self.bundle.Verification)
+        v.root = root
+        v.counter = 0
+        v.og = self.og
+        v.fs = Path("/run/wcos-monitoring-wge-abcdefgh")
+        _, output, _ = v.setup_case("loss")
+        cfg = self.og.GateConfig(events_out=str(output), events_rotation=True, events_segments=3)
+        writer = self.og.GateEventOutput(cfg, start_worker=False)
+        written = []
+
+        def record(out, path, gate):
+            rec = {
+                "schema": "wcos.security.event.v1",
+                "ts": 1798450000.125,
+                "source": "fanotify",
+                "kind": "write",
+                "pid": pid,
+                "ppid": ppid,
+                "uid": 0,
+                "app_id": "app-gate-test.scope",
+                "exe": "/usr/bin/python3.13",
+                "path": str(path),
+                "dst_path": "x" * padding,
+                "seq": 0,
+                "ring_drops": 0,
+            }
+            writer._write_one(rec)
+            matches = [r for r in v.retained(out) if r.get("path") == str(path)]
+            self.assertEqual(len(matches), 1)
+            written.append(str(path))
+            return matches[0]
+
+        v.record = record
+        try:
+            yield v, output, writer, written
+        finally:
+            writer.close()
+
+    def test_guest_sized_events_fit_twelve_writes_without_loss(self):
+        with self.fixture("guest", 480, 442) as (v, output, _, written):
+            for i in range(12):
+                v.record(output, v.fs / f"loss-{i}.txt", None)
+            meta = v.metadata(str(output) + ".rotation")
+            self.assertEqual(len(meta["segments"]), 3)
+            self.assertEqual(meta["segments"][0]["start"], 0)
+            self.assertEqual((meta["lost_events"], meta["lost_segments"]), (0, 0))
+            self.assertEqual([r["path"] for r in v.retained(output)], written)
+
+    def test_unread_rotation_adapts_to_different_event_sizes(self):
+        for name, pid, ppid, padding in (
+            ("guest", 480, 442, 0),
+            ("host", 1234567, 1234560, 0),
+            ("small", 1, 1, 0),
+            ("large", 480, 442, 300),
+        ):
+            with self.subTest(name=name):
+                with self.fixture(name, pid, ppid, padding) as (v, output, _, written):
+                    meta = v.unread_rotation(output, None)
+                    retained = [r["path"] for r in v.retained(output)]
+                    self.assertGreater(meta["lost_events"], 0)
+                    self.assertEqual(meta["lost_segments"], 1)
+                    self.assertEqual(meta["lost_events"] + len(retained), len(written))
+                    self.assertEqual(retained, written[meta["lost_events"]:])
+                    if name == "guest":
+                        self.assertEqual(len(written), 13)
+
+    def test_missing_or_incorrect_loss_reports_fail(self):
+        cases = (
+            ({"lost_events": 0, "lost_segments": 0}, "rotation did not remove unread events"),
+            ({"lost_events": 0}, "rotation did not remove unread events"),
+            ({"lost_segments": 0}, "rotation did not remove unread events"),
+            ({"lost_events": 1}, "unread events are missing"),
+            ({"lost_segments": 2}, "incorrect number of lost segments"),
+        )
+        for index, (changes, message) in enumerate(cases):
+            with self.subTest(changes=changes):
+                with self.fixture(f"fault-{index}", 480, 442) as (v, output, _, _):
+                    original = v.metadata
+
+                    def altered(path):
+                        meta = original(path)
+                        if meta["segments"][0]["start"] > 0:
+                            meta.update(changes)
+                        return meta
+
+                    v.metadata = altered
+                    with self.assertRaisesRegex(self.bundle.CheckFailed, message):
+                        v.unread_rotation(output, None)
+
+    def test_gate_that_does_not_rotate_fails(self):
+        with self.fixture("no-rotation", 480, 442) as (v, output, writer, written):
+            original = v.record
+
+            def record(out, path, gate):
+                with mock.patch.object(self.og, "EVENT_MAX_FILE", 64 * 1024 * 1024):
+                    return original(out, path, gate)
+
+            v.record = record
+            with self.assertRaisesRegex(self.bundle.CheckFailed, "rotation did not remove unread events"):
+                v.unread_rotation(output, None)
+            self.assertLessEqual(len(written), 48)
+
 
 
 if __name__ == "__main__":

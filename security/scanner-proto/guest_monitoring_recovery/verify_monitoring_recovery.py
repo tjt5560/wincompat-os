@@ -643,6 +643,38 @@ class Verification:
                 "write event has incorrect process identity")
         return rec
 
+    def rotation_wrapped(self, output):
+        segments = self.metadata(str(output) + ".rotation")["segments"]
+        return len(segments) == 3 and segments[0]["start"] > 0
+
+    def unread_rotation(self, output, g):
+        # Record sizes vary with process IDs and paths. Stop based on the data written,
+        # never on the loss counters that this check is meant to verify.
+        written = []
+        total = 0
+        for i in range(48):
+            path = self.fs / f"loss-{i}.txt"
+            rec = self.record(output, path, g)
+            require(rec.get("seq") == i, "rotation loss test event sequence is not continuous")
+            written.append(str(path))
+            total += len(self.og.GateEventOutput._encode(rec))
+            if self.rotation_wrapped(output) or total > 3 * 1100:
+                break
+        else:
+            raise CheckFailed("rotation did not fill all segments within the test limit")
+
+        meta = self.metadata(str(output) + ".rotation")
+        lost = meta["lost_events"]
+        require(lost > 0 and meta["lost_segments"] > 0, "rotation did not remove unread events")
+        retained = [r.get("path") for r in self.retained(output)]
+        missing = len(written) - len(retained)
+        require(missing > 0 and retained == written[missing:],
+                "rotation did not retain the latest unread events")
+        require(lost == missing and meta["segments"][0]["start"] == missing,
+                f"rotation reported {lost} lost events, but {missing} unread events are missing")
+        require(meta["lost_segments"] == 1, "rotation reported an incorrect number of lost segments")
+        return meta
+
     def status(self, case, health=None, receipts=None):
         args = [sys.executable, "-E", "-B", str(SOURCE / "security_center_status.py")]
         for flag, name in (
@@ -798,7 +830,7 @@ class Verification:
         collected = []
         expected = []
         with self.gate(case, output=output, health=health, rotation=True, limit=1100) as g:
-            for i in range(12):
+            for i in range(48):
                 path = self.fs / f"rotation-{i}.txt"
                 rec = self.record(output, path, g)
                 expected.append(path)
@@ -806,6 +838,8 @@ class Verification:
                 require(summary.get("rotation_lost_events") == 0, "consumed events were reported as lost")
                 collected.extend(r.get("path") for r in self.rows(case / "normalized.jsonl"))
                 require(rec["seq"] == i, "rotated event sequence is not continuous")
+                if i >= 11 and self.rotation_wrapped(output):
+                    break
             meta = self.metadata(str(output) + ".rotation")
             require(len(meta["segments"]) == 3 and meta["segments"][0]["start"] > 0,
                     "event output did not rotate through all segments")
@@ -819,11 +853,8 @@ class Verification:
 
         case, output, health = self.setup_case("loss")
         with self.gate(case, output=output, health=health, rotation=True, limit=1100, cli=False) as g:
-            for i in range(12):
-                self.record(output, self.fs / f"loss-{i}.txt", g)
-            meta = self.metadata(str(output) + ".rotation")
+            meta = self.unread_rotation(output, g)
             lost = meta["lost_events"]
-            require(lost > 0 and meta["lost_segments"] > 0, "rotation did not remove unread events")
             doc = self.await_status(case, health, lambda m: m.get("rotation_lost_events") == lost, g)
             self.degraded(doc, "monitoring_rotation_loss")
             require(doc["monitoring"].get("rotation_lost_segments") == meta["lost_segments"],
