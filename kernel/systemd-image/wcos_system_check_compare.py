@@ -148,13 +148,23 @@ def validate(report, label):
 
     overall = report["overall_status"]
     derived = SC._derive_overall_status(checks)
+    details = _obj(report.get("details", {}), f"{label} details")
+    log = details.get("dmesg_errors", {})
+    log_check = checks.get("dmesg_errors", {})
+    unavailable_warning = (
+        derived == "pass"
+        and overall == "warn"
+        and isinstance(log, dict)
+        and log.get("collection") == "unavailable"
+        and log_check.get("status") == "skip"
+    )
     if overall in RANK:
         if RANK[derived] > RANK[overall]:
             raise CompareError(f"{label} overall_status disagrees with its checks")
-        if all(name in checks for name in STANDARD_CHECKS) and overall != derived:
+        # Older reports could pass overall when the kernel log was unavailable.
+        if all(name in checks for name in STANDARD_CHECKS) and overall != derived and not unavailable_warning:
             raise CompareError(f"{label} overall_status disagrees with its checks")
 
-    details = _obj(report.get("details", {}), f"{label} details")
     for section in ("modules_and_firmware", "ab_driver_readiness", "dmesg_errors", "hw_report"):
         if section in details:
             _obj(details[section], f"{label} {section}")

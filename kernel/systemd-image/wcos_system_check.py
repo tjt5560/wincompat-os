@@ -1922,6 +1922,15 @@ def _derive_overall_status(checks: dict[str, dict[str, Any]]) -> str:
     return "pass"
 
 
+def _derive_report_overall_status(
+    checks: dict[str, dict[str, Any]], dmesg_info: dict[str, Any]
+) -> str:
+    overall = _derive_overall_status(checks)
+    if overall == "pass" and dmesg_info.get("collection") == "unavailable":
+        return "warn"
+    return overall
+
+
 def build_remediation_hints(
     *,
     hw_report: dict[str, Any],
@@ -2409,7 +2418,7 @@ def run_system_check(
         if exc.errno not in _NON_POSIX_CHMOD_ERRNOS and exc.errno != errno.ENOSYS:
             raise
 
-    overall_status = _derive_overall_status(checks)
+    overall_status = _derive_report_overall_status(checks, dmesg_info)
     bundle_dir_display = scrub_text(str(bundle_dir), extra_tokens=extra_tokens)
 
     remediation_hints = build_remediation_hints(
