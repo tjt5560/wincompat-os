@@ -347,6 +347,18 @@ impl ArchiveSaveBrowser {
     }
 }
 
+fn archive_saved_display(path: &Path) -> String {
+    let shown = wcos_shell::files_tabs_archive::archive_extract::display_path(path);
+    if path.starts_with("/home") || path.starts_with("/root") {
+        if let Some(rest) = shown.strip_prefix("/<user-dir>") {
+            if rest.is_empty() || rest.starts_with('/') {
+                return format!("~{rest}");
+            }
+        }
+    }
+    shown
+}
+
 fn archive_save_label(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.set_use_markup(false);
@@ -385,7 +397,7 @@ impl ArchiveScanUi {
             Ok(path) => {
                 self.set_save_status(&format!(
                     "Saved a verified copy to {}. It has not been opened.",
-                    wcos_shell::files_tabs_archive::archive_extract::display_path(&path)
+                    archive_saved_display(&path)
                 ));
                 if let Some(explorer) = self.explorer.upgrade() {
                     let current = explorer.current_folder();
@@ -1713,7 +1725,7 @@ impl CompressedArchiveUi {
             Ok(saved) => {
                 let mut message = format!(
                     "Scan clean. Saved a verified copy to {}. It has not been opened.",
-                    wcos_shell::files_tabs_archive::archive_extract::display_path(&saved.path)
+                    archive_saved_display(&saved.path)
                 );
                 if let Some(warning) = saved.warning {
                     message.push_str(&format!(" Warning: {warning}."));
@@ -1924,11 +1936,15 @@ impl Explorer {
             "Files are scanned before they open in the read-only viewer or are saved as a copy.",
         ));
 
+        let browse = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        browse.set_vexpand(true);
+        root.append(&browse);
+
         let search = gtk::Entry::new();
         search.set_placeholder_text(Some("Search archive files"));
         search.update_property(&[gtk::accessible::Property::Label("Search archive files")]);
         search.set_sensitive(false);
-        root.append(&search);
+        browse.append(&search);
 
         let list = gtk::ListBox::new();
         list.add_css_class("wcos-archive-preview-list");
@@ -1939,12 +1955,12 @@ impl Explorer {
         scroll.set_min_content_height(120);
         scroll.set_vexpand(true);
         scroll.set_child(Some(&list));
-        root.append(&scroll);
+        browse.append(&scroll);
 
         let viewer_title = archive_save_label("");
         viewer_title.add_css_class("heading");
         viewer_title.set_visible(false);
-        root.append(&viewer_title);
+        browse.append(&viewer_title);
         let viewer = gtk::TextView::new();
         viewer.set_editable(false);
         viewer.set_cursor_visible(false);
@@ -1963,7 +1979,7 @@ impl Explorer {
         viewer_scroll.set_vexpand(true);
         viewer_scroll.set_child(Some(&viewer));
         viewer_scroll.set_visible(false);
-        root.append(&viewer_scroll);
+        browse.append(&viewer_scroll);
 
         let status = archive_save_label("Reading the archive contents…");
         status.set_selectable(true);
@@ -2005,7 +2021,6 @@ impl Explorer {
         save_confirm.add_css_class("wcos-action");
         save_buttons.append(&save_cancel);
         save_buttons.append(&save_confirm);
-        save_panel.append(&save_buttons);
         root.append(&save_panel);
         let save_browser = Rc::new(ArchiveSaveBrowser {
             folder: save_folder.clone(),
@@ -2018,16 +2033,77 @@ impl Explorer {
         let cancel = gtk::Button::new();
         cancel.set_label("Cancel");
         let close = gtk::Button::with_label("Close");
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        actions.append(&open);
-        actions.append(&save);
-        actions.append(&cancel);
-        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        actions.append(&spacer);
-        actions.append(&close);
-        root.append(&actions);
-        dialog.set_child(Some(&root));
+        let actions = gtk::FlowBox::new();
+        actions.set_selection_mode(gtk::SelectionMode::None);
+        actions.set_homogeneous(false);
+        actions.set_min_children_per_line(1);
+        actions.set_max_children_per_line(4);
+        actions.set_column_spacing(8);
+        actions.set_row_spacing(8);
+        for button in [&open, &save, &cancel, &close] {
+            let child = gtk::FlowBoxChild::new();
+            child.set_focusable(false);
+            child.set_child(Some(button));
+            actions.append(&child);
+        }
+        // Keep the window within the screen and let smaller windows scroll
+        // through the archive or save form. Confirmation buttons stay visible.
+        let content_scroll = gtk::ScrolledWindow::new();
+        content_scroll.set_widget_name("archive-content-scroll");
+        content_scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+        content_scroll.set_overlay_scrolling(false);
+        content_scroll.set_hexpand(true);
+        content_scroll.set_vexpand(true);
+        content_scroll.set_child(Some(&root));
+        root.set_margin_bottom(8);
+
+        let footer = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        footer.set_margin_top(8);
+        footer.set_margin_bottom(14);
+        footer.set_margin_start(14);
+        footer.set_margin_end(14);
+        save_buttons.set_visible(false);
+        footer.append(&save_buttons);
+        footer.append(&actions);
+        let footer_scroll = gtk::ScrolledWindow::new();
+        footer_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Never);
+        footer_scroll.set_propagate_natural_height(true);
+        footer_scroll.set_child(Some(&footer));
+
+        {
+            let browse = browse.clone();
+            let save_buttons = save_buttons.clone();
+            let actions = actions.clone();
+            let content_scroll = content_scroll.downgrade();
+            save_panel.connect_visible_notify(move |panel| {
+                let saving = panel.get_visible();
+                browse.set_visible(!saving);
+                save_buttons.set_visible(saving);
+                actions.set_visible(!saving);
+                if let Some(content_scroll) = content_scroll.upgrade() {
+                    content_scroll.vadjustment().set_value(0.0);
+                    content_scroll.hadjustment().set_value(0.0);
+                }
+            });
+        }
+
+        let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        outer.append(&content_scroll);
+        outer.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        outer.append(&footer_scroll);
+        dialog.set_child(Some(&outer));
+        if let Some(monitor) = gdk::Display::default()
+            .and_then(|d| d.monitors().item(0).and_downcast::<gdk::Monitor>())
+        {
+            let geometry = monitor.geometry();
+            let (width, height) = wcos_shell::geometry::window_size_for_screen(
+                720,
+                650,
+                geometry.width(),
+                geometry.height(),
+            );
+            dialog.set_default_size(width, height);
+        }
 
         let started = CompressedArchive::start_listing(path, &self.home);
         let (listing, initial_error) = match started {
