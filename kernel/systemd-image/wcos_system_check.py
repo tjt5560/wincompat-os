@@ -438,6 +438,96 @@ def _inspect_usb_interface_drivers(usb_dir: Path) -> dict[str, Any]:
     }
 
 
+def _inspect_other_pci_devices(pci_dir: Path) -> dict[str, Any]:
+    """Record PCI devices outside the known classes without collecting device identifiers."""
+    def result(status: str, devices: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        return {"status": status, "informational": True, "devices": devices or []}
+
+    try:
+        mode = os.lstat(pci_dir).st_mode
+    except FileNotFoundError:
+        return result("unavailable")
+    except OSError:
+        return result("unreadable")
+    if not stat.S_ISDIR(mode):
+        return result("unavailable")
+    try:
+        names = sorted(os.listdir(pci_dir))
+    except FileNotFoundError:
+        return result("unavailable")
+    except OSError:
+        return result("unreadable")
+
+    devices: list[dict[str, Any]] = []
+    incomplete = False
+    for name in names:
+        dev = pci_dir / name
+        try:
+            if not stat.S_ISDIR(os.stat(dev).st_mode):
+                raise OSError("PCI device is not a directory")
+        except OSError:
+            incomplete = True
+            devices.append({
+                "class": "unknown", "vendor": "unknown", "device": "unknown",
+                "driver": None, "bound": None,
+            })
+            continue
+
+        cls_raw = _read_small_text(dev / "class")
+        cls_prefix = cls_raw[:4].lower() if len(cls_raw) >= 4 else ""
+        if cls_prefix in PCI_CLASS_SUBSYSTEMS:
+            continue
+
+        cls = cls_raw.lower()
+        vendor = _read_small_text(dev / "vendor").lower()
+        device_id = _read_small_text(dev / "device").lower()
+        if not re.fullmatch(r"0x(?:[0-9a-f]{2}|[0-9a-f]{4}|[0-9a-f]{6})", cls):
+            cls = "unknown"
+        if not re.fullmatch(r"0x[0-9a-f]{4}", vendor):
+            vendor = "unknown"
+        if not re.fullmatch(r"0x[0-9a-f]{4}", device_id):
+            device_id = "unknown"
+        if "unknown" in (cls, vendor, device_id):
+            incomplete = True
+
+        driver: str | None = None
+        bound: bool | None = False
+        link = dev / "driver"
+        try:
+            link_mode = os.lstat(link).st_mode
+            if stat.S_ISLNK(link_mode):
+                driver = Path(os.readlink(link)).name or None
+            elif stat.S_ISDIR(link_mode):
+                driver = link.name
+            if driver:
+                bound = True
+            else:
+                bound = None
+                incomplete = True
+        except FileNotFoundError:
+            pass
+        except OSError:
+            driver = None
+            bound = None
+            incomplete = True
+
+        devices.append({
+            "class": cls,
+            "vendor": vendor,
+            "device": device_id,
+            "driver": driver,
+            "bound": bound,
+        })
+
+    devices.sort(key=lambda d: (
+        d["class"], d["vendor"], d["device"], d["driver"] or "",
+        -1 if d["bound"] is None else int(d["bound"]),
+    ))
+    if incomplete:
+        return result("unreadable", devices)
+    return result("detected" if devices else "none_detected", devices)
+
+
 def inspect_modules_and_firmware(
     *,
     sysfs_root: Path,
@@ -552,6 +642,7 @@ def inspect_modules_and_firmware(
         "loaded_modules_sample": loaded_modules[:64],
         "pci_devices": pci_devices,
         "unbound_pci_devices": unbound_pci,
+        "other_pci_devices": _inspect_other_pci_devices(pci_dir),
         "usb_device_count": len(usb_devices),
         "external_usb_device_count": sum(1 for d in usb_devices if not d.get("is_root_hub")),
         "usb_devices": usb_devices[:32],
