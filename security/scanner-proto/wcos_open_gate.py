@@ -30,6 +30,7 @@ import ctypes
 import dataclasses
 import errno
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -231,6 +232,7 @@ class GateConfig:
     events_out: str = ""                   # optional event output, OFF by default
     events_queue_size: int = 256
     events_process_identity: bool = False
+    events_health: str = ""                # optional monitoring health record, OFF by default
 
     FIELDS = {
         "enabled": bool,
@@ -247,6 +249,7 @@ class GateConfig:
         "events_out": str,
         "events_queue_size": int,
         "events_process_identity": bool,
+        "events_health": str,
     }
 
     @classmethod
@@ -731,11 +734,239 @@ def _check_event_output_path(cfg: "GateConfig", config_path: str = "") -> str:
     return path
 
 
+MONITORING_HEALTH_SCHEMA = "wcos.security.monitoring-health.v1"
+MONITORING_HEALTH_SLOT = 1024
+MONITORING_HEALTH_MAX = (1 << 63) - 1
+MONITORING_FAILURES = ("", "output_unavailable", "output_full", "write_failed", "shutdown_timeout")
+
+
+def _check_monitoring_health_path(cfg: "GateConfig", config_path: str = "") -> str:
+    path = cfg.events_health
+    if not isinstance(path, str) or not path.startswith("/") or path.endswith("/"):
+        raise ValueError("events_health must be an absolute file path")
+    path = _check_safe_path(path, "events_health", check_final_symlink=True)
+    for other in (cfg.events_out, cfg.pending_file, cfg.deny_log, cfg.broker_socket, config_path):
+        if not other:
+            continue
+        if os.path.realpath(path) == os.path.realpath(other):
+            raise ValueError("events_health overlaps another gate file")
+        try:
+            if os.path.samefile(path, other):
+                raise ValueError("events_health overlaps another gate file")
+        except FileNotFoundError:
+            pass
+    return path
+
+
+def _encode_monitoring_health(doc: dict) -> bytes:
+    body = dict(doc)
+    body.pop("checksum", None)
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    body["checksum"] = hashlib.sha256(canonical).hexdigest()
+    data = json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    if len(data) >= MONITORING_HEALTH_SLOT:
+        raise ValueError("monitoring health record too large")
+    return data + b" " * (MONITORING_HEALTH_SLOT - len(data) - 1) + b"\n"
+
+
+def _decode_monitoring_health(raw: bytes) -> tuple[int, dict]:
+    if len(raw) != 2 * MONITORING_HEALTH_SLOT:
+        raise ValueError("invalid monitoring health record")
+    valid = []
+    keys = {"schema", "generation", "dropped_events", "output_failures",
+            "last_output_failure", "pending_events", "state", "checksum"}
+    for index in range(2):
+        slot = raw[index * MONITORING_HEALTH_SLOT:(index + 1) * MONITORING_HEALTH_SLOT]
+        try:
+            doc = json.loads(slot.decode("ascii"))
+            if not isinstance(doc, dict) or set(doc) != keys or doc["schema"] != MONITORING_HEALTH_SCHEMA:
+                continue
+            if any(type(doc[k]) is not int or not 0 <= doc[k] <= MONITORING_HEALTH_MAX
+                   for k in ("generation", "dropped_events", "output_failures", "pending_events")):
+                continue
+            if doc["last_output_failure"] not in MONITORING_FAILURES or doc["state"] not in ("running", "stopped"):
+                continue
+            if _encode_monitoring_health(doc) != slot:
+                continue
+            valid.append((index, doc))
+        except (ValueError, UnicodeError, TypeError, RecursionError):
+            continue
+    if not valid:
+        raise ValueError("invalid monitoring health record")
+    return max(valid, key=lambda item: item[1]["generation"])
+
+
+class GateMonitoringHealth:
+    """Fixed-size private health record, opened before the gate marks filesystems."""
+
+    def __init__(self, output: "GateEventOutput", cfg: "GateConfig"):
+        self.output = output
+        self._wake = threading.Event()
+        self._stop = False
+        self._failed = False
+        self._fd = -1
+        self._thread: threading.Thread | None = None
+        path = _check_monitoring_health_path(cfg)
+        parts = [part for part in path.split(os.sep) if part]
+        directory = os.open(os.sep, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        created = False
+        fd = -1
+        try:
+            for part in parts[:-1]:
+                nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                              dir_fd=directory)
+                os.close(directory)
+                directory = nxt
+            parent = os.fstat(directory)
+            if parent.st_uid != os.geteuid() or stat.S_IMODE(parent.st_mode) != 0o700:
+                raise ValueError("events_health requires a private directory owned by the gate")
+            flags = os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+            try:
+                fd = os.open(parts[-1], flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+                created = True
+            except FileExistsError:
+                fd = os.open(parts[-1], flags, dir_fd=directory)
+            st = os.fstat(fd)
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                    or stat.S_IMODE(st.st_mode) != 0o600 or st.st_nlink != 1):
+                raise ValueError("events_health must be a private regular file owned by the gate")
+            self.identity = (st.st_dev, st.st_ino)
+            if self.identity == output._identity:
+                raise ValueError("events_health overlaps event output")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self._fd = fd
+            if created:
+                try:
+                    os.posix_fallocate(fd, 0, 2 * MONITORING_HEALTH_SLOT)
+                except OSError as exc:
+                    if exc.errno not in (errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS, errno.ENODEV):
+                        raise
+                self._active = 1
+                previous = {"generation": 0, "dropped_events": 0, "output_failures": 0,
+                            "last_output_failure": ""}
+            else:
+                self._active, previous = _decode_monitoring_health(
+                    os.pread(fd, 2 * MONITORING_HEALTH_SLOT + 1, 0))
+            self._previous = dict(previous)
+            self._generation = previous["generation"]
+            self._last = None
+            self._publish(final=False, force=True)
+            if created:
+                # Initialize the second slot too, so either copy remains usable.
+                self._publish(final=False, force=True)
+            self._thread = threading.Thread(target=self._run, name="wcos-gate-health", daemon=True)
+            self._thread.start()
+        except BaseException:
+            if created and fd >= 0:
+                try:
+                    current = os.stat(parts[-1], dir_fd=directory, follow_symlinks=False)
+                    own = os.fstat(fd)
+                    if (current.st_dev, current.st_ino) == (own.st_dev, own.st_ino):
+                        os.unlink(parts[-1], dir_fd=directory)
+                except OSError:
+                    pass
+            _close_quiet(fd)
+            self._fd = -1
+            raise
+        finally:
+            os.close(directory)
+
+    def notify(self) -> None:
+        self._wake.set()
+
+    def _publish(self, *, final: bool, force: bool = False) -> None:
+        out = self.output
+        with out._cond:
+            dropped = min(MONITORING_HEALTH_MAX, self._previous["dropped_events"] + out.dropped)
+            failures = min(MONITORING_HEALTH_MAX, self._previous["output_failures"] + out.output_failures)
+            last = out.last_output_failure or self._previous["last_output_failure"]
+            pending = len(out._queue) if final and out.last_output_failure == "shutdown_timeout" else 0
+        content = {
+            "schema": MONITORING_HEALTH_SCHEMA,
+            "dropped_events": dropped,
+            "output_failures": failures,
+            "last_output_failure": last,
+            "pending_events": pending,
+            "state": "stopped" if final else "running",
+        }
+        if not force and not self._failed and content == self._last:
+            return
+        st = os.fstat(self._fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                or stat.S_IMODE(st.st_mode) != 0o600 or st.st_nlink != 1
+                or (not force and st.st_size != 2 * MONITORING_HEALTH_SLOT)):
+            raise ValueError("monitoring health file changed")
+        generation = self._generation + 1
+        if generation > MONITORING_HEALTH_MAX:
+            raise ValueError("monitoring health generation exhausted")
+        doc = dict(content, generation=generation)
+        data = _encode_monitoring_health(doc)
+        target = 1 - self._active
+        offset = 0
+        while offset < len(data):
+            n = os.pwrite(self._fd, data[offset:], target * MONITORING_HEALTH_SLOT + offset)
+            if n <= 0:
+                raise OSError(errno.EIO, "short monitoring health write")
+            offset += n
+        self._active = target
+        self._generation = generation
+        os.fsync(self._fd)
+        self._last = content
+        self._failed = False
+
+    def _run(self) -> None:
+        warned = False
+        try:
+            while True:
+                self._wake.wait(1.0 if self._failed else None)
+                self._wake.clear()
+                stopping = self._stop
+                try:
+                    self._publish(final=stopping)
+                except Exception:
+                    self._failed = True
+                    if not warned:
+                        print("WCOS-GATE warning: monitoring health update failed; gate continues", file=sys.stderr)
+                        warned = True
+                if stopping:
+                    break
+        finally:
+            _close_quiet(self._fd)
+            self._fd = -1
+
+    def close(self) -> None:
+        self._stop = True
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+            if self._thread.is_alive():
+                print("WCOS-GATE warning: monitoring health shutdown timed out", file=sys.stderr)
+
+
 class GateEventOutput:
     """Optional bounded writer for FAN_CLOSE_WRITE events. Never changes gate decisions."""
 
     def __init__(self, cfg: "GateConfig", proc_root: str = "/proc", *,
-                 deferred: bool = False, start_worker: bool = True):
+                 deferred: bool = False, start_worker: bool = True,
+                 defer_health: bool = False):
+        self._health: GateMonitoringHealth | None = None
+        self.output_failures = 0
+        self.last_output_failure = ""
+        self._init_output(cfg, proc_root, deferred=deferred, start_worker=start_worker)
+        if cfg.events_health:
+            if self._fd < 0:
+                self.output_failures = 1
+                self.last_output_failure = "output_unavailable"
+            if defer_health:
+                print("WCOS-GATE warning: skipping events_health on inherited marked filesystem", file=sys.stderr)
+            else:
+                try:
+                    self._health = GateMonitoringHealth(self, cfg)
+                except (OSError, ValueError, RuntimeError):
+                    print("WCOS-GATE warning: monitoring health unavailable; gate continues", file=sys.stderr)
+
+    def _init_output(self, cfg: "GateConfig", proc_root: str = "/proc", *,
+                     deferred: bool = False, start_worker: bool = True):
         self.proc_root = proc_root
         self.process_identity = cfg.events_process_identity
         self._boot_id = ""
@@ -782,6 +1013,8 @@ class GateEventOutput:
     def _drop_locked(self, count: int = 1) -> None:
         self.dropped += count
         self._unreported += count
+        if self._health is not None:
+            self._health.notify()
 
     def drop(self) -> None:
         with self._cond:
@@ -892,6 +1125,8 @@ class GateEventOutput:
                     st = os.fstat(ev.fd)
                     if (st.st_dev, st.st_ino) == self._identity:
                         return
+                    if self._health is not None and (st.st_dev, st.st_ino) == self._health.identity:
+                        return
                 except OSError:
                     pass
             with self._cond:
@@ -929,7 +1164,9 @@ class GateEventOutput:
                 if n <= 0:
                     raise OSError(errno.EIO, "short event write")
                 view = view[n:]
-        except Exception:
+        except Exception as exc:
+            failure = "output_full" if isinstance(exc, OSError) and exc.errno in (
+                errno.EFBIG, errno.ENOSPC, errno.EDQUOT) else "write_failed"
             if original_size is not None:
                 try:
                     if os.fstat(self._fd).st_size != original_size:
@@ -938,6 +1175,9 @@ class GateEventOutput:
                     pass
             with self._cond:
                 self._unreported += drops
+                if self._health is not None:
+                    self.output_failures += 1
+                    self.last_output_failure = failure
                 self._drop_locked()
             return
         with self._cond:
@@ -989,6 +1229,15 @@ class GateEventOutput:
             pending = len(self._queue)
         if self._thread is not None and self._thread.is_alive():
             print(f"WCOS-GATE warning: event output shutdown timed out; queued={pending}", file=sys.stderr)
+            if self._health is not None:
+                with self._cond:
+                    self.output_failures += 1
+                    self.last_output_failure = "shutdown_timeout"
+        if self._health is not None:
+            try:
+                self._health.close()
+            except Exception:
+                pass
         if dropped:
             print(f"WCOS-GATE event output dropped={dropped} unreported={unreported}", file=sys.stderr)
 
@@ -1030,6 +1279,7 @@ class OpenGate:
         defer_deny_log_open: bool = False,
         defer_events_out_open: bool = False,
         events_worker: bool = True,
+        defer_events_health_open: bool = False,
     ):
         self.cfg = cfg
         self.fan_fd = fan_fd
@@ -1089,10 +1339,14 @@ class OpenGate:
         self.event_output: GateEventOutput | None = None
         if cfg.events_out:
             try:
+                health_args = {"defer_health": True} if defer_events_health_open else {}
                 self.event_output = GateEventOutput(
-                    cfg, proc_root, deferred=defer_events_out_open, start_worker=events_worker)
+                    cfg, proc_root, deferred=defer_events_out_open, start_worker=events_worker,
+                    **health_args)
             except (OSError, ValueError):
                 print("WCOS-GATE warning: invalid event output settings; gate continues", file=sys.stderr)
+        elif cfg.events_health:
+            print("WCOS-GATE warning: events_health requires events_out; gate continues", file=sys.stderr)
 
 
     def _default_write_response(self, fan_fd: int, payload: bytes) -> None:
@@ -1553,6 +1807,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    help="include process start time and boot ID in optional write events (disabled by default)")
     r.add_argument("--events-out", default=None, metavar="PATH",
                    help="write optional FAN_CLOSE_WRITE events to this absolute JSONL path (disabled by default)")
+    r.add_argument("--events-health", default=None, metavar="PATH",
+                   help="write an optional private monitoring health record to this absolute path (disabled by default)")
     return p
 
 
@@ -1586,6 +1842,15 @@ def main(argv=None) -> int:
             print(f"WCOS-GATE error: bad event output: {_scrub_user_path(exc)}", file=sys.stderr)
             return 2
 
+    if args.events_health is not None:
+        cfg.events_health = args.events_health
+    if cfg.events_health or args.events_health is not None:
+        try:
+            _check_monitoring_health_path(cfg, args.config)
+        except (OSError, ValueError):
+            print("WCOS-GATE warning: invalid monitoring health settings; gate continues", file=sys.stderr)
+            cfg.events_health = ""
+
     try:
         system_dev = os.stat(cfg.system_root).st_dev if cfg.system_root else None
     except OSError:
@@ -1609,6 +1874,9 @@ def main(argv=None) -> int:
     defer_events_out = bool(
         inherited and cfg.events_out and _path_on_marked_fs(cfg.events_out, cfg.mark_paths))
 
+    defer_events_health = bool(
+        inherited and cfg.events_health and _path_on_marked_fs(cfg.events_health, cfg.mark_paths))
+
     if fan_fd is None:
         try:
             fan_fd = fanotify_init(report_pidfd=True)
@@ -1626,6 +1894,7 @@ def main(argv=None) -> int:
         defer_pending_open=defer_pending,
         defer_deny_log_open=defer_deny_log,
         defer_events_out_open=defer_events_out,
+        **({"defer_events_health_open": True} if defer_events_health else {}),
     )
     if not inherited:
         sd_notify("FDSTORE=1\nFDNAME=fanotify", fds=[fan_fd])

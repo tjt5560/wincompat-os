@@ -316,3 +316,39 @@ The summary includes `wine_mapping_attributed` and `wine_mapping_unattributed` o
 mapping is enabled. The mapping is local and is not uploaded.
 
 Host contract: `security/scanner-proto/tests/test_event_consumer_wine_mapping_contract.py`.
+
+## 11. Optional Monitoring Health Record
+
+The open gate can maintain a separate private health record for its event output. This is disabled
+by default and is not enabled in the guest. Enable it together with `events_out` using
+`run --config FILE --events-out /absolute/path/events.jsonl --events-health /absolute/private/health.json`,
+or set the JSON configuration key `events_health`.
+
+- The health file must be a regular `0600` file owned by the gate, with a single hard link and no
+  symbolic links. Its parent directory must be owned by the gate and have mode `0700`. The file
+  must differ from the event output and the other gate files, and only one gate can write it.
+- The gate opens the health file before placing fanotify marks and updates it through that open
+  descriptor. The fixed 2048-byte file contains two checksummed copies, written alternately. If one
+  copy is interrupted, the other remains readable.
+- A separate background thread updates the record when events are dropped or event output fails,
+  without waiting for another event or for shutdown. The record contains the schema
+  `wcos.security.monitoring-health.v1`, a generation number, `dropped_events`, `output_failures`,
+  `last_output_failure`, `pending_events`, the gate state (`running` or `stopped`), and a checksum.
+  It contains no file paths, process identifiers, or error messages.
+- Failure codes are `output_unavailable`, `output_full`, `write_failed`, and `shutdown_timeout`.
+  `pending_events` is the number of queued events remaining if shutdown timed out.
+- Counts accumulate across restarts that use the same health file. To reset them, stop the gate and
+  remove the health file.
+- If a restarted gate inherits fanotify marks and the health file is on a marked filesystem, the
+  gate skips opening it. Any previous health record then remains unchanged, so place the health
+  file on a filesystem that the gate does not mark.
+- If the health record cannot be opened or written, the gate continues with its existing scanning
+  and fail-closed permission decisions. Failed health writes are retried while the gate runs.
+
+Read the record with `security/scanner-proto/security_center_status.py --monitoring-health
+/absolute/private/health.json`. The reader must be the file owner or root. The resulting
+`monitoring` object contains the same counts and fixed failure code. Any recorded drop or output
+failure makes both `monitoring.status` and the overall status `degraded`. A missing, unsafe, or
+unreadable record also makes them `degraded`. Without this option, the status report is unchanged.
+
+Host contract: `security/scanner-proto/tests/test_open_gate_monitoring_health_contract.py`.

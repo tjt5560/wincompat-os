@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import hashlib
 import json
 import os
 import re
@@ -940,6 +941,133 @@ def summarize_privacy_snapshot(
         return _privacy_unavailable(exc.status, exc.reason)
 
 
+class _MonitoringHealthError(Exception):
+    pass
+
+
+def summarize_monitoring_health(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Read a private monitoring health record without returning any file paths."""
+    def unavailable(reason: str) -> dict[str, Any]:
+        return {
+            "status": "degraded",
+            "reasons": [reason],
+            "dropped_events": None,
+            "output_failures": None,
+            "last_output_failure": None,
+            "pending_events": None,
+            "state": None,
+        }
+
+    directory = None
+    fd = None
+    try:
+        try:
+            raw_path = os.fspath(path)
+        except TypeError:
+            raise _MonitoringHealthError("monitoring_health_invalid_path") from None
+        if (not isinstance(raw_path, str) or not raw_path.startswith("/")
+                or raw_path.endswith("/") or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_path)
+                or ".." in raw_path.split("/")):
+            raise _MonitoringHealthError("monitoring_health_invalid_path")
+        absolute = os.path.abspath(raw_path)
+        for root in _FORBIDDEN_ROOTS:
+            if absolute == root or absolute.startswith(root + os.sep):
+                raise _MonitoringHealthError("monitoring_health_invalid_path")
+        parts = [part for part in absolute.split(os.sep) if part]
+        if not parts:
+            raise _MonitoringHealthError("monitoring_health_invalid_path")
+        directory = os.open(os.sep, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        for part in parts[:-1]:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                          dir_fd=directory)
+            os.close(directory)
+            directory = nxt
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK |
+                     os.O_CLOEXEC | os.O_NOCTTY, dir_fd=directory)
+        parent = os.fstat(directory)
+        st = os.fstat(fd)
+        uid = os.geteuid()
+        if (not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600
+                or st.st_nlink != 1 or parent.st_uid != st.st_uid
+                or stat.S_IMODE(parent.st_mode) != 0o700
+                or (uid != 0 and st.st_uid != uid)):
+            raise _MonitoringHealthError("monitoring_health_not_private")
+
+        keys = {"schema", "generation", "dropped_events", "output_failures",
+                "last_output_failure", "pending_events", "state", "checksum"}
+
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("duplicate key")
+                result[key] = value
+            return result
+
+        best = None
+        for attempt in range(3):
+            raw = os.pread(fd, 2049, 0)
+            if len(raw) != 2048:
+                raise _MonitoringHealthError("monitoring_health_malformed")
+            valid = []
+            for index in range(2):
+                try:
+                    doc = json.loads(raw[index * 1024:(index + 1) * 1024].decode("ascii"),
+                                     object_pairs_hook=unique)
+                    if (not isinstance(doc, dict) or set(doc) != keys
+                            or doc["schema"] != "wcos.security.monitoring-health.v1"):
+                        continue
+                    if any(type(doc[k]) is not int or not 0 <= doc[k] <= (1 << 63) - 1
+                           for k in ("generation", "dropped_events", "output_failures", "pending_events")):
+                        continue
+                    if doc["last_output_failure"] not in (
+                            "", "output_unavailable", "output_full", "write_failed", "shutdown_timeout"):
+                        continue
+                    if doc["state"] not in ("running", "stopped"):
+                        continue
+                    body = {k: v for k, v in doc.items() if k != "checksum"}
+                    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"),
+                                           allow_nan=False).encode("ascii")
+                    if doc["checksum"] != hashlib.sha256(canonical).hexdigest():
+                        continue
+                    valid.append(doc)
+                except (ValueError, UnicodeError, TypeError, RecursionError):
+                    continue
+            best = max(valid, key=lambda item: item["generation"]) if valid else best
+            if len(valid) == 2:
+                best = max(valid, key=lambda item: item["generation"])
+                break
+            if attempt < 2:
+                time.sleep(0.01)
+        if best is None:
+            raise _MonitoringHealthError("monitoring_health_malformed")
+        reasons = []
+        if best["dropped_events"]:
+            reasons.append("monitoring_events_dropped")
+        if best["output_failures"]:
+            reasons.append("monitoring_output_failed")
+        return {
+            "status": "degraded" if reasons else "ok",
+            "reasons": reasons,
+            "dropped_events": best["dropped_events"],
+            "output_failures": best["output_failures"],
+            "last_output_failure": best["last_output_failure"],
+            "pending_events": best["pending_events"],
+            "state": best["state"],
+        }
+    except _MonitoringHealthError as exc:
+        return unavailable(str(exc))
+    except FileNotFoundError:
+        return unavailable("monitoring_health_missing")
+    except (OSError, ValueError):
+        return unavailable("monitoring_health_unreadable")
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if directory is not None:
+            os.close(directory)
+
+
 def build_status(
     *,
     broker_status: dict[str, Any] | None = None,
@@ -956,6 +1084,7 @@ def build_status(
     permissions_store_path: str | os.PathLike[str] | None = None,
     receipts_store_path: str | os.PathLike[str] | None = None,
     privacy_snapshot_path: str | os.PathLike[str] | None = None,
+    monitoring_health_path: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     """Assemble the complete offline Security Center UI v1 local status document."""
     prot = summarize_protection(broker_status=broker_status, broker_status_path=broker_status_path)
@@ -993,6 +1122,11 @@ def build_status(
         if receipts["status"] != "ok":
             degraded_reasons.append(receipts["reason"])
 
+    monitoring = None
+    if monitoring_health_path is not None:
+        monitoring = summarize_monitoring_health(monitoring_health_path)
+        degraded_reasons.extend(monitoring["reasons"])
+
     if degraded_reasons:
         overall = "degraded"
     elif attention_reasons:
@@ -1022,6 +1156,8 @@ def build_status(
         result["app_receipts"] = receipts
     if privacy_snapshot_path is not None:
         result["privacy"] = summarize_privacy_snapshot(privacy_snapshot_path, now_fn=now_fn)
+    if monitoring is not None:
+        result["monitoring"] = monitoring
     return result
 
 
@@ -1490,6 +1626,9 @@ def _bounded_desktop_status(doc: dict[str, Any], pretty: bool = False) -> bytes:
         }
     if "privacy" in doc:
         fallback["privacy"] = doc["privacy"]
+    if "monitoring" in doc:
+        fallback["monitoring"] = doc["monitoring"]
+        fallback["reasons"].extend(doc["monitoring"].get("reasons", []))
     fallback["reasons"].sort()
     data = _encode_desktop_status(fallback, pretty)
     if len(data) > MAX_DESKTOP_STATUS_BYTES:
@@ -1699,6 +1838,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--receipts-store", help="Path to local app activity receipts JSONL store (read-only)")
     p.add_argument("--privacy-snapshot", metavar="PATH",
                    help="Path to a saved privacy indicators snapshot; snapshots older than 300 seconds are stale (read-only)")
+    p.add_argument("--monitoring-health", metavar="PATH",
+                   help="Path to the optional private open-gate monitoring health record (read-only)")
     p.add_argument("--recent-limit", type=int, default=DEFAULT_RECENT_LIMIT, help="Max recent items per list")
     p.add_argument("--output", metavar="PATH", help="Atomically publish the report to this file for the desktop")
     p.add_argument("--pretty", action="store_true", help="Pretty-print JSON output")
@@ -1731,6 +1872,7 @@ def main(argv: list[str] | None = None) -> int:
             value for value in (
                 args.broker_status, args.alerts_log, args.exclusions_file,
                 args.permissions_store, args.receipts_store, args.privacy_snapshot,
+                args.monitoring_health,
             ) if value is not None
         ]
         input_dirs = [
@@ -1742,6 +1884,8 @@ def main(argv: list[str] | None = None) -> int:
         privacy_args: dict[str, Any] = {}
         if args.privacy_snapshot is not None:
             privacy_args["privacy_snapshot_path"] = args.privacy_snapshot
+        if args.monitoring_health is not None:
+            privacy_args["monitoring_health_path"] = args.monitoring_health
         doc = build_status(
             **privacy_args,
             broker_status_path=args.broker_status,
