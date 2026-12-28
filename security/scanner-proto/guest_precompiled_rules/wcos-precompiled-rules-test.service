@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MPL-2.0
+[Unit]
+Description=WCOS precompiled YARA rules guest test (test-only, injected with --extra-units)
+After=multi-user.target
+Before=wcos-selftest.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -u -I -B /usr/local/lib/wcos-precompiled-rules-test/verify_precompiled_rules.py --guest
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=600
+KillMode=control-group
