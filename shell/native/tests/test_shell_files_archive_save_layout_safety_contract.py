@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MPL-2.0
 """Host contract: the Files archive save panel remains reachable in small windows.
 Suggested smoke ID: shell.files-archive-save-layout-safety-contract
-Covers shell/native/src/explorer.rs."""
+Covers shell/native/src/explorer.rs.
+Suggested smoke timeout: 1500 seconds, to allow a cold build and harness compilation."""
 from __future__ import annotations
 
 import json
@@ -177,7 +178,7 @@ class ArchiveSaveLayoutContract(unittest.TestCase):
         build = subprocess.run(
             ["nice", "-n", "19", "cargo", "build", "--offline", "--locked", "-j2",
              "--bin", "wcos-explorer", "--message-format=json"],
-            cwd=REPO / "shell/native", env=env, capture_output=True, text=True, timeout=110,
+            cwd=REPO / "shell/native", env=env, capture_output=True, text=True, timeout=900,
         )
         if build.returncode:
             raise AssertionError(build.stdout[-4000:] + build.stderr[-4000:])
@@ -194,7 +195,7 @@ class ArchiveSaveLayoutContract(unittest.TestCase):
                "-L", f"dependency={Path(gtk).parent}",
                "--extern", f"gtk4={gtk}", "--extern", f"wcos_shell={libs['wcos_shell']}"]
         compiled = subprocess.run(cmd, cwd=REPO / "shell/native", env=env,
-                                  capture_output=True, text=True, timeout=110)
+                                  capture_output=True, text=True, timeout=300)
         if compiled.returncode:
             raise AssertionError(compiled.stdout + compiled.stderr)
 
