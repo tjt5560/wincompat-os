@@ -1234,6 +1234,211 @@ def summarize_firewall_collected(path: str | os.PathLike[str]) -> dict[str, Any]
             sys.modules[name] = previous
 
 
+
+_HARDWARE_DIAG_SCHEMA = "wcos.security_hardware_diagnostics.v1"
+_HARDWARE_DIAG_STATUSES = frozenset({"pass", "warn", "unknown"})
+_HARDWARE_DIAG_REASONS = frozenset({
+    "missing", "unreadable", "invalid", "incomplete", "too_many_entries",
+    "hardware_module_unavailable", "diagnostic_unavailable",
+})
+_HARDWARE_DIAG_VALUES: dict[str, dict[str, frozenset[str]]] = {
+    "address_space_randomization": {
+        "pass": frozenset({"full"}),
+        "warn": frozenset({"disabled", "partial"}),
+        "unknown": frozenset({"unknown"}),
+    },
+    "kernel_pointer_restriction": {
+        "pass": frozenset({"restricted", "hidden"}),
+        "warn": frozenset({"unrestricted"}),
+        "unknown": frozenset({"unknown"}),
+    },
+    "ptrace_restriction": {
+        "pass": frozenset({"restricted", "admin_only", "no_attach"}),
+        "warn": frozenset({"classic"}),
+        "unknown": frozenset({"unknown"}),
+    },
+    "kernel_lockdown": {
+        "pass": frozenset({"integrity", "confidentiality"}),
+        "warn": frozenset({"none"}),
+        "unknown": frozenset({"unknown"}),
+    },
+    "cpu_vulnerabilities": {
+        "pass": frozenset({"mitigated", "not_affected"}),
+        "warn": frozenset({"vulnerable"}),
+        "unknown": frozenset({"unknown"}),
+    },
+}
+_HARDWARE_CPU_VULNERABILITIES = frozenset({
+    "gather_data_sampling", "ghostwrite", "indirect_target_selection", "itlb_multihit",
+    "l1tf", "mds", "meltdown", "mmio_stale_data", "old_microcode",
+    "reg_file_data_sampling", "retbleed", "spec_rstack_overflow", "spec_store_bypass",
+    "spectre_v1", "spectre_v2", "spectre_v2_user", "srbds", "tsa",
+    "tsx_async_abort", "vmscape",
+})
+_HARDWARE_CPU_STATES = frozenset({"not_affected", "mitigated", "vulnerable", "unknown"})
+
+
+def _hardware_diagnostics_unknown(reason: str = "diagnostic_unavailable") -> dict[str, Any]:
+    if reason not in _HARDWARE_DIAG_REASONS:
+        reason = "diagnostic_unavailable"
+    return {
+        "schema": _HARDWARE_DIAG_SCHEMA,
+        "status": "unknown",
+        "reason": reason,
+        "checks": [],
+        "counts": {"pass": 0, "warn": 0, "unknown": 0},
+    }
+
+
+def _sanitize_hardware_diagnostics(report: Any) -> dict[str, Any]:
+    """Copy only fixed hardware security diagnostic categories and counts."""
+    if not isinstance(report, dict) or report.get("schema") != _HARDWARE_DIAG_SCHEMA:
+        return _hardware_diagnostics_unknown()
+    checks_raw = report.get("checks")
+    counts_raw = report.get("counts")
+    if not isinstance(checks_raw, list) or not isinstance(counts_raw, dict):
+        return _hardware_diagnostics_unknown()
+    if len(checks_raw) == 0:
+        reason = report.get("reason")
+        if (
+            report.get("status") == "unknown"
+            and isinstance(reason, str)
+            and reason in _HARDWARE_DIAG_REASONS
+            and all(type(counts_raw.get(k)) is int and counts_raw.get(k) == 0 for k in ("pass", "warn", "unknown"))
+        ):
+            return _hardware_diagnostics_unknown(reason)
+        return _hardware_diagnostics_unknown()
+    if len(checks_raw) != len(_HARDWARE_DIAG_VALUES):
+        return _hardware_diagnostics_unknown()
+
+    clean_checks: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    computed = {"pass": 0, "warn": 0, "unknown": 0}
+    for item in checks_raw:
+        if not isinstance(item, dict):
+            return _hardware_diagnostics_unknown()
+        cid = item.get("id")
+        st = item.get("status")
+        val = item.get("value")
+        if (
+            not isinstance(cid, str)
+            or cid not in _HARDWARE_DIAG_VALUES
+            or cid in seen_ids
+            or not isinstance(st, str)
+            or st not in _HARDWARE_DIAG_STATUSES
+            or not isinstance(val, str)
+            or val not in _HARDWARE_DIAG_VALUES[cid][st]
+        ):
+            return _hardware_diagnostics_unknown()
+        seen_ids.add(cid)
+        computed[st] += 1
+        clean_item: dict[str, Any] = {"id": cid, "status": st, "value": val}
+        if "reason" in item:
+            rsn = item["reason"]
+            if not isinstance(rsn, str) or rsn not in _HARDWARE_DIAG_REASONS:
+                return _hardware_diagnostics_unknown()
+            clean_item["reason"] = rsn
+        if cid == "cpu_vulnerabilities" and "vulnerabilities" in item:
+            vulns_raw = item["vulnerabilities"]
+            unrec = item.get("unrecognized_count", 0)
+            if (
+                not isinstance(vulns_raw, list)
+                or len(vulns_raw) > len(_HARDWARE_CPU_VULNERABILITIES)
+                or type(unrec) is not int
+                or unrec < 0
+                or unrec > 128
+            ):
+                return _hardware_diagnostics_unknown()
+            clean_vulns: list[dict[str, Any]] = []
+            seen_vulns: set[str] = set()
+            for v in vulns_raw:
+                if not isinstance(v, dict):
+                    return _hardware_diagnostics_unknown()
+                vname = v.get("name")
+                vstate = v.get("state")
+                if (
+                    not isinstance(vname, str)
+                    or vname not in _HARDWARE_CPU_VULNERABILITIES
+                    or vname in seen_vulns
+                    or not isinstance(vstate, str)
+                    or vstate not in _HARDWARE_CPU_STATES
+                ):
+                    return _hardware_diagnostics_unknown()
+                seen_vulns.add(vname)
+                clean_v: dict[str, Any] = {"name": vname, "state": vstate}
+                if "reason" in v:
+                    vrsn = v["reason"]
+                    if not isinstance(vrsn, str) or vrsn not in _HARDWARE_DIAG_REASONS:
+                        return _hardware_diagnostics_unknown()
+                    clean_v["reason"] = vrsn
+                clean_vulns.append(clean_v)
+            clean_item["vulnerabilities"] = clean_vulns
+            clean_item["unrecognized_count"] = unrec
+        clean_checks.append(clean_item)
+
+    for k in ("pass", "warn", "unknown"):
+        v = counts_raw.get(k)
+        if type(v) is not int or v != computed[k]:
+            return _hardware_diagnostics_unknown()
+    expected_status = "warn" if computed["warn"] else "unknown" if computed["unknown"] else "pass"
+    if report.get("status") != expected_status:
+        return _hardware_diagnostics_unknown()
+    return {
+        "schema": _HARDWARE_DIAG_SCHEMA,
+        "status": expected_status,
+        "checks": clean_checks,
+        "counts": computed,
+    }
+
+
+def summarize_hardware_diagnostics(
+    hardware_root: str | os.PathLike[str] | None = None,
+) -> dict[str, Any]:
+    """Collect the optional read-only kernel and CPU hardware security diagnostics."""
+    import importlib.util
+    from pathlib import Path
+
+    root_arg: str | None = None
+    if hardware_root is not None:
+        root_arg = _check_safe_path(os.fspath(hardware_root), "--hardware-root", check_final_symlink=True)
+
+    here = Path(PROTO_DIR)
+    source = here / "security_system_check.py"
+    if here == Path("/usr/lib/wcos/security") and not os.path.lexists(source):
+        source = Path("/usr/libexec/wcos/security_system_check.py")
+    try:
+        mode = os.lstat(source).st_mode
+    except OSError:
+        return _hardware_diagnostics_unknown("hardware_module_unavailable")
+    if not stat.S_ISREG(mode):
+        return _hardware_diagnostics_unknown("hardware_module_unavailable")
+
+    name = "_wcos_security_center_hardware_diagnostic"
+    absent = object()
+    previous = sys.modules.get(name, absent)
+    saved_path = list(sys.path)
+    saved_bytecode = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location(name, source)
+        if spec is None or spec.loader is None:
+            return _hardware_diagnostics_unknown("hardware_module_unavailable")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        report = module.check_hardware_diagnostics(root_arg)
+        return _sanitize_hardware_diagnostics(report)
+    except Exception:
+        return _hardware_diagnostics_unknown()
+    finally:
+        sys.path[:] = saved_path
+        sys.dont_write_bytecode = saved_bytecode
+        if previous is absent:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous
+
+
 def build_status(
     *,
     broker_status: dict[str, Any] | None = None,
@@ -1256,6 +1461,8 @@ def build_status(
     firewall_cgroup_root: str | os.PathLike[str] | None = None,
     firewall_nft_run: Any = None,
     firewall_collected_path: str | os.PathLike[str] | None = None,
+    hardware_diagnostics: bool = False,
+    hardware_root: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     """Assemble the complete offline Security Center UI v1 local status document."""
     if not isinstance(firewall_live, bool):
@@ -1265,6 +1472,10 @@ def build_status(
         raise ValueError("firewall diagnostic inputs require firewall_live")
     if firewall_live and firewall_collected_path is not None:
         raise ValueError("firewall_live and firewall_collected_path are mutually exclusive")
+    if not isinstance(hardware_diagnostics, bool):
+        raise ValueError("hardware_diagnostics must be a boolean")
+    if hardware_root is not None and not hardware_diagnostics:
+        raise ValueError("hardware_root requires hardware_diagnostics")
     prot = summarize_protection(broker_status=broker_status, broker_status_path=broker_status_path)
     def_sum = summarize_definitions(defs_dir=defs_dir, keys_dir=keys_dir, now_fn=now_fn, backend=defs_backend)
     quar_sum = summarize_quarantine(quarantine_dir=quarantine_dir, recent_limit=recent_limit)
@@ -1318,6 +1529,13 @@ def build_status(
         elif state != "matching":
             degraded_reasons.append(f"firewall_live_{state}")
 
+    hardware = None
+    if hardware_diagnostics:
+        hardware = summarize_hardware_diagnostics(hardware_root)
+        hw_status = hardware["status"]
+        if hw_status != "pass":
+            attention_reasons.append(f"hardware_diagnostics_{hw_status}")
+
     if degraded_reasons:
         overall = "degraded"
     elif attention_reasons:
@@ -1351,6 +1569,8 @@ def build_status(
         result["monitoring"] = monitoring
     if firewall is not None:
         result["firewall_live"] = firewall
+    if hardware is not None:
+        result["hardware_diagnostics"] = hardware
     return result
 
 
@@ -1827,6 +2047,11 @@ def _bounded_desktop_status(doc: dict[str, Any], pretty: bool = False) -> bytes:
         fallback["firewall_live"] = firewall
         if firewall["state"] != "matching":
             fallback["reasons"].append(f"firewall_live_{firewall['state']}")
+    if "hardware_diagnostics" in doc:
+        hardware = _sanitize_hardware_diagnostics(doc["hardware_diagnostics"])
+        fallback["hardware_diagnostics"] = hardware
+        if hardware["status"] != "pass":
+            fallback["reasons"].append(f"hardware_diagnostics_{hardware['status']}")
     fallback["reasons"].sort()
     data = _encode_desktop_status(fallback, pretty)
     if len(data) > MAX_DESKTOP_STATUS_BYTES:
@@ -2046,6 +2271,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="Cgroup root for --firewall-live (default: /sys/fs/cgroup)")
     p.add_argument("--firewall-collected", metavar="PATH",
                    help="Read the optional separate firewall collector's protected result (read-only; default: off)")
+    p.add_argument("--hardware-diagnostics", action="store_true",
+                   help="Include read-only kernel and CPU hardware security diagnostics (default: off)")
+    p.add_argument("--hardware-root", metavar="PATH",
+                   help="Alternate root directory for --hardware-diagnostics (host testing only)")
     p.add_argument("--recent-limit", type=int, default=DEFAULT_RECENT_LIMIT, help="Max recent items per list")
     p.add_argument("--output", metavar="PATH", help="Atomically publish the report to this file for the desktop")
     p.add_argument("--pretty", action="store_true", help="Pretty-print JSON output")
@@ -2055,6 +2284,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         p.error("--firewall-collected cannot be combined with --firewall-live, --firewall-policy, or --firewall-cgroup-root")
     if not args.firewall_live and (args.firewall_policy is not None or args.firewall_cgroup_root is not None):
         p.error("--firewall-policy and --firewall-cgroup-root require --firewall-live")
+    if args.hardware_root is not None and not args.hardware_diagnostics:
+        p.error("--hardware-root requires --hardware-diagnostics")
     return args
 
 
@@ -2098,6 +2329,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.firewall_live:
             input_files.append(args.firewall_policy if args.firewall_policy is not None else "/etc/wcos/firewall.toml")
             input_dirs.append(args.firewall_cgroup_root if args.firewall_cgroup_root is not None else "/sys/fs/cgroup")
+        if args.hardware_diagnostics and args.hardware_root is not None:
+            _check_safe_path(args.hardware_root, "--hardware-root", check_final_symlink=True)
+            input_dirs.append(args.hardware_root)
         if args.output is not None:
             _check_desktop_output(args.output, input_files, input_dirs)
         privacy_args: dict[str, Any] = {}
@@ -2113,6 +2347,10 @@ def main(argv: list[str] | None = None) -> int:
                 privacy_args["firewall_policy_path"] = args.firewall_policy
             if args.firewall_cgroup_root is not None:
                 privacy_args["firewall_cgroup_root"] = args.firewall_cgroup_root
+        if args.hardware_diagnostics:
+            privacy_args["hardware_diagnostics"] = True
+            if args.hardware_root is not None:
+                privacy_args["hardware_root"] = args.hardware_root
         doc = build_status(
             **privacy_args,
             broker_status_path=args.broker_status,
