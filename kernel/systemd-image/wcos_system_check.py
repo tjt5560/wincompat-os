@@ -656,6 +656,79 @@ def _inspect_display_connectors(sysfs_root: Path) -> dict[str, Any]:
     return result("detected" if devices else "none_detected", devices)
 
 
+def _inspect_network_interfaces(sysfs_root: Path) -> dict[str, Any]:
+    """Read hardware network interface driver links without reading network attributes."""
+    def result(status: str, devices: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        return {"status": status, "informational": True, "devices": devices or []}
+
+    root = sysfs_root / "class" / "net"
+    try:
+        mode = os.lstat(root).st_mode
+    except FileNotFoundError:
+        return result("unavailable")
+    except OSError:
+        return result("unreadable")
+    if not stat.S_ISDIR(mode):
+        return result("unavailable")
+    try:
+        names = os.listdir(root)
+    except FileNotFoundError:
+        return result("unavailable")
+    except OSError:
+        return result("unreadable")
+
+    devices: list[dict[str, Any]] = []
+    try:
+        for name in sorted(names, key=lambda n: (len(n), n)):
+            if name == "lo" or name.startswith(("docker", "veth", "br-", "virbr")):
+                continue
+            node = root / name
+            resolved = node.resolve(strict=True)
+            if not stat.S_ISDIR(os.stat(resolved).st_mode):
+                return result("unreadable")
+            parts = resolved.parts
+            if any(parts[i:i + 2] == ("devices", "virtual") for i in range(len(parts) - 1)):
+                continue
+
+            parent = node / "device"
+            links: list[Path] = []
+            try:
+                parent_mode = os.stat(parent).st_mode
+            except FileNotFoundError:
+                if os.path.lexists(parent):
+                    return result("unreadable")
+                # Interfaces without a hardware parent, such as VLANs, are virtual.
+                continue
+            if not stat.S_ISDIR(parent_mode):
+                return result("unreadable")
+            links.extend((parent / "driver", node / "driver"))
+
+            try:
+                encoded_name = name.encode("utf-8")
+            except UnicodeEncodeError:
+                return result("unreadable")
+            if (not name or len(encoded_name) > 15 or name in (".", "..")
+                    or any(c in "/:" or c.isspace() or ord(c) < 32 or 127 <= ord(c) <= 159 for c in name)):
+                return result("unreadable")
+
+            driver = None
+            for link in links:
+                try:
+                    link_mode = os.lstat(link).st_mode
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISLNK(link_mode):
+                    return result("unreadable")
+                driver = Path(os.readlink(link)).name
+                if not driver:
+                    return result("unreadable")
+                break
+            devices.append({"interface": name, "driver": driver, "bound": driver is not None})
+    except (OSError, RuntimeError):
+        return result("unreadable")
+    return result("detected" if devices else "none_detected", devices)
+
+
 def inspect_peripherals(*, sysfs_root: Path, dev_root: Path) -> dict[str, Any]:
     """Inspect bare-metal audio, rfkill radios, thermal zones, and power supplies safely.
 
@@ -827,6 +900,7 @@ def inspect_peripherals(*, sysfs_root: Path, dev_root: Path) -> dict[str, Any]:
         "input_devices": _inspect_class_drivers(sysfs_root, "input", "input"),
         "display_connectors": _inspect_display_connectors(sysfs_root),
         "bluetooth": _inspect_class_drivers(sysfs_root, "bluetooth", "hci", prefer_direct=True),
+        "network_interfaces": _inspect_network_interfaces(sysfs_root),
     }
 
 def inspect_dmesg_errors(

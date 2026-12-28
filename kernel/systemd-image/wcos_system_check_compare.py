@@ -470,6 +470,17 @@ def _compare_audio(before, after):
     return result
 
 
+def _valid_network_interface(name):
+    if not isinstance(name, str) or not name or name in (".", ".."):
+        return False
+    try:
+        if len(name.encode("utf-8")) > 15:
+            return False
+    except UnicodeEncodeError:
+        return False
+    return not any(c in "/:" or c.isspace() or ord(c) < 32 or 127 <= ord(c) <= 159 for c in name)
+
+
 def _class_devices(report, label, section, prefix, kind):
     peripherals = report.get("details", {}).get("peripherals")
     if not isinstance(peripherals, dict) or section not in peripherals:
@@ -489,7 +500,11 @@ def _class_devices(report, label, section, prefix, kind):
     for item in _list(data.get("devices"), f"{label} {kind} devices"):
         _obj(item, f"{label} {kind} devices")
         video = item.get(prefix)
-        if not isinstance(video, str) or not re.fullmatch(prefix + r"[0-9]+", video):
+        if section == "network_interfaces":
+            valid = _valid_network_interface(video)
+        else:
+            valid = isinstance(video, str) and re.fullmatch(prefix + r"[0-9]+", video)
+        if not valid:
             raise CompareError(f"{label} {kind} entry has an invalid {prefix} device")
         if video in devices:
             raise CompareError(f"{label} {kind} entries contain a duplicate {prefix} device")
@@ -702,6 +717,7 @@ def compare(before, after):
         "input_devices": _compare_class_devices(a, b, "input_devices", "input", "input"),
         "display_connectors": _compare_display_connectors(a, b),
         "bluetooth": _compare_class_devices(a, b, "bluetooth", "hci", "bluetooth"),
+        "network_interfaces": _compare_class_devices(a, b, "network_interfaces", "interface", "network"),
         "modules": driver_fields,
         "ab_driver_readiness": ab_fields,
         "note": "Loaded modules and USB devices are recorded as limited samples in saved reports.",
@@ -772,6 +788,8 @@ def _scrub_result(result, scrubber):
     display_connectors["devices"] = [clean_diff(e) for e in display_connectors["devices"]]
     bluetooth = drivers["bluetooth"]
     bluetooth["devices"] = [clean_diff(e) for e in bluetooth["devices"]]
+    network_interfaces = drivers["network_interfaces"]
+    network_interfaces["devices"] = [clean_diff(e) for e in network_interfaces["devices"]]
     for group in (drivers["modules"], drivers["ab_driver_readiness"], result["firmware"]["fields"]):
         for key, entry in group.items():
             group[key] = clean_diff(entry)
