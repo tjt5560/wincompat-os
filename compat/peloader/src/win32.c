@@ -9930,6 +9930,120 @@ static WINAPI BOOL k32_DeviceIoControl(HANDLE device, DWORD io_control_code,
     }
 }
 
+/* --------------------------------------------------------------------------
+ * MSVCRT CRT lifecycle and minimal C++/SEH exception-runtime exports
+ * -------------------------------------------------------------------------- */
+
+#define WCOS_EXCEPTION_CONTINUE_SEARCH 1u
+
+static WINAPI void crt_cexit(void)
+{
+    TH_GUARD;
+    while (crt_exit_count) {
+        crt_callback fn = crt_exit_callbacks[--crt_exit_count];
+        unsigned saved = th_unlock_all();
+        fn();
+        th_relock(saved);
+        th_checkpoint();
+    }
+    DWORD error = g_last_error;
+    crt_fflush(NULL);
+    fflush(stdout);
+    fflush(stderr);
+    g_last_error = error;
+}
+
+static WINAPI void crt_c_exit(void)
+{
+    TH_GUARD;
+    crt_exit_count = 0;
+}
+
+static WINAPI crt_callback crt_dllonexit(crt_callback fn, crt_callback **pbegin, crt_callback **pend)
+{
+    TH_GUARD;
+    if (!fn || !pbegin || !pend) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    if ((*pbegin == NULL) != (*pend == NULL)) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    if (*pbegin && *pend < *pbegin) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    size_t count = *pbegin ? (size_t)(*pend - *pbegin) : 0;
+    if (count >= 65536) {
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return NULL;
+    }
+    crt_callback *next = realloc(*pbegin, (count + 1) * sizeof *next);
+    if (!next) {
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return NULL;
+    }
+    next[count] = fn;
+    *pbegin = next;
+    *pend = next + count + 1;
+    return fn;
+}
+
+static WINAPI int crt_xcpt_filter(unsigned long xcpt_num, void *xcpt_info)
+{
+    TH_GUARD;
+    (void)xcpt_num;
+    (void)xcpt_info;
+    return 0; /* EXCEPTION_CONTINUE_SEARCH (SEH filter value) */
+}
+
+static WINAPI __attribute__((noreturn)) void crt_terminate(void)
+{
+    crt_quick_exit(3);
+}
+
+static WINAPI __attribute__((noreturn)) void crt_purecall(void)
+{
+    crt_quick_exit(3);
+}
+
+static WINAPI void crt_type_info_dtor(void *self)
+{
+    TH_GUARD;
+    (void)self;
+}
+
+static WINAPI DWORD crt_c_specific_handler(void *exception_record, void *establisher_frame,
+                                           void *context_record, void *dispatcher_context)
+{
+    TH_GUARD;
+    (void)exception_record;
+    (void)establisher_frame;
+    (void)context_record;
+    (void)dispatcher_context;
+    return WCOS_EXCEPTION_CONTINUE_SEARCH;
+}
+
+static WINAPI DWORD crt_cxx_frame_handler(void *exception_record, void *establisher_frame,
+                                          void *context_record, void *dispatcher_context)
+{
+    TH_GUARD;
+    (void)exception_record;
+    (void)establisher_frame;
+    (void)context_record;
+    (void)dispatcher_context;
+    return WCOS_EXCEPTION_CONTINUE_SEARCH;
+}
+
+static WINAPI __attribute__((noreturn)) void crt_cxx_throw_exception(void *exception_object,
+                                                                     void *throw_info)
+{
+    (void)exception_object;
+    (void)throw_info;
+    crt_quick_exit(3);
+}
+
 static const export_entry exports[] = {
     {"kernel32.dll", "GetStdHandle", (void *)k32_GetStdHandle},
     {"kernel32.dll", "WriteFile", (void *)k32_WriteFile},
@@ -10308,6 +10422,16 @@ static const export_entry exports[] = {
     {"kernel32.dll", "FindNextStreamW", (void *)k32_FindNextStreamW},
     {"kernel32.dll", "GetLogicalDriveStringsW", (void *)k32_GetLogicalDriveStringsW},
     {"kernel32.dll", "DeviceIoControl", (void *)k32_DeviceIoControl},
+    {"msvcrt.dll", "_cexit", (void *)crt_cexit},
+    {"msvcrt.dll", "_c_exit", (void *)crt_c_exit},
+    {"msvcrt.dll", "__dllonexit", (void *)crt_dllonexit},
+    {"msvcrt.dll", "_XcptFilter", (void *)crt_xcpt_filter},
+    {"msvcrt.dll", "?terminate@@YAXXZ", (void *)crt_terminate},
+    {"msvcrt.dll", "_purecall", (void *)crt_purecall},
+    {"msvcrt.dll", "??1type_info@@UEAA@XZ", (void *)crt_type_info_dtor},
+    {"msvcrt.dll", "__C_specific_handler", (void *)crt_c_specific_handler},
+    {"msvcrt.dll", "__CxxFrameHandler", (void *)crt_cxx_frame_handler},
+    {"msvcrt.dll", "_CxxThrowException", (void *)crt_cxx_throw_exception},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

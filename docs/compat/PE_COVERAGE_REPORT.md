@@ -9,7 +9,7 @@ make -C compat/peloader && python3 compat/peloader/tools/corpus_coverage.py --wr
 ```
 
 This is a static report of what each binary asks of the platform. "implemented" counts imports
-that the 377-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
+that the 387-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
 The apps themselves are verified by the Wine guest checks (`kernel/boot/guest/wcos-wine-tests.sh`
 and `docs/compat/COMPATIBILITY_STATUS.md`).
 The ten `wininet.dll` shims are fail-closed: every call returns failure with error 12163 (disconnected).
@@ -49,21 +49,23 @@ The six `kernel32.dll` module, process time, large page, and message functions (
 
 The final six `kernel32.dll` imports for `7za.exe` (`MoveFileWithProgressW`, `CreateHardLinkW`, `FindFirstStreamW`, `FindNextStreamW`, `GetLogicalDriveStringsW`, `DeviceIoControl`) are clean-room implementations: `MoveFileWithProgressW` supports replace, cross-volume copy, write-through, and progress callbacks while rejecting `MOVEFILE_DELAY_UNTIL_REBOOT`; `CreateHardLinkW` creates POSIX hard links for non-directory files; `FindFirstStreamW`/`FindNextStreamW` report the default `::$DATA` stream on regular files and `ERROR_HANDLE_EOF` on directories or subsequent calls (closed via `FindClose`); `GetLogicalDriveStringsW` exposes `C:\`; and `DeviceIoControl` handles `FSCTL_SET_SPARSE`, `FSCTL_GET_REPARSE_POINT`, and `FSCTL_QUERY_ALLOCATED_RANGES` on open file handles while failing closed on unsupported IOCTLs.
 
+The final ten `msvcrt.dll` CRT lifecycle and exception-runtime exports for `7za.exe` (`_cexit`, `_c_exit`, `__dllonexit`, `_XcptFilter`, `?terminate@@YAXXZ`, `_purecall`, `??1type_info@@UEAA@XZ`, `__C_specific_handler`, `__CxxFrameHandler`, `_CxxThrowException`) are clean-room minimal implementations: `_cexit` runs `_onexit` callbacks LIFO and flushes stdio without exiting, `_c_exit` clears `_onexit` callbacks without invoking them, `__dllonexit` appends to caller-owned `[*pbegin, *pend)` tables, `_XcptFilter` / `__C_specific_handler` / `__CxxFrameHandler` return continue-search, `??1type_info@@UEAA@XZ` is a safe no-op, and `?terminate@@YAXXZ` / `_purecall` / `_CxxThrowException` fail closed via `_exit(3)` (unwinding cleanly inside `win32_run_exe`). `7za.exe` now binds 145/145 (100.0%) of its imports strictly without execution.
+
 ## Summary
 
 - Entries parsed: 25/25 (skipped: 0, parse errors: 0)
-- Total ordinary imports: 15176 (1495 resolved by M0 shim); total delay imports: 231
+- Total ordinary imports: 15176 (1518 resolved by M0 shim); total delay imports: 231
 - Delay imports with a matching M0 shim: 231/231 (static match; the loader binds delay imports at load time for x86-64 images and rejects unresolved ones unless --lenient is used)
 - Unique imported DLLs: 113
-- Unique imported Win32 APIs: 10721 (380 resolved by M0 shim)
+- Unique imported Win32 APIs: 10721 (390 resolved by M0 shim)
 
 ## Per-binary import and directory summary
 
 | id | app | file | fmt | imports impl/total | delay | exports | tls cb | errors |
 |---|---|---|---|---|---|---|---|---|
-| `7zip-7zr-26.06` | 7-Zip standalone console, 7z format only (7zr.exe, x86) | 7zr.exe | PE32 | 122/139 (87.8%) | 0 | 0 | - | none |
-| `7zip-x64-installer-26.06` | 7-Zip 64-bit installer (7z2606-x64.exe) and the installed 7z.exe | 7z2606-x64.exe | PE32+ | 40/76 (52.6%) | 0 | 0 | - | none |
-| `7zip-7za-x64-26.06` | 7-Zip standalone console (7za.exe, x64) from 7z2606-extra.7z | 7za.exe | PE32+ | 135/145 (93.1%) | 0 | 0 | - | none |
+| `7zip-7zr-26.06` | 7-Zip standalone console, 7z format only (7zr.exe, x86) | 7zr.exe | PE32 | 128/139 (92.1%) | 0 | 0 | - | none |
+| `7zip-x64-installer-26.06` | 7-Zip 64-bit installer (7z2606-x64.exe) and the installed 7z.exe | 7z2606-x64.exe | PE32+ | 44/76 (57.9%) | 0 | 0 | - | none |
+| `7zip-7za-x64-26.06` | 7-Zip standalone console (7za.exe, x64) from 7z2606-extra.7z | 7za.exe | PE32+ | 145/145 (100.0%) | 0 | 0 | - | none |
 | `putty-0.85` | PuTTY SSH/Telnet client (putty.exe, x64) | putty.exe | PE32+ | 59/348 (17.0%) | 0 | 0 | 0 | none |
 | `plink-0.85` | PuTTY command-line connection tool (plink.exe, x64) | plink.exe | PE32+ | 50/153 (32.7%) | 0 | 0 | - | none |
 | `curl-8.24.0_1` | curl for Windows (curl.exe, x64, mingw build) | curl.exe | PE32+ | 41/278 (14.7%) | 0 | 0 | - | none |
@@ -84,8 +86,8 @@ The final six `kernel32.dll` imports for `7za.exe` (`MoveFileWithProgressW`, `Cr
 | `cpython-3.13.17-x64` | CPython 3.13 embeddable, 64-bit (whole folder, C/ctypes/SQLite/OpenSSL) | python.exe | PE32+ | 10/44 (22.7%) | 0 | 0 | - | none |
 | `sqlitebrowser-3.13.1-x86` | DB Browser for SQLite portable, 32-bit (whole folder, Qt5) | DB Browser for SQLite.exe | PE32 | 18/3257 (0.6%) | 0 | 0 | 0 | none |
 | `qview-7.1-x64` | qView portable image viewer, 64-bit (whole folder, Qt 6.8) | qView/qView.exe | PE32+ | 14/1675 (0.8%) | 0 | 0 | 0 | none |
-| `flac-1.5.0-x64` | FLAC lossless audio codec, 64-bit (flac.exe + metaflac.exe + libFLAC.dll) | flac-1.5.0-win/Win64/flac.exe | PE32+ | 61/286 (21.3%) | 0 | 0 | 3 | none |
-| `wcos-wintext` | wcos-wintext.exe | wcos-wintext.exe | PE32+ | 26/73 (35.6%) | 0 | 0 | 2 | none |
+| `flac-1.5.0-x64` | FLAC lossless audio codec, 64-bit (flac.exe + metaflac.exe + libFLAC.dll) | flac-1.5.0-win/Win64/flac.exe | PE32+ | 62/286 (21.7%) | 0 | 0 | 3 | none |
+| `wcos-wintext` | wcos-wintext.exe | wcos-wintext.exe | PE32+ | 28/73 (38.4%) | 0 | 0 | 2 | none |
 
 ## Imported DLLs across the corpus
 

@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 377-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 387-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,7 +74,7 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 377-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 387-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **File, console and event shims:** `GetCommandLineW` returns the command line as UTF-16.
@@ -517,3 +517,5 @@ the product loader comes from Wine (ADR-0002).
 **KERNEL32 module, process time, large page, and message APIs:** `GetLargePageMinimum` returns `0` because `VirtualAlloc` does not allocate `MEM_LARGE_PAGES`. `GetProcessTimes` validates `GetCurrentProcess()` and all four `FILETIME` pointers, returns the run's UTC creation time, zero exit time, and host kernel/user CPU time from `getrusage(RUSAGE_SELF)`. `GetModuleFileNameW` returns the command-line executable path (or `/proc/self/exe`) for `NULL`/`WIN32_HMOD_SELF` and `C:\Windows\System32\<dll>` for built-in shim module handles, truncating with `ERROR_INSUFFICIENT_BUFFER` when `nSize` is too small. `FormatMessageW` formats clean-room system error messages (`FORMAT_MESSAGE_FROM_SYSTEM`) and template strings (`FORMAT_MESSAGE_FROM_STRING` with `FORMAT_MESSAGE_ARGUMENT_ARRAY` or `FORMAT_MESSAGE_IGNORE_INSERTS`), supporting `FORMAT_MESSAGE_ALLOCATE_BUFFER` (freed by `LocalFree`) and returning `ERROR_MR_MID_NOT_FOUND` for unknown message IDs or `FORMAT_MESSAGE_FROM_HMODULE`. `LoadLibraryW` strips leading path components and resolves built-in shim DLLs with per-run refcounting, failing closed with `ERROR_MOD_NOT_FOUND` on unknown DLLs; `FreeLibrary` decrements the refcount for built-in handles and rejects invalid handles with `ERROR_INVALID_HANDLE`.
 
 **KERNEL32 filesystem, stream, drive, and DeviceIoControl APIs:** `MoveFileWithProgressW` supports `MOVEFILE_REPLACE_EXISTING`, `MOVEFILE_COPY_ALLOWED`, `MOVEFILE_WRITE_THROUGH`, and `LPPROGRESS_ROUTINE` callbacks (honoring cancel/stop with `ERROR_REQUEST_ABORTED`), while rejecting `MOVEFILE_DELAY_UNTIL_REBOOT` with `ERROR_NOT_SUPPORTED`. `CreateHardLinkW` creates POSIX hard links for non-directory files (`ERROR_ALREADY_EXISTS` on existing target, `ERROR_ACCESS_DENIED` on directories). `FindFirstStreamW` and `FindNextStreamW` expose the default `::$DATA` stream with real file size on regular files and return `ERROR_HANDLE_EOF` for directories or subsequent calls, closing cleanly via `FindClose`. `GetLogicalDriveStringsW` exposes `C:\` with Win32 buffer-sizing semantics. `DeviceIoControl` validates open file handles and handles `FSCTL_SET_SPARSE`, `FSCTL_GET_REPARSE_POINT` (`ERROR_NOT_A_REPARSE_POINT`), and `FSCTL_QUERY_ALLOCATED_RANGES`, failing closed with `ERROR_INVALID_FUNCTION` on unsupported IOCTLs.
+
+**MSVCRT CRT lifecycle and minimal C++/SEH exception-runtime exports:** `_cexit` runs `_onexit` callbacks in LIFO order and flushes stdio without exiting; `_c_exit` clears `_onexit` callbacks without invoking them; `__dllonexit` appends to caller-owned `[*pbegin, *pend)` tables; `_XcptFilter`, `__C_specific_handler`, and `__CxxFrameHandler` return continue-search; `??1type_info@@UEAA@XZ` is a safe no-op; and `?terminate@@YAXXZ`, `_purecall`, and `_CxxThrowException` fail closed via `_exit(3)` (unwinding cleanly inside `win32_run_exe`).
