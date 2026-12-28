@@ -189,6 +189,44 @@ pub struct SystemCheckItem {
     pub detail: String,
 }
 
+const UNREADABLE_BOOT_MESSAGE: &str =
+    "Boot information is unknown because the current user does not have permission to read the boot partition.";
+
+/// One boot-information entry in the desktop checklist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootInformationView {
+    pub badge: &'static str,
+    pub detail: String,
+}
+
+impl SystemCheckItem {
+    pub fn is_unknown_boot_information(&self) -> bool {
+        self.id == "boot_information"
+            && self.verdict == CheckVerdict::Warn
+            && self.category == "System"
+            && self.title == "Boot information"
+            && (self.detail == UNREADABLE_BOOT_MESSAGE || self.detail.starts_with("Unknown: "))
+    }
+}
+
+impl SystemCheckSummary {
+    pub fn boot_information(&self) -> Option<BootInformationView> {
+        let item = self
+            .items
+            .iter()
+            .find(|item| item.id == "boot_information")?;
+        let badge = if item.is_unknown_boot_information() {
+            "UNKNOWN"
+        } else {
+            item.verdict.as_badge_label()
+        };
+        Some(BootInformationView {
+            badge,
+            detail: safe_text(&item.detail, 180),
+        })
+    }
+}
+
 /// Read-only display of `details.ab_driver_readiness`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriverReadinessView {
@@ -317,6 +355,13 @@ pub mod driver_readiness {
                 "PASS — NVIDIA driver extension not required"
             }
             ("warn", "blocked") => "WARN — Blocked",
+            ("warn", "unknown")
+                if super::obj_get(val, "reason").and_then(super::val_str)
+                    == Some("permission_denied")
+                    || summary == super::UNREADABLE_BOOT_MESSAGE =>
+            {
+                "UNKNOWN — Boot information unreadable"
+            }
             ("warn", "unknown") => "WARN — Unknown",
             ("warn", "unavailable") => "WARN — Unavailable",
             ("skip", "unavailable") => "SKIPPED — Not checked",
@@ -2857,8 +2902,12 @@ fn adapt_launcher_report(
         let status = obj_get(row, "status")
             .and_then(val_str)
             .ok_or_else(|| "launcher check missing status".to_string())?;
-        let verdict = launcher_verdict(status)
-            .ok_or_else(|| "launcher check has unknown status".to_string())?;
+        let verdict = if key == "boot_information" && status == "unknown" {
+            Some(CheckVerdict::Warn)
+        } else {
+            launcher_verdict(status)
+        }
+        .ok_or_else(|| "launcher check has unknown status".to_string())?;
         let (category, title) = match key.as_str() {
             "hw_report" => ("Hardware", "Hardware report"),
             "hw_preflight" => ("Hardware", "Hardware readiness"),
@@ -2868,6 +2917,7 @@ fn adapt_launcher_report(
             "dmesg_errors" => ("System", "Kernel log"),
             "compat_check" => ("Compatibility", "Windows app compatibility"),
             "security_check" => ("Security", "Security"),
+            "boot_information" => ("System", "Boot information"),
             _ => ("System", key.as_str()),
         };
         let mut detail = match obj_get(row, "summary")
@@ -2878,6 +2928,34 @@ fn adapt_launcher_report(
             Some(Value::Str(s)) => safe_text(s, 180),
             Some(_) => return Err("launcher check summary must be text".to_string()),
         };
+        if key == "boot_information" && matches!(status, "warn" | "unknown") {
+            let text = |paths: &[&str]| nested(val, paths).and_then(val_str);
+            let hw_denied = [
+                &["details", "hw_report", "sections", "ab_rollback"][..],
+                &["details", "hw_report", "ab_rollback"][..],
+            ]
+            .iter()
+            .any(|path| {
+                nested(val, path).is_some_and(|section| {
+                    obj_get(section, "status").and_then(val_str) == Some("unknown")
+                        && obj_get(section, "reason").and_then(val_str) == Some("permission_denied")
+                })
+            });
+            let driver_denied = text(&["details", "ab_driver_readiness", "status"]) == Some("warn")
+                && text(&["details", "ab_driver_readiness", "readiness"]) == Some("unknown")
+                && text(&["details", "ab_driver_readiness", "reason"]) == Some("permission_denied");
+            if status == "unknown" {
+                if detail != UNREADABLE_BOOT_MESSAGE {
+                    detail = if detail.trim().is_empty() {
+                        "Unknown: Boot information could not be read.".to_string()
+                    } else {
+                        safe_text(&format!("Unknown: {detail}"), 180)
+                    };
+                }
+            } else if detail != UNREADABLE_BOOT_MESSAGE && (hw_denied || driver_denied) {
+                detail = UNREADABLE_BOOT_MESSAGE.to_string();
+            }
+        }
         if matches!(status, "skip" | "not_installed") {
             skipped_items.push(items.len());
             detail = safe_text(&format!("This check did not run. {detail}"), 180);
@@ -2926,6 +3004,7 @@ fn adapt_launcher_report(
         overall = worst_verdict(overall, item.verdict);
         match item.verdict {
             CheckVerdict::Pass => pass_count = pass_count.saturating_add(1),
+            CheckVerdict::Warn if item.is_unknown_boot_information() => {}
             CheckVerdict::Warn => warn_count = warn_count.saturating_add(1),
             CheckVerdict::Fail => fail_count = fail_count.saturating_add(1),
         }
@@ -3634,6 +3713,7 @@ pub enum ExportTrustAckState {
 /// Structured pre-export preview model for the one-click "WCOS System Check" flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreExportPreview {
+    pub boot_information: Option<BootInformationView>,
     pub hardware_diagnostics: Vec<String>,
     pub driver_readiness: Option<DriverReadinessView>,
     pub overall: CheckVerdict,
@@ -3746,6 +3826,7 @@ impl PreExportPreview {
         }
 
         Ok(Self {
+            boot_information: summary.boot_information(),
             hardware_diagnostics: summary.hardware_diagnostics.clone(),
             driver_readiness: summary.driver_readiness.clone(),
             overall: summary.overall,
@@ -3813,13 +3894,29 @@ impl PreExportPreview {
 
         let mut lines = Vec::with_capacity(5 + self.subsystem_badges.len());
         lines.push("WCOS System Check — Pre-Export Summary".to_string());
-        lines.push(format!(
-            "Overall: {} ({} passed, {} warnings, {} failed)",
-            self.overall.as_badge_label(),
-            self.pass_count,
-            self.warn_count,
-            self.fail_count
-        ));
+        let unknown_boot = self
+            .boot_information
+            .as_ref()
+            .is_some_and(|boot| boot.badge == "UNKNOWN");
+        if unknown_boot {
+            let overall = if self.overall == CheckVerdict::Warn && self.warn_count == 0 {
+                "UNKNOWN"
+            } else {
+                self.overall.as_badge_label()
+            };
+            lines.push(format!(
+                "Overall: {} ({} passed, {} warnings, {} failed, 1 unknown)",
+                overall, self.pass_count, self.warn_count, self.fail_count
+            ));
+        } else {
+            lines.push(format!(
+                "Overall: {} ({} passed, {} warnings, {} failed)",
+                self.overall.as_badge_label(),
+                self.pass_count,
+                self.warn_count,
+                self.fail_count
+            ));
+        }
         lines.push(format!(
             "Storage: {} ({})",
             self.destination.plain_english_label(),
@@ -3834,6 +3931,12 @@ impl PreExportPreview {
             lines.push(format!(
                 "- {}: [{}] {}",
                 badge.label, badge.badge_label, badge.summary_note
+            ));
+        }
+        if let Some(boot) = &self.boot_information {
+            lines.push(format!(
+                "- Boot information: [{}] {}",
+                boot.badge, boot.detail
             ));
         }
         if !self.hardware_diagnostics.is_empty() {

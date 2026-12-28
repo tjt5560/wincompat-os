@@ -137,6 +137,13 @@ fn require_consent(consent: SystemCheckConsentStage) -> Result<(), String> {
 }
 
 impl SystemCheckViewModel {
+    pub fn boot_information(&self) -> Option<crate::system_check::BootInformationView> {
+        if self.closed {
+            return None;
+        }
+        self.preview.as_ref()?.boot_information.clone()
+    }
+
     fn clear_report(&mut self) {
         self.preview = None;
         self.comparison_source = None;
@@ -440,6 +447,18 @@ impl SystemCheckViewModel {
                 }
                 CheckVerdict::Fail => "Some checks failed. Review the results below.".to_string(),
             };
+            if combined == CheckVerdict::Warn
+                && preview.warn_count == 0
+                && subsystems
+                    .iter()
+                    .all(|row| row.verdict == CheckVerdict::Pass)
+                && preview
+                    .boot_information
+                    .as_ref()
+                    .is_some_and(|boot| boot.badge == "UNKNOWN")
+            {
+                headline = "Some system information is unknown.".to_string();
+            }
             location = format!(
                 "{} — {}",
                 preview.destination.plain_english_label(),
@@ -1188,7 +1207,10 @@ fn comparison_verdict(
         .enumerate()
         .filter(|(_, item)| comparison_key(item) == *key);
     let (index, item) = matches.next()?;
-    if matches.next().is_some() || summary.skipped_items.contains(&index) {
+    if matches.next().is_some()
+        || summary.skipped_items.contains(&index)
+        || item.is_unknown_boot_information()
+    {
         return None;
     }
     Some(item.verdict)
@@ -1199,6 +1221,14 @@ fn comparison_overall(summary: &SystemCheckSummary) -> Option<CheckVerdict> {
         return Some(CheckVerdict::Fail);
     }
     if summary.items.is_empty() || !summary.skipped_items.is_empty() {
+        return None;
+    }
+    if summary.warn_count == 0
+        && summary
+            .items
+            .iter()
+            .any(|item| item.is_unknown_boot_information())
+    {
         return None;
     }
     Some(summary.overall)

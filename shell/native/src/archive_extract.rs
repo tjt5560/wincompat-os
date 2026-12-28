@@ -201,6 +201,7 @@ impl Drop for ArchiveScanJob {
 
 /// Cancel every extraction and wait for cleanup before the file manager exits.
 pub fn finish_all() {
+    many::finish_all();
     finish_compressed();
     let jobs: Vec<Arc<Shared>> = {
         let mut active = match ACTIVE.lock() {
@@ -2237,3 +2238,1068 @@ impl ArchiveScanJob {
         Ok((saved.path.clone(), parent.to_path_buf()))
     }
 }
+
+// BEGIN saving several archive members
+pub mod many {
+    use super::*;
+    use crate::json::{self, Value};
+    use std::collections::BTreeSet;
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::AtomicBool;
+
+    const CANCELLED: &str = "saving the selected files was cancelled";
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct SavedSelection {
+        pub folder: PathBuf,
+        pub count: usize,
+        pub warning: Option<String>,
+    }
+
+    #[derive(Default)]
+    struct ControlState {
+        cancelled: bool,
+        committed: bool,
+        done: bool,
+    }
+
+    #[derive(Default)]
+    struct Control {
+        state: Mutex<ControlState>,
+        changed: Condvar,
+    }
+
+    impl Control {
+        fn lock(&self) -> MutexGuard<'_, ControlState> {
+            match self.state.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            }
+        }
+
+        fn check(&self) -> Result<(), String> {
+            if self.lock().cancelled {
+                Err(CANCELLED.into())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn cancel(&self) {
+            let mut s = self.lock();
+            if !s.committed {
+                s.cancelled = true;
+            }
+        }
+
+        fn wait(&self) {
+            let mut s = self.lock();
+            while !s.done {
+                s = match self.changed.wait(s) {
+                    Ok(g) => g,
+                    Err(e) => e.into_inner(),
+                };
+            }
+        }
+    }
+
+    static JOBS: Mutex<Vec<Weak<Control>>> = Mutex::new(Vec::new());
+
+    pub(super) fn finish_all() {
+        let jobs: Vec<Arc<Control>> = {
+            let mut active = match JOBS.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            let jobs = active.iter().filter_map(Weak::upgrade).collect();
+            active.clear();
+            jobs
+        };
+        for job in &jobs {
+            job.cancel();
+        }
+        for job in &jobs {
+            job.wait();
+        }
+    }
+
+    /// Background operation that saves a selection. Dropping it requests cancellation.
+    pub struct SaveManyJob {
+        control: Arc<Control>,
+        receiver: Receiver<Result<SavedSelection, String>>,
+    }
+
+    impl SaveManyJob {
+        pub fn poll(&self) -> Option<Result<SavedSelection, String>> {
+            match self.receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("saving the selected files stopped unexpectedly".into()))
+                }
+            }
+        }
+
+        pub fn wait(&self) -> Result<SavedSelection, String> {
+            self.receiver
+                .recv()
+                .unwrap_or_else(|_| Err("saving the selected files stopped unexpectedly".into()))
+        }
+
+        pub fn cancel(&self) {
+            self.control.cancel();
+        }
+    }
+
+    impl Drop for SaveManyJob {
+        fn drop(&mut self) {
+            self.control.cancel();
+        }
+    }
+
+    struct BatchRequest {
+        archive: PathBuf,
+        listing: ArchiveListing,
+        members: Vec<super::super::ArchiveEntry>,
+        base: PathBuf,
+        hook: PathBuf,
+        destination: PathBuf,
+        stamp: ArchiveStamp,
+    }
+
+    struct Scanned {
+        member: String,
+        path: PathBuf,
+        size: u64,
+        sha256: String,
+    }
+
+    fn parts(member: &str) -> Vec<String> {
+        member.split('/').map(str::to_string).collect()
+    }
+
+    fn shown(text: &str) -> String {
+        crate::text::clean(&preview_display(text), 300)
+    }
+
+    fn start(
+        preview: &ArchiveExtractPreview,
+        indices: &[usize],
+        destination: &Path,
+        hook: &Path,
+        stamp: Option<ArchiveStamp>,
+    ) -> Result<SaveManyJob, String> {
+        if indices.is_empty() {
+            return Err("select at least one archive member".into());
+        }
+        if indices.len() > super::super::MAX_ARCHIVE_ENTRIES {
+            return Err("too many archive members are selected".into());
+        }
+        let archive = preview
+            .tab
+            .archive_path
+            .clone()
+            .ok_or_else(|| "this tab is not browsing an archive".to_string())?;
+        let mut members = Vec::new();
+        let mut names = BTreeSet::new();
+        let mut total = 0u64;
+        for index in indices {
+            let entry = preview
+                .listing
+                .entries
+                .get(*index)
+                .ok_or_else(|| "no archive member is selected".to_string())?;
+            let name = super::super::validate_archive_member(&entry.name)?;
+            if name != entry.name {
+                return Err(format!(
+                    "archive member has an ambiguous path: {}",
+                    shown(&entry.name)
+                ));
+            }
+            if !names.insert(name.clone()) {
+                return Err(format!(
+                    "archive member is selected more than once: {}",
+                    shown(&name)
+                ));
+            }
+            if preview
+                .listing
+                .entries
+                .iter()
+                .filter(|e| e.name == entry.name)
+                .count()
+                != 1
+            {
+                return Err(format!("selected member is ambiguous: {}", shown(&name)));
+            }
+            if entry.size > 128 * 1024 * 1024 {
+                return Err("selected member exceeds size cap".into());
+            }
+            total = total
+                .checked_add(entry.size)
+                .ok_or_else(|| "selected members exceed the size limit".to_string())?;
+            if total > 512 * 1024 * 1024 {
+                return Err("selected members exceed the size limit".into());
+            }
+            let _ = validate_save_destination(&destination.join(&name))?;
+            members.push(entry.clone());
+        }
+        for name in &names {
+            let mut prefix = String::new();
+            let segments: Vec<&str> = name.split('/').collect();
+            for (i, segment) in segments.iter().enumerate() {
+                if i.saturating_add(1) == segments.len() {
+                    break;
+                }
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(segment);
+                if names.contains(&prefix) {
+                    return Err(format!(
+                        "selected archive members have conflicting paths: {}",
+                        shown(name)
+                    ));
+                }
+            }
+        }
+        if destination == Path::new("/") {
+            return Err("choose a destination folder other than the filesystem root".into());
+        }
+        if destination.starts_with(&preview.staging_root) {
+            return Err("choose a destination outside the temporary staging folder".into());
+        }
+        let stamp = match stamp {
+            Some(stamp) => stamp,
+            None => archive_stamp(&archive)?,
+        };
+        let request = BatchRequest {
+            archive,
+            listing: preview.listing.clone(),
+            members,
+            base: preview.staging_root.clone(),
+            hook: hook.to_path_buf(),
+            destination: destination.to_path_buf(),
+            stamp,
+        };
+        let control = Arc::new(Control::default());
+        {
+            let mut active = match JOBS.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            active.retain(|w| w.upgrade().is_some_and(|c| !c.lock().done));
+            active.push(Arc::downgrade(&control));
+        }
+        let worker = control.clone();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("wcos-archive-save-many".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run(&request, &worker)
+                }))
+                .unwrap_or_else(|_| Err("saving the selected files stopped unexpectedly".into()));
+                worker.lock().done = true;
+                worker.changed.notify_all();
+                let _ = sender.send(result);
+            })
+            .map_err(|_| "the archive worker could not start".to_string())?;
+        Ok(SaveManyJob { control, receiver })
+    }
+
+    pub(in super::super) fn start_preview(
+        preview: &ArchiveExtractPreview,
+        indices: &[usize],
+        destination: &Path,
+        hook: &Path,
+    ) -> Result<SaveManyJob, String> {
+        start(preview, indices, destination, hook, None)
+    }
+
+    pub(super) fn start_compressed(
+        archive: &CompressedArchive,
+        indices: &[usize],
+        destination: &Path,
+    ) -> Result<SaveManyJob, String> {
+        start(
+            &archive.preview,
+            indices,
+            destination,
+            &archive.hook,
+            Some(archive.stamp.clone()),
+        )
+    }
+
+    struct Staging {
+        state: State,
+    }
+
+    impl Staging {
+        fn clear(&mut self) -> Result<(), String> {
+            cleanup(&mut self.state)
+        }
+    }
+
+    impl Drop for Staging {
+        fn drop(&mut self) {
+            let _ = self.clear();
+        }
+    }
+
+    fn run(request: &BatchRequest, control: &Control) -> Result<SavedSelection, String> {
+        let mut staging = Staging {
+            state: State {
+                cancelled: false,
+                worker_done: false,
+                directory: None,
+                result: ArchiveScanState::Running,
+                command: None,
+                scanned_sha256: None,
+                staging_base: request.base.clone(),
+                saving: false,
+                saved_copy: None,
+            },
+        };
+        let result = run_inner(request, control, &mut staging);
+        let cleaned = staging.clear();
+        match (result, cleaned) {
+            (Ok(mut saved), Err(e)) => {
+                saved.warning = Some(e);
+                Ok(saved)
+            }
+            (Err(reason), Err(e)) => Err(format!("{reason}; {e}")),
+            (result, Ok(())) => result,
+        }
+    }
+
+    fn check_archive(request: &BatchRequest) -> Result<(), String> {
+        if archive_stamp(&request.archive)? != request.stamp {
+            return Err("the archive changed. Open the archive again.".into());
+        }
+        Ok(())
+    }
+
+    fn open_child(dir: &fs::File, name: &str) -> Result<fs::File, String> {
+        let path = anchored(dir, std::ffi::OsStr::new(name));
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|_| "could not check a folder for the selected files".to_string())?;
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err("a destination or staged folder is a symbolic link or not a folder".into());
+        }
+        let opened = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(SAVE_NOFOLLOW | SAVE_DIRECTORY)
+            .open(&path)
+            .map_err(|_| "could not open a folder without following a symbolic link".to_string())?;
+        let actual = opened
+            .metadata()
+            .map_err(|_| "could not check a folder for the selected files".to_string())?;
+        if identity(&meta) != identity(&actual) {
+            return Err("a folder changed while saving the selected files".into());
+        }
+        Ok(opened)
+    }
+
+    fn walk(root: &fs::File, folders: &[String]) -> Result<Option<fs::File>, String> {
+        let mut dir = root
+            .try_clone()
+            .map_err(|_| "could not open the destination folder".to_string())?;
+        for folder in folders {
+            let path = anchored(&dir, std::ffi::OsStr::new(folder));
+            match fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(_) => return Err("could not check the destination folder".into()),
+                Ok(_) => dir = open_child(&dir, folder)?,
+            }
+        }
+        Ok(Some(dir))
+    }
+
+    fn split_member(member: &str) -> Result<(Vec<String>, String), String> {
+        let mut segments = parts(member);
+        let name = segments
+            .pop()
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| "invalid archive member path".to_string())?;
+        Ok((segments, name))
+    }
+
+    fn preflight(root: &fs::File, request: &BatchRequest, control: &Control) -> Result<(), String> {
+        for member in &request.members {
+            control.check()?;
+            let (folders, name) = split_member(&member.name)?;
+            let dir = walk(root, &folders).map_err(|e| format!("{}: {e}", shown(&member.name)))?;
+            if let Some(dir) = dir {
+                match fs::symlink_metadata(anchored(&dir, std::ffi::OsStr::new(&name))) {
+                    Ok(_) => {
+                        return Err(format!(
+                            "{} already exists in the destination. Choose another folder.",
+                            shown(&member.name)
+                        ))
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => return Err("could not check the destination file".into()),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn forbidden(
+        request: &BatchRequest,
+        directory: Option<&Path>,
+    ) -> Result<Vec<(u64, u64)>, String> {
+        let mut ids = Vec::new();
+        match fs::symlink_metadata(&request.base) {
+            Ok(m) => ids.push(identity(&m)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("the staging folder is inaccessible".into()),
+        }
+        if let Some(directory) = directory {
+            let m = fs::symlink_metadata(directory)
+                .map_err(|_| "the staging folder is missing".to_string())?;
+            ids.push(identity(&m));
+        }
+        Ok(ids)
+    }
+
+    fn run_inner(
+        request: &BatchRequest,
+        control: &Control,
+        staging: &mut Staging,
+    ) -> Result<SavedSelection, String> {
+        control.check()?;
+        check_archive(request)?;
+        let first = request
+            .members
+            .first()
+            .ok_or_else(|| "select at least one archive member".to_string())?;
+        let _ = ArchiveExtractPlan::new(
+            &request.hook,
+            &request.archive,
+            &request.listing,
+            &first.name,
+            &request.base,
+        )?;
+        {
+            let root = open_save_directory(&request.destination, &forbidden(request, None)?)?;
+            preflight(&root, request, control)?;
+        }
+        let directory = create_private_directory(&request.base)?;
+        staging.state.directory = Some(directory.clone());
+        let plan = ArchiveExtractPlan::new(
+            &request.hook,
+            &request.archive,
+            &request.listing,
+            &first.name,
+            &directory,
+        )?;
+        // python3 -B hook extract --staging-root dir -- archive member
+        let mut argv: Vec<String> = plan.argv().to_vec();
+        let _ = argv.pop();
+        let command = argv
+            .get_mut(3)
+            .ok_or_else(|| "no archive extraction command".to_string())?;
+        *command = "extract-many".into();
+        argv.extend(request.members.iter().map(|m| m.name.clone()));
+
+        let output = run_hook(request, &argv, control)?;
+        control.check()?;
+        check_archive(request)?;
+        let scanned = parse_result(request, &directory, &output)?;
+        for item in &scanned {
+            control.check()?;
+            let mut file = open_staged(&directory, item)?;
+            if digest(&mut file, item.size, control)? != item.sha256 {
+                return Err("a staged file changed after it was scanned".into());
+            }
+        }
+        publish(request, &directory, &scanned, control)
+    }
+
+    fn run_hook(
+        request: &BatchRequest,
+        argv: &[String],
+        control: &Control,
+    ) -> Result<Vec<u8>, String> {
+        let (program, args) = argv
+            .split_first()
+            .ok_or_else(|| "no archive extraction command".to_string())?;
+        control.check()?;
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(|_| "the archive scan hook could not start".to_string())?;
+        let overflow = Arc::new(AtomicBool::new(false));
+        let readers = (|| {
+            let out = child
+                .stdout
+                .take()
+                .ok_or_else(|| "the archive scan hook returned no output".to_string())?;
+            let err = child
+                .stderr
+                .take()
+                .ok_or_else(|| "the archive scan hook returned no error stream".to_string())?;
+            Ok::<_, String>((
+                compressed_capture(out, 16 * 1024 * 1024, overflow.clone())?,
+                compressed_capture(err, OUTPUT_LIMIT, overflow.clone())?,
+            ))
+        })();
+        let (out_rx, err_rx) = match readers {
+            Ok(r) => r,
+            Err(e) => {
+                stop(&mut child);
+                return Err(e);
+            }
+        };
+        let started = Instant::now();
+        let mut status = None;
+        let mut out = None;
+        let mut err = None;
+        loop {
+            let failure = if control.check().is_err() {
+                Some(CANCELLED)
+            } else if overflow.load(Ordering::SeqCst) {
+                Some("the archive scan hook returned too much or unreadable output")
+            } else if started.elapsed() >= JOB_TIMEOUT {
+                Some("archive extraction took too long and was stopped")
+            } else {
+                None
+            };
+            if let Some(failure) = failure {
+                stop(&mut child);
+                return Err(failure.into());
+            }
+            if out.is_none() {
+                out = out_rx.try_recv().ok();
+            }
+            if err.is_none() {
+                err = err_rx.try_recv().ok();
+            }
+            if status.is_none() {
+                match child.try_wait() {
+                    Ok(s) => status = s,
+                    Err(_) => {
+                        stop(&mut child);
+                        return Err("could not check the archive scan hook".into());
+                    }
+                }
+            }
+            if status.is_some() && out.is_some() && err.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if overflow.load(Ordering::SeqCst) {
+            return Err("the archive scan hook returned too much or unreadable output".into());
+        }
+        let status = status.ok_or_else(|| "archive extraction did not complete".to_string())?;
+        let err = err.unwrap_or_default();
+        let detail = String::from_utf8_lossy(&err);
+        match status.code() {
+            Some(0) => Ok(out.unwrap_or_default()),
+            Some(1) => Err(
+                "the scanner detected a threat in the selected files. The selection is blocked."
+                    .into(),
+            ),
+            Some(3) => Err(
+                "at least one selected file could not be fully scanned. The selection is blocked."
+                    .into(),
+            ),
+            code => {
+                if is_7z_archive(&request.archive) {
+                    if let Some(message) = seven_zip_error(&detail) {
+                        return Err(message);
+                    }
+                }
+                if is_cab_archive(&request.archive) {
+                    if let Some(message) = cab_error(&detail) {
+                        return Err(message);
+                    }
+                }
+                if !detail.trim().is_empty() {
+                    Err(shown(detail.trim()))
+                } else {
+                    Err(match code {
+                        Some(code) => {
+                            format!("archive extraction failed with exit status {code}")
+                        }
+                        None => "archive extraction did not complete".into(),
+                    })
+                }
+            }
+        }
+    }
+
+    type Fields = [(String, Value)];
+
+    fn object<'a>(value: &'a Value, expected: &[&str]) -> Result<&'a Fields, String> {
+        let Value::Obj(fields) = value else {
+            return Err("archive extraction result must be a JSON object".into());
+        };
+        if fields.len() != expected.len()
+            || expected
+                .iter()
+                .any(|key| super::super::obj_get(fields, key).is_none())
+        {
+            return Err("archive extraction result has missing or unexpected fields".into());
+        }
+        Ok(fields)
+    }
+
+    fn string<'a>(fields: &'a Fields, key: &str) -> Result<&'a str, String> {
+        match super::super::obj_get(fields, key) {
+            Some(Value::Str(s)) => Ok(s.as_str()),
+            _ => Err(format!("archive extraction result has invalid {key}")),
+        }
+    }
+
+    fn number(fields: &Fields, key: &str) -> Result<u64, String> {
+        match super::super::obj_get(fields, key) {
+            Some(Value::Int(Some(n))) => u64::try_from(*n)
+                .map_err(|_| format!("archive extraction result has invalid {key}")),
+            _ => Err(format!("archive extraction result has invalid {key}")),
+        }
+    }
+
+    fn parse_result(
+        request: &BatchRequest,
+        directory: &Path,
+        output: &[u8],
+    ) -> Result<Vec<Scanned>, String> {
+        if output.contains(&0) {
+            return Err("archive extraction result contains NUL".into());
+        }
+        let raw = std::str::from_utf8(output)
+            .map_err(|_| "archive extraction result is not valid UTF-8".to_string())?;
+        let value =
+            json::parse(raw).map_err(|e| format!("invalid archive extraction result: {e}"))?;
+        let root = object(
+            &value,
+            &[
+                "schema",
+                "verdict",
+                "extracted_dir",
+                "members",
+                "total_bytes",
+                "telemetry_enabled",
+            ],
+        )?;
+        if string(root, "schema")? != super::super::ARCHIVE_HOOK_SCHEMA {
+            return Err("unexpected archive hook schema".into());
+        }
+        if !matches!(
+            super::super::obj_get(root, "telemetry_enabled"),
+            Some(Value::Bool(false))
+        ) {
+            return Err("archive hook telemetry_enabled must be false".into());
+        }
+        if string(root, "verdict")? != "clean" {
+            return Err("not every selected file was reported clean".into());
+        }
+        let extracted = PathBuf::from(string(root, "extracted_dir")?);
+        let name = extracted.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if extracted.parent() != Some(directory)
+            || name
+                .strip_prefix("wcos-arc-")
+                .is_none_or(|suffix| suffix.is_empty())
+            || directory.join(name).to_str() != Some(string(root, "extracted_dir")?)
+        {
+            return Err("staged files are outside the expected staging location".into());
+        }
+        let entries = staging_entries(directory)?;
+        if entries.len() != 1 || entries.first() != Some(&extracted) {
+            return Err("the archive scan hook left unexpected staging files".into());
+        }
+        let meta = fs::symlink_metadata(&extracted)
+            .map_err(|_| "the staged files are missing".to_string())?;
+        if !meta.is_dir()
+            || meta.file_type().is_symlink()
+            || (meta.permissions().mode() & 0o077) != 0
+        {
+            return Err("the staged files are not in a private folder".into());
+        }
+        let Some(Value::Arr(items)) = super::super::obj_get(root, "members") else {
+            return Err("archive extraction result has invalid members".into());
+        };
+        if items.len() != request.members.len() {
+            return Err("archive extraction result does not match the selection".into());
+        }
+        let mut scanned = Vec::new();
+        let mut total = 0u64;
+        for (item, expected) in items.iter().zip(&request.members) {
+            let fields = object(
+                item,
+                &[
+                    "byte_size",
+                    "extracted_path",
+                    "member",
+                    "schema",
+                    "sha256",
+                    "verdict",
+                ],
+            )?;
+            if string(fields, "schema")? != super::super::ARCHIVE_HOOK_SCHEMA {
+                return Err("unexpected archive hook schema".into());
+            }
+            if string(fields, "verdict")? != "clean" {
+                return Err("not every selected file was reported clean".into());
+            }
+            if string(fields, "member")? != expected.name {
+                return Err("archive extraction result does not match the selection".into());
+            }
+            let size = number(fields, "byte_size")?;
+            if size != expected.size {
+                return Err("extracted member size does not match the archive listing".into());
+            }
+            total = total
+                .checked_add(size)
+                .ok_or_else(|| "invalid extracted member size".to_string())?;
+            let path = extracted.join(&expected.name);
+            if path.to_str() != Some(string(fields, "extracted_path")?) {
+                return Err("a staged file is outside the expected staging location".into());
+            }
+            let sha256 = string(fields, "sha256")?;
+            if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("invalid extracted member SHA-256".into());
+            }
+            scanned.push(Scanned {
+                member: expected.name.clone(),
+                path,
+                size,
+                sha256: sha256.to_ascii_lowercase(),
+            });
+        }
+        if number(root, "total_bytes")? != total {
+            return Err("archive extraction result has an inconsistent total size".into());
+        }
+        Ok(scanned)
+    }
+
+    fn open_staged(directory: &Path, item: &Scanned) -> Result<fs::File, String> {
+        let parent = item
+            .path
+            .parent()
+            .ok_or_else(|| "the staged file has no folder".to_string())?;
+        let name = item
+            .path
+            .file_name()
+            .ok_or_else(|| "the staged file has no name".to_string())?;
+        if !item.path.starts_with(directory) {
+            return Err("a staged file is outside the expected staging location".into());
+        }
+        let dir = open_save_directory(parent, &[])?;
+        let file = open_save_read(&anchored(&dir, name))?;
+        let meta = file
+            .metadata()
+            .map_err(|_| "could not check the staged file".to_string())?;
+        if meta.len() != item.size {
+            return Err("a staged file is missing or has changed".into());
+        }
+        Ok(file)
+    }
+
+    fn digest(file: &mut fs::File, size: u64, control: &Control) -> Result<String, String> {
+        let mut hash = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            control.check()?;
+            let n = file
+                .read(&mut buf)
+                .map_err(|_| "could not read a file to verify its SHA-256".to_string())?;
+            if n == 0 {
+                break;
+            }
+            let chunk = buf
+                .get(..n)
+                .ok_or_else(|| "could not read the file".to_string())?;
+            total = total
+                .checked_add(u64::try_from(n).map_err(|_| "could not read the file".to_string())?)
+                .ok_or_else(|| "could not read the file".to_string())?;
+            if total > size {
+                return Err("the file size does not match the scanned file".into());
+            }
+            hash.update(chunk);
+        }
+        if total != size {
+            return Err("the file size does not match the scanned file".into());
+        }
+        Ok(hash.finish())
+    }
+
+    struct Created {
+        folders: Vec<String>,
+        name: String,
+        id: (u64, u64),
+        directory: bool,
+    }
+
+    struct Transaction {
+        root: fs::File,
+        created: Vec<Created>,
+        active: bool,
+    }
+
+    impl Transaction {
+        fn rollback(&mut self) -> Result<(), String> {
+            if !self.active {
+                return Ok(());
+            }
+            self.active = false;
+            let mut failed = false;
+            for item in self.created.iter().rev() {
+                let parent = match walk(&self.root, &item.folders) {
+                    Ok(Some(dir)) => dir,
+                    _ => {
+                        failed = true;
+                        continue;
+                    }
+                };
+                let path = anchored(&parent, std::ffi::OsStr::new(&item.name));
+                match fs::symlink_metadata(&path) {
+                    Ok(meta) if identity(&meta) == item.id => {
+                        let removed = if item.directory {
+                            fs::remove_dir(&path)
+                        } else {
+                            fs::remove_file(&path)
+                        };
+                        if removed.is_err() {
+                            failed = true;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => failed = true,
+                }
+            }
+            if failed {
+                Err("some incomplete saved files could not be removed safely".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl Drop for Transaction {
+        fn drop(&mut self) {
+            let _ = self.rollback();
+        }
+    }
+
+    fn publish(
+        request: &BatchRequest,
+        directory: &Path,
+        scanned: &[Scanned],
+        control: &Control,
+    ) -> Result<SavedSelection, String> {
+        let blocked = forbidden(request, Some(directory))?;
+        let root = open_save_directory(&request.destination, &blocked)?;
+        preflight(&root, request, control)?;
+        let root_id = identity(
+            &root
+                .metadata()
+                .map_err(|_| "could not check the destination folder".to_string())?,
+        );
+        let mut tx = Transaction {
+            root,
+            created: Vec::new(),
+            active: true,
+        };
+        let outcome = (|| -> Result<(), String> {
+            for item in scanned {
+                control.check()?;
+                let (folders, name) = split_member(&item.member)?;
+                let mut dir = tx
+                    .root
+                    .try_clone()
+                    .map_err(|_| "could not open the destination folder".to_string())?;
+                for (index, folder) in folders.iter().enumerate() {
+                    let path = anchored(&dir, std::ffi::OsStr::new(folder));
+                    match DirBuilder::new().mode(0o700).create(&path) {
+                        Ok(()) => {
+                            let meta = match fs::symlink_metadata(&path) {
+                                Ok(meta) => meta,
+                                Err(_) => {
+                                    let _ = fs::remove_dir(&path);
+                                    return Err("could not check a new destination folder".into());
+                                }
+                            };
+                            tx.created.push(Created {
+                                folders: folders.get(..index).unwrap_or(&[]).to_vec(),
+                                name: folder.clone(),
+                                id: identity(&meta),
+                                directory: true,
+                            });
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(_) => return Err("could not create a destination folder".into()),
+                    }
+                    dir = open_child(&dir, folder)?;
+                    let meta = dir
+                        .metadata()
+                        .map_err(|_| "could not check the destination folder".to_string())?;
+                    if blocked.contains(&identity(&meta)) {
+                        return Err(
+                            "choose a destination outside the temporary staging folder".into()
+                        );
+                    }
+                }
+                let target = anchored(&dir, std::ffi::OsStr::new(&name));
+                let mut input = open_staged(directory, item)?;
+                let mut output = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .custom_flags(SAVE_NOFOLLOW)
+                    .open(&target)
+                    .map_err(|e| {
+                        if e.kind() == std::io::ErrorKind::AlreadyExists {
+                            format!(
+                                "{} already exists in the destination. Choose another folder.",
+                                shown(&item.member)
+                            )
+                        } else {
+                            "could not create the destination file".to_string()
+                        }
+                    })?;
+                let created = match output.metadata() {
+                    Ok(meta) => meta,
+                    Err(_) => {
+                        let _ = fs::remove_file(&target);
+                        return Err("could not check the destination file".into());
+                    }
+                };
+                tx.created.push(Created {
+                    folders: folders.clone(),
+                    name: name.clone(),
+                    id: identity(&created),
+                    directory: false,
+                });
+                let mut hash = Sha256::new();
+                let mut buf = vec![0u8; 64 * 1024];
+                let mut total = 0u64;
+                loop {
+                    control.check()?;
+                    let n = input
+                        .read(&mut buf)
+                        .map_err(|_| "could not read the staged file".to_string())?;
+                    if n == 0 {
+                        break;
+                    }
+                    total = total.saturating_add(
+                        u64::try_from(n)
+                            .map_err(|_| "could not read the staged file".to_string())?,
+                    );
+                    if total > item.size {
+                        return Err("a staged file changed after it was scanned".into());
+                    }
+                    let chunk = buf
+                        .get(..n)
+                        .ok_or_else(|| "could not read the staged file".to_string())?;
+                    hash.update(chunk);
+                    output.write_all(chunk).map_err(|_| {
+                        "could not write the selected files to the destination".to_string()
+                    })?;
+                }
+                if total != item.size || hash.finish() != item.sha256 {
+                    return Err("a staged file changed after it was scanned".into());
+                }
+                output.sync_all().map_err(|_| {
+                    "could not write the selected files to the destination".to_string()
+                })?;
+                drop(output);
+                let mut saved = open_save_read(&target)?;
+                let saved_meta = saved
+                    .metadata()
+                    .map_err(|_| "could not check the saved files".to_string())?;
+                if identity(&saved_meta) != identity(&created)
+                    || digest(&mut saved, item.size, control)? != item.sha256
+                {
+                    return Err("a saved file does not match the scanned file's SHA-256".into());
+                }
+            }
+            check_archive(request)?;
+            let current = open_save_directory(&request.destination, &blocked)?;
+            let current_meta = current
+                .metadata()
+                .map_err(|_| "could not check the destination folder".to_string())?;
+            if identity(&current_meta) != root_id {
+                return Err("the destination folder changed while saving".into());
+            }
+            for created in &tx.created {
+                let parent = walk(&tx.root, &created.folders)?
+                    .ok_or_else(|| "the destination folder changed while saving".to_string())?;
+                let meta =
+                    fs::symlink_metadata(anchored(&parent, std::ffi::OsStr::new(&created.name)))
+                        .map_err(|_| "the destination changed while saving".to_string())?;
+                let kind = if created.directory {
+                    meta.is_dir()
+                } else {
+                    meta.is_file()
+                };
+                if !kind || identity(&meta) != created.id {
+                    return Err("the destination changed while saving".into());
+                }
+            }
+            let mut state = control.lock();
+            if state.cancelled {
+                return Err(CANCELLED.into());
+            }
+            state.committed = true;
+            tx.active = false;
+            Ok(())
+        })();
+        match outcome {
+            Ok(()) => Ok(SavedSelection {
+                folder: request.destination.clone(),
+                count: scanned.len(),
+                warning: None,
+            }),
+            Err(mut reason) => {
+                if let Err(e) = tx.rollback() {
+                    reason = format!("{reason}; {e}");
+                }
+                Err(reason)
+            }
+        }
+    }
+}
+
+impl ArchiveExtractPreview {
+    /// Scan several members together and save all of them only if every member is clean.
+    pub fn start_save_many(
+        &self,
+        indices: &[usize],
+        destination: &Path,
+    ) -> Result<many::SaveManyJob, String> {
+        self.start_save_many_with_hook(indices, destination, Path::new(ARCHIVE_HOOK_SCRIPT))
+    }
+
+    /// Save several members using an explicitly supplied hook, for host-only tests.
+    pub fn start_save_many_with_hook(
+        &self,
+        indices: &[usize],
+        destination: &Path,
+        hook: &Path,
+    ) -> Result<many::SaveManyJob, String> {
+        many::start_preview(self, indices, destination, hook)
+    }
+}
+
+impl CompressedArchive {
+    /// Scan several members together and save all of them only if every member is clean.
+    pub fn start_save_many(
+        &self,
+        indices: &[usize],
+        destination: &Path,
+    ) -> Result<many::SaveManyJob, String> {
+        many::start_compressed(self, indices, destination)
+    }
+}
+// END saving several archive members

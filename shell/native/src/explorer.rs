@@ -1160,6 +1160,31 @@ fn attach_archive_scan(
     actions.append(&save);
     actions.append(&cancel);
     root.append(&actions);
+    let save_many = gtk::Button::with_label("Save several files…");
+    save_many.set_halign(gtk::Align::Start);
+    root.append(&save_many);
+    {
+        let explorer = Rc::downgrade(explorer);
+        let parent = dialog.downgrade();
+        let preview = preview.clone();
+        let opened: RefCell<Option<glib::object::WeakRef<gtk::Window>>> = RefCell::new(None);
+        save_many.connect_clicked(move |_| {
+            if let Some(window) = opened.borrow().as_ref().and_then(|w| w.upgrade()) {
+                if window.is_visible() {
+                    window.present();
+                    return;
+                }
+            }
+            if let (Some(explorer), Some(parent)) = (explorer.upgrade(), parent.upgrade()) {
+                let window = open_archive_many(
+                    &explorer,
+                    &parent,
+                    ArchiveManySource::Preview(preview.clone()),
+                );
+                *opened.borrow_mut() = Some(window.downgrade());
+            }
+        });
+    }
 
     // BEGIN archive member search controls
     let member_search = gtk::Entry::new();
@@ -1487,6 +1512,380 @@ fn attach_archive_scan(
         glib::ControlFlow::Continue
     });
 }
+
+// BEGIN saving several archive members
+#[derive(Clone)]
+enum ArchiveManySource {
+    Preview(Rc<wcos_shell::files_tabs_archive::ArchiveExtractPreview>),
+    Compressed(wcos_shell::files_tabs_archive::archive_extract::CompressedArchive),
+}
+
+impl ArchiveManySource {
+    fn entries(&self) -> &[wcos_shell::files_tabs_archive::ArchiveEntry] {
+        match self {
+            Self::Preview(p) => p.entries(),
+            Self::Compressed(a) => a.entries(),
+        }
+    }
+
+    fn folder(&self) -> Option<PathBuf> {
+        match self {
+            Self::Preview(p) => p.original_archive_folder(),
+            Self::Compressed(a) => a.original_folder(),
+        }
+    }
+
+    fn start(
+        &self,
+        indices: &[usize],
+        destination: &Path,
+    ) -> Result<wcos_shell::files_tabs_archive::archive_extract::many::SaveManyJob, String> {
+        match self {
+            Self::Preview(p) => p.start_save_many(indices, destination),
+            Self::Compressed(a) => a.start_save_many(indices, destination),
+        }
+    }
+}
+
+struct ArchiveManyUi {
+    source: ArchiveManySource,
+    checks: Vec<gtk::CheckButton>,
+    count: gtk::Label,
+    search: gtk::Entry,
+    folder: gtk::Entry,
+    status: gtk::Label,
+    confirm: gtk::Button,
+    close: gtk::Button,
+    form: gtk::Box,
+    job: RefCell<Option<wcos_shell::files_tabs_archive::archive_extract::many::SaveManyJob>>,
+    closed: Cell<bool>,
+    saved: Cell<bool>,
+    explorer: std::rc::Weak<Explorer>,
+}
+
+impl ArchiveManyUi {
+    fn selected(&self) -> Vec<usize> {
+        self.checks
+            .iter()
+            .enumerate()
+            .filter(|(_, check)| check.is_active())
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn refresh(&self) {
+        let selected = self.selected();
+        let hidden = selected
+            .iter()
+            .filter(|index| {
+                self.checks
+                    .get(**index)
+                    .is_some_and(|check| !check.get_visible())
+            })
+            .count();
+        let mut text = format!("{} of {} files selected", selected.len(), self.checks.len());
+        if hidden > 0 {
+            text.push_str(&format!(", including {hidden} hidden by the search"));
+        }
+        self.count.set_text(&text);
+        let busy = self.job.borrow().is_some();
+        self.form.set_sensitive(!busy);
+        self.confirm
+            .set_sensitive(!busy && !selected.is_empty() && !self.saved.get());
+        self.close
+            .set_label(if busy { "Cancel saving" } else { "Close" });
+    }
+
+    fn changed(&self) {
+        if self.saved.replace(false) {
+            self.status.set_text("");
+        }
+        self.refresh();
+    }
+
+    fn filter(&self) {
+        let query = self.search.text().to_lowercase();
+        for (check, entry) in self.checks.iter().zip(self.source.entries()) {
+            check.set_visible(entry.name.to_lowercase().contains(&query));
+        }
+        self.refresh();
+    }
+
+    fn error(&self, reason: &str) {
+        let reason = clean(&wcos_shell::text::scrub_user_path(reason), 500);
+        self.status
+            .set_text(&format!("Selected files not saved: {reason}"));
+    }
+
+    fn begin(self: &Rc<Self>) {
+        if self.closed.get() || self.job.borrow().is_some() || self.saved.get() {
+            return;
+        }
+        let selected = self.selected();
+        let destination = PathBuf::from(self.folder.text().as_str());
+        match self.source.start(&selected, &destination) {
+            Ok(job) => {
+                *self.job.borrow_mut() = Some(job);
+                self.status.set_text(
+                    "Scanning the selected files. They will be saved only if every file is clean…",
+                );
+                self.refresh();
+                let weak = Rc::downgrade(self);
+                glib::timeout_add_local(Duration::from_millis(80), move || {
+                    let Some(ui) = weak.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    if ui.closed.get() {
+                        return glib::ControlFlow::Break;
+                    }
+                    let result = match ui.job.borrow().as_ref() {
+                        Some(job) => job.poll(),
+                        None => return glib::ControlFlow::Break,
+                    };
+                    let Some(result) = result else {
+                        return glib::ControlFlow::Continue;
+                    };
+                    ui.job.borrow_mut().take();
+                    match result {
+                        Ok(saved) => {
+                            ui.saved.set(true);
+                            let mut message = format!(
+                                "Saved {} clean files to {}. Their folders were preserved, and the files have not been opened.",
+                                saved.count,
+                                archive_saved_display(&saved.folder)
+                            );
+                            if let Some(warning) = saved.warning {
+                                message.push_str(&format!(" Note: {}.", clean(&warning, 300)));
+                            }
+                            ui.status.set_text(&message);
+                            if let Some(explorer) = ui.explorer.upgrade() {
+                                if explorer.current_folder().as_deref()
+                                    == Some(saved.folder.as_path())
+                                {
+                                    explorer.reload();
+                                }
+                            }
+                        }
+                        Err(reason) => ui.error(&reason),
+                    }
+                    ui.refresh();
+                    glib::ControlFlow::Break
+                });
+            }
+            Err(reason) => {
+                self.error(&reason);
+                self.refresh();
+            }
+        }
+    }
+}
+
+fn open_archive_many(
+    explorer: &Rc<Explorer>,
+    parent: &gtk::Window,
+    source: ArchiveManySource,
+) -> gtk::Window {
+    let dialog = gtk::Window::builder()
+        .transient_for(parent)
+        .destroy_with_parent(true)
+        .modal(false)
+        .title("Save several files")
+        .default_width(680)
+        .default_height(680)
+        .build();
+    dialog.add_css_class("wcos-files");
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    root.set_margin_top(14);
+    root.set_margin_bottom(14);
+    root.set_margin_start(14);
+    root.set_margin_end(14);
+
+    let form = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    form.set_vexpand(true);
+    form.append(&archive_save_label(
+        "Choose the files to save. Every selected file is scanned first. If any file is not clean, nothing is saved. Folders are preserved, and existing files are never replaced.",
+    ));
+    let search = gtk::Entry::new();
+    search.set_placeholder_text(Some("Search archive files"));
+    search.update_property(&[gtk::accessible::Property::Label("Search archive files")]);
+    form.append(&search);
+
+    let selection_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let count = archive_save_label("");
+    count.set_hexpand(true);
+    let select_all = gtk::Button::with_label("Select all shown");
+    let clear_all = gtk::Button::with_label("Clear selection");
+    selection_row.append(&count);
+    selection_row.append(&select_all);
+    selection_row.append(&clear_all);
+    form.append(&selection_row);
+
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let mut checks = Vec::new();
+    for entry in source.entries() {
+        let name = clean(&entry.name, 1024);
+        let check = gtk::CheckButton::new();
+        let label = gtk::Label::new(Some(&name));
+        label.set_use_markup(false);
+        label.set_xalign(0.0);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        check.set_child(Some(&label));
+        check.set_tooltip_text(Some(&name));
+        check.update_property(&[gtk::accessible::Property::Label(&name)]);
+        list.append(&check);
+        checks.push(check);
+    }
+    let scroll = gtk::ScrolledWindow::new();
+    scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+    scroll.set_min_content_height(140);
+    scroll.set_vexpand(true);
+    scroll.set_child(Some(&list));
+    form.append(&scroll);
+
+    let folder = gtk::Entry::new();
+    folder.set_hexpand(true);
+    folder.update_property(&[gtk::accessible::Property::Label("Destination folder")]);
+    let folder_label = archive_save_label("Destination folder");
+    folder_label.set_mnemonic_widget(Some(&folder));
+    form.append(&folder_label);
+    let up = gtk::Button::with_label("Up one folder");
+    let folder_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    folder_row.append(&folder);
+    folder_row.append(&up);
+    form.append(&folder_row);
+
+    let folders = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let folder_scroll = gtk::ScrolledWindow::new();
+    folder_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+    folder_scroll.set_min_content_height(60);
+    folder_scroll.set_max_content_height(110);
+    folder_scroll.set_propagate_natural_height(true);
+    folder_scroll.set_child(Some(&folders));
+    let expander = gtk::Expander::new(Some("Browse subfolders"));
+    expander.set_child(Some(&folder_scroll));
+    form.append(&expander);
+    root.append(&form);
+
+    let status = archive_save_label("");
+    status.set_selectable(true);
+    root.append(&status);
+
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    buttons.set_halign(gtk::Align::End);
+    let close = gtk::Button::with_label("Close");
+    let confirm = gtk::Button::with_label("Scan and save selected files");
+    confirm.add_css_class("wcos-action");
+    buttons.append(&close);
+    buttons.append(&confirm);
+    root.append(&buttons);
+    dialog.set_child(Some(&root));
+
+    let browser = Rc::new(ArchiveSaveBrowser {
+        folder: folder.clone(),
+        folders,
+        message: status.clone(),
+    });
+    let initial = source.folder().unwrap_or_else(|| explorer.home.clone());
+    browser.load(&initial);
+
+    let ui = Rc::new(ArchiveManyUi {
+        source,
+        checks,
+        count,
+        search: search.clone(),
+        folder: folder.clone(),
+        status,
+        confirm: confirm.clone(),
+        close: close.clone(),
+        form,
+        job: RefCell::new(None),
+        closed: Cell::new(false),
+        saved: Cell::new(false),
+        explorer: Rc::downgrade(explorer),
+    });
+
+    for check in &ui.checks {
+        let weak = Rc::downgrade(&ui);
+        check.connect_toggled(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.changed();
+            }
+        });
+    }
+    let weak = Rc::downgrade(&ui);
+    search.connect_changed(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.filter();
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    select_all.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            for check in &ui.checks {
+                if check.get_visible() {
+                    check.set_active(true);
+                }
+            }
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    clear_all.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            for check in &ui.checks {
+                check.set_active(false);
+            }
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    folder.connect_changed(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.changed();
+        }
+    });
+    let b = browser.clone();
+    up.connect_clicked(move |_| {
+        let current = PathBuf::from(b.folder.text().as_str());
+        if let Some(parent) = current.parent() {
+            b.load(parent);
+        }
+    });
+    let b = browser.clone();
+    folder.connect_activate(move |entry| {
+        b.load(Path::new(entry.text().as_str()));
+    });
+    let weak = Rc::downgrade(&ui);
+    confirm.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.begin();
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    let d = dialog.downgrade();
+    close.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            if let Some(job) = ui.job.borrow().as_ref() {
+                job.cancel();
+                ui.status.set_text("Cancelling…");
+                return;
+            }
+        }
+        if let Some(d) = d.upgrade() {
+            d.close();
+        }
+    });
+    let keep = RefCell::new(Some(ui.clone()));
+    dialog.connect_destroy(move |_| {
+        if let Some(ui) = keep.borrow_mut().take() {
+            ui.closed.set(true);
+            ui.job.borrow_mut().take();
+        }
+    });
+    ui.refresh();
+    dialog.present();
+    dialog
+}
+// END saving several archive members
 
 // BEGIN compressed archive browser
 struct CompressedArchiveUi {
@@ -2040,7 +2439,8 @@ impl Explorer {
         actions.set_max_children_per_line(4);
         actions.set_column_spacing(8);
         actions.set_row_spacing(8);
-        for button in [&open, &save, &cancel, &close] {
+        let save_many = gtk::Button::with_label("Save several files…");
+        for button in [&open, &save, &save_many, &cancel, &close] {
             let child = gtk::FlowBoxChild::new();
             child.set_focusable(false);
             child.set_child(Some(button));
@@ -2143,6 +2543,38 @@ impl Explorer {
                 ui.choose_save_destination();
             }
         });
+        {
+            let weak = Rc::downgrade(&ui);
+            let opened: RefCell<Option<glib::object::WeakRef<gtk::Window>>> = RefCell::new(None);
+            save_many.connect_clicked(move |_| {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                if ui.closed.get() {
+                    return;
+                }
+                if let Some(window) = opened.borrow().as_ref().and_then(|w| w.upgrade()) {
+                    if window.is_visible() {
+                        window.present();
+                        return;
+                    }
+                }
+                let Some(archive) = ui.archive.borrow().clone() else {
+                    ui.status
+                        .set_text("The archive contents are not available yet.");
+                    return;
+                };
+                if let (Some(explorer), Some(parent)) = (ui.explorer.upgrade(), ui.dialog.upgrade())
+                {
+                    let window = open_archive_many(
+                        &explorer,
+                        &parent,
+                        ArchiveManySource::Compressed(archive),
+                    );
+                    *opened.borrow_mut() = Some(window.downgrade());
+                }
+            });
+        }
         let weak = Rc::downgrade(&ui);
         save_confirm.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {

@@ -419,6 +419,39 @@ impl Widgets {
             let line = i32::try_from(index / 2).unwrap_or(0);
             self.badges.attach(&card, column, line, 1, 1);
         }
+        if confirmed {
+            if let Some(boot) = state.view.boot_information() {
+                let card = vertical(4);
+                card.add_css_class("wcos-tray-card");
+                card.set_hexpand(true);
+                card.set_widget_name("wcos-boot-information");
+                let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                let name = heading("Boot information");
+                name.set_hexpand(true);
+                let badge = gtk::Label::new(Some(boot.badge));
+                badge.add_css_class("wcos-status-badge");
+                top.append(&name);
+                top.append(&badge);
+                card.append(&top);
+                if !boot.detail.is_empty() {
+                    let detail = label(&boot.detail);
+                    detail.set_selectable(true);
+                    card.append(&detail);
+                }
+                let word = match boot.badge {
+                    "UNKNOWN" => "Unknown",
+                    "PASS" => "Passed",
+                    "WARN" => "Warning",
+                    _ => "Failed",
+                };
+                card.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Boot information: {word}. {}",
+                    boot.detail
+                ))]);
+                let line = i32::try_from(snap.subsystems.len().div_ceil(2)).unwrap_or(0);
+                self.badges.attach(&card, 0, line, 2, 1);
+            }
+        }
         self.badges.set_visible(!snap.subsystems.is_empty());
 
         clear(&self.driver_readiness);
