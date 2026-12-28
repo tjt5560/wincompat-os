@@ -70,6 +70,10 @@ static const char *g_cmdline = "";
 #define WIN32_HMOD_UXTHEME ((HANDLE)0x44)
 #define WIN32_HMOD_DWMAPI ((HANDLE)0x45)
 #define WIN32_HMOD_IMM32 ((HANDLE)0x46)
+#define WIN32_HMOD_SHCORE ((HANDLE)0x47)
+#define WIN32_HMOD_SHELL32 ((HANDLE)0x48)
+#define WIN32_HMOD_WTSAPI32 ((HANDLE)0x49)
+#define WIN32_HMOD_WINDOWSCODECS ((HANDLE)0x4a)
 
 typedef struct {
     DWORD dwLowDateTime;
@@ -328,6 +332,10 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
     if (strcasecmp(name, "uxtheme.dll") == 0 || strcasecmp(name, "uxtheme") == 0) return WIN32_HMOD_UXTHEME;
     if (strcasecmp(name, "dwmapi.dll") == 0 || strcasecmp(name, "dwmapi") == 0) return WIN32_HMOD_DWMAPI;
     if (strcasecmp(name, "imm32.dll") == 0 || strcasecmp(name, "imm32") == 0) return WIN32_HMOD_IMM32;
+    if (strcasecmp(name, "shcore.dll") == 0 || strcasecmp(name, "shcore") == 0) return WIN32_HMOD_SHCORE;
+    if (strcasecmp(name, "shell32.dll") == 0 || strcasecmp(name, "shell32") == 0) return WIN32_HMOD_SHELL32;
+    if (strcasecmp(name, "wtsapi32.dll") == 0 || strcasecmp(name, "wtsapi32") == 0) return WIN32_HMOD_WTSAPI32;
+    if (strcasecmp(name, "windowscodecs.dll") == 0 || strcasecmp(name, "windowscodecs") == 0) return WIN32_HMOD_WINDOWSCODECS;
     g_last_error = ERROR_MOD_NOT_FOUND;
     return NULL;
 }
@@ -378,6 +386,10 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
     else if (hModule == WIN32_HMOD_UXTHEME) dll = "uxtheme.dll";
     else if (hModule == WIN32_HMOD_DWMAPI) dll = "dwmapi.dll";
     else if (hModule == WIN32_HMOD_IMM32) dll = "imm32.dll";
+    else if (hModule == WIN32_HMOD_SHCORE) dll = "shcore.dll";
+    else if (hModule == WIN32_HMOD_SHELL32) dll = "shell32.dll";
+    else if (hModule == WIN32_HMOD_WTSAPI32) dll = "wtsapi32.dll";
+    else if (hModule == WIN32_HMOD_WINDOWSCODECS) dll = "windowscodecs.dll";
     else {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -4902,6 +4914,63 @@ static WINAPI int fc_ImmSetOpenStatus(void * a0, int a1)
     return 0;
 }
 
+/* Unavailable remaining WinSCP calls. No caller memory is read, changed, or freed. */
+static WINAPI int32_t fc_GetDpiForMonitor(void * a0, int32_t a1, void * a2, void * a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI int32_t fc_GetProcessDpiAwareness(void * a0, void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI int32_t fc_GetScaleFactorForMonitor(void * a0, void * a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI int32_t fc_SHCreateItemFromParsingName(const void * a0, void * a1, const void * a2, void * a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI int32_t fc_SHGetKnownFolderPath(const void * a0, uint32_t a1, void * a2, void * a3)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
+static WINAPI int fc_WTSRegisterSessionNotification(void * a0, uint32_t a1)
+{
+    (void)a0; (void)a1;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int fc_WTSUnRegisterSessionNotification(void * a0)
+{
+    (void)a0;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int32_t fc_WICConvertBitmapSource(const void * a0, void * a1, void * a2)
+{
+    (void)a0; (void)a1; (void)a2;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -5179,6 +5248,14 @@ static const export_entry exports[] = {
     {"imm32.dll", "ImmReleaseContext", (void *)fc_ImmReleaseContext},
     {"imm32.dll", "ImmSetConversionStatus", (void *)fc_ImmSetConversionStatus},
     {"imm32.dll", "ImmSetOpenStatus", (void *)fc_ImmSetOpenStatus},
+    {"shcore.dll", "GetDpiForMonitor", (void *)fc_GetDpiForMonitor},
+    {"shcore.dll", "GetProcessDpiAwareness", (void *)fc_GetProcessDpiAwareness},
+    {"shcore.dll", "GetScaleFactorForMonitor", (void *)fc_GetScaleFactorForMonitor},
+    {"shell32.dll", "SHCreateItemFromParsingName", (void *)fc_SHCreateItemFromParsingName},
+    {"shell32.dll", "SHGetKnownFolderPath", (void *)fc_SHGetKnownFolderPath},
+    {"wtsapi32.dll", "WTSRegisterSessionNotification", (void *)fc_WTSRegisterSessionNotification},
+    {"wtsapi32.dll", "WTSUnRegisterSessionNotification", (void *)fc_WTSUnRegisterSessionNotification},
+    {"windowscodecs.dll", "WICConvertBitmapSource", (void *)fc_WICConvertBitmapSource},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)
