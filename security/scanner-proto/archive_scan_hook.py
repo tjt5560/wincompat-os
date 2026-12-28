@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 import zlib
 from pathlib import Path
@@ -311,6 +312,417 @@ def inspect_archive_readonly(archive_path: str | Path) -> dict[str, Any]:
         "format": fmt,
         "entry_count": len(entries),
         "total_uncompressed_bytes": total_uncompressed,
+        "entries": entries,
+    }
+
+
+LISTING_MAX_MEMORY = 64 * 1024 * 1024
+LISTING_MAX_HEADER_BYTES = 16 * 1024 * 1024
+LISTING_MAX_SECONDS = 60.0
+LISTING_RATIO_FLOOR = 8 * 1024 * 1024
+LISTING_MAX_NAME_LEN = 1024
+_LISTING_CHUNK = 64 * 1024
+_LISTING_XZ_MAGIC = b"\xfd7zXZ\x00"
+
+
+def _listing_xz_memory(data: bytes, pos: int) -> int:
+    """Estimate decoder memory from the first xz block; liblzma enforces this cap."""
+    at = pos + 12
+    if at >= len(data):
+        raise ValueError("xz: truncated header")
+    if data[at] == 0:
+        return 128 * 1024
+    size = (data[at] + 1) * 4
+    if at + size > len(data):
+        raise ValueError("xz: truncated block header")
+    end = at + size - 4
+    if zlib.crc32(data[at:end]) != int.from_bytes(data[end:at + size], "little"):
+        raise ValueError("xz: block header checksum mismatch")
+    flags = data[at + 1]
+    if flags & 0x3C:
+        raise ValueError("xz: reserved block header flags")
+
+    p = at + 2
+
+    def varint() -> int:
+        nonlocal p
+        value = 0
+        for i in range(9):
+            if p >= end:
+                raise ValueError("xz: truncated block header integer")
+            b = data[p]
+            p += 1
+            value |= (b & 0x7F) << (7 * i)
+            if not b & 0x80:
+                return value
+        raise ValueError("xz: invalid block header integer")
+
+    for flag in (0x40, 0x80):
+        if flags & flag:
+            varint()
+    dictionary = 0
+    for _ in range((flags & 3) + 1):
+        fid = varint()
+        length = varint()
+        if p + length > end:
+            raise ValueError("xz: truncated filter properties")
+        if fid == lzma.FILTER_LZMA2:
+            if length != 1 or data[p] > 40:
+                raise ValueError("xz: invalid LZMA2 dictionary")
+            bits = data[p]
+            dictionary = 0xFFFFFFFF if bits == 40 else (2 | (bits & 1)) << (bits // 2 + 11)
+        p += length
+    return dictionary + 128 * 1024
+
+
+def _listing_decompress(data: bytes, tick: Callable[[], None]) -> bytearray:
+    is_gzip = data[:2] == b"\x1f\x8b"
+    out = bytearray()
+    pos = 0
+    compressed = 0
+    streams = 0
+
+    def check_ratio(size: int, source: int) -> None:
+        if size > LISTING_RATIO_FLOOR and size > MAX_COMPRESSION_RATIO * max(source, 1):
+            raise ValueError("compression ratio bomb rejected in compressed tar archive")
+
+    try:
+        while pos < len(data):
+            tick()
+            if not is_gzip and pos and data[pos] == 0:
+                end = pos
+                while end < len(data) and data[end] == 0:
+                    end += 1
+                    if (end - pos) % _LISTING_CHUNK == 0:
+                        tick()
+                if (end - pos) % 4:
+                    raise ValueError("xz: invalid stream padding")
+                pos = end
+                continue
+
+            if is_gzip:
+                if data[pos:pos + 2] != b"\x1f\x8b":
+                    raise ValueError("gzip: unexpected trailing data")
+                decoder_memory = 32 * 1024
+                dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            else:
+                if data[pos:pos + 6] != _LISTING_XZ_MAGIC:
+                    raise ValueError("xz: unexpected trailing data")
+                decoder_memory = _listing_xz_memory(data, pos)
+                # Allow some space for the xz index, which liblzma also stores.
+                decoder_memory += 128 * 1024
+
+            streams += 1
+            if streams > MAX_ENTRIES:
+                raise ValueError(f"archive exceeds {MAX_ENTRIES} compressed streams")
+            if len(out) + decoder_memory > LISTING_MAX_MEMORY:
+                raise ValueError("compressed tar listing exceeds memory limit")
+            if not is_gzip:
+                dec = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=decoder_memory)
+
+            start = pos
+            tail = b""
+            while not dec.eof:
+                tick()
+                inp = b""
+                if is_gzip:
+                    if tail:
+                        inp = tail
+                    elif pos < len(data):
+                        inp = data[pos:pos + _LISTING_CHUNK]
+                        pos += len(inp)
+                elif dec.needs_input:
+                    if pos >= len(data):
+                        raise ValueError("xz: truncated data")
+                    inp = data[pos:pos + _LISTING_CHUNK]
+                    pos += len(inp)
+
+                remaining = min(
+                    MAX_TOTAL_UNCOMPRESSED - len(out),
+                    LISTING_MAX_MEMORY - decoder_memory - len(out),
+                )
+                chunk = dec.decompress(inp, max_length=min(_LISTING_CHUNK, max(0, remaining) + 1))
+                if is_gzip:
+                    tail = dec.unconsumed_tail
+                if len(out) + len(chunk) > MAX_TOTAL_UNCOMPRESSED:
+                    raise ValueError("archive total uncompressed size exceeds cap")
+                if len(out) + len(chunk) + decoder_memory > LISTING_MAX_MEMORY:
+                    raise ValueError("compressed tar listing exceeds memory limit")
+                out.extend(chunk)
+                check_ratio(len(out), len(data))
+                if is_gzip and not inp and not chunk and not tail and not dec.eof:
+                    raise ValueError("gzip: truncated data")
+
+            pos -= len(dec.unused_data)
+            if pos <= start:
+                raise ValueError("compressed archive made no progress")
+            compressed += pos - start
+            check_ratio(len(out), compressed)
+            del dec
+    except lzma.LZMAError as exc:
+        if "memory" in str(exc).lower():
+            raise ValueError(f"compressed tar listing exceeds memory limit: {exc}") from None
+        raise ValueError(f"corrupt or unsupported xz archive: {exc}") from None
+    except (zlib.error, EOFError) as exc:
+        raise ValueError(f"corrupt or truncated compressed archive: {exc}") from None
+    except MemoryError:
+        raise ValueError("compressed tar listing exceeds memory limit") from None
+    return out
+
+
+def _listing_tar(data: bytearray, tick: Callable[[], None]) -> tuple[list[dict[str, Any]], int]:
+    pos = 0
+    entries: list[dict[str, Any]] = []
+    total = 0
+    count = 0
+    metadata = 0
+    extensions = 0
+    global_pax: dict[str, str] = {}
+    local_pax: dict[str, str] = {}
+    pending_local = False
+    gnu_name: str | None = None
+    seen: dict[str, str] = {}
+    zero = bytes(512)
+    allowed_pax = {
+        "path", "linkpath", "size", "uid", "gid", "uname", "gname",
+        "mtime", "atime", "ctime", "comment", "charset", "hdrcharset",
+    }
+
+    def text(raw: bytes) -> str:
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("tar: invalid text encoding") from None
+
+    def string(field: bytes) -> str:
+        raw, _, rest = field.partition(b"\x00")
+        if rest.strip(b"\x00"):
+            raise ValueError("tar: unexpected data after a text field")
+        return text(raw)
+
+    def octal(field: bytes, allow_empty: bool = False) -> int:
+        value = field.strip(b"\x00 ")
+        if not value and allow_empty:
+            return 0
+        if not value or any(c < 48 or c > 55 for c in value):
+            raise ValueError("tar: invalid numeric field")
+        return int(value, 8)
+
+    def charge_metadata(n: int) -> None:
+        nonlocal metadata
+        metadata += n
+        if metadata > LISTING_MAX_HEADER_BYTES:
+            raise ValueError("tar metadata exceeds listing limit")
+
+    def member_name(name: str, directory: bool) -> str:
+        if "\\" in name:
+            raise ValueError("tar: backslash in member path rejected")
+        if any(0x80 <= ord(ch) <= 0x9F for ch in name):
+            raise ValueError("tar: control character in member path rejected")
+        if len(name.encode("utf-8")) > LISTING_MAX_NAME_LEN:
+            raise ValueError("tar: member name exceeds length limit")
+        clean = validate_member_name(name)
+        if clean == "." and not directory:
+            raise ValueError("tar: invalid file name")
+        return clean
+
+    def pax(blob: bytes) -> dict[str, str]:
+        result: dict[str, str] = {}
+        at = 0
+        while at < len(blob):
+            tick()
+            space = blob.find(b" ", at, min(len(blob), at + 12))
+            if space < 0:
+                raise ValueError("tar: invalid pax record length")
+            length_raw = blob[at:space]
+            if not length_raw or any(c < 48 or c > 57 for c in length_raw):
+                raise ValueError("tar: invalid pax record length")
+            length = int(length_raw)
+            end = at + length
+            if length <= space - at + 1 or end > len(blob) or blob[end - 1:end] != b"\n":
+                raise ValueError("tar: invalid pax record")
+            key_raw, sep, value_raw = blob[space + 1:end - 1].partition(b"=")
+            if not sep or not key_raw:
+                raise ValueError("tar: invalid pax record")
+            key, value = text(key_raw), text(value_raw)
+            if key in result or "\x00" in key or "\x00" in value:
+                raise ValueError("tar: duplicate or invalid pax field")
+            if key not in allowed_pax:
+                raise ValueError("tar: unsupported pax field")
+            if key == "size" and value and (len(value) > 20 or any(c < "0" or c > "9" for c in value)):
+                raise ValueError("tar: invalid pax size")
+            if key == "linkpath" and value:
+                raise ValueError("tar: link metadata rejected")
+            result[key] = value
+            at = end
+        return result
+
+    while True:
+        tick()
+        if pos + 512 > len(data):
+            raise ValueError("tar: truncated archive or missing end marker")
+        header = bytes(data[pos:pos + 512])
+        if header == zero:
+            if data[pos + 512:pos + 1024] != zero:
+                raise ValueError("tar: truncated or invalid end marker")
+            if pending_local or gnu_name is not None:
+                raise ValueError("tar: extended header without a following member")
+            for at in range(pos + 1024, len(data), _LISTING_CHUNK):
+                tick()
+                if data[at:at + _LISTING_CHUNK].strip(b"\x00"):
+                    raise ValueError("tar: unexpected data after the end marker")
+            break
+
+        charge_metadata(512)
+        checksum = octal(header[148:156])
+        if checksum != sum(header[:148]) + 8 * 32 + sum(header[156:]):
+            raise ValueError("tar: header checksum mismatch")
+        magic = header[257:265]
+        if magic not in (b"ustar\x0000", b"ustar  \x00"):
+            raise ValueError("tar: unsupported header format")
+        is_gnu = magic == b"ustar  \x00"
+        kind = header[156:157]
+        start = pos + 512
+
+        if kind in (b"x", b"g", b"L"):
+            if kind == b"L" and not is_gnu:
+                raise ValueError("tar: unsupported long-name header")
+            extensions += 1
+            if extensions > max(2, MAX_ENTRIES * 2):
+                raise ValueError("tar: too many extended headers")
+            if (kind == b"x" and pending_local) or (kind == b"L" and gnu_name is not None):
+                raise ValueError("tar: repeated local extended header")
+            size = octal(header[124:136])
+            charge_metadata(size)
+            padded = (size + 511) // 512 * 512
+            if start + padded > len(data):
+                raise ValueError("tar: truncated extended header")
+            if data[start + size:start + padded].strip(b"\x00"):
+                raise ValueError("tar: nonzero padding in extended header")
+            blob = bytes(data[start:start + size])
+            if kind == b"L":
+                gnu_name = string(blob)
+                if not gnu_name:
+                    raise ValueError("tar: empty long name")
+            else:
+                records = pax(blob)
+                if kind == b"g":
+                    for key, value in records.items():
+                        if value:
+                            global_pax[key] = value
+                        else:
+                            global_pax.pop(key, None)
+                else:
+                    local_pax = records
+                    pending_local = True
+            pos = start + padded
+            continue
+
+        effective = dict(global_pax)
+        for key, value in local_pax.items():
+            if value:
+                effective[key] = value
+            else:
+                effective.pop(key, None)
+        local_pax = {}
+        pending_local = False
+
+        if kind not in (b"0", b"\x00", b"7", b"5"):
+            raise ValueError("tar: link, special, or unsupported member rejected")
+        if string(header[157:257]):
+            raise ValueError("tar: link metadata rejected")
+
+        name = string(header[:100])
+        if not is_gnu:
+            prefix = string(header[345:500])
+            if prefix:
+                name = prefix + "/" + name
+        if gnu_name is not None:
+            name = gnu_name
+            gnu_name = None
+        if "path" in effective:
+            name = effective["path"]
+
+        directory = kind == b"5"
+        clean = member_name(name, directory)
+        if "size" in effective:
+            size = int(effective["size"])
+        else:
+            size = octal(header[124:136], allow_empty=directory)
+        if directory and size:
+            raise ValueError("tar: directory contains data")
+        if size > MAX_MEMBER_BYTES:
+            raise ValueError(f"member exceeds size cap: {_scrub_user_path(clean)}")
+
+        count += 1
+        if count > MAX_ENTRIES:
+            raise ValueError(f"archive exceeds {MAX_ENTRIES} entries")
+        if clean in seen:
+            raise ValueError(f"tar: duplicate member rejected: {_scrub_user_path(clean)}")
+        seen[clean] = "dir" if directory else "file"
+
+        padded = (size + 511) // 512 * 512
+        if start + padded > len(data):
+            raise ValueError("tar: truncated member")
+        if data[start + size:start + padded].strip(b"\x00"):
+            raise ValueError("tar: nonzero padding after member")
+        if not directory:
+            total += size
+            if total > MAX_TOTAL_UNCOMPRESSED:
+                raise ValueError("archive total uncompressed size exceeds cap")
+            # Tar has no per-member compressed size; retain the existing tar listing convention.
+            entries.append({"name": clean, "size": size, "compressed_size": size})
+        pos = start + padded
+
+    for name in seen:
+        tick()
+        parent = posixpath.dirname(name)
+        while parent and parent != ".":
+            if seen.get(parent) == "file":
+                raise ValueError("tar: member is nested under a regular file")
+            parent = posixpath.dirname(parent)
+    return entries, total
+
+
+def list_archive_readonly(archive_path: str | Path) -> dict[str, Any]:
+    """List zip, tar, tar.gz, or tar.xz without extracting; use strict checks for compressed tar."""
+    _p, fobj = _open_regular_archive(archive_path)
+    with fobj:
+        magic = fobj.read(6)
+        compressed = magic[:2] == b"\x1f\x8b" or magic == _LISTING_XZ_MAGIC
+        filename = _p.name.lower()
+        if filename.endswith((".tar.gz", ".tgz")) and magic[:2] != b"\x1f\x8b":
+            raise ValueError("gzip: missing or truncated compressed archive header")
+        if filename.endswith((".tar.xz", ".txz")) and magic != _LISTING_XZ_MAGIC:
+            raise ValueError("xz: missing or truncated compressed archive header")
+        if compressed:
+            deadline = time.monotonic() + LISTING_MAX_SECONDS
+
+            def tick() -> None:
+                if time.monotonic() > deadline:
+                    raise ValueError("compressed tar listing exceeded time limit")
+
+            fobj.seek(0)
+            data = fobj.read(MAX_ARCHIVE_BYTES + 1)
+            if len(data) > MAX_ARCHIVE_BYTES:
+                raise ValueError(f"archive exceeds {MAX_ARCHIVE_BYTES} bytes")
+    if not compressed:
+        return inspect_archive_readonly(archive_path)
+
+    try:
+        expanded = _listing_decompress(data, tick)
+        del data
+        entries, total = _listing_tar(expanded, tick)
+        tick()
+    except MemoryError:
+        raise ValueError("compressed tar listing exceeds memory limit") from None
+    return {
+        "schema": SCHEMA_ID,
+        "schema_version": SCHEMA_VERSION,
+        "telemetry_enabled": False,
+        "format": "tar",
+        "entry_count": len(entries),
+        "total_uncompressed_bytes": total,
         "entries": entries,
     }
 
@@ -743,7 +1155,7 @@ def main(argv: list[str] | None = None) -> int:
         description="WCOS P7-18 clean-room read-only archive browser & scan-before-open hook.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
-    p_ls = sub.add_parser("inspect", help="Inspect .zip/.tar archive read-only with zip-slip/bomb checks.")
+    p_ls = sub.add_parser("inspect", help="Inspect .zip/.tar/.tar.gz/.tar.xz archive read-only with zip-slip/bomb checks.")
     p_ls.add_argument("archive", type=str)
 
     p_ex = sub.add_parser("extract", help="Extract one member and keep it only if the offline scan is clean.")
@@ -763,7 +1175,7 @@ def main(argv: list[str] | None = None) -> int:
         return _run_extract(args)
     if args.cmd == "inspect":
         try:
-            doc = inspect_archive_readonly(_parse_cli_path(args.archive))
+            doc = list_archive_readonly(_parse_cli_path(args.archive))
         except (OSError, ValueError, zipfile.BadZipFile, tarfile.TarError, EOFError, zlib.error, lzma.LZMAError) as exc:
             print(f"archive-scan-hook: {_scrub_user_path(exc)}", file=sys.stderr)
             return 2

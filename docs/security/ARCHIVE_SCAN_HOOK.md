@@ -1,7 +1,7 @@
 # Archive Scan-Before-Open Hook
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 
-`security/scanner-proto/archive_scan_hook.py` lists `.zip` and `.tar` archives and extracts one member for opening only after an offline scan. It makes no network requests and sends no telemetry.
+`security/scanner-proto/archive_scan_hook.py` lists `.zip`, `.tar`, `.tar.gz`, and `.tar.xz` archives and extracts one member for opening only after an offline scan. It makes no network requests and sends no telemetry.
 
 ## Listing an archive
 
@@ -10,6 +10,30 @@ python3 -B security/scanner-proto/archive_scan_hook.py inspect archive.zip
 ```
 
 The JSON response uses schema `wcos-archive-hook-v1`. Each entry in `entries` has the member `name`, `size`, and `compressed_size`. Listing does not extract files.
+
+### Listing compressed tar archives
+
+```sh
+python3 -B security/scanner-proto/archive_scan_hook.py inspect archive.tar.gz
+python3 -B security/scanner-proto/archive_scan_hook.py inspect archive.tar.xz
+```
+
+The `inspect` command and the library function `list_archive_readonly(archive_path)` decompress gzip and xz tar archives in memory and return the same JSON listing as for plain tar archives. The response keeps `format` set to `"tar"`. Only regular files are included in `entries`; directories are checked but omitted. Tar has no compressed size for individual members, so each member's `compressed_size` equals its `size`. Listing is not a malware scan.
+
+Compression is detected from the file contents. Files named `.tar.gz` or `.tgz` must contain gzip data, and files named `.tar.xz` or `.txz` must contain xz data. Other archives passed to `list_archive_readonly()` use the existing `inspect_archive_readonly()` behavior.
+
+The compressed listing supports POSIX ustar and pax archives, and GNU tar archives with long file names. It also supports concatenated compressed streams and valid xz stream padding. It rejects absolute paths, drive prefixes, `..` components, backslashes, control characters, duplicate names, and files used as parent directories. Symbolic links, hard links, devices, FIFOs, sparse files, and other unsupported member types are rejected. The whole compressed stream is checked, including checksums, and corrupt or truncated data, unexpected trailing data, and compressed data that does not contain a tar archive are rejected. If any check fails, no partial listing is returned: the library raises an error, and `inspect` exits with status `2`, writes nothing to standard output, and describes the error on standard error.
+
+Limits for this listing:
+
+- The input file can be at most 512 MiB.
+- The entire decompressed stream, including tar headers and padding, can be at most 512 MiB. Each member can be at most 128 MiB.
+- The decompressed stream and the estimated decoder memory together can use at most 64 MiB, which further limits the size of archives that can be listed. xz archives created with preset 9 exceed this memory limit.
+- Above 8 MiB of decompressed data, the expansion ratio can be at most 100:1. Smaller streams are exempt from the ratio check because ordinary small tar archives contain a large proportion of compressible padding.
+- An archive can contain at most 4,096 entries, including directories, and at most 4,096 compressed streams. Tar headers and extended metadata can total at most 16 MiB, and each member name can be at most 1,024 bytes.
+- Listing has a time limit of 60 seconds.
+
+This change applies only to listing. The `extract` command, the existing `inspect_archive_readonly()` function used by extraction, and the guest image are unchanged.
 
 ## Extracting a member
 
