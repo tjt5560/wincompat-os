@@ -205,7 +205,7 @@ class TestLaunchScanStandinsAndPeloaderFixtures(unittest.TestCase):
         self.assertIn("__attribute__((ms_abi))", impl)
         self.assertIn("g_exit_code = 3;", impl)
         exports = re.findall(r'\{"([^"]+\.dll)",\s*"([^"]+)",', impl)
-        self.assertEqual(len(exports), 346, f"unexpected export count: {exports}")
+        self.assertEqual(len(exports), 352, f"unexpected export count: {exports}")
         self.assertEqual(len(set(exports)), len(exports), f"duplicate export entries: {exports}")
         export_pairs = set(exports)
         for needed in (
@@ -513,6 +513,12 @@ class TestLaunchScanStandinsAndPeloaderFixtures(unittest.TestCase):
             ("kernel32.dll", "WaitForMultipleObjects"),
             ("kernel32.dll", "CreateSemaphoreW"),
             ("kernel32.dll", "ReleaseSemaphore"),
+            ("msvcrt.dll", "_beginthreadex"),
+            ("kernel32.dll", "ResumeThread"),
+            ("kernel32.dll", "OpenEventW"),
+            ("kernel32.dll", "GetProcessAffinityMask"),
+            ("kernel32.dll", "SetProcessAffinityMask"),
+            ("kernel32.dll", "SetThreadAffinityMask"),
         ):
             self.assertIn(needed, export_pairs)
         # `Beep` is deliberately absent so unimpl.c exercises the trap stub.

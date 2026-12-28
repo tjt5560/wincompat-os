@@ -330,7 +330,10 @@ int main(void)
     CHECK(SetEvent_(out) == 0 && GetLastError_() == 6);
     CHECK(WaitForSingleObject_(NULL, 0) == 0xFFFFFFFFu && GetLastError_() == 6);
     uint16_t named[] = {'e', 0};
-    CHECK(CreateEventW_(NULL, 1, 0, named) == NULL && GetLastError_() == 50);
+    HANDLE named_event = CreateEventW_(NULL, 1, 0, named);
+    CHECK(named_event != NULL && GetLastError_() == 0);
+    CHECK(WaitForSingleObject_(named_event, 0) == 258);
+    CHECK(CloseHandle_(named_event) == 1);
     CHECK(CloseHandle_(manual) == 1);
     CHECK(SetEvent_(manual) == 0 && GetLastError_() == 6);
     CHECK(WaitForSingleObject_(manual, 0) == 0xFFFFFFFFu && GetLastError_() == 6);

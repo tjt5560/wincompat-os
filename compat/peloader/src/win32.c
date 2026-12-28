@@ -26,6 +26,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sched.h>
+#include <pthread.h>
 #include <sys/statvfs.h>
 #include <sys/resource.h>
 #if defined(__x86_64__)
@@ -40,8 +41,114 @@ typedef void *HANDLE;
 static jmp_buf g_exit_jmp;
 static volatile sig_atomic_t g_in_run;
 static int g_exit_code;
-static DWORD g_last_error;
+static _Thread_local DWORD g_last_error;
 static const char *g_cmdline = "";
+
+/* Guest threads share one recursive lock around the compatibility APIs. */
+static pthread_mutex_t th_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t th_cond;
+static pthread_once_t th_once = PTHREAD_ONCE_INIT;
+static _Thread_local unsigned th_depth;
+static _Thread_local void *th_self;
+static int th_used, th_stopping, th_exit_pending;
+
+static void th_init_cond(void)
+{
+    pthread_condattr_t a;
+    pthread_condattr_init(&a);
+    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    pthread_cond_init(&th_cond, &a);
+    pthread_condattr_destroy(&a);
+}
+
+static void th_lock(void)
+{
+    if (!th_depth) pthread_mutex_lock(&th_mutex);
+    th_depth++;
+}
+
+static void th_unlock(void)
+{
+    if (th_depth && --th_depth == 0) pthread_mutex_unlock(&th_mutex);
+}
+
+static unsigned th_unlock_all(void)
+{
+    unsigned saved = th_depth;
+    if (saved) {
+        th_depth = 0;
+        pthread_mutex_unlock(&th_mutex);
+    }
+    return saved;
+}
+
+static void th_relock(unsigned saved)
+{
+    if (saved) {
+        pthread_mutex_lock(&th_mutex);
+        th_depth = saved;
+    }
+}
+
+static uint64_t th_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * UINT64_C(1000000000) + (uint64_t)t.tv_nsec;
+}
+
+/* Wait while holding the lock; the caller must hold it. */
+static void th_wait_ns(uint64_t ns)
+{
+    pthread_once(&th_once, th_init_cond);
+    if (ns > UINT64_C(50000000)) ns = UINT64_C(50000000);
+    uint64_t end = th_now() + ns;
+    struct timespec t = {(time_t)(end / UINT64_C(1000000000)), (long)(end % UINT64_C(1000000000))};
+    unsigned saved = th_depth;
+    th_depth = 0;
+    pthread_cond_timedwait(&th_cond, &th_mutex, &t);
+    th_depth = saved;
+}
+
+static void th_notify(void) { pthread_cond_broadcast(&th_cond); }
+
+static __attribute__((noreturn)) void th_finish(unsigned code);
+static void th_shutdown(void);
+
+static void th_checkpoint(void)
+{
+    if (th_self) {
+        if (th_stopping || th_exit_pending) th_finish(0);
+    } else if (th_exit_pending && g_in_run) {
+        longjmp(g_exit_jmp, 1);
+    }
+}
+
+static int th_guard_enter(void)
+{
+    th_lock();
+    th_checkpoint();
+    return 0;
+}
+
+static void th_guard_exit(int *unused)
+{
+    (void)unused;
+    th_unlock();
+}
+
+#define TH_GUARD int th_guard __attribute__((cleanup(th_guard_exit), unused)) = th_guard_enter()
+
+static __attribute__((noreturn)) void th_exit_run(void)
+{
+    if (th_self) {
+        if (!g_in_run) _exit(g_exit_code);
+        th_exit_pending = 1;
+        th_notify();
+        th_finish((unsigned)g_exit_code);
+    }
+    longjmp(g_exit_jmp, 1);
+}
 
 #define STD_INPUT_HANDLE ((DWORD)-10)
 #define STD_OUTPUT_HANDLE ((DWORD)-11)
@@ -112,6 +219,7 @@ static int handle_to_fd(HANDLE h)
 
 static WINAPI HANDLE k32_GetStdHandle(DWORD which)
 {
+    TH_GUARD;
     switch (which) {
     case STD_INPUT_HANDLE: return (HANDLE)0x10;
     case STD_OUTPUT_HANDLE: return (HANDLE)0x11;
@@ -124,6 +232,7 @@ static int wcos_file_write_fd(HANDLE h);
 
 static WINAPI BOOL k32_WriteFile(HANDLE h, const void *buf, DWORD n, DWORD *written, void *overlapped)
 {
+    TH_GUARD;
     int fd = handle_to_fd(h);
     int is_file = 0;
     if (fd < 0) {
@@ -152,25 +261,33 @@ static WINAPI BOOL k32_WriteFile(HANDLE h, const void *buf, DWORD n, DWORD *writ
 
 static WINAPI BOOL k32_WriteConsoleA(HANDLE h, const void *buf, DWORD n, DWORD *written, void *reserved)
 {
+    TH_GUARD;
     return k32_WriteFile(h, buf, n, written, reserved);
 }
 
 static void wcos_release_objects(void);
 static WINAPI __attribute__((noreturn)) void k32_ExitProcess(DWORD code)
 {
+    TH_GUARD;
     g_exit_code = (int)code;
-    if (g_in_run) longjmp(g_exit_jmp, 1);
+    if (g_in_run) th_exit_run();
     wcos_release_objects();
     _exit(g_exit_code);
 }
 
-static WINAPI DWORD k32_GetLastError(void) { return g_last_error; }
-static WINAPI void k32_SetLastError(DWORD e) { g_last_error = e; }
-static WINAPI int k32_lstrlenA(const char *s) { return s ? (int)strnlen(s, (size_t)INT_MAX) : 0; }
-static WINAPI const char *k32_GetCommandLineA(void) { return g_cmdline; }
-static WINAPI HANDLE k32_GetProcessHeap(void) { return (HANDLE)0x20; }
+static WINAPI DWORD k32_GetLastError(void) {
+    TH_GUARD; return g_last_error; }
+static WINAPI void k32_SetLastError(DWORD e) {
+    TH_GUARD; g_last_error = e; }
+static WINAPI int k32_lstrlenA(const char *s) {
+    TH_GUARD; return s ? (int)strnlen(s, (size_t)INT_MAX) : 0; }
+static WINAPI const char *k32_GetCommandLineA(void) {
+    TH_GUARD; return g_cmdline; }
+static WINAPI HANDLE k32_GetProcessHeap(void) {
+    TH_GUARD; return (HANDLE)0x20; }
 static WINAPI void *k32_HeapAlloc(HANDLE heap, DWORD flags, size_t n)
 {
+    TH_GUARD;
     (void)heap;
     if (n > WIN32_MAX_HEAP_ALLOC) {
         g_last_error = ERROR_NOT_ENOUGH_MEMORY;
@@ -180,15 +297,35 @@ static WINAPI void *k32_HeapAlloc(HANDLE heap, DWORD flags, size_t n)
     if (!p) g_last_error = ERROR_NOT_ENOUGH_MEMORY;
     return p;
 }
-static WINAPI BOOL k32_HeapFree(HANDLE heap, DWORD flags, void *p) { (void)heap; (void)flags; free(p); return 1; }
+static WINAPI BOOL k32_HeapFree(HANDLE heap, DWORD flags, void *p) {
+    TH_GUARD; (void)heap; (void)flags; free(p); return 1; }
 static WINAPI DWORD k32_GetTickCount(void)
 {
+    TH_GUARD;
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
     return (DWORD)(((uint64_t)ts.tv_sec * 1000ULL) + ((uint64_t)ts.tv_nsec / 1000000ULL));
 }
 static WINAPI void k32_Sleep(DWORD ms)
 {
+    TH_GUARD;
+    if (th_used) {
+        if (ms > WIN32_MAX_SLEEP_MS && ms != 0xFFFFFFFFu) ms = WIN32_MAX_SLEEP_MS;
+        uint64_t end = th_now() + (uint64_t)ms * UINT64_C(1000000);
+        if (!ms) {
+            unsigned saved = th_unlock_all();
+            sched_yield();
+            th_relock(saved);
+            th_checkpoint();
+            return;
+        }
+        for (;;) {
+            th_checkpoint();
+            uint64_t now = th_now();
+            if (ms != 0xFFFFFFFFu && now >= end) return;
+            th_wait_ns(ms == 0xFFFFFFFFu ? UINT64_C(50000000) : end - now);
+        }
+    }
     if (ms > WIN32_MAX_SLEEP_MS) ms = WIN32_MAX_SLEEP_MS;
     struct timespec req;
     req.tv_sec = (time_t)(ms / 1000u);
@@ -196,12 +333,16 @@ static WINAPI void k32_Sleep(DWORD ms)
     nanosleep(&req, NULL);
 }
 
-static WINAPI HANDLE k32_GetCurrentProcess(void) { return WIN32_CURRENT_PROCESS; }
-static WINAPI DWORD k32_GetCurrentProcessId(void) { return (DWORD)getpid(); }
-static WINAPI DWORD k32_GetCurrentThreadId(void) { return (DWORD)gettid(); }
+static WINAPI HANDLE k32_GetCurrentProcess(void) {
+    TH_GUARD; return WIN32_CURRENT_PROCESS; }
+static WINAPI DWORD k32_GetCurrentProcessId(void) {
+    TH_GUARD; return (DWORD)getpid(); }
+static WINAPI DWORD k32_GetCurrentThreadId(void) {
+    TH_GUARD; return (DWORD)gettid(); }
 
 static WINAPI BOOL k32_QueryPerformanceCounter(int64_t *out)
 {
+    TH_GUARD;
     if (!out) {
         g_last_error = ERROR_INVALID_PARAMETER;
         return 0;
@@ -217,6 +358,7 @@ static WINAPI BOOL k32_QueryPerformanceCounter(int64_t *out)
 
 static WINAPI BOOL k32_QueryPerformanceFrequency(int64_t *out)
 {
+    TH_GUARD;
     if (!out) {
         g_last_error = ERROR_INVALID_PARAMETER;
         return 0;
@@ -227,6 +369,7 @@ static WINAPI BOOL k32_QueryPerformanceFrequency(int64_t *out)
 
 static WINAPI void k32_GetSystemTimeAsFileTime(WCOS_FILETIME *ft)
 {
+    TH_GUARD;
     if (!ft) return;
     struct timespec ts;
     if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
@@ -244,6 +387,7 @@ static BOOL wcos_close_object(HANDLE h);
 
 static WINAPI BOOL k32_CloseHandle(HANDLE h)
 {
+    TH_GUARD;
     if (!h || h == WIN32_INVALID_HANDLE) {
         g_last_error = ERROR_INVALID_HANDLE;
         return 0;
@@ -254,6 +398,7 @@ static WINAPI BOOL k32_CloseHandle(HANDLE h)
 
 static WINAPI void k32_InitializeCriticalSection(WCOS_CRITICAL_SECTION *cs)
 {
+    TH_GUARD;
     if (!cs) return;
     memset(cs, 0, sizeof(*cs));
     cs->LockCount = -1;
@@ -261,7 +406,13 @@ static WINAPI void k32_InitializeCriticalSection(WCOS_CRITICAL_SECTION *cs)
 
 static WINAPI void k32_EnterCriticalSection(WCOS_CRITICAL_SECTION *cs)
 {
+    TH_GUARD;
     if (!cs) return;
+    HANDLE self = (HANDLE)(uintptr_t)k32_GetCurrentThreadId();
+    while (th_used && cs->RecursionCount > 0 && cs->OwningThread && cs->OwningThread != self) {
+        th_wait_ns(UINT64_C(50000000));
+        th_checkpoint();
+    }
     cs->LockCount++;
     cs->RecursionCount++;
     cs->OwningThread = (HANDLE)(uintptr_t)k32_GetCurrentThreadId();
@@ -269,22 +420,27 @@ static WINAPI void k32_EnterCriticalSection(WCOS_CRITICAL_SECTION *cs)
 
 static WINAPI void k32_LeaveCriticalSection(WCOS_CRITICAL_SECTION *cs)
 {
+    TH_GUARD;
     if (!cs) return;
     if (cs->RecursionCount > 0) cs->RecursionCount--;
     if (cs->LockCount > -1) cs->LockCount--;
     if (cs->RecursionCount == 0) cs->OwningThread = NULL;
+    if (th_used) th_notify();
 }
 
 static WINAPI void k32_DeleteCriticalSection(WCOS_CRITICAL_SECTION *cs)
 {
+    TH_GUARD;
     if (!cs) return;
     memset(cs, 0, sizeof(*cs));
 }
 
-static WINAPI BOOL k32_IsDebuggerPresent(void) { return 0; }
+static WINAPI BOOL k32_IsDebuggerPresent(void) {
+    TH_GUARD; return 0; }
 
 static WINAPI BOOL k32_IsProcessorFeaturePresent(DWORD feature)
 {
+    TH_GUARD;
     switch (feature) {
     case 2:  /* PF_COMPARE_EXCHANGE_DOUBLE */
     case 3:  /* PF_MMX_INSTRUCTIONS_AVAILABLE */
@@ -302,6 +458,7 @@ static WINAPI BOOL k32_IsProcessorFeaturePresent(DWORD feature)
 
 static WINAPI BOOL k32_TerminateProcess(HANDLE hProcess, DWORD uExitCode)
 {
+    TH_GUARD;
     if (hProcess == WIN32_CURRENT_PROCESS) {
         k32_ExitProcess(uExitCode);
     }
@@ -311,12 +468,14 @@ static WINAPI BOOL k32_TerminateProcess(HANDLE hProcess, DWORD uExitCode)
 
 static WINAPI HANDLE k32_LocalFree(HANDLE hMem)
 {
+    TH_GUARD;
     free(hMem);
     return NULL;
 }
 
 static WINAPI void *k32_SetUnhandledExceptionFilter(void *filter)
 {
+    TH_GUARD;
     void *prev = g_unhandled_exc_filter;
     g_unhandled_exc_filter = filter;
     return prev;
@@ -324,6 +483,7 @@ static WINAPI void *k32_SetUnhandledExceptionFilter(void *filter)
 
 static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
 {
+    TH_GUARD;
     if (!name) return WIN32_HMOD_SELF;
     if (strcasecmp(name, "kernel32.dll") == 0 || strcasecmp(name, "kernel32") == 0) return WIN32_HMOD_KERNEL32;
     if (strcasecmp(name, "user32.dll") == 0 || strcasecmp(name, "user32") == 0) return WIN32_HMOD_USER32;
@@ -358,6 +518,7 @@ static WINAPI HANDLE k32_GetModuleHandleA(const char *name)
 
 static WINAPI HANDLE k32_GetModuleHandleW(const uint16_t *wname)
 {
+    TH_GUARD;
     if (!wname) return WIN32_HMOD_SELF;
     char buf[64];
     size_t i = 0;
@@ -375,6 +536,7 @@ static WINAPI HANDLE k32_GetModuleHandleW(const uint16_t *wname)
 
 static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
 {
+    TH_GUARD;
     if (!procName || ((uintptr_t)procName >> 16) == 0) {
         g_last_error = ERROR_PROC_NOT_FOUND;
         return NULL;
@@ -419,6 +581,7 @@ static WINAPI void *k32_GetProcAddress(HANDLE hModule, const char *procName)
 static WINAPI int k32_MultiByteToWideChar(
     DWORD codePage, DWORD flags, const char *src, int cbMultiByte, uint16_t *dst, int cchWideChar)
 {
+    TH_GUARD;
     (void)codePage;
     if (!src || cbMultiByte == 0 || cchWideChar < 0 || (cchWideChar > 0 && !dst)) {
         g_last_error = ERROR_INVALID_PARAMETER;
@@ -514,6 +677,7 @@ static WINAPI int k32_WideCharToMultiByte(
     DWORD codePage, DWORD flags, const uint16_t *src, int cchWideChar,
     char *dst, int cbMultiByte, const char *defaultChar, BOOL *usedDefaultChar)
 {
+    TH_GUARD;
     (void)codePage;
     (void)flags;
     (void)defaultChar;
@@ -882,6 +1046,7 @@ static void win32_scrub_text(const char *src, char *dst, size_t dst_cap)
 /* user32!MessageBoxA has no display yet (Graphics M1): log it headlessly and return IDOK. */
 static WINAPI int u32_MessageBoxA(HANDLE hwnd, const char *text, const char *caption, unsigned type)
 {
+    TH_GUARD;
     (void)hwnd; (void)type;
     char safe_cap[257];
     char safe_txt[1025];
@@ -899,6 +1064,7 @@ static WINAPI int u32_MessageBoxA(HANDLE hwnd, const char *text, const char *cap
 #define WCOS_OBJ_EVENT 2
 #define WCOS_OBJ_MAPPING 3
 #define WCOS_OBJ_SEMAPHORE 4
+#define WCOS_OBJ_THREAD 5
 
 typedef struct ms_shared {
     struct ms_shared *next;
@@ -911,6 +1077,14 @@ typedef struct ms_shared {
     int named;
     size_t name_len;
     uint16_t name[260];
+    int ev_manual, ev_signaled;
+    struct ms_shared *th_next;
+    pthread_t th;
+    pid_t tid;
+    unsigned (WINAPI *th_start)(void *);
+    void *th_arg;
+    unsigned th_code;
+    int th_ready, th_suspended, th_done;
 } ms_shared;
 
 typedef struct {
@@ -946,6 +1120,8 @@ static void ms_drop(ms_shared *m);
 static void ms_release_all(void);
 static void wcos_release_objects(void)
 {
+    th_lock();
+    th_shutdown();
     for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++) {
         if (g_objects[i].kind == WCOS_OBJ_FILE && g_objects[i].fd >= 0) close(g_objects[i].fd);
         memset(&g_objects[i], 0, sizeof g_objects[i]);
@@ -961,6 +1137,7 @@ static void wcos_release_objects(void)
     crt_runtime_release();
     find_release_all();
     fs_restore_cwd();
+    th_unlock();
 }
 
 static void wcos_cleanup_at_exit(void)
@@ -1048,6 +1225,7 @@ static ssize_t wcos_write_fd(int fd, const void *buf, size_t n)
 
 static WINAPI uint16_t *k32_GetCommandLineW(void)
 {
+    TH_GUARD;
     if (g_cmdline_w && g_cmdline_w_src && strcmp(g_cmdline_w_src, g_cmdline) == 0)
         return g_cmdline_w;
     if (!wcos_register_cleanup()) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; return NULL; }
@@ -1089,6 +1267,7 @@ static int wcos_console_fd(HANDLE h, struct termios *t)
 
 static WINAPI BOOL k32_GetConsoleMode(HANDLE h, DWORD *mode)
 {
+    TH_GUARD;
     struct termios t;
     int fd = wcos_console_fd(h, &t);
     if (fd < 0) return 0;
@@ -1108,6 +1287,7 @@ static WINAPI BOOL k32_GetConsoleMode(HANDLE h, DWORD *mode)
 
 static WINAPI BOOL k32_WriteConsoleW(HANDLE h, const void *buffer, DWORD n, DWORD *written, void *reserved)
 {
+    TH_GUARD;
     if (written) *written = 0;
     struct termios t;
     int fd = wcos_console_fd(h, &t);
@@ -1226,6 +1406,7 @@ static int wcos_path_to_utf8(const uint16_t *w, char *out, size_t cap)
 static WINAPI HANDLE k32_CreateFileW(const uint16_t *name, DWORD access, DWORD share, void *security,
                                      DWORD disposition, DWORD flags, HANDLE template_file)
 {
+    TH_GUARD;
     char path[PATH_MAX];
     if (!wcos_path_to_utf8(name, path, sizeof path)) return WIN32_INVALID_HANDLE;
     if (security || template_file) { g_last_error = 50; return WIN32_INVALID_HANDLE; }
@@ -1327,6 +1508,7 @@ static WINAPI HANDLE k32_CreateFileW(const uint16_t *name, DWORD access, DWORD s
 
 static WINAPI BOOL k32_ReadFile(HANDLE h, void *buf, DWORD n, DWORD *got, void *overlapped)
 {
+    TH_GUARD;
     if (got) *got = 0;
     int fd = handle_to_fd(h);
     wcos_object *o = wcos_find_object(h);
@@ -1355,9 +1537,23 @@ static WINAPI BOOL k32_ReadFile(HANDLE h, void *buf, DWORD n, DWORD *got, void *
     return 1;
 }
 
+#define TH_EVENT_MODIFY 0x0002u
+#define TH_SYNCHRONIZE 0x00100000u
+#define TH_EVENT_ALL 0x001f0003u
+
+static HANDLE th_create_named_event(BOOL manual, BOOL initial, const uint16_t *name);
+static DWORD th_wait(DWORD count, const HANDLE *handles, BOOL all, DWORD ms, int multiple);
+
+static int th_event_allowed(const wcos_object *o, DWORD right)
+{
+    return o->kind != WCOS_OBJ_EVENT || !o->shared || (o->access & right) != 0;
+}
+
 static WINAPI HANDLE k32_CreateEventW(void *security, BOOL manual, BOOL initial, const uint16_t *name)
 {
-    if (security || name) { g_last_error = 50; return NULL; }
+    TH_GUARD;
+    if (security) { g_last_error = 50; return NULL; }
+    if (name) return th_create_named_event(manual, initial, name);
     wcos_object *o = wcos_free_object();
     if (!o) return NULL;
     memset(o, 0, sizeof *o);
@@ -1368,48 +1564,27 @@ static WINAPI HANDLE k32_CreateEventW(void *security, BOOL manual, BOOL initial,
     return wcos_publish_object(o);
 }
 
-static WINAPI BOOL k32_SetEvent(HANDLE h)
+static BOOL th_change_event(HANDLE h, int value)
 {
     wcos_object *o = wcos_find_object(h);
     if (!o || o->kind != WCOS_OBJ_EVENT) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
-    o->signaled = 1;
+    if (!th_event_allowed(o, TH_EVENT_MODIFY)) { g_last_error = 5; return 0; }
+    if (o->shared) o->shared->ev_signaled = value;
+    else o->signaled = value;
+    if (th_used) th_notify();
     return 1;
 }
 
-static WINAPI BOOL k32_ResetEvent(HANDLE h)
-{
-    wcos_object *o = wcos_find_object(h);
-    if (!o || o->kind != WCOS_OBJ_EVENT) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
-    o->signaled = 0;
-    return 1;
-}
+static WINAPI BOOL k32_SetEvent(HANDLE h) {
+    TH_GUARD; return th_change_event(h, 1); }
+static WINAPI BOOL k32_ResetEvent(HANDLE h) {
+    TH_GUARD; return th_change_event(h, 0); }
 
 static WINAPI DWORD k32_WaitForSingleObject(HANDLE h, DWORD ms)
 {
-    wcos_object *o = wcos_find_object(h);
-    if (!o) { g_last_error = ERROR_INVALID_HANDLE; return 0xFFFFFFFFu; }
-    if (o->kind == WCOS_OBJ_SEMAPHORE && o->shared->count > 0) {
-        o->shared->count--;
-        return 0;
-    }
-    if (o->kind != WCOS_OBJ_EVENT && o->kind != WCOS_OBJ_SEMAPHORE) { g_last_error = 50; return 0xFFFFFFFFu; }
-    if (o->kind == WCOS_OBJ_EVENT && o->signaled) {
-        if (!o->manual) o->signaled = 0;
-        return 0;
-    }
-    if (ms == 0) return 258; /* WAIT_TIMEOUT */
-    /* The diagnostic loader has no guest threads that could signal this event. */
-    if (ms == 0xFFFFFFFFu || ms > WIN32_MAX_SLEEP_MS) {
-        g_last_error = 50;
-        return 0xFFFFFFFFu;
-    }
-    struct timespec req = {(time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L};
-    while (nanosleep(&req, &req) < 0) {
-        if (errno != EINTR) { g_last_error = wcos_errno(errno); return 0xFFFFFFFFu; }
-    }
-    return 258;
+    TH_GUARD;
+    return th_wait(1, &h, 0, ms, 0);
 }
-
 
 static int wcos_file_write_fd(HANDLE h)
 {
@@ -1445,6 +1620,7 @@ static int shl_drive(const uint16_t *p)
 
 static WINAPI char *shl_PathFindFileNameA(const char *path)
 {
+    TH_GUARD;
     if (!path) return NULL;
     const char *name = path;
     if (path[0] && path[1] == ':' &&
@@ -1457,6 +1633,7 @@ static WINAPI char *shl_PathFindFileNameA(const char *path)
 
 static WINAPI char *shl_PathFindExtensionA(const char *path)
 {
+    TH_GUARD;
     if (!path) return NULL;
     const char *name = shl_PathFindFileNameA(path);
     const char *ext = NULL;
@@ -1468,6 +1645,7 @@ static WINAPI char *shl_PathFindExtensionA(const char *path)
 
 static WINAPI BOOL shl_PathIsRelativeW(const uint16_t *path)
 {
+    TH_GUARD;
     if (!path) return 1;
     return !(shl_sep(path[0]) || shl_drive(path));
 }
@@ -1482,6 +1660,7 @@ static uint16_t shl_fold(uint16_t c)
 /* Recognizes UNC paths; the diagnostic loader has no mapped network drives. */
 static WINAPI BOOL shl_PathIsNetworkPathW(const uint16_t *path)
 {
+    TH_GUARD;
     if (!path || path[0] != '\\' || path[1] != '\\' || !path[2] || path[2] == '\\') return 0;
     if ((path[2] == '?' || path[2] == '.') && path[3] == '\\') {
         if (path[2] == '?' && shl_fold(path[4]) == 'u' && path[4] &&
@@ -1495,6 +1674,7 @@ static WINAPI BOOL shl_PathIsNetworkPathW(const uint16_t *path)
 
 static WINAPI BOOL shl_PathAppendW(uint16_t *path, const uint16_t *more)
 {
+    TH_GUARD;
     if (!path || !more) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
     size_t a = 0, b = 0;
     while (a < SHL_MAX_PATH && path[a]) a++;
@@ -1568,6 +1748,7 @@ static WINAPI BOOL shl_PathAppendW(uint16_t *path, const uint16_t *more)
 
 static WINAPI BOOL shl_PathFileExistsW(const uint16_t *path)
 {
+    TH_GUARD;
     char host[PATH_MAX];
     if (!wcos_path_to_utf8(path, host, sizeof host)) return 0;
     struct stat st;
@@ -1594,6 +1775,7 @@ static int shl_wild(const uint16_t *file, const uint16_t *pat, size_t plen)
 
 static WINAPI BOOL shl_PathMatchSpecW(const uint16_t *file, const uint16_t *spec)
 {
+    TH_GUARD;
     if (!file || !spec) return 0;
     const uint16_t *p = spec;
     for (;;) {
@@ -1837,17 +2019,20 @@ static uint16_t *shl_search(const uint16_t *s, const uint16_t *needle, int ignor
 
 static WINAPI uint16_t *shl_StrStrW(const uint16_t *s, const uint16_t *needle)
 {
+    TH_GUARD;
     return shl_search(s, needle, 0);
 }
 
 static WINAPI uint16_t *shl_StrStrIW(const uint16_t *s, const uint16_t *needle)
 {
+    TH_GUARD;
     return shl_search(s, needle, 1);
 }
 
 /* last, when non-NULL, is the latest position at which a match may start. */
 static WINAPI uint16_t *shl_StrRStrIW(const uint16_t *s, const uint16_t *last, const uint16_t *needle)
 {
+    TH_GUARD;
     if (!s || !needle || !*needle) return NULL;
     const uint16_t *found = NULL;
     for (; *s; s++) {
@@ -2158,6 +2343,7 @@ static bc_object *bc_alloc(int kind)
 static WINAPI BC_STATUS bc_BCryptOpenAlgorithmProvider(HANDLE *out, const uint16_t *alg,
                                                        const uint16_t *impl, DWORD flags)
 {
+    TH_GUARD;
     if (!out) return BC_INVALID_PARAMETER;
     *out=NULL;
     if (!alg) return BC_INVALID_PARAMETER;
@@ -2176,6 +2362,7 @@ static WINAPI BC_STATUS bc_BCryptOpenAlgorithmProvider(HANDLE *out, const uint16
 
 static WINAPI BC_STATUS bc_BCryptCloseAlgorithmProvider(HANDLE h, DWORD flags)
 {
+    TH_GUARD;
     bc_object *o=bc_find(h,BC_PROVIDER);
     if (!o) return BC_INVALID_HANDLE;
     if (flags) return BC_INVALID_PARAMETER;
@@ -2193,6 +2380,7 @@ static void bc_hash_reset(bc_object *o)
 static WINAPI BC_STATUS bc_BCryptCreateHash(HANDLE alg, HANDLE *out, uint8_t *object, DWORD object_len,
                                             uint8_t *secret, DWORD secret_len, DWORD flags)
 {
+    TH_GUARD;
     if (!out) return BC_INVALID_PARAMETER;
     *out=NULL;
     bc_object *p=bc_find(alg,BC_PROVIDER);
@@ -2228,6 +2416,7 @@ static WINAPI BC_STATUS bc_BCryptCreateHash(HANDLE alg, HANDLE *out, uint8_t *ob
 
 static WINAPI BC_STATUS bc_BCryptHashData(HANDLE h, uint8_t *input, DWORD len, DWORD flags)
 {
+    TH_GUARD;
     bc_object *o=bc_find(h,BC_HASH);
     if (!o || o->finished) return BC_INVALID_HANDLE;
     if (flags) return BC_INVALID_PARAMETER;
@@ -2238,6 +2427,7 @@ static WINAPI BC_STATUS bc_BCryptHashData(HANDLE h, uint8_t *input, DWORD len, D
 
 static WINAPI BC_STATUS bc_BCryptFinishHash(HANDLE h, uint8_t *out, DWORD len, DWORD flags)
 {
+    TH_GUARD;
     bc_object *o=bc_find(h,BC_HASH);
     if (!o || o->finished) return BC_INVALID_HANDLE;
     if (flags || !out || len!=bc_algs[o->alg].digest) return BC_INVALID_PARAMETER;
@@ -2265,6 +2455,7 @@ static WINAPI BC_STATUS bc_BCryptFinishHash(HANDLE h, uint8_t *out, DWORD len, D
 
 static WINAPI BC_STATUS bc_BCryptDestroyHash(HANDLE h)
 {
+    TH_GUARD;
     bc_object *o=bc_find(h,BC_HASH);
     if (!o) return BC_INVALID_HANDLE;
     bc_wipe(o,sizeof *o);
@@ -2274,6 +2465,7 @@ static WINAPI BC_STATUS bc_BCryptDestroyHash(HANDLE h)
 static WINAPI BC_STATUS bc_BCryptGetProperty(HANDLE h, const uint16_t *prop, uint8_t *out,
                                              DWORD len, DWORD *result, DWORD flags)
 {
+    TH_GUARD;
     if (result) *result=0;
     bc_object *o=bc_find(h,0);
     if (!o) return BC_INVALID_HANDLE;
@@ -2383,6 +2575,7 @@ typedef struct {
 
 static WINAPI HANDLE gd_CreateCompatibleDC(HANDLE h)
 {
+    TH_GUARD;
     if (h && !gd_find(h, GD_DC)) { g_last_error = ERROR_INVALID_HANDLE; return NULL; }
     gd_object *dc = gd_alloc(GD_DC);
     return dc ? (HANDLE)dc->id : NULL;
@@ -2391,6 +2584,7 @@ static WINAPI HANDLE gd_CreateCompatibleDC(HANDLE h)
 static WINAPI HANDLE gd_CreateDIBSection(HANDLE h, const gd_bitmap_header *info, unsigned usage,
                                          void **bits, HANDLE section, DWORD offset)
 {
+    TH_GUARD;
     if (bits) *bits = NULL;
     if (h && !gd_find(h, GD_DC)) { g_last_error = ERROR_INVALID_HANDLE; return NULL; }
     if (!info || !bits) { g_last_error = ERROR_INVALID_PARAMETER; return NULL; }
@@ -2432,6 +2626,7 @@ static WINAPI HANDLE gd_CreateDIBSection(HANDLE h, const gd_bitmap_header *info,
 
 static WINAPI HANDLE gd_SelectObject(HANDLE hdc, HANDLE object)
 {
+    TH_GUARD;
     gd_object *dc = gd_find(hdc, GD_DC);
     if (!dc) { g_last_error = ERROR_INVALID_HANDLE; return NULL; }
     uintptr_t next = 0;
@@ -2454,6 +2649,7 @@ static WINAPI HANDLE gd_SelectObject(HANDLE hdc, HANDLE object)
 
 static WINAPI BOOL gd_DeleteDC(HANDLE hdc)
 {
+    TH_GUARD;
     gd_object *dc = gd_find(hdc, GD_DC);
     if (!dc) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
     memset(dc, 0, sizeof *dc);
@@ -2462,6 +2658,7 @@ static WINAPI BOOL gd_DeleteDC(HANDLE hdc)
 
 static WINAPI BOOL gd_DeleteObject(HANDLE object)
 {
+    TH_GUARD;
     if (object == GD_DEFAULT_BITMAP) return 1;
     gd_object *b = gd_find(object, GD_BITMAP);
     if (!b) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
@@ -2498,6 +2695,7 @@ static uint16_t gd_channel(const gd_vertex *v, int c)
 static WINAPI BOOL mi_GradientFill(HANDLE hdc, gd_vertex *vertices, DWORD nvertex,
                                    void *mesh, DWORD nmesh, DWORD mode)
 {
+    TH_GUARD;
     gd_object *dst = gd_surface(hdc);
     if (!dst) return 0;
     if (!vertices || !mesh || !nvertex || !nmesh || mode > 2) {
@@ -2581,6 +2779,7 @@ static WINAPI BOOL mi_AlphaBlend(HANDLE hdc_dst, int xdst, int ydst, int wdst, i
                                  HANDLE hdc_src, int xsrc, int ysrc, int wsrc, int hsrc,
                                  gd_blend blend)
 {
+    TH_GUARD;
     gd_object *dst = gd_surface(hdc_dst);
     if (!dst) return 0;
     gd_object *src = gd_surface(hdc_src);
@@ -2860,6 +3059,7 @@ static reg_value *reg_find_value(reg_key *k, const uint16_t *name)
 static WINAPI int32_t shl_SHSetValueW(HANDLE h, const uint16_t *sub, const uint16_t *name,
                                       DWORD type, const void *data, DWORD size)
 {
+    TH_GUARD;
     if (!data && size) return ERROR_INVALID_PARAMETER;
     if (!name) name = reg_empty;
     size_t nlen = 0;
@@ -2917,6 +3117,7 @@ static WINAPI int32_t shl_SHSetValueW(HANDLE h, const uint16_t *sub, const uint1
 static WINAPI int32_t shl_SHGetValueW(HANDLE h, const uint16_t *sub, const uint16_t *name,
                                       DWORD *type, void *data, DWORD *size)
 {
+    TH_GUARD;
     if (data && !size) return ERROR_INVALID_PARAMETER;
     reg_key *k = NULL;
     int32_t rc = reg_find(h, sub, 0, &k, NULL);
@@ -2934,6 +3135,7 @@ static WINAPI int32_t shl_SHGetValueW(HANDLE h, const uint16_t *sub, const uint1
 
 static WINAPI int32_t shl_SHDeleteValueW(HANDLE h, const uint16_t *sub, const uint16_t *name)
 {
+    TH_GUARD;
     reg_key *k = NULL;
     int32_t rc = reg_find(h, sub, 0, &k, NULL);
     if (rc) return rc;
@@ -2949,6 +3151,7 @@ static WINAPI int32_t shl_SHDeleteValueW(HANDLE h, const uint16_t *sub, const ui
 
 static WINAPI int32_t shl_SHDeleteKeyW(HANDLE h, const uint16_t *sub)
 {
+    TH_GUARD;
     DWORD id;
     int32_t rc = reg_root_id(h, &id);
     if (rc) return rc;
@@ -3008,6 +3211,7 @@ static size_t url_server_end(const uint16_t *s, size_t len)
 
 static WINAPI int32_t shl_UrlEscapeW(const uint16_t *url, uint16_t *escaped, DWORD *count, DWORD flags)
 {
+    TH_GUARD;
     if (!url || !count) return URL_E_POINTER;
     const DWORD known = URL_PERCENT | URL_SEGMENT | URL_UTF8 | URL_COMPONENT | URL_KEEP_EXTRA | URL_SPACES;
     if (flags & ~known) return URL_E_INVALIDARG;
@@ -3114,6 +3318,7 @@ static WINAPI int32_t shl_UrlEscapeW(const uint16_t *url, uint16_t *escaped, DWO
 static WINAPI HANDLE net_InternetOpenW(const uint16_t *agent, DWORD access, const uint16_t *proxy,
                                        const uint16_t *bypass, DWORD flags)
 {
+    TH_GUARD;
     (void)agent; (void)access; (void)proxy; (void)bypass; (void)flags;
     g_last_error = WINET_DISCONNECTED;
     return NULL;
@@ -3122,6 +3327,7 @@ static WINAPI HANDLE net_InternetConnectW(HANDLE h, const uint16_t *server, uint
                                           const uint16_t *user, const uint16_t *password,
                                           DWORD service, DWORD flags, uintptr_t context)
 {
+    TH_GUARD;
     (void)h; (void)server; (void)port; (void)user; (void)password; (void)service; (void)flags; (void)context;
     g_last_error = WINET_DISCONNECTED;
     return NULL;
@@ -3130,6 +3336,7 @@ static WINAPI HANDLE net_HttpOpenRequestW(HANDLE h, const uint16_t *verb, const 
                                           const uint16_t *version, const uint16_t *referrer,
                                           const uint16_t **accept, DWORD flags, uintptr_t context)
 {
+    TH_GUARD;
     (void)h; (void)verb; (void)object; (void)version; (void)referrer; (void)accept; (void)flags; (void)context;
     g_last_error = WINET_DISCONNECTED;
     return NULL;
@@ -3137,6 +3344,7 @@ static WINAPI HANDLE net_HttpOpenRequestW(HANDLE h, const uint16_t *verb, const 
 static WINAPI BOOL net_HttpSendRequestA(HANDLE h, const char *headers, DWORD headers_len,
                                         void *optional, DWORD optional_len)
 {
+    TH_GUARD;
     (void)h; (void)headers; (void)headers_len; (void)optional; (void)optional_len;
     g_last_error = WINET_DISCONNECTED;
     return 0;
@@ -3144,12 +3352,14 @@ static WINAPI BOOL net_HttpSendRequestA(HANDLE h, const char *headers, DWORD hea
 static WINAPI HANDLE net_InternetOpenUrlW(HANDLE h, const uint16_t *url, const uint16_t *headers,
                                           DWORD headers_len, DWORD flags, uintptr_t context)
 {
+    TH_GUARD;
     (void)h; (void)url; (void)headers; (void)headers_len; (void)flags; (void)context;
     g_last_error = WINET_DISCONNECTED;
     return NULL;
 }
 static WINAPI BOOL net_InternetReadFile(HANDLE h, void *buffer, DWORD size, DWORD *read_bytes)
 {
+    TH_GUARD;
     (void)h; (void)buffer; (void)size;
     if (read_bytes) *read_bytes = 0;
     g_last_error = WINET_DISCONNECTED;
@@ -3157,24 +3367,28 @@ static WINAPI BOOL net_InternetReadFile(HANDLE h, void *buffer, DWORD size, DWOR
 }
 static WINAPI BOOL net_HttpQueryInfoW(HANDLE h, DWORD level, void *buffer, DWORD *buffer_len, DWORD *index)
 {
+    TH_GUARD;
     (void)h; (void)level; (void)buffer; (void)buffer_len; (void)index;
     g_last_error = WINET_DISCONNECTED;
     return 0;
 }
 static WINAPI BOOL net_InternetSetOptionW(HANDLE h, DWORD option, void *buffer, DWORD buffer_len)
 {
+    TH_GUARD;
     (void)h; (void)option; (void)buffer; (void)buffer_len;
     g_last_error = WINET_DISCONNECTED;
     return 0;
 }
 static WINAPI BOOL net_InternetGetLastResponseInfoA(DWORD *error, char *buffer, DWORD *buffer_len)
 {
+    TH_GUARD;
     (void)error; (void)buffer; (void)buffer_len;
     g_last_error = WINET_DISCONNECTED;
     return 0;
 }
 static WINAPI BOOL net_InternetCloseHandle(HANDLE h)
 {
+    TH_GUARD;
     (void)h;
     g_last_error = WINET_DISCONNECTED;
     return 0;
@@ -3302,6 +3516,7 @@ static void oa_release_all(void)
 
 static WINAPI uint16_t *oa_SysAllocString(const uint16_t *s)
 {
+    TH_GUARD;
     if (!s) return NULL;
     size_t n = 0;
     while (n <= OA_MAX_STRING_BYTES / 2U && s[n]) n++;
@@ -3310,6 +3525,7 @@ static WINAPI uint16_t *oa_SysAllocString(const uint16_t *s)
 
 static WINAPI void oa_SysFreeString(uint16_t *s)
 {
+    TH_GUARD;
     if (!s) return;
     int i = oa_find(s);
     if (i < 0) {
@@ -3350,6 +3566,7 @@ static int32_t oa_validate(const oa_variant *v)
 
 static WINAPI void oa_VariantInit(oa_variant *v)
 {
+    TH_GUARD;
     if (!v) {
         g_last_error = ERROR_INVALID_PARAMETER;
         return;
@@ -3359,6 +3576,7 @@ static WINAPI void oa_VariantInit(oa_variant *v)
 
 static WINAPI int32_t oa_VariantClear(oa_variant *v)
 {
+    TH_GUARD;
     if (!v) return OA_E_INVALIDARG;
     int32_t hr = oa_validate(v);
     if (hr) return hr;
@@ -3586,6 +3804,7 @@ static int32_t oa_write_string(oa_variant *out, const uint16_t *s, size_t chars)
 
 static WINAPI int32_t oa_VariantChangeType(oa_variant *dest, const oa_variant *src, uint16_t flags, uint16_t vt)
 {
+    TH_GUARD;
     if (!dest || !src) return OA_E_INVALIDARG;
     if (flags & (uint16_t)~0x0017U) return OA_E_INVALIDARG;
     if (!oa_supported(vt)) return OA_E_BADVARTYPE;
@@ -3658,6 +3877,7 @@ static WINAPI int32_t oa_VariantChangeType(oa_variant *dest, const oa_variant *s
 /* Unavailable dialogs, user profiles, power information, virtual disks and network drives. */
 static WINAPI BOOL fc_ChooseColorW(void *color)
 {
+    TH_GUARD;
     (void)color;
     g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
     return 0;
@@ -3665,6 +3885,7 @@ static WINAPI BOOL fc_ChooseColorW(void *color)
 
 static WINAPI BOOL fc_GetSaveFileNameW(void *file)
 {
+    TH_GUARD;
     (void)file;
     g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
     return 0;
@@ -3672,6 +3893,7 @@ static WINAPI BOOL fc_GetSaveFileNameW(void *file)
 
 static WINAPI BOOL fc_GetOpenFileNameW(void *file)
 {
+    TH_GUARD;
     (void)file;
     g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
     return 0;
@@ -3679,6 +3901,7 @@ static WINAPI BOOL fc_GetOpenFileNameW(void *file)
 
 static WINAPI BOOL fc_GetUserProfileDirectoryW(HANDLE token, uint16_t *dir, DWORD *size)
 {
+    TH_GUARD;
     (void)token; (void)dir; (void)size;
     g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
     return 0;
@@ -3686,6 +3909,7 @@ static WINAPI BOOL fc_GetUserProfileDirectoryW(HANDLE token, uint16_t *dir, DWOR
 
 static WINAPI int32_t fc_CallNtPowerInformation(int32_t level, void *input, DWORD input_len, void *output, DWORD output_len)
 {
+    TH_GUARD;
     (void)level; (void)input; (void)input_len; (void)output; (void)output_len;
     g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
     return (int32_t)0xC00000BBU; /* STATUS_NOT_SUPPORTED */
@@ -3693,6 +3917,7 @@ static WINAPI int32_t fc_CallNtPowerInformation(int32_t level, void *input, DWOR
 
 static WINAPI DWORD fc_OpenVirtualDisk(void *storage, const uint16_t *path, DWORD access, DWORD flags, void *params, HANDLE *handle)
 {
+    TH_GUARD;
     (void)storage; (void)path; (void)access; (void)flags; (void)params;
     g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
     if (handle) *handle = NULL;
@@ -3701,6 +3926,7 @@ static WINAPI DWORD fc_OpenVirtualDisk(void *storage, const uint16_t *path, DWOR
 
 static WINAPI DWORD fc_CompactVirtualDisk(HANDLE handle, DWORD flags, void *params, void *overlapped)
 {
+    TH_GUARD;
     (void)handle; (void)flags; (void)params; (void)overlapped;
     g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
     return 50U;
@@ -3708,6 +3934,7 @@ static WINAPI DWORD fc_CompactVirtualDisk(HANDLE handle, DWORD flags, void *para
 
 static WINAPI DWORD fc_WNetAddConnection2W(void *resource, const uint16_t *password, const uint16_t *user, DWORD flags)
 {
+    TH_GUARD;
     (void)resource; (void)password; (void)user; (void)flags;
     g_last_error = 50U; /* ERROR_NOT_SUPPORTED */
     return 50U;
@@ -3719,6 +3946,7 @@ static WINAPI DWORD fc_WNetAddConnection2W(void *resource, const uint16_t *passw
 
 static WINAPI int32_t fc_QISearch(void *object, const void *table, const void *iid, void **out)
 {
+    TH_GUARD;
     (void)object; (void)table; (void)iid;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -3727,6 +3955,7 @@ static WINAPI int32_t fc_QISearch(void *object, const void *table, const void *i
 
 static WINAPI int32_t fc_CoInternetGetSession(DWORD mode, void **out, DWORD reserved)
 {
+    TH_GUARD;
     (void)mode; (void)reserved;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -3735,6 +3964,7 @@ static WINAPI int32_t fc_CoInternetGetSession(DWORD mode, void **out, DWORD rese
 
 static WINAPI int32_t fc_UiaRaiseStructureChangedEvent(void *provider, int32_t type, int32_t *runtime_id, int32_t length)
 {
+    TH_GUARD;
     (void)provider; (void)type; (void)runtime_id; (void)length;
     g_last_error = 50U;
     return FC_E_NOTIMPL;
@@ -3742,6 +3972,7 @@ static WINAPI int32_t fc_UiaRaiseStructureChangedEvent(void *provider, int32_t t
 
 static WINAPI int32_t fc_UiaGetReservedNotSupportedValue(void **out)
 {
+    TH_GUARD;
     if (out) *out = NULL;
     g_last_error = 50U;
     return FC_E_NOTIMPL;
@@ -3749,6 +3980,7 @@ static WINAPI int32_t fc_UiaGetReservedNotSupportedValue(void **out)
 
 static WINAPI int32_t fc_UiaRaiseAutomationEvent(void *provider, int32_t event)
 {
+    TH_GUARD;
     (void)provider; (void)event;
     g_last_error = 50U;
     return FC_E_NOTIMPL;
@@ -3756,6 +3988,7 @@ static WINAPI int32_t fc_UiaRaiseAutomationEvent(void *provider, int32_t event)
 
 static WINAPI intptr_t fc_UiaReturnRawElementProvider(HANDLE hwnd, uintptr_t wparam, intptr_t lparam, void *element)
 {
+    TH_GUARD;
     (void)hwnd; (void)wparam; (void)lparam; (void)element;
     g_last_error = 50U;
     return 0; /* No provider is exposed to the client. */
@@ -3763,6 +3996,7 @@ static WINAPI intptr_t fc_UiaReturnRawElementProvider(HANDLE hwnd, uintptr_t wpa
 
 static WINAPI int32_t fc_UiaHostProviderFromHwnd(HANDLE hwnd, void **out)
 {
+    TH_GUARD;
     (void)hwnd;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -3774,6 +4008,7 @@ static WINAPI int32_t fc_UiaHostProviderFromHwnd(HANDLE hwnd, void **out)
 
 static WINAPI int32_t fc_GdiplusStartup(uintptr_t *token, const void *input, void **output)
 {
+    TH_GUARD;
     (void)input;
     if (token) *token = 0;
     if (output) {
@@ -3786,12 +4021,14 @@ static WINAPI int32_t fc_GdiplusStartup(uintptr_t *token, const void *input, voi
 
 static WINAPI void fc_GdiplusShutdown(uintptr_t token)
 {
+    TH_GUARD;
     (void)token;
     g_last_error = 50U;
 }
 
 static WINAPI void *fc_GdipAlloc(size_t size)
 {
+    TH_GUARD;
     (void)size;
     g_last_error = 50U;
     return NULL;
@@ -3799,12 +4036,14 @@ static WINAPI void *fc_GdipAlloc(size_t size)
 
 static WINAPI void fc_GdipFree(void *ptr)
 {
+    TH_GUARD;
     (void)ptr;
     g_last_error = 50U;
 }
 
 static WINAPI int32_t fc_GdipDeleteBrush(void *object)
 {
+    TH_GUARD;
     (void)object;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -3812,6 +4051,7 @@ static WINAPI int32_t fc_GdipDeleteBrush(void *object)
 
 static WINAPI int32_t fc_GdipDeleteFont(void *object)
 {
+    TH_GUARD;
     (void)object;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -3819,6 +4059,7 @@ static WINAPI int32_t fc_GdipDeleteFont(void *object)
 
 static WINAPI int32_t fc_GdipDeleteFontFamily(void *object)
 {
+    TH_GUARD;
     (void)object;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -3826,6 +4067,7 @@ static WINAPI int32_t fc_GdipDeleteFontFamily(void *object)
 
 static WINAPI int32_t fc_GdipDeleteGraphics(void *object)
 {
+    TH_GUARD;
     (void)object;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -3833,6 +4075,7 @@ static WINAPI int32_t fc_GdipDeleteGraphics(void *object)
 
 static WINAPI int32_t fc_GdipDeleteMatrix(void *object)
 {
+    TH_GUARD;
     (void)object;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -3840,6 +4083,7 @@ static WINAPI int32_t fc_GdipDeleteMatrix(void *object)
 
 static WINAPI int32_t fc_GdipDeletePath(void *object)
 {
+    TH_GUARD;
     (void)object;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -3847,6 +4091,7 @@ static WINAPI int32_t fc_GdipDeletePath(void *object)
 
 static WINAPI int32_t fc_GdipDeletePen(void *object)
 {
+    TH_GUARD;
     (void)object;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -3854,6 +4099,7 @@ static WINAPI int32_t fc_GdipDeletePen(void *object)
 
 static WINAPI int32_t fc_GdipDeleteRegion(void *object)
 {
+    TH_GUARD;
     (void)object;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -3861,6 +4107,7 @@ static WINAPI int32_t fc_GdipDeleteRegion(void *object)
 
 static WINAPI int32_t fc_GdipDeleteStringFormat(void *object)
 {
+    TH_GUARD;
     (void)object;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -3868,6 +4115,7 @@ static WINAPI int32_t fc_GdipDeleteStringFormat(void *object)
 
 static WINAPI int32_t fc_GdipDisposeImage(void *object)
 {
+    TH_GUARD;
     (void)object;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -3875,6 +4123,7 @@ static WINAPI int32_t fc_GdipDisposeImage(void *object)
 
 static WINAPI int32_t fc_GdipDisposeImageAttributes(void *object)
 {
+    TH_GUARD;
     (void)object;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -3883,6 +4132,7 @@ static WINAPI int32_t fc_GdipDisposeImageAttributes(void *object)
 /* Unavailable GDI+ object creation and cloning. */
 static WINAPI int32_t fc_GdipCreateImageAttributes(void **out)
 {
+    TH_GUARD;
     if (out) *out = NULL;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -3890,6 +4140,7 @@ static WINAPI int32_t fc_GdipCreateImageAttributes(void **out)
 
 static WINAPI int32_t fc_GdipCreateBitmapFromScan0(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint8_t * a4, void **out)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -3898,6 +4149,7 @@ static WINAPI int32_t fc_GdipCreateBitmapFromScan0(int32_t a0, int32_t a1, int32
 
 static WINAPI int32_t fc_GdipCreateBitmapFromGraphics(int32_t a0, int32_t a1, void * a2, void **out)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -3906,6 +4158,7 @@ static WINAPI int32_t fc_GdipCreateBitmapFromGraphics(int32_t a0, int32_t a1, vo
 
 static WINAPI int32_t fc_GdipCreateBitmapFromGdiDib(const void * a0, void * a1, void **out)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -3914,6 +4167,7 @@ static WINAPI int32_t fc_GdipCreateBitmapFromGdiDib(const void * a0, void * a1, 
 
 static WINAPI int32_t fc_GdipCreateBitmapFromHBITMAP(void * a0, void * a1, void **out)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -3922,6 +4176,7 @@ static WINAPI int32_t fc_GdipCreateBitmapFromHBITMAP(void * a0, void * a1, void 
 
 static WINAPI int32_t fc_GdipCreateBitmapFromStream(void * a0, void **out)
 {
+    TH_GUARD;
     (void)a0;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -3930,6 +4185,7 @@ static WINAPI int32_t fc_GdipCreateBitmapFromStream(void * a0, void **out)
 
 static WINAPI int32_t fc_GdipCreatePath(int32_t a0, void **out)
 {
+    TH_GUARD;
     (void)a0;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -3938,6 +4194,7 @@ static WINAPI int32_t fc_GdipCreatePath(int32_t a0, void **out)
 
 static WINAPI int32_t fc_GdipCreateFont(const void * a0, float a1, int32_t a2, int32_t a3, void **out)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -3946,6 +4203,7 @@ static WINAPI int32_t fc_GdipCreateFont(const void * a0, float a1, int32_t a2, i
 
 static WINAPI int32_t fc_GdipCreateFontFamilyFromName(const uint16_t * a0, void * a1, void **out)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -3954,6 +4212,7 @@ static WINAPI int32_t fc_GdipCreateFontFamilyFromName(const uint16_t * a0, void 
 
 static WINAPI int32_t fc_GdipCreateFontFromDC(void * a0, void **out)
 {
+    TH_GUARD;
     (void)a0;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -3962,6 +4221,7 @@ static WINAPI int32_t fc_GdipCreateFontFromDC(void * a0, void **out)
 
 static WINAPI int32_t fc_GdipCreateFontFromLogfontA(void * a0, const void * a1, void **out)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -3970,6 +4230,7 @@ static WINAPI int32_t fc_GdipCreateFontFromLogfontA(void * a0, const void * a1, 
 
 static WINAPI int32_t fc_GdipCreateStringFormat(int32_t a0, uint16_t a1, void **out)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -3978,6 +4239,7 @@ static WINAPI int32_t fc_GdipCreateStringFormat(int32_t a0, uint16_t a1, void **
 
 static WINAPI int32_t fc_GdipCreateRegion(void **out)
 {
+    TH_GUARD;
     if (out) *out = NULL;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -3985,6 +4247,7 @@ static WINAPI int32_t fc_GdipCreateRegion(void **out)
 
 static WINAPI int32_t fc_GdipCreateMatrix(void **out)
 {
+    TH_GUARD;
     if (out) *out = NULL;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -3992,6 +4255,7 @@ static WINAPI int32_t fc_GdipCreateMatrix(void **out)
 
 static WINAPI int32_t fc_GdipCreateSolidFill(uint32_t a0, void **out)
 {
+    TH_GUARD;
     (void)a0;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -4000,6 +4264,7 @@ static WINAPI int32_t fc_GdipCreateSolidFill(uint32_t a0, void **out)
 
 static WINAPI int32_t fc_GdipCreatePen1(uint32_t a0, float a1, int32_t a2, void **out)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -4008,6 +4273,7 @@ static WINAPI int32_t fc_GdipCreatePen1(uint32_t a0, float a1, int32_t a2, void 
 
 static WINAPI int32_t fc_GdipCreatePen2(void * a0, float a1, int32_t a2, void **out)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -4016,6 +4282,7 @@ static WINAPI int32_t fc_GdipCreatePen2(void * a0, float a1, int32_t a2, void **
 
 static WINAPI int32_t fc_GdipCreateHatchBrush(int32_t a0, uint32_t a1, uint32_t a2, void **out)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -4024,6 +4291,7 @@ static WINAPI int32_t fc_GdipCreateHatchBrush(int32_t a0, uint32_t a1, uint32_t 
 
 static WINAPI int32_t fc_GdipCreateFromHDC(void * a0, void **out)
 {
+    TH_GUARD;
     (void)a0;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -4032,6 +4300,7 @@ static WINAPI int32_t fc_GdipCreateFromHDC(void * a0, void **out)
 
 static WINAPI int32_t fc_GdipCloneBrush(void * a0, void **out)
 {
+    TH_GUARD;
     (void)a0;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -4040,6 +4309,7 @@ static WINAPI int32_t fc_GdipCloneBrush(void * a0, void **out)
 
 static WINAPI int32_t fc_GdipCloneImage(void * a0, void **out)
 {
+    TH_GUARD;
     (void)a0;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -4048,6 +4318,7 @@ static WINAPI int32_t fc_GdipCloneImage(void * a0, void **out)
 
 static WINAPI int32_t fc_GdipCloneStringFormat(const void * a0, void **out)
 {
+    TH_GUARD;
     (void)a0;
     if (out) *out = NULL;
     g_last_error = 50U;
@@ -4057,6 +4328,7 @@ static WINAPI int32_t fc_GdipCloneStringFormat(const void * a0, void **out)
 /* Unavailable GDI+ queries. Structured buffers and existing clip regions are left unchanged. */
 static WINAPI int32_t fc_GdipGetImagePixelFormat(void * a0, int32_t * a1)
 {
+    TH_GUARD;
     (void)a0;
     if (a1) memset(a1, 0, 4);
     g_last_error = 50U;
@@ -4065,6 +4337,7 @@ static WINAPI int32_t fc_GdipGetImagePixelFormat(void * a0, int32_t * a1)
 
 static WINAPI int32_t fc_GdipGetImageHorizontalResolution(void * a0, float * a1)
 {
+    TH_GUARD;
     (void)a0;
     if (a1) memset(a1, 0, 4);
     g_last_error = 50U;
@@ -4073,6 +4346,7 @@ static WINAPI int32_t fc_GdipGetImageHorizontalResolution(void * a0, float * a1)
 
 static WINAPI int32_t fc_GdipGetPropertyItem(void * a0, uint32_t a1, uint32_t a2, void * a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4080,6 +4354,7 @@ static WINAPI int32_t fc_GdipGetPropertyItem(void * a0, uint32_t a1, uint32_t a2
 
 static WINAPI int32_t fc_GdipGetPropertyItemSize(void * a0, uint32_t a1, uint32_t * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     if (a2) memset(a2, 0, 4);
     g_last_error = 50U;
@@ -4088,6 +4363,7 @@ static WINAPI int32_t fc_GdipGetPropertyItemSize(void * a0, uint32_t a1, uint32_
 
 static WINAPI int32_t fc_GdipGetImageHeight(void * a0, uint32_t * a1)
 {
+    TH_GUARD;
     (void)a0;
     if (a1) memset(a1, 0, 4);
     g_last_error = 50U;
@@ -4096,6 +4372,7 @@ static WINAPI int32_t fc_GdipGetImageHeight(void * a0, uint32_t * a1)
 
 static WINAPI int32_t fc_GdipGetImageWidth(void * a0, uint32_t * a1)
 {
+    TH_GUARD;
     (void)a0;
     if (a1) memset(a1, 0, 4);
     g_last_error = 50U;
@@ -4104,6 +4381,7 @@ static WINAPI int32_t fc_GdipGetImageWidth(void * a0, uint32_t * a1)
 
 static WINAPI int32_t fc_GdipGetFamily(void * a0, void ** a1)
 {
+    TH_GUARD;
     (void)a0;
     if (a1) memset(a1, 0, 8);
     g_last_error = 50U;
@@ -4112,6 +4390,7 @@ static WINAPI int32_t fc_GdipGetFamily(void * a0, void ** a1)
 
 static WINAPI int32_t fc_GdipGetFamilyName(const void * a0, uint16_t * a1, uint16_t a2)
 {
+    TH_GUARD;
     (void)a0; (void)a2;
     if (a1) memset(a1, 0, 64);
     g_last_error = 50U;
@@ -4120,6 +4399,7 @@ static WINAPI int32_t fc_GdipGetFamilyName(const void * a0, uint16_t * a1, uint1
 
 static WINAPI int32_t fc_GdipGetLogFontW(void * a0, void * a1, void * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4127,6 +4407,7 @@ static WINAPI int32_t fc_GdipGetLogFontW(void * a0, void * a1, void * a2)
 
 static WINAPI int32_t fc_GdipGetFontHeight(const void * a0, const void * a1, float * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     if (a2) memset(a2, 0, 4);
     g_last_error = 50U;
@@ -4135,6 +4416,7 @@ static WINAPI int32_t fc_GdipGetFontHeight(const void * a0, const void * a1, flo
 
 static WINAPI int32_t fc_GdipGetClip(void * a0, void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4142,6 +4424,7 @@ static WINAPI int32_t fc_GdipGetClip(void * a0, void * a1)
 
 static WINAPI int32_t fc_GdipGetRegionHRgn(void * a0, void * a1, void ** a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     if (a2) memset(a2, 0, 8);
     g_last_error = 50U;
@@ -4150,6 +4433,7 @@ static WINAPI int32_t fc_GdipGetRegionHRgn(void * a0, void * a1, void ** a2)
 
 static WINAPI int32_t fc_GdipGetRegionBounds(void * a0, void * a1, float * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     if (a2) memset(a2, 0, 16);
     g_last_error = 50U;
@@ -4158,6 +4442,7 @@ static WINAPI int32_t fc_GdipGetRegionBounds(void * a0, void * a1, float * a2)
 
 static WINAPI int32_t fc_GdipGetStringFormatFlags(const void * a0, int32_t * a1)
 {
+    TH_GUARD;
     (void)a0;
     if (a1) memset(a1, 0, 4);
     g_last_error = 50U;
@@ -4166,6 +4451,7 @@ static WINAPI int32_t fc_GdipGetStringFormatFlags(const void * a0, int32_t * a1)
 
 static WINAPI int32_t fc_GdipGetImageEncodersSize(uint32_t * a0, uint32_t * a1)
 {
+    TH_GUARD;
     if (a0) memset(a0, 0, 4);
     if (a1) memset(a1, 0, 4);
     g_last_error = 50U;
@@ -4174,6 +4460,7 @@ static WINAPI int32_t fc_GdipGetImageEncodersSize(uint32_t * a0, uint32_t * a1)
 
 static WINAPI int32_t fc_GdipGetImageEncoders(uint32_t a0, uint32_t a1, void * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4181,6 +4468,7 @@ static WINAPI int32_t fc_GdipGetImageEncoders(uint32_t a0, uint32_t a1, void * a
 
 static WINAPI int32_t fc_GdipImageGetFrameCount(void * a0, const void * a1, uint32_t * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     if (a2) memset(a2, 0, 4);
     g_last_error = 50U;
@@ -4189,6 +4477,7 @@ static WINAPI int32_t fc_GdipImageGetFrameCount(void * a0, const void * a1, uint
 
 static WINAPI int32_t fc_GdipStringFormatGetGenericDefault(void ** a0)
 {
+    TH_GUARD;
     if (a0) memset(a0, 0, 8);
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4196,6 +4485,7 @@ static WINAPI int32_t fc_GdipStringFormatGetGenericDefault(void ** a0)
 
 static WINAPI int32_t fc_GdipStringFormatGetGenericTypographic(void ** a0)
 {
+    TH_GUARD;
     if (a0) memset(a0, 0, 8);
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4203,6 +4493,7 @@ static WINAPI int32_t fc_GdipStringFormatGetGenericTypographic(void ** a0)
 
 static WINAPI int32_t fc_GdipGetGenericFontFamilySansSerif(void ** a0)
 {
+    TH_GUARD;
     if (a0) memset(a0, 0, 8);
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4211,6 +4502,7 @@ static WINAPI int32_t fc_GdipGetGenericFontFamilySansSerif(void ** a0)
 /* Unavailable GDI+ state calls. No caller memory is read or changed. */
 static WINAPI int32_t fc_GdipImageSelectActiveFrame(void * a0, const void * a1, uint32_t a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4218,6 +4510,7 @@ static WINAPI int32_t fc_GdipImageSelectActiveFrame(void * a0, const void * a1, 
 
 static WINAPI int32_t fc_GdipSetPageUnit(void * a0, int32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4225,6 +4518,7 @@ static WINAPI int32_t fc_GdipSetPageUnit(void * a0, int32_t a1)
 
 static WINAPI int32_t fc_GdipCloneBitmapAreaI(int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t a4, void * a5, void ** a6)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4232,6 +4526,7 @@ static WINAPI int32_t fc_GdipCloneBitmapAreaI(int32_t a0, int32_t a1, int32_t a2
 
 static WINAPI int32_t fc_GdipSetInterpolationMode(void * a0, int32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4239,6 +4534,7 @@ static WINAPI int32_t fc_GdipSetInterpolationMode(void * a0, int32_t a1)
 
 static WINAPI int32_t fc_GdipSetSmoothingMode(void * a0, int32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4246,6 +4542,7 @@ static WINAPI int32_t fc_GdipSetSmoothingMode(void * a0, int32_t a1)
 
 static WINAPI int32_t fc_GdipBitmapLockBits(void * a0, const void * a1, uint32_t a2, int32_t a3, void * a4)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4253,6 +4550,7 @@ static WINAPI int32_t fc_GdipBitmapLockBits(void * a0, const void * a1, uint32_t
 
 static WINAPI int32_t fc_GdipBitmapUnlockBits(void * a0, void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4260,6 +4558,7 @@ static WINAPI int32_t fc_GdipBitmapUnlockBits(void * a0, void * a1)
 
 static WINAPI int32_t fc_GdipSetCompositingQuality(void * a0, int32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4267,6 +4566,7 @@ static WINAPI int32_t fc_GdipSetCompositingQuality(void * a0, int32_t a1)
 
 static WINAPI int32_t fc_GdipBitmapSetResolution(void * a0, float a1, float a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4274,6 +4574,7 @@ static WINAPI int32_t fc_GdipBitmapSetResolution(void * a0, float a1, float a2)
 
 static WINAPI int32_t fc_GdipSetStringFormatFlags(void * a0, int32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4281,6 +4582,7 @@ static WINAPI int32_t fc_GdipSetStringFormatFlags(void * a0, int32_t a1)
 
 static WINAPI int32_t fc_GdipSetStringFormatAlign(void * a0, int32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4288,6 +4590,7 @@ static WINAPI int32_t fc_GdipSetStringFormatAlign(void * a0, int32_t a1)
 
 static WINAPI int32_t fc_GdipSetSolidFillColor(void * a0, uint32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4295,6 +4598,7 @@ static WINAPI int32_t fc_GdipSetSolidFillColor(void * a0, uint32_t a1)
 
 static WINAPI int32_t fc_GdipSetImageAttributesWrapMode(void * a0, int32_t a1, uint32_t a2, int32_t a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4302,6 +4606,7 @@ static WINAPI int32_t fc_GdipSetImageAttributesWrapMode(void * a0, int32_t a1, u
 
 static WINAPI int32_t fc_GdipSetTextRenderingHint(void * a0, int32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4309,6 +4614,7 @@ static WINAPI int32_t fc_GdipSetTextRenderingHint(void * a0, int32_t a1)
 
 static WINAPI int32_t fc_GdipSetCompositingMode(void * a0, int32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4316,6 +4622,7 @@ static WINAPI int32_t fc_GdipSetCompositingMode(void * a0, int32_t a1)
 
 static WINAPI int32_t fc_GdipSetStringFormatTrimming(void * a0, int32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4323,6 +4630,7 @@ static WINAPI int32_t fc_GdipSetStringFormatTrimming(void * a0, int32_t a1)
 
 static WINAPI int32_t fc_GdipSetStringFormatLineAlign(void * a0, int32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4330,6 +4638,7 @@ static WINAPI int32_t fc_GdipSetStringFormatLineAlign(void * a0, int32_t a1)
 
 static WINAPI int32_t fc_GdipSetStringFormatMeasurableCharacterRanges(void * a0, int32_t a1, const void * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4337,6 +4646,7 @@ static WINAPI int32_t fc_GdipSetStringFormatMeasurableCharacterRanges(void * a0,
 
 static WINAPI int32_t fc_GdipSetPropertyItem(void * a0, const void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4344,6 +4654,7 @@ static WINAPI int32_t fc_GdipSetPropertyItem(void * a0, const void * a1)
 
 static WINAPI int32_t fc_GdipSetPenDashStyle(void * a0, int32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4352,6 +4663,7 @@ static WINAPI int32_t fc_GdipSetPenDashStyle(void * a0, int32_t a1)
 /* Unavailable GDI+ transform calls. No caller memory is read or changed. */
 static WINAPI int32_t fc_GdipTranslateWorldTransform(void * a0, float a1, float a2, int32_t a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4359,6 +4671,7 @@ static WINAPI int32_t fc_GdipTranslateWorldTransform(void * a0, float a1, float 
 
 static WINAPI int32_t fc_GdipRotateWorldTransform(void * a0, float a1, int32_t a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4366,6 +4679,7 @@ static WINAPI int32_t fc_GdipRotateWorldTransform(void * a0, float a1, int32_t a
 
 static WINAPI int32_t fc_GdipResetWorldTransform(void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4373,6 +4687,7 @@ static WINAPI int32_t fc_GdipResetWorldTransform(void * a0)
 
 static WINAPI int32_t fc_GdipScaleWorldTransform(void * a0, float a1, float a2, int32_t a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4380,6 +4695,7 @@ static WINAPI int32_t fc_GdipScaleWorldTransform(void * a0, float a1, float a2, 
 
 static WINAPI int32_t fc_GdipSetWorldTransform(void * a0, void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4387,6 +4703,7 @@ static WINAPI int32_t fc_GdipSetWorldTransform(void * a0, void * a1)
 
 static WINAPI int32_t fc_GdipInvertMatrix(void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4394,6 +4711,7 @@ static WINAPI int32_t fc_GdipInvertMatrix(void * a0)
 
 static WINAPI int32_t fc_GdipTranslateMatrix(void * a0, float a1, float a2, int32_t a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4401,6 +4719,7 @@ static WINAPI int32_t fc_GdipTranslateMatrix(void * a0, float a1, float a2, int3
 
 static WINAPI int32_t fc_GdipTransformMatrixPoints(void * a0, void * a1, int32_t a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4408,6 +4727,7 @@ static WINAPI int32_t fc_GdipTransformMatrixPoints(void * a0, void * a1, int32_t
 
 static WINAPI int32_t fc_GdipScaleMatrix(void * a0, float a1, float a2, int32_t a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4415,6 +4735,7 @@ static WINAPI int32_t fc_GdipScaleMatrix(void * a0, float a1, float a2, int32_t 
 
 static WINAPI int32_t fc_GdipRotateMatrix(void * a0, float a1, int32_t a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4423,6 +4744,7 @@ static WINAPI int32_t fc_GdipRotateMatrix(void * a0, float a1, int32_t a2)
 /* Unavailable GDI+ image and text calls. Clear only dedicated output buffers. */
 static WINAPI int32_t fc_GdipGetImageGraphicsContext(void * a0, void ** a1)
 {
+    TH_GUARD;
     (void)a0;
     if (a1) memset(a1, 0, 8);
     g_last_error = 50U;
@@ -4431,6 +4753,7 @@ static WINAPI int32_t fc_GdipGetImageGraphicsContext(void * a0, void ** a1)
 
 static WINAPI int32_t fc_GdipMeasureString(void * a0, const void * a1, int32_t a2, const void * a3, const void * a4, const void * a5, float * a6, int32_t * a7, int32_t * a8)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     if (a6) memset(a6, 0, 16);
     if (a7) memset(a7, 0, 4);
@@ -4441,6 +4764,7 @@ static WINAPI int32_t fc_GdipMeasureString(void * a0, const void * a1, int32_t a
 
 static WINAPI int32_t fc_GdipWindingModeOutline(void * a0, void * a1, float a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4448,6 +4772,7 @@ static WINAPI int32_t fc_GdipWindingModeOutline(void * a0, void * a1, float a2)
 
 static WINAPI int32_t fc_GdipAddPathRectangleI(void * a0, int32_t a1, int32_t a2, int32_t a3, int32_t a4)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4455,6 +4780,7 @@ static WINAPI int32_t fc_GdipAddPathRectangleI(void * a0, int32_t a1, int32_t a2
 
 static WINAPI int32_t fc_GdipGetDC(void * a0, void ** a1)
 {
+    TH_GUARD;
     (void)a0;
     if (a1) memset(a1, 0, 8);
     g_last_error = 50U;
@@ -4463,6 +4789,7 @@ static WINAPI int32_t fc_GdipGetDC(void * a0, void ** a1)
 
 static WINAPI int32_t fc_GdipReleaseDC(void * a0, void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4470,6 +4797,7 @@ static WINAPI int32_t fc_GdipReleaseDC(void * a0, void * a1)
 
 static WINAPI int32_t fc_GdipCreateHBITMAPFromBitmap(void * a0, void ** a1, uint32_t a2)
 {
+    TH_GUARD;
     (void)a0; (void)a2;
     if (a1) memset(a1, 0, 8);
     g_last_error = 50U;
@@ -4478,6 +4806,7 @@ static WINAPI int32_t fc_GdipCreateHBITMAPFromBitmap(void * a0, void ** a1, uint
 
 static WINAPI int32_t fc_GdipSaveImageToFile(void * a0, const void * a1, const void * a2, const void * a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4485,6 +4814,7 @@ static WINAPI int32_t fc_GdipSaveImageToFile(void * a0, const void * a1, const v
 
 static WINAPI int32_t fc_GdipMeasureCharacterRanges(void * a0, const void * a1, int32_t a2, const void * a3, const void * a4, const void * a5, int32_t a6, void ** a7)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4492,6 +4822,7 @@ static WINAPI int32_t fc_GdipMeasureCharacterRanges(void * a0, const void * a1, 
 
 static WINAPI int32_t fc_GdipImageRotateFlip(void * a0, int32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4501,6 +4832,7 @@ typedef int32_t (WINAPI *abort_cb)(void *);
 /* Unavailable GDI+ drawing calls. No caller memory is read or changed, and no callback is invoked. */
 static WINAPI int32_t fc_GdipDrawLine(void * a0, void * a1, float a2, float a3, float a4, float a5)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4508,6 +4840,7 @@ static WINAPI int32_t fc_GdipDrawLine(void * a0, void * a1, float a2, float a3, 
 
 static WINAPI int32_t fc_GdipDrawImageRectRect(void * a0, void * a1, float a2, float a3, float a4, float a5, float a6, float a7, float a8, float a9, int32_t a10, const void * a11, abort_cb a12, void * a13)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7; (void)a8; (void)a9; (void)a10; (void)a11; (void)a12; (void)a13;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4515,6 +4848,7 @@ static WINAPI int32_t fc_GdipDrawImageRectRect(void * a0, void * a1, float a2, f
 
 static WINAPI int32_t fc_GdipDrawImageI(void * a0, void * a1, int32_t a2, int32_t a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4522,6 +4856,7 @@ static WINAPI int32_t fc_GdipDrawImageI(void * a0, void * a1, int32_t a2, int32_
 
 static WINAPI int32_t fc_GdipDrawString(void * a0, const void * a1, int32_t a2, const void * a3, const void * a4, const void * a5, const void * a6)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4529,6 +4864,7 @@ static WINAPI int32_t fc_GdipDrawString(void * a0, const void * a1, int32_t a2, 
 
 static WINAPI int32_t fc_GdipFillPath(void * a0, void * a1, void * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4536,6 +4872,7 @@ static WINAPI int32_t fc_GdipFillPath(void * a0, void * a1, void * a2)
 
 static WINAPI int32_t fc_GdipFillEllipseI(void * a0, void * a1, int32_t a2, int32_t a3, int32_t a4, int32_t a5)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4543,6 +4880,7 @@ static WINAPI int32_t fc_GdipFillEllipseI(void * a0, void * a1, int32_t a2, int3
 
 static WINAPI int32_t fc_GdipDrawImageRectRectI(void * a0, void * a1, int32_t a2, int32_t a3, int32_t a4, int32_t a5, int32_t a6, int32_t a7, int32_t a8, int32_t a9, int32_t a10, const void * a11, abort_cb a12, void * a13)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7; (void)a8; (void)a9; (void)a10; (void)a11; (void)a12; (void)a13;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4550,6 +4888,7 @@ static WINAPI int32_t fc_GdipDrawImageRectRectI(void * a0, void * a1, int32_t a2
 
 static WINAPI int32_t fc_GdipDrawLineI(void * a0, void * a1, int32_t a2, int32_t a3, int32_t a4, int32_t a5)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4557,6 +4896,7 @@ static WINAPI int32_t fc_GdipDrawLineI(void * a0, void * a1, int32_t a2, int32_t
 
 static WINAPI int32_t fc_GdipDrawRectangleI(void * a0, void * a1, int32_t a2, int32_t a3, int32_t a4, int32_t a5)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4564,6 +4904,7 @@ static WINAPI int32_t fc_GdipDrawRectangleI(void * a0, void * a1, int32_t a2, in
 
 static WINAPI int32_t fc_GdipFillRectangleI(void * a0, void * a1, int32_t a2, int32_t a3, int32_t a4, int32_t a5)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4571,6 +4912,7 @@ static WINAPI int32_t fc_GdipFillRectangleI(void * a0, void * a1, int32_t a2, in
 
 static WINAPI int32_t fc_GdipDrawPath(void * a0, void * a1, void * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return FC_GDIP_NOT_IMPLEMENTED;
@@ -4579,6 +4921,7 @@ static WINAPI int32_t fc_GdipDrawPath(void * a0, void * a1, void * a2)
 /* Unavailable system, registry and UUID calls. No caller memory is read or changed. */
 static WINAPI uint32_t fc_GetFinalPathNameByHandleW(void * a0, void * a1, uint32_t a2, uint32_t a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return 0;
@@ -4586,6 +4929,7 @@ static WINAPI uint32_t fc_GetFinalPathNameByHandleW(void * a0, void * a1, uint32
 
 static WINAPI uint32_t fc_GetLogicalProcessorInformation(void * a0, void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return 0;
@@ -4593,12 +4937,14 @@ static WINAPI uint32_t fc_GetLogicalProcessorInformation(void * a0, void * a1)
 
 static WINAPI void fc_GetNativeSystemInfo(void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
 }
 
 static WINAPI int fc_GetSystemTimes(void * a0, void * a1, void * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return 0;
@@ -4606,6 +4952,7 @@ static WINAPI int fc_GetSystemTimes(void * a0, void * a1, void * a2)
 
 static WINAPI int fc_GetTimeZoneInformationForYear(uint16_t a0, void * a1, void * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return 0;
@@ -4613,6 +4960,7 @@ static WINAPI int fc_GetTimeZoneInformationForYear(uint16_t a0, void * a1, void 
 
 static WINAPI int fc_IsWow64Process(void * a0, void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return 0;
@@ -4620,6 +4968,7 @@ static WINAPI int fc_IsWow64Process(void * a0, void * a1)
 
 static WINAPI uint32_t fc_LocaleNameToLCID(const void * a0, uint32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return 0;
@@ -4627,6 +4976,7 @@ static WINAPI uint32_t fc_LocaleNameToLCID(const void * a0, uint32_t a1)
 
 static WINAPI int fc_ProcessIdToSessionId(uint32_t a0, void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return 0;
@@ -4634,6 +4984,7 @@ static WINAPI int fc_ProcessIdToSessionId(uint32_t a0, void * a1)
 
 static WINAPI int32_t fc_RegDeleteKeyExW(void * a0, const void * a1, uint32_t a2, uint32_t a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return 50;
@@ -4641,6 +4992,7 @@ static WINAPI int32_t fc_RegDeleteKeyExW(void * a0, const void * a1, uint32_t a2
 
 static WINAPI int32_t fc_UuidCreate(void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return 50;
@@ -4649,6 +5001,7 @@ static WINAPI int32_t fc_UuidCreate(void * a0)
 /* Unavailable certificate store calls. No caller memory is read, changed, or freed. */
 static WINAPI int fc_CertCloseStore(void * a0, uint32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return 0;
@@ -4656,6 +5009,7 @@ static WINAPI int fc_CertCloseStore(void * a0, uint32_t a1)
 
 static WINAPI const void * fc_CertDuplicateCertificateContext(const void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return NULL;
@@ -4663,6 +5017,7 @@ static WINAPI const void * fc_CertDuplicateCertificateContext(const void * a0)
 
 static WINAPI const void * fc_CertFindCertificateInStore(void * a0, uint32_t a1, uint32_t a2, uint32_t a3, const void * a4, const void * a5)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     g_last_error = 50U;
     return NULL;
@@ -4670,6 +5025,7 @@ static WINAPI const void * fc_CertFindCertificateInStore(void * a0, uint32_t a1,
 
 static WINAPI const void * fc_CertFindChainInStore(void * a0, uint32_t a1, uint32_t a2, uint32_t a3, const void * a4, const void * a5)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     g_last_error = 50U;
     return NULL;
@@ -4677,6 +5033,7 @@ static WINAPI const void * fc_CertFindChainInStore(void * a0, uint32_t a1, uint3
 
 static WINAPI int fc_CertFreeCertificateContext(const void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return 0;
@@ -4684,6 +5041,7 @@ static WINAPI int fc_CertFreeCertificateContext(const void * a0)
 
 static WINAPI uint32_t fc_CertGetNameStringW(const void * a0, uint32_t a1, uint32_t a2, void * a3, void * a4, uint32_t a5)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     g_last_error = 50U;
     return 0;
@@ -4691,6 +5049,7 @@ static WINAPI uint32_t fc_CertGetNameStringW(const void * a0, uint32_t a1, uint3
 
 static WINAPI uint32_t fc_CertNameToStrW(uint32_t a0, void * a1, uint32_t a2, void * a3, uint32_t a4)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
     g_last_error = 50U;
     return 0;
@@ -4698,6 +5057,7 @@ static WINAPI uint32_t fc_CertNameToStrW(uint32_t a0, void * a1, uint32_t a2, vo
 
 static WINAPI void * fc_CertOpenStore(const void * a0, uint32_t a1, uintptr_t a2, uint32_t a3, const void * a4)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
     g_last_error = 50U;
     return NULL;
@@ -4705,6 +5065,7 @@ static WINAPI void * fc_CertOpenStore(const void * a0, uint32_t a1, uintptr_t a2
 
 static WINAPI void * fc_CertOpenSystemStoreW(uintptr_t a0, const void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return NULL;
@@ -4712,6 +5073,7 @@ static WINAPI void * fc_CertOpenSystemStoreW(uintptr_t a0, const void * a1)
 
 static WINAPI int fc_CryptDecodeObject(uint32_t a0, const void * a1, const void * a2, uint32_t a3, uint32_t a4, void * a5, void * a6)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     g_last_error = 50U;
     return 0;
@@ -4719,6 +5081,7 @@ static WINAPI int fc_CryptDecodeObject(uint32_t a0, const void * a1, const void 
 
 static WINAPI void * fc_PFXImportCertStore(void * a0, const void * a1, uint32_t a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return NULL;
@@ -4727,6 +5090,7 @@ static WINAPI void * fc_PFXImportCertStore(void * a0, const void * a1, uint32_t 
 /* Unavailable theme and buffered paint calls. No caller memory is read, changed, or freed. */
 static WINAPI void * fc_BeginBufferedAnimation(void * a0, void * a1, const void * a2, int32_t a3, void * a4, void * a5, void * a6, void * a7)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
     g_last_error = 50U;
     return NULL;
@@ -4734,6 +5098,7 @@ static WINAPI void * fc_BeginBufferedAnimation(void * a0, void * a1, const void 
 
 static WINAPI void * fc_BeginBufferedPaint(void * a0, const void * a1, int32_t a2, void * a3, void * a4)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
     g_last_error = 50U;
     return NULL;
@@ -4741,12 +5106,14 @@ static WINAPI void * fc_BeginBufferedPaint(void * a0, const void * a1, int32_t a
 
 static WINAPI int32_t fc_BufferedPaintInit(void)
 {
+    TH_GUARD;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
 }
 
 static WINAPI int fc_BufferedPaintRenderAnimation(void * a0, void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return 0;
@@ -4754,6 +5121,7 @@ static WINAPI int fc_BufferedPaintRenderAnimation(void * a0, void * a1)
 
 static WINAPI int32_t fc_BufferedPaintSetAlpha(void * a0, const void * a1, uint8_t a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -4761,6 +5129,7 @@ static WINAPI int32_t fc_BufferedPaintSetAlpha(void * a0, const void * a1, uint8
 
 static WINAPI int32_t fc_BufferedPaintStopAllAnimations(void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -4768,12 +5137,14 @@ static WINAPI int32_t fc_BufferedPaintStopAllAnimations(void * a0)
 
 static WINAPI int32_t fc_BufferedPaintUnInit(void)
 {
+    TH_GUARD;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
 }
 
 static WINAPI int32_t fc_DrawThemeTextEx(void * a0, void * a1, int32_t a2, int32_t a3, const void * a4, int32_t a5, uint32_t a6, void * a7, const void * a8)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7; (void)a8;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -4781,6 +5152,7 @@ static WINAPI int32_t fc_DrawThemeTextEx(void * a0, void * a1, int32_t a2, int32
 
 static WINAPI int32_t fc_EndBufferedAnimation(void * a0, int a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -4788,6 +5160,7 @@ static WINAPI int32_t fc_EndBufferedAnimation(void * a0, int a1)
 
 static WINAPI int32_t fc_EndBufferedPaint(void * a0, int a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -4795,6 +5168,7 @@ static WINAPI int32_t fc_EndBufferedPaint(void * a0, int a1)
 
 static WINAPI void * fc_OpenThemeDataForDpi(void * a0, const void * a1, uint32_t a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return NULL;
@@ -4803,6 +5177,7 @@ static WINAPI void * fc_OpenThemeDataForDpi(void * a0, const void * a1, uint32_t
 /* Unavailable DPI and gesture calls. No caller memory is read, changed, or freed. */
 static WINAPI int fc_AdjustWindowRectExForDpi(void * a0, uint32_t a1, int a2, uint32_t a3, uint32_t a4)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
     g_last_error = 50U;
     return 0;
@@ -4810,6 +5185,7 @@ static WINAPI int fc_AdjustWindowRectExForDpi(void * a0, uint32_t a1, int a2, ui
 
 static WINAPI int fc_AreDpiAwarenessContextsEqual(void * a0, void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return 0;
@@ -4817,6 +5193,7 @@ static WINAPI int fc_AreDpiAwarenessContextsEqual(void * a0, void * a1)
 
 static WINAPI int fc_CloseGestureInfoHandle(void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return 0;
@@ -4824,6 +5201,7 @@ static WINAPI int fc_CloseGestureInfoHandle(void * a0)
 
 static WINAPI uint32_t fc_GetDpiForWindow(void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return 0;
@@ -4831,6 +5209,7 @@ static WINAPI uint32_t fc_GetDpiForWindow(void * a0)
 
 static WINAPI int fc_GetGestureInfo(void * a0, void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return 0;
@@ -4838,6 +5217,7 @@ static WINAPI int fc_GetGestureInfo(void * a0, void * a1)
 
 static WINAPI int32_t fc_GetSystemMetricsForDpi(int32_t a0, uint32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return 0;
@@ -4845,6 +5225,7 @@ static WINAPI int32_t fc_GetSystemMetricsForDpi(int32_t a0, uint32_t a1)
 
 static WINAPI void * fc_GetWindowDpiAwarenessContext(void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return NULL;
@@ -4852,6 +5233,7 @@ static WINAPI void * fc_GetWindowDpiAwarenessContext(void * a0)
 
 static WINAPI int fc_PhysicalToLogicalPoint(void * a0, void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return 0;
@@ -4859,6 +5241,7 @@ static WINAPI int fc_PhysicalToLogicalPoint(void * a0, void * a1)
 
 static WINAPI int fc_SetGestureConfig(void * a0, uint32_t a1, uint32_t a2, void * a3, uint32_t a4)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
     g_last_error = 50U;
     return 0;
@@ -4866,6 +5249,7 @@ static WINAPI int fc_SetGestureConfig(void * a0, uint32_t a1, uint32_t a2, void 
 
 static WINAPI int fc_SystemParametersInfoForDpi(uint32_t a0, uint32_t a1, void * a2, uint32_t a3, uint32_t a4)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
     g_last_error = 50U;
     return 0;
@@ -4874,6 +5258,7 @@ static WINAPI int fc_SystemParametersInfoForDpi(uint32_t a0, uint32_t a1, void *
 /* Unavailable desktop window manager calls. No caller memory is read, changed, or freed. */
 static WINAPI int fc_DwmDefWindowProc(void * a0, uint32_t a1, uintptr_t a2, intptr_t a3, void * a4)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
     g_last_error = 50U;
     return 0;
@@ -4881,6 +5266,7 @@ static WINAPI int fc_DwmDefWindowProc(void * a0, uint32_t a1, uintptr_t a2, intp
 
 static WINAPI int32_t fc_DwmExtendFrameIntoClientArea(void * a0, const void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -4888,6 +5274,7 @@ static WINAPI int32_t fc_DwmExtendFrameIntoClientArea(void * a0, const void * a1
 
 static WINAPI int32_t fc_DwmGetColorizationColor(void * a0, void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -4895,6 +5282,7 @@ static WINAPI int32_t fc_DwmGetColorizationColor(void * a0, void * a1)
 
 static WINAPI int32_t fc_DwmGetWindowAttribute(void * a0, uint32_t a1, void * a2, uint32_t a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -4902,6 +5290,7 @@ static WINAPI int32_t fc_DwmGetWindowAttribute(void * a0, uint32_t a1, void * a2
 
 static WINAPI int32_t fc_DwmIsCompositionEnabled(void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -4909,6 +5298,7 @@ static WINAPI int32_t fc_DwmIsCompositionEnabled(void * a0)
 
 static WINAPI int32_t fc_DwmSetWindowAttribute(void * a0, uint32_t a1, const void * a2, uint32_t a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -4917,6 +5307,7 @@ static WINAPI int32_t fc_DwmSetWindowAttribute(void * a0, uint32_t a1, const voi
 /* Unavailable input method calls. No caller memory is read, changed, or freed. */
 static WINAPI int fc_ImmAssociateContextEx(void * a0, void * a1, uint32_t a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return 0;
@@ -4924,6 +5315,7 @@ static WINAPI int fc_ImmAssociateContextEx(void * a0, void * a1, uint32_t a2)
 
 static WINAPI void * fc_ImmGetContext(void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return NULL;
@@ -4931,6 +5323,7 @@ static WINAPI void * fc_ImmGetContext(void * a0)
 
 static WINAPI int fc_ImmGetConversionStatus(void * a0, void * a1, void * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return 0;
@@ -4938,6 +5331,7 @@ static WINAPI int fc_ImmGetConversionStatus(void * a0, void * a1, void * a2)
 
 static WINAPI uint32_t fc_ImmGetVirtualKey(void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return 0;
@@ -4945,6 +5339,7 @@ static WINAPI uint32_t fc_ImmGetVirtualKey(void * a0)
 
 static WINAPI int fc_ImmIsIME(void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return 0;
@@ -4952,6 +5347,7 @@ static WINAPI int fc_ImmIsIME(void * a0)
 
 static WINAPI int fc_ImmReleaseContext(void * a0, void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return 0;
@@ -4959,6 +5355,7 @@ static WINAPI int fc_ImmReleaseContext(void * a0, void * a1)
 
 static WINAPI int fc_ImmSetConversionStatus(void * a0, uint32_t a1, uint32_t a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return 0;
@@ -4966,6 +5363,7 @@ static WINAPI int fc_ImmSetConversionStatus(void * a0, uint32_t a1, uint32_t a2)
 
 static WINAPI int fc_ImmSetOpenStatus(void * a0, int a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return 0;
@@ -4974,6 +5372,7 @@ static WINAPI int fc_ImmSetOpenStatus(void * a0, int a1)
 /* Unavailable remaining WinSCP calls. No caller memory is read, changed, or freed. */
 static WINAPI int32_t fc_GetDpiForMonitor(void * a0, int32_t a1, void * a2, void * a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -4981,6 +5380,7 @@ static WINAPI int32_t fc_GetDpiForMonitor(void * a0, int32_t a1, void * a2, void
 
 static WINAPI int32_t fc_GetProcessDpiAwareness(void * a0, void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -4988,6 +5388,7 @@ static WINAPI int32_t fc_GetProcessDpiAwareness(void * a0, void * a1)
 
 static WINAPI int32_t fc_GetScaleFactorForMonitor(void * a0, void * a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -4995,6 +5396,7 @@ static WINAPI int32_t fc_GetScaleFactorForMonitor(void * a0, void * a1)
 
 static WINAPI int32_t fc_SHCreateItemFromParsingName(const void * a0, void * a1, const void * a2, void * a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -5002,6 +5404,7 @@ static WINAPI int32_t fc_SHCreateItemFromParsingName(const void * a0, void * a1,
 
 static WINAPI int32_t fc_SHGetKnownFolderPath(const void * a0, uint32_t a1, void * a2, void * a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -5009,6 +5412,7 @@ static WINAPI int32_t fc_SHGetKnownFolderPath(const void * a0, uint32_t a1, void
 
 static WINAPI int fc_WTSRegisterSessionNotification(void * a0, uint32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return 0;
@@ -5016,6 +5420,7 @@ static WINAPI int fc_WTSRegisterSessionNotification(void * a0, uint32_t a1)
 
 static WINAPI int fc_WTSUnRegisterSessionNotification(void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return 0;
@@ -5023,6 +5428,7 @@ static WINAPI int fc_WTSUnRegisterSessionNotification(void * a0)
 
 static WINAPI int32_t fc_WICConvertBitmapSource(const void * a0, void * a1, void * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -5031,6 +5437,7 @@ static WINAPI int32_t fc_WICConvertBitmapSource(const void * a0, void * a1, void
 /* Unavailable 7za ordinary imports. No caller memory is read, changed, or freed. */
 static WINAPI int fc_OpenProcessToken(void * a0, uint32_t a1, void * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return 0;
@@ -5038,6 +5445,7 @@ static WINAPI int fc_OpenProcessToken(void * a0, uint32_t a1, void * a2)
 
 static WINAPI uint8_t fc_SystemFunction036(void * a0, uint32_t a1)
 {
+    TH_GUARD;
     (void)a0; (void)a1;
     g_last_error = 50U;
     return 0;
@@ -5045,6 +5453,7 @@ static WINAPI uint8_t fc_SystemFunction036(void * a0, uint32_t a1)
 
 static WINAPI int fc_GetFileSecurityW(const void * a0, uint32_t a1, void * a2, uint32_t a3, void * a4)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
     g_last_error = 50U;
     return 0;
@@ -5052,6 +5461,7 @@ static WINAPI int fc_GetFileSecurityW(const void * a0, uint32_t a1, void * a2, u
 
 static WINAPI int fc_SetFileSecurityW(const void * a0, uint32_t a1, void * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return 0;
@@ -5059,6 +5469,7 @@ static WINAPI int fc_SetFileSecurityW(const void * a0, uint32_t a1, void * a2)
 
 static WINAPI int32_t fc_RegOpenKeyExW(void * a0, const void * a1, uint32_t a2, uint32_t a3, void * a4)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
     g_last_error = 50U;
     return 50;
@@ -5066,6 +5477,7 @@ static WINAPI int32_t fc_RegOpenKeyExW(void * a0, const void * a1, uint32_t a2, 
 
 static WINAPI int fc_AdjustTokenPrivileges(void * a0, int a1, void * a2, uint32_t a3, void * a4, void * a5)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     g_last_error = 50U;
     return 0;
@@ -5073,6 +5485,7 @@ static WINAPI int fc_AdjustTokenPrivileges(void * a0, int a1, void * a2, uint32_
 
 static WINAPI int fc_LookupPrivilegeValueW(const void * a0, const void * a1, void * a2)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2;
     g_last_error = 50U;
     return 0;
@@ -5080,6 +5493,7 @@ static WINAPI int fc_LookupPrivilegeValueW(const void * a0, const void * a1, voi
 
 static WINAPI int32_t fc_RegQueryValueExW(void * a0, const void * a1, void * a2, void * a3, void * a4, void * a5)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     g_last_error = 50U;
     return 50;
@@ -5087,6 +5501,7 @@ static WINAPI int32_t fc_RegQueryValueExW(void * a0, const void * a1, void * a2,
 
 static WINAPI int32_t fc_RegCloseKey(void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return 50;
@@ -5094,6 +5509,7 @@ static WINAPI int32_t fc_RegCloseKey(void * a0)
 
 static WINAPI void * fc_CharUpperW(void * a0)
 {
+    TH_GUARD;
     (void)a0;
     g_last_error = 50U;
     return NULL;
@@ -5101,6 +5517,7 @@ static WINAPI void * fc_CharUpperW(void * a0)
 
 static WINAPI const void * fc_CharPrevExA(uint16_t a0, const void * a1, const void * a2, uint32_t a3)
 {
+    TH_GUARD;
     (void)a0; (void)a1; (void)a2; (void)a3;
     g_last_error = 50U;
     return NULL;
@@ -5109,6 +5526,7 @@ static WINAPI const void * fc_CharPrevExA(uint16_t a0, const void * a1, const vo
 /* Unavailable 7za OLEAUT32 calls. No caller memory is read, changed, or freed. */
 static WINAPI uint16_t *fc_SysAllocStringLen(const uint16_t *s, uint32_t len)
 {
+    TH_GUARD;
     (void)s; (void)len;
     g_last_error = 50U;
     return NULL;
@@ -5116,6 +5534,7 @@ static WINAPI uint16_t *fc_SysAllocStringLen(const uint16_t *s, uint32_t len)
 
 static WINAPI uint32_t fc_SysStringLen(const uint16_t *s)
 {
+    TH_GUARD;
     (void)s;
     g_last_error = 50U;
     return 0;
@@ -5123,6 +5542,7 @@ static WINAPI uint32_t fc_SysStringLen(const uint16_t *s)
 
 static WINAPI int32_t fc_VariantCopy(void *dest, const void *src)
 {
+    TH_GUARD;
     (void)dest; (void)src;
     g_last_error = 50U;
     return (int32_t)0x80004001U;
@@ -5132,6 +5552,7 @@ static WINAPI int32_t fc_VariantCopy(void *dest, const void *src)
  * Windows wchar_t is 16 bits; Linux wchar_t is 32 bits. */
 static WINAPI void *crt_memmove(void *dest, const void *src, uint64_t n)
 {
+    TH_GUARD;
     if (n == 0 || dest == src) return dest;
     unsigned char *d = dest;
     const unsigned char *s = src;
@@ -5147,11 +5568,13 @@ static WINAPI void *crt_memmove(void *dest, const void *src, uint64_t n)
 /* ISO C leaves overlapping memcpy undefined; this implementation copies as memmove does. */
 static WINAPI void *crt_memcpy(void *dest, const void *src, uint64_t n)
 {
+    TH_GUARD;
     return crt_memmove(dest, src, n);
 }
 
 static WINAPI void *crt_memset(void *dest, int value, uint64_t n)
 {
+    TH_GUARD;
     unsigned char *d = dest;
     for (uint64_t i = 0; i < n; i++) d[i] = (unsigned char)value;
     return dest;
@@ -5159,6 +5582,7 @@ static WINAPI void *crt_memset(void *dest, int value, uint64_t n)
 
 static WINAPI int crt_memcmp(const void *a, const void *b, uint64_t n)
 {
+    TH_GUARD;
     const unsigned char *x = a, *y = b;
     for (uint64_t i = 0; i < n; i++) {
         if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
@@ -5168,6 +5592,7 @@ static WINAPI int crt_memcmp(const void *a, const void *b, uint64_t n)
 
 static WINAPI uint64_t crt_strlen(const char *s)
 {
+    TH_GUARD;
     uint64_t n = 0;
     while (s[n]) n++;
     return n;
@@ -5175,6 +5600,7 @@ static WINAPI uint64_t crt_strlen(const char *s)
 
 static WINAPI int crt_strcmp(const char *a, const char *b)
 {
+    TH_GUARD;
     const unsigned char *x = (const unsigned char *)a, *y = (const unsigned char *)b;
     while (*x && *x == *y) { x++; y++; }
     return *x == *y ? 0 : (*x < *y ? -1 : 1);
@@ -5182,12 +5608,14 @@ static WINAPI int crt_strcmp(const char *a, const char *b)
 
 static WINAPI int crt_wcscmp(const uint16_t *a, const uint16_t *b)
 {
+    TH_GUARD;
     while (*a && *a == *b) { a++; b++; }
     return *a == *b ? 0 : (*a < *b ? -1 : 1);
 }
 
 static WINAPI uint16_t *crt_wcsstr(const uint16_t *s, const uint16_t *sub)
 {
+    TH_GUARD;
     for (size_t i = 0;; i++) {
         size_t j = 0;
         while (sub[j] && s[i + j] == sub[j]) j++;
@@ -5256,6 +5684,7 @@ static void *crt_alloc_bytes(uint64_t n)
 
 static WINAPI void *crt_malloc(uint64_t n)
 {
+    TH_GUARD;
     if (n > SIZE_MAX || !wcos_register_cleanup()) return crt_alloc_fail();
     crt_allocation *a = malloc(sizeof *a);
     if (!a) return crt_alloc_fail();
@@ -5273,7 +5702,7 @@ static void crt_invalid_allocation(void)
 {
     dprintf(2, "wcos-peload: program used an invalid or freed MSVCRT allocation; terminating (exit 3)\n");
     g_exit_code = 3;
-    if (g_in_run) longjmp(g_exit_jmp, 1);
+    if (g_in_run) th_exit_run();
     crt_release_all();
     vm_release_all();
     _exit(3);
@@ -5281,6 +5710,7 @@ static void crt_invalid_allocation(void)
 
 static WINAPI void crt_free(void *p)
 {
+    TH_GUARD;
     if (!p) return;
     crt_allocation **link = crt_alloc_find(p);
     crt_allocation *a = *link;
@@ -5295,6 +5725,7 @@ static WINAPI void crt_free(void *p)
 
 static WINAPI void *crt_realloc(void *p, uint64_t n)
 {
+    TH_GUARD;
     if (!p) return crt_malloc(n);
     crt_allocation **link = crt_alloc_find(p);
     crt_allocation *a = *link;
@@ -5380,6 +5811,7 @@ static BOOL ft_decode(uint64_t ticks, wcos_system_time *out)
 
 static WINAPI int32_t k32_CompareFileTime(const WCOS_FILETIME *a, const WCOS_FILETIME *b)
 {
+    TH_GUARD;
     if (!a || !b) { ft_invalid(); return 0; }
     uint64_t x = ft_read(a), y = ft_read(b);
     return (x > y) - (x < y);
@@ -5387,6 +5819,7 @@ static WINAPI int32_t k32_CompareFileTime(const WCOS_FILETIME *a, const WCOS_FIL
 
 static WINAPI BOOL k32_FileTimeToSystemTime(const WCOS_FILETIME *ft, wcos_system_time *out)
 {
+    TH_GUARD;
     wcos_system_time v;
     if (!ft || !out || !ft_decode(ft_read(ft), &v)) return ft_invalid();
     memcpy(out, &v, sizeof v);
@@ -5395,6 +5828,7 @@ static WINAPI BOOL k32_FileTimeToSystemTime(const WCOS_FILETIME *ft, wcos_system
 
 static WINAPI BOOL k32_FileTimeToDosDateTime(const WCOS_FILETIME *ft, uint16_t *date, uint16_t *time)
 {
+    TH_GUARD;
     wcos_system_time v;
     if (!ft || !date || !time || !ft_decode(ft_read(ft), &v)) return ft_invalid();
     if (v.year < 1980 || v.year > 2107) return ft_invalid();
@@ -5407,6 +5841,7 @@ static WINAPI BOOL k32_FileTimeToDosDateTime(const WCOS_FILETIME *ft, uint16_t *
 
 static WINAPI BOOL k32_DosDateTimeToFileTime(uint16_t date, uint16_t time, WCOS_FILETIME *out)
 {
+    TH_GUARD;
     unsigned year = 1980u + (date >> 9);
     unsigned month = (date >> 5) & 15u;
     unsigned day = date & 31u;
@@ -5536,6 +5971,7 @@ static int vm_commit(vm_region *r, size_t first, size_t count, DWORD protect, in
 
 static WINAPI void *k32_VirtualAlloc(void *address, uint64_t size, DWORD type, DWORD protect)
 {
+    TH_GUARD;
     DWORD basic = type & ~VM_TOP_DOWN;
     if (!size) return vm_fail(ERROR_INVALID_PARAMETER);
     if (basic != VM_COMMIT && basic != VM_RESERVE && basic != (VM_COMMIT | VM_RESERVE)) {
@@ -5616,6 +6052,7 @@ static WINAPI void *k32_VirtualAlloc(void *address, uint64_t size, DWORD type, D
 
 static WINAPI BOOL k32_VirtualFree(void *address, uint64_t size, DWORD type)
 {
+    TH_GUARD;
     if (type != VM_RELEASE && type != VM_DECOMMIT) {
         g_last_error = ERROR_INVALID_PARAMETER;
         return 0;
@@ -5728,6 +6165,7 @@ static int crt_stdio_write(void *stream, const void *data, size_t len)
 
 static WINAPI int crt_fflush(void *stream)
 {
+    TH_GUARD;
     if (!stream) {
         int result = 0;
         DWORD error = g_last_error;
@@ -5754,12 +6192,14 @@ static WINAPI int crt_fflush(void *stream)
 
 static WINAPI int crt_fputc(int c, void *stream)
 {
+    TH_GUARD;
     unsigned char b = (unsigned char)c;
     return crt_stdio_write(stream, &b, 1) == 0 ? (int)b : -1;
 }
 
 static WINAPI int crt_fputs(const char *s, void *stream)
 {
+    TH_GUARD;
     if (!s) {
         int i = crt_stdio_index(stream);
         if (i >= 0) crt_iob[i].flags |= CRT_IOERR;
@@ -5771,6 +6211,7 @@ static WINAPI int crt_fputs(const char *s, void *stream)
 
 static WINAPI int crt_fgetc(void *stream)
 {
+    TH_GUARD;
     int i = crt_stdio_index(stream);
     if (i < 0) return -1;
     crt_stdio_file *f = &crt_iob[i];
@@ -5881,6 +6322,7 @@ static int crt_add_argument(crt_vector *v, const char *arg, int wildcards)
 
 static WINAPI int crt_getmainargs(int *argc, char ***argv, char ***envp, int wildcards, void *startinfo)
 {
+    TH_GUARD;
     (void)startinfo;
     if (!argc || !argv || !envp) {
         g_last_error = ERROR_INVALID_PARAMETER;
@@ -5959,6 +6401,7 @@ static WINAPI int crt_getmainargs(int *argc, char ***argv, char ***envp, int wil
 
 static WINAPI void crt_initterm(crt_callback *start, crt_callback *end)
 {
+    TH_GUARD;
     if (start == end) return;
     if (!start || !end || (uintptr_t)start > (uintptr_t)end ||
         ((uintptr_t)end - (uintptr_t)start) % sizeof(crt_callback) != 0) {
@@ -5968,12 +6411,18 @@ static WINAPI void crt_initterm(crt_callback *start, crt_callback *end)
     for (crt_callback *p = start; p < end; p++) {
         crt_callback fn;
         memcpy(&fn, p, sizeof fn);
-        if (fn) fn();
+        if (fn) {
+            unsigned saved = th_unlock_all();
+            fn();
+            th_relock(saved);
+            th_checkpoint();
+        }
     }
 }
 
 static WINAPI crt_callback crt_onexit(crt_callback fn)
 {
+    TH_GUARD;
     if (!fn) {
         g_last_error = ERROR_INVALID_PARAMETER;
         return NULL;
@@ -6002,9 +6451,13 @@ static WINAPI crt_callback crt_onexit(crt_callback fn)
 
 static WINAPI __attribute__((noreturn)) void crt_exit(int code)
 {
+    TH_GUARD;
     while (crt_exit_count) {
         crt_callback fn = crt_exit_callbacks[--crt_exit_count];
+        unsigned saved = th_unlock_all();
         fn();
+        th_relock(saved);
+        th_checkpoint();
     }
     DWORD error = g_last_error;
     crt_fflush(NULL);
@@ -6012,15 +6465,16 @@ static WINAPI __attribute__((noreturn)) void crt_exit(int code)
     fflush(stderr);
     g_last_error = error;
     g_exit_code = code;
-    if (g_in_run) longjmp(g_exit_jmp, 1);
+    if (g_in_run) th_exit_run();
     wcos_release_objects();
     _exit(code);
 }
 
 static WINAPI __attribute__((noreturn)) void crt_quick_exit(int code)
 {
+    TH_GUARD;
     g_exit_code = code;
-    if (g_in_run) longjmp(g_exit_jmp, 1);
+    if (g_in_run) th_exit_run();
     wcos_release_objects();
     _exit(code);
 }
@@ -6081,6 +6535,7 @@ static BOOL fs_share_delete(const struct stat *st)
 
 static WINAPI BOOL k32_CreateDirectoryW(const uint16_t *name, void *security)
 {
+    TH_GUARD;
     char path[PATH_MAX];
     if (!wcos_path_to_utf8(name, path, sizeof path)) return 0;
     if (security) { g_last_error = 50; return 0; }
@@ -6093,6 +6548,7 @@ static WINAPI BOOL k32_CreateDirectoryW(const uint16_t *name, void *security)
 
 static WINAPI BOOL k32_RemoveDirectoryW(const uint16_t *name)
 {
+    TH_GUARD;
     char path[PATH_MAX];
     struct stat st, cwd;
     if (!wcos_path_to_utf8(name, path, sizeof path)) return 0;
@@ -6115,6 +6571,7 @@ static WINAPI BOOL k32_RemoveDirectoryW(const uint16_t *name)
 
 static WINAPI BOOL k32_DeleteFileW(const uint16_t *name)
 {
+    TH_GUARD;
     char path[PATH_MAX];
     struct stat st;
     if (!wcos_path_to_utf8(name, path, sizeof path)) return 0;
@@ -6237,6 +6694,7 @@ static int fs_copy_across(const char *from, const char *to, const struct stat *s
 
 static WINAPI BOOL k32_MoveFileW(const uint16_t *existing, const uint16_t *replacement)
 {
+    TH_GUARD;
     char from[PATH_MAX], to[PATH_MAX];
     struct stat st;
     if (!wcos_path_to_utf8(existing, from, sizeof from) ||
@@ -6258,6 +6716,7 @@ static WINAPI BOOL k32_MoveFileW(const uint16_t *existing, const uint16_t *repla
 
 static WINAPI DWORD k32_GetCurrentDirectoryW(DWORD length, uint16_t *buffer)
 {
+    TH_GUARD;
     char path[PATH_MAX];
     if (!getcwd(path, sizeof path)) {
         fs_fail(errno, NULL);
@@ -6279,6 +6738,7 @@ static WINAPI DWORD k32_GetCurrentDirectoryW(DWORD length, uint16_t *buffer)
 
 static WINAPI BOOL k32_SetCurrentDirectoryW(const uint16_t *name)
 {
+    TH_GUARD;
     char path[PATH_MAX];
     if (!wcos_path_to_utf8(name, path, sizeof path)) return 0;
     int fd;
@@ -6578,6 +7038,7 @@ static int find_next_entry(wcos_find *f, wcos_find_data *out)
 
 static WINAPI HANDLE k32_FindFirstFileW(const uint16_t *name, wcos_find_data *out)
 {
+    TH_GUARD;
     char path[PATH_MAX];
     if (!out) { g_last_error = ERROR_INVALID_PARAMETER; return WIN32_INVALID_HANDLE; }
     if (!wcos_path_to_utf8(name, path, sizeof path)) return WIN32_INVALID_HANDLE;
@@ -6650,6 +7111,7 @@ static WINAPI HANDLE k32_FindFirstFileW(const uint16_t *name, wcos_find_data *ou
 
 static WINAPI BOOL k32_FindNextFileW(HANDLE h, wcos_find_data *out)
 {
+    TH_GUARD;
     wcos_find *f = find_lookup(h);
     if (!f) return 0;
     if (!out) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
@@ -6658,6 +7120,7 @@ static WINAPI BOOL k32_FindNextFileW(HANDLE h, wcos_find_data *out)
 
 static WINAPI BOOL k32_FindClose(HANDLE h)
 {
+    TH_GUARD;
     wcos_find *f = find_lookup(h);
     if (!f) return 0;
     int rc = closedir(f->dir);
@@ -6670,6 +7133,7 @@ static WINAPI BOOL k32_FindClose(HANDLE h)
 
 static WINAPI DWORD k32_GetFileAttributesW(const uint16_t *name)
 {
+    TH_GUARD;
     char path[PATH_MAX];
     struct stat st;
     if (!wcos_path_to_utf8(name, path, sizeof path)) return 0xFFFFFFFFu;
@@ -6689,6 +7153,7 @@ static WINAPI DWORD k32_GetFileAttributesW(const uint16_t *name)
 
 static WINAPI BOOL k32_GetFileInformationByHandle(HANDLE h, wcos_handle_info *out)
 {
+    TH_GUARD;
     int fd = handle_to_fd(h);
     if (fd < 0) {
         wcos_object *o = wcos_find_object(h);
@@ -6753,6 +7218,7 @@ static int fp_fd(HANDLE h, int write)
 
 static WINAPI DWORD k32_GetFileSize(HANDLE h, DWORD *high)
 {
+    TH_GUARD;
     int fd = fp_fd(h, 0);
     if (fd < 0) return 0xFFFFFFFFu;
     struct stat st;
@@ -6765,6 +7231,7 @@ static WINAPI DWORD k32_GetFileSize(HANDLE h, DWORD *high)
 
 static WINAPI DWORD k32_SetFilePointer(HANDLE h, int32_t low, int32_t *high, DWORD method)
 {
+    TH_GUARD;
     int fd = fp_fd(h, 0);
     if (fd < 0) return 0xFFFFFFFFu;
     if (method > 2) { g_last_error = ERROR_INVALID_PARAMETER; return 0xFFFFFFFFu; }
@@ -6802,6 +7269,7 @@ static WINAPI DWORD k32_SetFilePointer(HANDLE h, int32_t low, int32_t *high, DWO
 
 static WINAPI BOOL k32_SetEndOfFile(HANDLE h)
 {
+    TH_GUARD;
     int fd = fp_fd(h, 1);
     if (fd < 0) return 0;
     off_t pos = lseek(fd, 0, SEEK_CUR);
@@ -6818,6 +7286,7 @@ static WINAPI BOOL k32_SetEndOfFile(HANDLE h)
 
 static WINAPI DWORD k32_GetTempPathW(DWORD length, uint16_t *buffer)
 {
+    TH_GUARD;
     static const char *const vars[] = {"TMP", "TEMP", "USERPROFILE", "TMPDIR"};
     const char *selected = "/tmp";
     for (size_t i = 0; i < sizeof vars / sizeof vars[0]; i++) {
@@ -6892,6 +7361,7 @@ static int fp_convert_time(const WCOS_FILETIME *ft, struct timespec *ts, uint64_
 static WINAPI BOOL k32_SetFileTime(HANDLE h, const WCOS_FILETIME *created,
                                    const WCOS_FILETIME *accessed, const WCOS_FILETIME *written)
 {
+    TH_GUARD;
     int fd = fp_fd(h, 1);
     if (fd < 0) return 0;
     struct timespec times[2], unused;
@@ -6927,6 +7397,7 @@ static WINAPI BOOL k32_SetFileTime(HANDLE h, const WCOS_FILETIME *created,
 
 static WINAPI BOOL k32_SetFileAttributesW(const uint16_t *name, DWORD attributes)
 {
+    TH_GUARD;
     char path[PATH_MAX];
     if (!wcos_path_to_utf8(name, path, sizeof path)) return 0;
     const DWORD supported = 0x01u | 0x02u | 0x04u | 0x20u | 0x80u | 0x100u | 0x1000u | 0x2000u;
@@ -7029,6 +7500,7 @@ _Static_assert(sizeof(wcos_memory_status) == 64, "MEMORYSTATUSEX size");
 
 static WINAPI void k32_GetSystemInfo(void *out)
 {
+    TH_GUARD;
     if (!out) { g_last_error = ERROR_INVALID_PARAMETER; return; }
     wcos_system_info v;
     memset(&v, 0, sizeof v);
@@ -7076,6 +7548,7 @@ static uint64_t si_min(uint64_t a, uint64_t b) { return a < b ? a : b; }
 
 static WINAPI BOOL k32_GlobalMemoryStatusEx(void *out)
 {
+    TH_GUARD;
     if (!out) return ft_invalid();
     DWORD length;
     memcpy(&length, out, sizeof length);
@@ -7189,6 +7662,7 @@ static BOOL si_bytes(uint64_t blocks, uint64_t unit, uint64_t *out)
 
 static WINAPI BOOL k32_GetDiskFreeSpaceExW(const uint16_t *name, void *available, void *total, void *free_bytes)
 {
+    TH_GUARD;
     struct statvfs fs;
     uint64_t unit, a, t, f;
     if (!si_disk(name, &fs, &unit)) return 0;
@@ -7203,6 +7677,7 @@ static WINAPI BOOL k32_GetDiskFreeSpaceExW(const uint16_t *name, void *available
 static WINAPI BOOL k32_GetDiskFreeSpaceW(const uint16_t *name, void *sectors, void *bytes,
                                          void *free_clusters, void *total_clusters)
 {
+    TH_GUARD;
     struct statvfs fs;
     uint64_t unit;
     if (!si_disk(name, &fs, &unit)) return 0;
@@ -7256,11 +7731,13 @@ static BOOL si_convert_time(const WCOS_FILETIME *in, WCOS_FILETIME *out, int to_
 
 static WINAPI BOOL k32_FileTimeToLocalFileTime(const WCOS_FILETIME *in, WCOS_FILETIME *out)
 {
+    TH_GUARD;
     return si_convert_time(in, out, 1);
 }
 
 static WINAPI BOOL k32_LocalFileTimeToFileTime(const WCOS_FILETIME *in, WCOS_FILETIME *out)
 {
+    TH_GUARD;
     return si_convert_time(in, out, 0);
 }
 
@@ -7405,6 +7882,7 @@ static DWORD ms_access_error(DWORD access)
 static WINAPI HANDLE k32_CreateFileMappingW(HANDLE file, void *security, DWORD protect,
                                             DWORD high, DWORD low, const uint16_t *name)
 {
+    TH_GUARD;
     if (security) return ms_fail(50);
     DWORD prot = protect & ~0x08000000u; /* SEC_COMMIT */
     if (prot != 0x02 && prot != 0x04 && prot != 0x08) {
@@ -7467,6 +7945,7 @@ static WINAPI HANDLE k32_CreateFileMappingW(HANDLE file, void *security, DWORD p
 
 static WINAPI HANDLE k32_OpenFileMappingW(DWORD desired, BOOL inherit, const uint16_t *name)
 {
+    TH_GUARD;
     if (!name) return ms_fail(ERROR_INVALID_PARAMETER);
     DWORD access = ms_access(desired);
     if (!access) return ms_fail(ms_access_error(desired));
@@ -7484,6 +7963,7 @@ static WINAPI HANDLE k32_OpenFileMappingW(DWORD desired, BOOL inherit, const uin
 
 static WINAPI void *k32_MapViewOfFile(HANDLE mapping, DWORD desired, DWORD high, DWORD low, size_t bytes)
 {
+    TH_GUARD;
     wcos_object *o = wcos_find_object(mapping);
     if (!o || o->kind != WCOS_OBJ_MAPPING) return ms_fail(ERROR_INVALID_HANDLE);
     DWORD access = ms_access(desired);
@@ -7531,6 +8011,7 @@ static WINAPI void *k32_MapViewOfFile(HANDLE mapping, DWORD desired, DWORD high,
 
 static WINAPI BOOL k32_UnmapViewOfFile(const void *address)
 {
+    TH_GUARD;
     for (ms_view **p = &ms_views; *p; p = &(*p)->next) {
         ms_view *v = *p;
         if (v->base != address) continue;
@@ -7547,6 +8028,7 @@ static WINAPI BOOL k32_UnmapViewOfFile(const void *address)
 static WINAPI HANDLE k32_CreateSemaphoreW(void *security, int32_t initial, int32_t maximum,
                                           const uint16_t *name)
 {
+    TH_GUARD;
     if (security) return ms_fail(50);
     ms_name n;
     if (!ms_parse_name(name, &n)) return NULL;
@@ -7573,6 +8055,7 @@ static WINAPI HANDLE k32_CreateSemaphoreW(void *security, int32_t initial, int32
 
 static WINAPI BOOL k32_ReleaseSemaphore(HANDLE semaphore, int32_t count, int32_t *previous)
 {
+    TH_GUARD;
     wcos_object *o = wcos_find_object(semaphore);
     if (!o || o->kind != WCOS_OBJ_SEMAPHORE) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
     if (count <= 0) return ft_invalid();
@@ -7581,67 +8064,445 @@ static WINAPI BOOL k32_ReleaseSemaphore(HANDLE semaphore, int32_t count, int32_t
     int32_t before = m->count;
     m->count += count;
     if (previous) memcpy(previous, &before, sizeof before);
+    if (th_used) th_notify();
     return 1;
 }
 
 static int ms_signaled(const wcos_object *o)
 {
-    return o->kind == WCOS_OBJ_SEMAPHORE ? o->shared->count > 0 : o->signaled != 0;
+    if (o->kind == WCOS_OBJ_SEMAPHORE) return o->shared->count > 0;
+    if (o->kind == WCOS_OBJ_THREAD) return o->shared->th_done;
+    if (o->shared) return o->shared->ev_signaled != 0;
+    return o->signaled != 0;
 }
 
 static void ms_consume(wcos_object *o)
 {
     if (o->kind == WCOS_OBJ_SEMAPHORE) o->shared->count--;
-    else if (!o->manual) o->signaled = 0;
+    else if (o->kind == WCOS_OBJ_EVENT) {
+        if (o->shared) {
+            if (!o->shared->ev_manual) o->shared->ev_signaled = 0;
+        } else if (!o->manual) o->signaled = 0;
+    }
+}
+
+#define TH_CURRENT_THREAD ((HANDLE)(intptr_t)-2)
+#define TH_MAX_THREADS 64
+
+static ms_shared *th_threads;
+
+static int th_other_live(void)
+{
+    for (ms_shared *m = th_threads; m; m = m->th_next)
+        if (!m->th_done && (void *)m != th_self) return 1;
+    return th_self != NULL;
+}
+
+static DWORD th_wait(DWORD count, const HANDLE *handles, BOOL all, DWORD ms, int multiple)
+{
+    if (!count || count > 64 || !handles) { g_last_error = ERROR_INVALID_PARAMETER; return 0xFFFFFFFFu; }
+    HANDLE saved[64];
+    memcpy(saved, handles, (size_t)count * sizeof saved[0]);
+    uint64_t start = 0;
+    int waited = 0;
+    for (;;) {
+        wcos_object *objs[64];
+        for (DWORD i = 0; i < count; i++) {
+            objs[i] = wcos_find_object(saved[i]);
+            if (!objs[i]) { g_last_error = ERROR_INVALID_HANDLE; return 0xFFFFFFFFu; }
+            int k = objs[i]->kind;
+            if (k != WCOS_OBJ_EVENT && k != WCOS_OBJ_SEMAPHORE && k != WCOS_OBJ_THREAD) {
+                g_last_error = 50;
+                return 0xFFFFFFFFu;
+            }
+            if (!th_event_allowed(objs[i], TH_SYNCHRONIZE)) { g_last_error = 5; return 0xFFFFFFFFu; }
+            if (multiple) {
+                for (DWORD j = 0; j < i; j++) {
+                    if (objs[j] == objs[i] || (objs[i]->shared && objs[j]->shared == objs[i]->shared)) {
+                        g_last_error = ERROR_INVALID_PARAMETER;
+                        return 0xFFFFFFFFu;
+                    }
+                }
+            }
+        }
+        if (multiple && all) {
+            DWORD i = 0;
+            while (i < count && ms_signaled(objs[i])) i++;
+            if (i == count) {
+                for (i = 0; i < count; i++) ms_consume(objs[i]);
+                return 0;
+            }
+        } else {
+            for (DWORD i = 0; i < count; i++) {
+                if (ms_signaled(objs[i])) { ms_consume(objs[i]); return i; }
+            }
+        }
+        if (!ms) return 258;
+        if (!th_used) {
+            /* Without guest threads, nothing else can signal an object during this call. */
+            if (ms == 0xFFFFFFFFu || ms > WIN32_MAX_SLEEP_MS) { g_last_error = 50; return 0xFFFFFFFFu; }
+            struct timespec req = {(time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L};
+            while (nanosleep(&req, &req) < 0) {
+                if (errno != EINTR) { g_last_error = wcos_errno(errno); return 0xFFFFFFFFu; }
+            }
+            return 258;
+        }
+        uint64_t now = th_now();
+        if (!waited) { start = now; waited = 1; }
+        uint64_t remaining = UINT64_C(50000000);
+        if (ms != 0xFFFFFFFFu) {
+            uint64_t total = (uint64_t)ms * UINT64_C(1000000);
+            if (now - start >= total) return 258;
+            if (total - (now - start) < remaining) remaining = total - (now - start);
+        }
+        if ((ms == 0xFFFFFFFFu || ms > WIN32_MAX_SLEEP_MS) && !th_other_live()) {
+            g_last_error = 50;
+            return 0xFFFFFFFFu;
+        }
+        th_wait_ns(remaining);
+        th_checkpoint();
+    }
 }
 
 static WINAPI DWORD k32_WaitForMultipleObjects(DWORD count, const HANDLE *handles, BOOL all, DWORD ms)
 {
-    if (!count || count > 64 || !handles) { g_last_error = ERROR_INVALID_PARAMETER; return 0xFFFFFFFFu; }
-    wcos_object *objs[64];
-    for (DWORD i = 0; i < count; i++) {
-        HANDLE h;
-        memcpy(&h, (const unsigned char *)handles + (size_t)i * sizeof h, sizeof h);
-        objs[i] = wcos_find_object(h);
-        if (!objs[i]) { g_last_error = ERROR_INVALID_HANDLE; return 0xFFFFFFFFu; }
-        if (objs[i]->kind != WCOS_OBJ_EVENT && objs[i]->kind != WCOS_OBJ_SEMAPHORE) {
-            g_last_error = 50;
-            return 0xFFFFFFFFu;
-        }
-        for (DWORD j = 0; j < i; j++) {
-            if (objs[j] == objs[i] || (objs[i]->shared && objs[j]->shared == objs[i]->shared)) {
-                g_last_error = ERROR_INVALID_PARAMETER;
-                return 0xFFFFFFFFu;
-            }
+    TH_GUARD;
+    return th_wait(count, handles, all, ms, 1);
+}
+
+static HANDLE th_create_named_event(BOOL manual, BOOL initial, const uint16_t *name)
+{
+    ms_name n;
+    if (!ms_parse_name(name, &n)) return NULL;
+    wcos_object *slot = wcos_free_object();
+    if (!slot) return NULL;
+    ms_shared *m = ms_lookup(&n);
+    if (m) {
+        if (m->kind != WCOS_OBJ_EVENT) return ms_fail(ERROR_INVALID_HANDLE);
+        HANDLE h = ms_handle(slot, m, TH_EVENT_ALL);
+        g_last_error = 183;
+        return h;
+    }
+    m = ms_new(WCOS_OBJ_EVENT, &n);
+    if (!m) return NULL;
+    m->ev_manual = manual != 0;
+    m->ev_signaled = initial != 0;
+    HANDLE h = ms_handle(slot, m, TH_EVENT_ALL);
+    g_last_error = 0;
+    return h;
+}
+
+static WINAPI HANDLE k32_OpenEventW(DWORD desired, BOOL inherit, const uint16_t *name)
+{
+    TH_GUARD;
+    if (!name) return ms_fail(ERROR_INVALID_PARAMETER);
+    if (inherit) return ms_fail(50);
+    DWORD access = desired;
+    if (access & (0x10000000u | 0x02000000u))
+        access = (access & ~(0x10000000u | 0x02000000u)) | TH_EVENT_ALL;
+    if (access & 0x80000000u) access = (access & ~0x80000000u) | 0x00120001u;
+    if (access & 0x40000000u) access = (access & ~0x40000000u) | 0x00120002u;
+    if (access & 0x20000000u) access = (access & ~0x20000000u) | 0x00120000u;
+    if (access & ~TH_EVENT_ALL) return ms_fail(ERROR_INVALID_PARAMETER);
+    ms_name n;
+    if (!ms_parse_name(name, &n)) return NULL;
+    ms_shared *m = ms_lookup(&n);
+    if (!m) return ms_fail(2);
+    if (m->kind != WCOS_OBJ_EVENT) return ms_fail(ERROR_INVALID_HANDLE);
+    wcos_object *slot = wcos_free_object();
+    if (!slot) return NULL;
+    return ms_handle(slot, m, access);
+}
+
+/* The initial host affinity defines the processors available to the guest. */
+static int th_aff_ready, th_aff_changed, th_process_aff_set;
+static cpu_set_t th_aff_original;
+static pid_t th_aff_owner;
+static int th_cpu[64];
+static uintptr_t th_system_mask, th_process_mask;
+
+static int th_aff_setup(void)
+{
+    if (th_aff_ready) return 1;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof set, &set) != 0) { g_last_error = wcos_errno(errno); return 0; }
+    if (CPU_COUNT(&set) <= 0) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+    int high = 0;
+    for (int i = 64; i < CPU_SETSIZE; i++) if (CPU_ISSET(i, &set)) high = 1;
+    unsigned n = 0;
+    th_system_mask = 0;
+    for (int i = 0; i < CPU_SETSIZE && n < 64; i++) {
+        if (!CPU_ISSET(i, &set)) continue;
+        unsigned bit = high ? n : (unsigned)i;
+        th_cpu[bit] = i;
+        th_system_mask |= (uintptr_t)1 << bit;
+        n++;
+    }
+    th_aff_original = set;
+    th_aff_owner = gettid();
+    th_process_mask = th_system_mask;
+    th_aff_ready = 1;
+    return 1;
+}
+
+static void th_mask_set(uintptr_t mask, cpu_set_t *set)
+{
+    CPU_ZERO(set);
+    for (unsigned i = 0; i < 64; i++)
+        if (mask & ((uintptr_t)1 << i)) CPU_SET(th_cpu[i], set);
+}
+
+static int th_get_tid_mask(pid_t tid, uintptr_t *mask)
+{
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (sched_getaffinity(tid, sizeof set, &set) != 0) { g_last_error = wcos_errno(errno); return 0; }
+    *mask = 0;
+    for (unsigned i = 0; i < 64; i++)
+        if ((th_system_mask & ((uintptr_t)1 << i)) && CPU_ISSET(th_cpu[i], &set))
+            *mask |= (uintptr_t)1 << i;
+    return 1;
+}
+
+static int th_set_tid_mask(pid_t tid, uintptr_t mask)
+{
+    cpu_set_t set;
+    th_mask_set(mask, &set);
+    if (sched_setaffinity(tid, sizeof set, &set) != 0) { g_last_error = wcos_errno(errno); return 0; }
+    th_aff_changed = 1;
+    return 1;
+}
+
+static void th_reap(void)
+{
+    for (ms_shared **p = &th_threads; *p; ) {
+        ms_shared *m = *p;
+        if (m->th_done) {
+            pthread_join(m->th, NULL);
+            *p = m->th_next;
+            ms_drop(m);
+        } else p = &m->th_next;
+    }
+}
+
+static __attribute__((noreturn)) void th_finish(unsigned code)
+{
+    ms_shared *m = th_self;
+    m->th_code = code;
+    m->th_done = 1;
+    th_self = NULL;
+    th_notify();
+    th_unlock_all();
+    pthread_exit(NULL);
+}
+
+static void *th_entry(void *arg)
+{
+    ms_shared *m = arg;
+    th_lock();
+    th_self = m;
+    m->tid = gettid();
+    if (th_process_aff_set) {
+        cpu_set_t set;
+        th_mask_set(th_process_mask, &set);
+        if (sched_setaffinity(0, sizeof set, &set) != 0) {
+            m->th_ready = -1;
+            th_notify();
+            th_finish(0);
         }
     }
-    if (all) {
-        DWORD i = 0;
-        while (i < count && ms_signaled(objs[i])) i++;
-        if (i == count) {
-            for (i = 0; i < count; i++) ms_consume(objs[i]);
+    m->th_ready = 1;
+    th_notify();
+    while (m->th_suspended && !th_stopping && !th_exit_pending)
+        th_wait_ns(UINT64_C(50000000));
+    th_checkpoint();
+    unsigned (WINAPI *start)(void *) = m->th_start;
+    void *start_arg = m->th_arg;
+    th_unlock_all();
+    unsigned code = start(start_arg);
+    th_lock();
+    th_finish(code);
+}
+
+static void th_shutdown(void)
+{
+    if (th_threads) {
+        th_stopping = 1;
+        th_notify();
+        uint64_t start = th_now();
+        for (;;) {
+            int live = 0;
+            for (ms_shared *m = th_threads; m; m = m->th_next)
+                if (!m->th_done) live = 1;
+            if (!live) break;
+            if (th_now() - start > UINT64_C(3000000000)) {
+                dprintf(2, "wcos-peload: guest thread did not stop; terminating (exit 3)\n");
+                _exit(3);
+            }
+            th_wait_ns(UINT64_C(50000000));
+        }
+        th_reap();
+    }
+    if (th_aff_changed) sched_setaffinity(th_aff_owner, sizeof th_aff_original, &th_aff_original);
+    th_aff_ready = th_aff_changed = th_process_aff_set = 0;
+    th_used = th_stopping = th_exit_pending = 0;
+}
+
+static uintptr_t th_begin_fail(DWORD error)
+{
+    g_last_error = error;
+    return 0;
+}
+
+static WINAPI uintptr_t crt_beginthreadex(void *security, unsigned stack_size,
+                                          unsigned (WINAPI *start)(void *), void *arg,
+                                          unsigned flags, unsigned *thread_id)
+{
+    TH_GUARD;
+    if (!start) return th_begin_fail(ERROR_INVALID_PARAMETER);
+    if (security) return th_begin_fail(50);
+    if (flags & ~(0x4u | 0x10000u)) return th_begin_fail(ERROR_INVALID_PARAMETER);
+    pthread_once(&th_once, th_init_cond);
+    th_reap();
+    unsigned live = 0;
+    for (ms_shared *m = th_threads; m; m = m->th_next) live++;
+    if (live >= TH_MAX_THREADS) return th_begin_fail(8);
+    if (!th_aff_setup()) return 0;
+    wcos_object *slot = wcos_free_object();
+    if (!slot) return 0;
+
+    pthread_attr_t attr;
+    int rc = pthread_attr_init(&attr);
+    if (rc) return th_begin_fail(wcos_errno(rc));
+    if (stack_size) {
+        size_t size = stack_size, def = 0;
+        pthread_attr_getstacksize(&attr, &def);
+        if (!(flags & 0x10000u) && size < def) size = def;
+        long page = sysconf(_SC_PAGESIZE);
+        size_t align = page > 0 ? (size_t)page : 4096u;
+        if (size < (size_t)PTHREAD_STACK_MIN) size = (size_t)PTHREAD_STACK_MIN;
+        size = (size + align - 1) / align * align;
+        rc = pthread_attr_setstacksize(&attr, size);
+        if (rc) {
+            pthread_attr_destroy(&attr);
+            return th_begin_fail(wcos_errno(rc));
+        }
+    }
+    ms_name n = {0};
+    ms_shared *m = ms_new(WCOS_OBJ_THREAD, &n);
+    if (!m) { pthread_attr_destroy(&attr); return 0; }
+    m->th_start = start;
+    m->th_arg = arg;
+    m->th_suspended = (flags & 0x4u) != 0;
+    rc = pthread_create(&m->th, &attr, th_entry, m);
+    pthread_attr_destroy(&attr);
+    if (rc) {
+        m->refs = 1;
+        ms_drop(m);
+        return th_begin_fail(wcos_errno(rc));
+    }
+    m->refs = 1; /* The registry owns this reference until the thread is joined. */
+    m->th_next = th_threads;
+    th_threads = m;
+    th_used = 1;
+    HANDLE h = ms_handle(slot, m, 0);
+    while (!m->th_ready) th_wait_ns(UINT64_C(50000000));
+    if (m->th_ready < 0) {
+        wcos_close_object(h);
+        th_reap();
+        return th_begin_fail(5);
+    }
+    if (thread_id) {
+        unsigned id = (unsigned)m->tid;
+        memcpy(thread_id, &id, sizeof id);
+    }
+    return (uintptr_t)h;
+}
+
+static ms_shared *th_find(HANDLE h)
+{
+    if (h == TH_CURRENT_THREAD) return th_self;
+    wcos_object *o = wcos_find_object(h);
+    return o && o->kind == WCOS_OBJ_THREAD ? o->shared : NULL;
+}
+
+static WINAPI DWORD k32_ResumeThread(HANDLE h)
+{
+    TH_GUARD;
+    if (h == TH_CURRENT_THREAD) return 0;
+    ms_shared *m = th_find(h);
+    if (!m) { g_last_error = ERROR_INVALID_HANDLE; return 0xFFFFFFFFu; }
+    if (m->th_done) { g_last_error = 5; return 0xFFFFFFFFu; }
+    DWORD previous = m->th_suspended ? 1u : 0u;
+    m->th_suspended = 0;
+    th_notify();
+    return previous;
+}
+
+static WINAPI BOOL k32_GetProcessAffinityMask(HANDLE process, uintptr_t *process_mask, uintptr_t *system_mask)
+{
+    TH_GUARD;
+    if (process != WIN32_CURRENT_PROCESS) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+    if (!process_mask || !system_mask) { g_last_error = 998; return 0; }
+    if (!th_aff_setup()) return 0;
+    memcpy(process_mask, &th_process_mask, sizeof th_process_mask);
+    memcpy(system_mask, &th_system_mask, sizeof th_system_mask);
+    return 1;
+}
+
+static WINAPI BOOL k32_SetProcessAffinityMask(HANDLE process, uintptr_t mask)
+{
+    TH_GUARD;
+    if (process != WIN32_CURRENT_PROCESS) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+    if (!th_aff_setup()) return 0;
+    if (!mask || (mask & ~th_system_mask)) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+    if (!wcos_register_cleanup()) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
+    pid_t tids[TH_MAX_THREADS + 1];
+    uintptr_t previous[TH_MAX_THREADS + 1];
+    unsigned n = 0;
+    tids[n++] = th_aff_owner;
+    for (ms_shared *m = th_threads; m; m = m->th_next)
+        if (!m->th_done && m->tid != th_aff_owner) tids[n++] = m->tid;
+    for (unsigned i = 0; i < n; i++)
+        if (!th_get_tid_mask(tids[i], &previous[i])) return 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (!th_set_tid_mask(tids[i], mask)) {
+            DWORD error = g_last_error;
+            for (unsigned j = 0; j < i; j++) th_set_tid_mask(tids[j], previous[j]);
+            g_last_error = error;
             return 0;
         }
-    } else {
-        for (DWORD i = 0; i < count; i++) {
-            if (ms_signaled(objs[i])) { ms_consume(objs[i]); return i; }
-        }
     }
-    if (!ms) return 258;
-    /* No guest threads exist to signal an object while this call waits. */
-    if (ms == 0xFFFFFFFFu || ms > WIN32_MAX_SLEEP_MS) { g_last_error = 50; return 0xFFFFFFFFu; }
-    struct timespec req = {(time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L};
-    while (nanosleep(&req, &req) < 0) {
-        if (errno != EINTR) { g_last_error = wcos_errno(errno); return 0xFFFFFFFFu; }
+    th_process_mask = mask;
+    th_process_aff_set = 1;
+    return 1;
+}
+
+static WINAPI uintptr_t k32_SetThreadAffinityMask(HANDLE thread, uintptr_t mask)
+{
+    TH_GUARD;
+    pid_t tid;
+    if (thread == TH_CURRENT_THREAD) tid = gettid();
+    else {
+        ms_shared *m = th_find(thread);
+        if (!m) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+        if (m->th_done) { g_last_error = 5; return 0; }
+        tid = m->tid;
     }
-    return 258;
+    if (!th_aff_setup()) return 0;
+    if (!mask || (mask & ~th_process_mask)) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+    if (!wcos_register_cleanup()) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
+    uintptr_t previous;
+    if (!th_get_tid_mask(tid, &previous) || !th_set_tid_mask(tid, mask)) return 0;
+    return previous;
 }
 
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
     g_exit_code = 3;
-    if (g_in_run) longjmp(g_exit_jmp, 1);
+    if (g_in_run) th_exit_run();
     _exit(3);
 }
 
@@ -7993,6 +8854,12 @@ static const export_entry exports[] = {
     {"kernel32.dll", "DosDateTimeToFileTime", (void *)k32_DosDateTimeToFileTime},
     {"kernel32.dll", "VirtualAlloc", (void *)k32_VirtualAlloc},
     {"kernel32.dll", "VirtualFree", (void *)k32_VirtualFree},
+    {"msvcrt.dll", "_beginthreadex", (void *)crt_beginthreadex},
+    {"kernel32.dll", "ResumeThread", (void *)k32_ResumeThread},
+    {"kernel32.dll", "OpenEventW", (void *)k32_OpenEventW},
+    {"kernel32.dll", "GetProcessAffinityMask", (void *)k32_GetProcessAffinityMask},
+    {"kernel32.dll", "SetProcessAffinityMask", (void *)k32_SetProcessAffinityMask},
+    {"kernel32.dll", "SetThreadAffinityMask", (void *)k32_SetThreadAffinityMask},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)
@@ -8043,8 +8910,11 @@ int win32_run_exe(void *entry, const char *cmdline)
     g_in_run = 1;
     if (setjmp(g_exit_jmp) == 0) {
         DWORD r = ((exe_entry)entry)();
-        g_exit_code = (int)r;
+        th_lock();
+        if (!th_exit_pending) g_exit_code = (int)r;
+        th_unlock();
     }
+    th_unlock_all();
     g_in_run = 0;
     wcos_release_objects();
     fflush(NULL);

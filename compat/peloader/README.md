@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 346-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 352-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,7 +74,7 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 346-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 352-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **File, console and event shims:** `GetCommandLineW` returns the command line as UTF-16.
@@ -83,10 +83,10 @@ under Wine, whose coverage is tracked by the guest checks, not by this number.
 checks between handles in the same loader. Backslashes are treated as path separators. Drive letters, UNC and device
 paths, directories, overlapped I/O, security attributes and template files are rejected. The diagnostic loader is not a
 sandbox: file access uses the permissions of the process running it. `ReadFile` and `WriteFile` support these files and
-the standard streams. `CreateEventW`, `SetEvent`, `ResetEvent` and `WaitForSingleObject` support unnamed manual-reset and
-auto-reset events. Because the loader has no guest threads, an infinite wait on an unsignaled event fails with
-`ERROR_NOT_SUPPORTED` instead of hanging; finite waits longer than 60 seconds are also refused. At most 64 file and event
-handles can be open at once, and they are closed when a run ends.
+the standard streams. `CreateEventW`, `SetEvent`, `ResetEvent` and `WaitForSingleObject` support named and unnamed
+manual-reset and auto-reset events. If no other guest thread is running, an infinite wait on an unsignaled object fails with
+`ERROR_NOT_SUPPORTED` instead of hanging; finite waits longer than 60 seconds are also refused in that case. At most 64
+object handles can be open at once, and they are closed when a run ends.
 
 **SHLWAPI path shims:** `PathFindFileNameA`, `PathFindExtensionA`, `PathIsRelativeW`,
 `PathIsNetworkPathW`, `PathAppendW`, `PathFileExistsW` and `PathMatchSpecW` are available to ordinary and delay-load
@@ -456,13 +456,29 @@ after their mapping handles close. Executable views, image mappings, security at
 supported. Anonymous mappings are limited to 1 GiB.
 
 Named mappings and semaphores exist only within the current diagnostic process. A name can be reopened while at least
-one handle to the object remains open. `WaitForSingleObject` and `WaitForMultipleObjects` support events and semaphores.
+one handle to the object remains open. `WaitForSingleObject` and `WaitForMultipleObjects` support events, semaphores and threads.
 `WaitForMultipleObjects` can wait for any one or all of up to 64 objects, and a wait for all consumes none unless every
-object is signaled. Because the loader has no guest threads, an unsatisfied infinite wait or a wait longer than 60000 ms
+object is signaled. If no other guest thread is running, an unsatisfied infinite wait or a wait longer than 60000 ms
 fails with `ERROR_NOT_SUPPORTED`.
 
+**Working threads, named events and processor affinity:** `msvcrt.dll!_beginthreadex` starts up to 64 concurrent host
+threads, using the Windows x64 calling convention. It supports custom stack sizes and `CREATE_SUSPENDED`;
+`kernel32.dll!ResumeThread` starts a suspended thread and returns its previous suspend count. Each thread has its own last
+error. Closing a thread handle does not stop the thread, and a thread handle becomes signaled when the thread finishes.
+Compatibility API calls are serialized by one recursive lock, which is released while a thread waits.
+
+`CreateEventW` creates named events, and `OpenEventW` opens another handle to an existing one. Names are case-sensitive and
+exist only within the current diagnostic process. Opened handles enforce the requested modify and wait access rights.
+Security attributes and inherited handles are not supported.
+
+`GetProcessAffinityMask`, `SetProcessAffinityMask` and `SetThreadAffinityMask` read and change the host processors available
+to the current process and its threads. Up to 64 processors are represented. The original affinity is restored when the run
+ends. When a run returns or exits, remaining guest threads are stopped at their next compatibility API call or wait and
+joined before the image is released. If a thread does not stop within three seconds, the diagnostic process terminates with
+exit code 3. There is no `SuspendThread` or `CreateThread` implementation.
+
 **Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), SEH/unwind tables, DLL loading,
-resources, or threads, so normal CRT programs don't run. Delay imports are bound at load time through the same resolver as ordinary imports; unresolved delay imports
+resources, or full CRT thread support, so normal CRT programs don't run. Delay imports are bound at load time through the same resolver as ordinary imports; unresolved delay imports
 reject the image unless `--lenient` binds them to a trap stub. Malformed delay-import tables are always rejected.
 Exports and the TLS directory are parsed and reported but not acted on: TLS callbacks are never run.
 Images with SectionAlignment below the page size are mapped RWX. It is a test/diagnostic tool;
