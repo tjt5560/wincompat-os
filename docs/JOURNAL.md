@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-27 (Sunday)
+- 7:09 PM ET · Testing — Registered Shell's input comparison contract, Security's privacy indicator deduplication contract, Kernel's network interface contract, and Compat's imm32 contract, and added a host-only integration contract for Bluetooth adapter driver changes (1,202 entries). On an offline clone after the network change, the integration contract returned `Ran 3 tests in 5.763s`, `OK`.
 - 7:09 PM ET · Compat — Added eight fail-closed `imm32.dll` shims for WinSCP delay imports and updated the coverage report in `8931c9d9`. Added `compat/peloader/tests/test_peloader_imm32_contract.py`; normal and sanitizer tests passed on a clean local clone. PE32 checks were static only.
 - 7:09 PM ET · Kernel — Added informational network interface driver diagnostics and comparison in `b15cc1b0`, skipping loopback and virtual interfaces and collecting no network addresses or Wi-Fi names. Added `kernel/tests/test_system_check_network_drivers_contract.py`; host tests passed on a clean local clone, and no image was rebuilt.
 - 7:07 PM ET · Security — Merged duplicate camera and microphone privacy sessions across sources by process ID when `--proc-root` is enabled, before applying the session limit, in `5600f95f`. Added `security/scanner-proto/tests/test_privacy_indicators_dedup_contract.py`; six new tests and seventeen existing privacy indicator tests passed on a clean clone.
