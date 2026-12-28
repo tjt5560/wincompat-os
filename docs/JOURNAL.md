@@ -207,6 +207,8 @@ Next up: run the new System Check hardware diagnostics on the test PC; collect r
 
 - 11:43 PM ET · Kernel — Changed System Check to label only PCI subclass `0x0c03` as USB, listing SMBus and other serial bus controllers with the additional PCI devices (`67bed0a7`). The new host contract returned `Ran 4 tests in 5.962s`, `OK` on a clean local clone.
 
+- 11:44 PM ET · Testing — Added and registered kernel log System Check comparison integration and registered Security's broker receipts contract in `d4e33b0a`, then registered Kernel's PCI USB classification contract in `dd2cd944`. On a clean local clone the new integration contract returned `Ran 6 tests in 8.989s`, `OK`.
+
 ## 2026-12-26 (Saturday)
 - 11:52 PM ET · Compat — Completed the 23:50 EST host-only double-encoded path PII-scrubbing wave (`370e633a`, zero QEMU, zero network): upgraded token-level percent-decode-on-match wrappers to bounded 3-pass printable-ASCII decoding across all 3 Compat C scrubbers (`compat/peloader/src/win32.c`, `compat/peloader/src/main.c`, `compat/apps/helpers/wcos-wintext.c`) and all 35 Compat Python scrubbers (including `compat/apps/compat_report.py` `redact_text` and `compat/apps/crash_explainer.py` `scrub_pii`), redacting double-encoded user paths and `file:///%2572oot/...` URIs while preserving `/rootfs`, `/root-cert.pem`, their double-encoded forms, and `100%2525 ok` unchanged, backed by standalone contract `compat/peloader/tests/test_compat_double_encoded_path_pii_negative_contract.py`.
 
