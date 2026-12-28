@@ -25,6 +25,12 @@
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
+#include <sched.h>
+#include <sys/statvfs.h>
+#include <sys/resource.h>
+#if defined(__x86_64__)
+#include <cpuid.h>
+#endif
 
 #define WINAPI __attribute__((ms_abi))
 typedef uint32_t DWORD;
@@ -6971,6 +6977,265 @@ done:
     return result;
 }
 
+/* Working kernel32.dll system information, disk space and local time functions. */
+#define SI_MIN_ADDRESS UINT64_C(0x10000)
+#define SI_END_ADDRESS UINT64_C(0x00007ffffffff000)
+
+typedef struct {
+    uint16_t architecture, reserved;
+    DWORD page_size;
+    void *minimum_address, *maximum_address;
+    uintptr_t processor_mask;
+    DWORD processors, processor_type, allocation_granularity;
+    uint16_t processor_level, processor_revision;
+} wcos_system_info;
+
+typedef struct {
+    DWORD length, load;
+    uint64_t total_phys, avail_phys, total_commit, avail_commit;
+    uint64_t total_virtual, avail_virtual, avail_extended;
+} wcos_memory_status;
+
+_Static_assert(sizeof(wcos_system_info) == 48, "SYSTEM_INFO size");
+_Static_assert(sizeof(wcos_memory_status) == 64, "MEMORYSTATUSEX size");
+
+static WINAPI void k32_GetSystemInfo(void *out)
+{
+    if (!out) { g_last_error = ERROR_INVALID_PARAMETER; return; }
+    wcos_system_info v;
+    memset(&v, 0, sizeof v);
+    v.architecture = 9; /* PROCESSOR_ARCHITECTURE_AMD64 */
+    long page = sysconf(_SC_PAGESIZE);
+    v.page_size = page > 0 ? (DWORD)page : VM_PAGE;
+    v.minimum_address = (void *)(uintptr_t)SI_MIN_ADDRESS;
+    v.maximum_address = (void *)(uintptr_t)(SI_END_ADDRESS - 1);
+    v.processor_type = 8664;
+    v.allocation_granularity = VM_GRANULARITY;
+
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof set, &set) == 0 && CPU_COUNT(&set) > 0) {
+        int high = 0;
+        for (int i = 64; i < CPU_SETSIZE; i++) if (CPU_ISSET(i, &set)) high = 1;
+        for (int i = 0; i < CPU_SETSIZE && v.processors < 64; i++) {
+            if (!CPU_ISSET(i, &set)) continue;
+            unsigned bit = high ? v.processors : (unsigned)i;
+            v.processor_mask |= (uintptr_t)1 << bit;
+            v.processors++;
+        }
+    } else {
+        long n = sysconf(_SC_NPROCESSORS_ONLN);
+        v.processors = n < 1 ? 1 : n > 64 ? 64 : (DWORD)n;
+        for (DWORD i = 0; i < v.processors; i++) v.processor_mask |= (uintptr_t)1 << i;
+    }
+
+#if defined(__x86_64__)
+    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+    if (__get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
+        unsigned family = (eax >> 8) & 15u;
+        unsigned model = (eax >> 4) & 15u;
+        unsigned stepping = eax & 15u;
+        if (family == 6 || family == 15) model |= ((eax >> 16) & 15u) << 4;
+        if (family == 15) family += (eax >> 20) & 255u;
+        v.processor_level = (uint16_t)family;
+        v.processor_revision = (uint16_t)((model << 8) | stepping);
+    }
+#endif
+    memcpy(out, &v, sizeof v);
+}
+
+static uint64_t si_min(uint64_t a, uint64_t b) { return a < b ? a : b; }
+
+static WINAPI BOOL k32_GlobalMemoryStatusEx(void *out)
+{
+    if (!out) return ft_invalid();
+    DWORD length;
+    memcpy(&length, out, sizeof length);
+    if (length != sizeof(wcos_memory_status)) return ft_invalid();
+
+    FILE *f = fopen("/proc/meminfo", "re");
+    if (!f) { g_last_error = wcos_errno(errno); return 0; }
+    uint64_t total = 0, available = 0, free_mem = 0, buffers = 0, cached = 0;
+    uint64_t swap_total = 0, swap_free = 0, commit_limit = 0, committed = 0;
+    int have_total = 0, have_available = 0;
+    char content[16384];
+    size_t used = fread(content, 1, sizeof content - 1, f);
+    content[used] = 0;
+    int truncated = used == sizeof content - 1;
+    for (char *line = content; line && *line; ) {
+        char *next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        char key[64];
+        unsigned long long value;
+        if (sscanf(line, "%63[^:]: %llu", key, &value) != 2) continue;
+        uint64_t bytes = (uint64_t)value * 1024u;
+        if (!strcmp(key, "MemTotal")) { total = bytes; have_total = 1; }
+        else if (!strcmp(key, "MemAvailable")) { available = bytes; have_available = 1; }
+        else if (!strcmp(key, "MemFree")) free_mem = bytes;
+        else if (!strcmp(key, "Buffers")) buffers = bytes;
+        else if (!strcmp(key, "Cached")) cached = bytes;
+        else if (!strcmp(key, "SwapTotal")) swap_total = bytes;
+        else if (!strcmp(key, "SwapFree")) swap_free = bytes;
+        else if (!strcmp(key, "CommitLimit")) commit_limit = bytes;
+        else if (!strcmp(key, "Committed_AS")) committed = bytes;
+        line = next;
+    }
+    int failed = ferror(f) || truncated;
+    fclose(f);
+    if (failed || !have_total || !total) { g_last_error = 31; return 0; }
+    if (!have_available) available = free_mem + buffers + cached;
+    available = si_min(available, total);
+
+    wcos_memory_status v;
+    memset(&v, 0, sizeof v);
+    v.length = sizeof v;
+    v.total_phys = total;
+    v.avail_phys = available;
+    v.load = (DWORD)((unsigned __int128)(total - available) * 100u / total);
+
+    /* With heuristic overcommit, CommitLimit is not an enforced limit. */
+    int strict = 0;
+    f = fopen("/proc/sys/vm/overcommit_memory", "re");
+    if (f) {
+        int mode = 0;
+        if (fscanf(f, "%d", &mode) == 1 && mode == 2) strict = 1;
+        fclose(f);
+    }
+    if (strict && commit_limit) {
+        v.total_commit = commit_limit;
+        v.avail_commit = commit_limit > committed ? commit_limit - committed : 0;
+    } else {
+        v.total_commit = total + swap_total;
+        v.avail_commit = available + si_min(swap_free, swap_total);
+    }
+
+    unsigned long long virt_pages = 0, resident_pages = 0;
+    f = fopen("/proc/self/statm", "re");
+    if (!f) { g_last_error = wcos_errno(errno); return 0; }
+    int got = fscanf(f, "%llu %llu", &virt_pages, &resident_pages);
+    fclose(f);
+    long page = sysconf(_SC_PAGESIZE);
+    if (got != 2 || page <= 0) { g_last_error = 31; return 0; }
+    uint64_t virt = (uint64_t)virt_pages * (uint64_t)page;
+    v.total_virtual = SI_END_ADDRESS - SI_MIN_ADDRESS;
+    v.avail_virtual = v.total_virtual > virt ? v.total_virtual - virt : 0;
+
+    struct rlimit lim;
+    if (getrlimit(RLIMIT_AS, &lim) == 0 && lim.rlim_cur != RLIM_INFINITY) {
+        uint64_t cap = (uint64_t)lim.rlim_cur;
+        uint64_t left = cap > virt ? cap - virt : 0;
+        v.total_virtual = si_min(v.total_virtual, cap);
+        v.avail_virtual = si_min(v.avail_virtual, left);
+        v.total_commit = si_min(v.total_commit, cap);
+        v.avail_commit = si_min(v.avail_commit, left);
+    }
+    memcpy(out, &v, sizeof v);
+    return 1;
+}
+
+static BOOL si_disk(const uint16_t *name, struct statvfs *fs, uint64_t *unit)
+{
+    char path[PATH_MAX];
+    /* NULL refers to the filesystem containing the current directory. */
+    if (name) {
+        if (!wcos_path_to_utf8(name, path, sizeof path)) return 0;
+    } else memcpy(path, ".", 2);
+    struct stat st;
+    if (stat(path, &st) != 0) return fs_fail(errno, path);
+    if (!S_ISDIR(st.st_mode)) { g_last_error = 267; return 0; }
+    if (faccessat(AT_FDCWD, path, R_OK, AT_EACCESS) != 0) return fs_fail(errno, path);
+    int rc;
+    do { rc = statvfs(path, fs); } while (rc != 0 && errno == EINTR);
+    if (rc != 0) return fs_fail(errno, path);
+    *unit = fs->f_frsize ? fs->f_frsize : fs->f_bsize;
+    if (!*unit) { g_last_error = 31; return 0; }
+    return 1;
+}
+
+static BOOL si_bytes(uint64_t blocks, uint64_t unit, uint64_t *out)
+{
+    if (blocks && unit > UINT64_MAX / blocks) { g_last_error = 534; return 0; }
+    *out = blocks * unit;
+    return 1;
+}
+
+static WINAPI BOOL k32_GetDiskFreeSpaceExW(const uint16_t *name, void *available, void *total, void *free_bytes)
+{
+    struct statvfs fs;
+    uint64_t unit, a, t, f;
+    if (!si_disk(name, &fs, &unit)) return 0;
+    if (!si_bytes(fs.f_bavail, unit, &a) || !si_bytes(fs.f_blocks, unit, &t) ||
+        !si_bytes(fs.f_bfree, unit, &f)) return 0;
+    if (available) memcpy(available, &a, sizeof a);
+    if (total) memcpy(total, &t, sizeof t);
+    if (free_bytes) memcpy(free_bytes, &f, sizeof f);
+    return 1;
+}
+
+static WINAPI BOOL k32_GetDiskFreeSpaceW(const uint16_t *name, void *sectors, void *bytes,
+                                         void *free_clusters, void *total_clusters)
+{
+    struct statvfs fs;
+    uint64_t unit;
+    if (!si_disk(name, &fs, &unit)) return 0;
+    uint64_t sector = unit % 512u == 0 ? 512u : 1u;
+    uint64_t per = unit / sector;
+    uint64_t free_n = fs.f_bavail, total_n = fs.f_blocks;
+    /* Enlarge the reported cluster size when counts do not fit in 32 bits. */
+    while (free_n > UINT32_MAX || total_n > UINT32_MAX || per > UINT32_MAX) {
+        if (per > UINT64_MAX / 2u) { g_last_error = 534; return 0; }
+        per *= 2u;
+        free_n /= 2u;
+        total_n /= 2u;
+        if (per > UINT32_MAX) {
+            /* Move the scale into the sector size if necessary. */
+            if (sector <= UINT32_MAX / 2u) { sector *= 2u; per /= 2u; }
+            else { g_last_error = 534; return 0; }
+        }
+    }
+    DWORD values[4] = {(DWORD)per, (DWORD)sector, (DWORD)free_n, (DWORD)total_n};
+    void *outs[4] = {sectors, bytes, free_clusters, total_clusters};
+    for (int i = 0; i < 4; i++) if (outs[i]) memcpy(outs[i], &values[i], sizeof(DWORD));
+    return 1;
+}
+
+/* Both legacy conversions use the time zone offset in effect now, including
+ * its current daylight saving adjustment. */
+static BOOL si_convert_time(const WCOS_FILETIME *in, WCOS_FILETIME *out, int to_local)
+{
+    if (!in || !out || in == out) return ft_invalid();
+    uint64_t value = ft_read(in);
+    const uint64_t max = UINT64_C(0x7fffffffffffffff);
+    if (value > max) return ft_invalid();
+    time_t now = time(NULL);
+    struct tm local;
+    tzset();
+    if (now == (time_t)-1 || !localtime_r(&now, &local)) { g_last_error = 31; return 0; }
+    int64_t offset = (int64_t)local.tm_gmtoff;
+    if (!to_local) offset = -offset;
+    uint64_t delta = (uint64_t)(offset < 0 ? -offset : offset) * FT_TICKS_PER_SECOND;
+    if (offset < 0) {
+        if (value < delta) return ft_invalid();
+        value -= delta;
+    } else {
+        if (value > max - delta) return ft_invalid();
+        value += delta;
+    }
+    WCOS_FILETIME result = {(DWORD)value, (DWORD)(value >> 32)};
+    memcpy(out, &result, sizeof result);
+    return 1;
+}
+
+static WINAPI BOOL k32_FileTimeToLocalFileTime(const WCOS_FILETIME *in, WCOS_FILETIME *out)
+{
+    return si_convert_time(in, out, 1);
+}
+
+static WINAPI BOOL k32_LocalFileTimeToFileTime(const WCOS_FILETIME *in, WCOS_FILETIME *out)
+{
+    return si_convert_time(in, out, 0);
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -7302,6 +7567,12 @@ static const export_entry exports[] = {
     {"kernel32.dll", "GetTempPathW", (void *)k32_GetTempPathW},
     {"kernel32.dll", "SetFileTime", (void *)k32_SetFileTime},
     {"kernel32.dll", "SetFileAttributesW", (void *)k32_SetFileAttributesW},
+    {"kernel32.dll", "GetSystemInfo", (void *)k32_GetSystemInfo},
+    {"kernel32.dll", "GlobalMemoryStatusEx", (void *)k32_GlobalMemoryStatusEx},
+    {"kernel32.dll", "GetDiskFreeSpaceExW", (void *)k32_GetDiskFreeSpaceExW},
+    {"kernel32.dll", "GetDiskFreeSpaceW", (void *)k32_GetDiskFreeSpaceW},
+    {"kernel32.dll", "FileTimeToLocalFileTime", (void *)k32_FileTimeToLocalFileTime},
+    {"kernel32.dll", "LocalFileTimeToFileTime", (void *)k32_LocalFileTimeToFileTime},
     {"kernel32.dll", "CreateDirectoryW", (void *)k32_CreateDirectoryW},
     {"kernel32.dll", "RemoveDirectoryW", (void *)k32_RemoveDirectoryW},
     {"kernel32.dll", "DeleteFileW", (void *)k32_DeleteFileW},
