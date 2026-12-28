@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 327-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 333-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,7 +74,7 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 327-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 333-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **File, console and event shims:** `GetCommandLineW` returns the command line as UTF-16.
@@ -417,6 +417,23 @@ Symbolic links are reported as reparse points without following them. Dot-prefix
 and files without write permissions are reported as read-only. Creation time comes from the host filesystem when
 available and is zero otherwise. `GetFileInformationByHandle` reads the open file itself, so it still works after
 the file is unlinked.
+
+**Working KERNEL32 file position, time and attributes:** `kernel32.dll` provides working Windows x64 implementations of
+`GetFileSize`, `SetFilePointer`, `SetEndOfFile`, `GetTempPathW`, `SetFileTime` and `SetFileAttributesW`.
+`GetFileSize` and `SetFilePointer` support 64-bit offsets and clear the last error on success. Seeking beyond the end
+of a file does not change its size; `SetEndOfFile` truncates or extends the file to the current position, filling any
+extension with zeroes. Truncation and timestamp changes require a handle opened for writing.
+
+`GetTempPathW` uses the first nonempty value of `TMP`, `TEMP`, `USERPROFILE` and `TMPDIR`, falling back to `/tmp`.
+It returns a lexically normalized absolute path ending in `/`, consistent with `GetCurrentDirectoryW`, without
+checking that the directory exists. Drive letters and UNC paths are not supported.
+
+`SetFileTime` changes access and modification times; NULL or zero timestamps leave a value unchanged. Explicitly set
+creation times are stored in the `user.wcos.creationtime` extended attribute and returned by the file information
+functions. Disabling or restoring automatic timestamp updates is not supported. `SetFileAttributesW` maps read-only
+files to host write permissions and stores other supported attributes in `user.wcos.fileattributes`. It does not change
+directory permissions or follow a final symbolic link. Filesystems without user extended attributes return
+`ERROR_NOT_SUPPORTED` when a requested change needs them.
 
 **Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), SEH/unwind tables, DLL loading,
 resources, or threads, so normal CRT programs don't run. Delay imports are bound at load time through the same resolver as ordinary imports; unresolved delay imports

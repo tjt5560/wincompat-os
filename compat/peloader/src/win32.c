@@ -12,6 +12,7 @@
 #include <glob.h>
 #include <sys/syscall.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <sys/mman.h>
 #include <sys/types.h>
 #include <termios.h>
@@ -6362,8 +6363,42 @@ static WCOS_FILETIME find_time(int64_t sec, uint32_t nsec)
     return ft;
 }
 
+#define FP_XATTR_CREATED "user.wcos.creationtime"
+#define FP_XATTR_ATTRS "user.wcos.fileattributes"
+
+static DWORD fp_xattr_error(int e)
+{
+    if (e == ENOTSUP || e == EOPNOTSUPP) return 50;
+    return wcos_errno(e);
+}
+
+static int fp_read_xattr(int fd, const char *name, int flags, const char *attr,
+                         unsigned char *out, size_t size)
+{
+    ssize_t n;
+    if (flags & AT_EMPTY_PATH) {
+        n = fgetxattr(fd, attr, out, size);
+    } else if (fd == AT_FDCWD) {
+        n = lgetxattr(name, attr, out, size);
+    } else {
+        char path[PATH_MAX];
+        int k = snprintf(path, sizeof path, "/proc/self/fd/%d/%s", fd, name);
+        if (k < 0 || (size_t)k >= sizeof path) return 0;
+        n = lgetxattr(path, attr, out, size);
+    }
+    return n == (ssize_t)size;
+}
+
 static WCOS_FILETIME find_birth(int fd, const char *name, int flags)
 {
+    unsigned char stored[8];
+    if (fp_read_xattr(fd, name, flags, FP_XATTR_CREATED, stored, sizeof stored)) {
+        uint64_t v = 0;
+        for (int i = 0; i < 8; i++) v |= (uint64_t)stored[i] << (i * 8);
+        WCOS_FILETIME ft = {(DWORD)v, (DWORD)(v >> 32)};
+        return ft;
+    }
+
     struct statx sx;
     WCOS_FILETIME zero = {0, 0};
     memset(&sx, 0, sizeof sx);
@@ -6392,6 +6427,18 @@ static DWORD find_attributes(const struct stat *st, const char *name, int target
         if (n && name[begin] == '.' && !(n == 1) && !(n == 2 && name[begin + 1] == '.'))
             a |= 0x02u;
     }
+    return a ? a : 0x80u;
+}
+
+
+static DWORD find_stored_attributes(DWORD a, const struct stat *st, int fd, const char *name, int flags)
+{
+    unsigned char data[4];
+    if (S_ISLNK(st->st_mode) ||
+        !fp_read_xattr(fd, name, flags, FP_XATTR_ATTRS, data, sizeof data)) return a;
+    DWORD stored = 0;
+    for (int i = 0; i < 4; i++) stored |= (DWORD)data[i] << (i * 8);
+    a = (a & (0x01u | 0x10u)) | (stored & (0x02u | 0x04u | 0x20u | 0x100u | 0x1000u | 0x2000u));
     return a ? a : 0x80u;
 }
 
@@ -6483,7 +6530,7 @@ static int find_next_entry(wcos_find *f, wcos_find_data *out)
             if (fstatat(fd, name, &target, 0) == 0 && S_ISDIR(target.st_mode)) target_dir = 1;
             data.reserved0 = 0xA000000Cu; /* IO_REPARSE_TAG_SYMLINK */
         }
-        data.attributes = find_attributes(&st, name, target_dir);
+        data.attributes = find_stored_attributes(find_attributes(&st, name, target_dir), &st, fd, name, AT_SYMLINK_NOFOLLOW);
         data.created = find_birth(fd, name, AT_SYMLINK_NOFOLLOW);
         data.accessed = find_time(st.st_atim.tv_sec, (uint32_t)st.st_atim.tv_nsec);
         data.written = find_time(st.st_mtim.tv_sec, (uint32_t)st.st_mtim.tv_nsec);
@@ -6603,7 +6650,7 @@ static WINAPI DWORD k32_GetFileAttributesW(const uint16_t *name)
         struct stat target;
         if (stat(path, &target) == 0 && S_ISDIR(target.st_mode)) target_dir = 1;
     }
-    return find_attributes(&st, path, target_dir);
+    return find_stored_attributes(find_attributes(&st, path, target_dir), &st, AT_FDCWD, path, AT_SYMLINK_NOFOLLOW);
 }
 
 static WINAPI BOOL k32_GetFileInformationByHandle(HANDLE h, wcos_handle_info *out)
@@ -6625,7 +6672,7 @@ static WINAPI BOOL k32_GetFileInformationByHandle(HANDLE h, wcos_handle_info *ou
 
     wcos_handle_info info;
     memset(&info, 0, sizeof info);
-    info.attributes = find_attributes(&st, n >= 0 ? path : NULL, 0);
+    info.attributes = find_stored_attributes(find_attributes(&st, n >= 0 ? path : NULL, 0), &st, fd, "", AT_EMPTY_PATH);
     info.created = find_birth(fd, "", AT_EMPTY_PATH);
     info.accessed = find_time(st.st_atim.tv_sec, (uint32_t)st.st_atim.tv_nsec);
     info.written = find_time(st.st_mtim.tv_sec, (uint32_t)st.st_mtim.tv_nsec);
@@ -6639,6 +6686,289 @@ static WINAPI BOOL k32_GetFileInformationByHandle(HANDLE h, wcos_handle_info *ou
     info.index_low = (DWORD)ino;
     *out = info;
     return 1;
+}
+
+/* Working kernel32.dll file position, time and attribute functions.
+ * Public API descriptions:
+ * https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getfilesize
+ * https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-setfilepointer
+ * https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-setendoffile
+ * https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-gettemppathw
+ * https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-setfiletime
+ * https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-setfileattributesw */
+static int fp_fd(HANDLE h, int write)
+{
+    int fd = handle_to_fd(h);
+    int writable = 0;
+    if (fd >= 0) {
+        int flags = fcntl(fd, F_GETFL);
+        if (flags < 0) { g_last_error = wcos_errno(errno); return -1; }
+        writable = (flags & O_ACCMODE) == O_WRONLY || (flags & O_ACCMODE) == O_RDWR;
+    } else {
+        wcos_object *o = wcos_find_object(h);
+        if (!o || o->kind != WCOS_OBJ_FILE) { g_last_error = ERROR_INVALID_HANDLE; return -1; }
+        fd = o->fd;
+        writable = o->writable;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) { g_last_error = wcos_errno(errno); return -1; }
+    if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) { g_last_error = 1; return -1; } /* ERROR_INVALID_FUNCTION */
+    if (write && !writable) { g_last_error = 5; return -1; }
+    return fd;
+}
+
+static WINAPI DWORD k32_GetFileSize(HANDLE h, DWORD *high)
+{
+    int fd = fp_fd(h, 0);
+    if (fd < 0) return 0xFFFFFFFFu;
+    struct stat st;
+    if (fstat(fd, &st) != 0) { g_last_error = wcos_errno(errno); return 0xFFFFFFFFu; }
+    uint64_t size = (uint64_t)st.st_size;
+    if (high) *high = (DWORD)(size >> 32);
+    g_last_error = 0;
+    return (DWORD)size;
+}
+
+static WINAPI DWORD k32_SetFilePointer(HANDLE h, int32_t low, int32_t *high, DWORD method)
+{
+    int fd = fp_fd(h, 0);
+    if (fd < 0) return 0xFFFFFFFFu;
+    if (method > 2) { g_last_error = ERROR_INVALID_PARAMETER; return 0xFFFFFFFFu; }
+
+    int64_t distance = low;
+    if (high) {
+        uint64_t bits = ((uint64_t)(uint32_t)*high << 32) | (uint32_t)low;
+        memcpy(&distance, &bits, sizeof distance);
+    }
+    int64_t base = 0;
+    if (method == 1) {
+        off_t pos = lseek(fd, 0, SEEK_CUR);
+        if (pos < 0) { g_last_error = wcos_errno(errno); return 0xFFFFFFFFu; }
+        base = (int64_t)pos;
+    } else if (method == 2) {
+        struct stat st;
+        if (fstat(fd, &st) != 0) { g_last_error = wcos_errno(errno); return 0xFFFFFFFFu; }
+        base = (int64_t)st.st_size;
+    }
+    __int128 target = (__int128)base + (__int128)distance;
+    if (target < 0) { g_last_error = 131; return 0xFFFFFFFFu; } /* ERROR_NEGATIVE_SEEK */
+    if (target > INT64_MAX) { g_last_error = 534; return 0xFFFFFFFFu; } /* ERROR_ARITHMETIC_OVERFLOW */
+    if (!high && target > 0xFFFFFFFFLL) { g_last_error = ERROR_INVALID_PARAMETER; return 0xFFFFFFFFu; }
+
+    off_t pos = lseek(fd, (off_t)target, SEEK_SET);
+    if (pos < 0) { g_last_error = wcos_errno(errno); return 0xFFFFFFFFu; }
+    uint64_t result = (uint64_t)pos;
+    if (high) {
+        uint32_t upper = (uint32_t)(result >> 32);
+        memcpy(high, &upper, sizeof upper);
+    }
+    g_last_error = 0;
+    return (DWORD)result;
+}
+
+static WINAPI BOOL k32_SetEndOfFile(HANDLE h)
+{
+    int fd = fp_fd(h, 1);
+    if (fd < 0) return 0;
+    off_t pos = lseek(fd, 0, SEEK_CUR);
+    if (pos < 0) { g_last_error = wcos_errno(errno); return 0; }
+    int rc;
+    do { rc = ftruncate(fd, pos); } while (rc < 0 && errno == EINTR);
+    if (rc < 0) {
+        int e = errno;
+        g_last_error = e == EFBIG ? 223 : wcos_errno(e); /* ERROR_FILE_TOO_LARGE */
+        return 0;
+    }
+    return 1;
+}
+
+static WINAPI DWORD k32_GetTempPathW(DWORD length, uint16_t *buffer)
+{
+    static const char *const vars[] = {"TMP", "TEMP", "USERPROFILE", "TMPDIR"};
+    const char *selected = "/tmp";
+    for (size_t i = 0; i < sizeof vars / sizeof vars[0]; i++) {
+        const char *v = getenv(vars[i]);
+        if (v && *v) { selected = v; break; }
+    }
+    size_t slen = strlen(selected);
+    if (slen >= PATH_MAX) { g_last_error = 206; return 0; }
+
+    char input[PATH_MAX * 2];
+    size_t n = 0;
+    if (selected[0] != '/' && selected[0] != '\\') {
+        if (!getcwd(input, PATH_MAX)) { g_last_error = wcos_errno(errno); return 0; }
+        n = strlen(input);
+        input[n++] = '/';
+    }
+    memcpy(input + n, selected, slen + 1);
+    for (size_t i = n; input[i]; i++) {
+        if (input[i] == '\\') input[i] = '/';
+        if (input[i] == ':') { g_last_error = 50; return 0; }
+    }
+    if (input[0] == '/' && input[1] == '/') { g_last_error = 50; return 0; }
+
+    char path[PATH_MAX * 2 + 2];
+    size_t out = 1;
+    path[0] = '/';
+    char *save = NULL;
+    for (char *part = strtok_r(input, "/", &save); part; part = strtok_r(NULL, "/", &save)) {
+        if (!strcmp(part, ".")) continue;
+        if (!strcmp(part, "..")) {
+            if (out > 1) {
+                out--; /* remove trailing slash */
+                while (out > 1 && path[out - 1] != '/') out--;
+            }
+            continue;
+        }
+        size_t k = strlen(part);
+        if (out + k + 2 > PATH_MAX) { g_last_error = 206; return 0; }
+        memcpy(path + out, part, k);
+        out += k;
+        path[out++] = '/';
+    }
+    path[out] = 0;
+
+    uint16_t wide[PATH_MAX];
+    DWORD saved = g_last_error;
+    int count = k32_MultiByteToWideChar(65001, 0x08u, path, -1, wide, PATH_MAX);
+    if (count <= 0) return 0;
+    g_last_error = saved;
+    if (length < (DWORD)count) return (DWORD)count;
+    if (!buffer) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+    memcpy(buffer, wide, (size_t)count * sizeof *wide);
+    return (DWORD)count - 1;
+}
+
+static int fp_convert_time(const WCOS_FILETIME *ft, struct timespec *ts, uint64_t *value)
+{
+    *value = ft ? ((uint64_t)ft->dwHighDateTime << 32) | ft->dwLowDateTime : 0;
+    ts->tv_sec = 0;
+    ts->tv_nsec = UTIME_OMIT;
+    if (!*value) return 1;
+    if (*value == UINT64_MAX || *value == UINT64_MAX - 1) {
+        g_last_error = 50; /* disabling or restoring automatic timestamp updates */
+        return 0;
+    }
+    if (*value > INT64_MAX) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+    ts->tv_sec = (time_t)((int64_t)(*value / 10000000ULL) - 11644473600LL);
+    ts->tv_nsec = (long)(*value % 10000000ULL) * 100;
+    return 1;
+}
+
+static WINAPI BOOL k32_SetFileTime(HANDLE h, const WCOS_FILETIME *created,
+                                   const WCOS_FILETIME *accessed, const WCOS_FILETIME *written)
+{
+    int fd = fp_fd(h, 1);
+    if (fd < 0) return 0;
+    struct timespec times[2], unused;
+    uint64_t creation, a, w;
+    if (!fp_convert_time(created, &unused, &creation) ||
+        !fp_convert_time(accessed, &times[0], &a) ||
+        !fp_convert_time(written, &times[1], &w)) return 0;
+
+    if (creation) {
+        unsigned char data[8];
+        for (int i = 0; i < 8; i++) data[i] = (unsigned char)(creation >> (i * 8));
+        unsigned char previous[8];
+        ssize_t old = fgetxattr(fd, FP_XATTR_CREATED, previous, sizeof previous);
+        if (fsetxattr(fd, FP_XATTR_CREATED, data, sizeof data, 0) != 0) {
+            g_last_error = fp_xattr_error(errno);
+            return 0;
+        }
+        if ((a || w) && futimens(fd, times) != 0) {
+            int e = errno;
+            if (old == (ssize_t)sizeof previous) fsetxattr(fd, FP_XATTR_CREATED, previous, sizeof previous, 0);
+            else fremovexattr(fd, FP_XATTR_CREATED);
+            g_last_error = wcos_errno(e);
+            return 0;
+        }
+        return 1;
+    }
+    if ((a || w) && futimens(fd, times) != 0) {
+        g_last_error = wcos_errno(errno);
+        return 0;
+    }
+    return 1;
+}
+
+static WINAPI BOOL k32_SetFileAttributesW(const uint16_t *name, DWORD attributes)
+{
+    char path[PATH_MAX];
+    if (!wcos_path_to_utf8(name, path, sizeof path)) return 0;
+    const DWORD supported = 0x01u | 0x02u | 0x04u | 0x20u | 0x80u | 0x100u | 0x1000u | 0x2000u;
+    if (attributes & ~(supported | 0x10u)) { g_last_error = 50; return 0; }
+
+    int fd;
+    do { fd = open(path, O_PATH | O_CLOEXEC | O_NOFOLLOW); } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        int e = errno;
+        fs_fail(e, path);
+        if (e == ENOTDIR) g_last_error = 3;
+        return 0;
+    }
+    BOOL result = 0;
+    struct stat st;
+    char proc[64];
+    snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
+    if (fstat(fd, &st) != 0) { g_last_error = wcos_errno(errno); goto done; }
+    if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) { g_last_error = 50; goto done; }
+    if ((attributes & 0x10u) && !S_ISDIR(st.st_mode)) { g_last_error = 50; goto done; }
+
+    DWORD stored = attributes & ~(0x01u | 0x10u | 0x80u);
+    unsigned char data[4], previous[4];
+    for (int i = 0; i < 4; i++) data[i] = (unsigned char)(stored >> (i * 8));
+    ssize_t old = getxattr(proc, FP_XATTR_ATTRS, previous, sizeof previous);
+    mode_t original = st.st_mode & 07777;
+    mode_t mode = original;
+    if (S_ISREG(st.st_mode)) {
+        if (attributes & 0x01u) mode &= ~(mode_t)0222;
+        else if (!(mode & 0222)) mode |= 0200;
+    }
+
+    int changed_xattr = 0;
+    if (!(old == (ssize_t)sizeof data && memcmp(previous, data, sizeof data) == 0)) {
+        int rc = setxattr(proc, FP_XATTR_ATTRS, data, sizeof data, 0);
+        int e = errno;
+        /* Linux user extended attributes require write permission. The owner may
+         * still change the attributes of a read-only file. */
+        if (rc != 0 && (e == EACCES || e == EPERM) && S_ISREG(st.st_mode) &&
+            !(original & 0200) && chmod(proc, original | 0200) == 0) {
+            rc = setxattr(proc, FP_XATTR_ATTRS, data, sizeof data, 0);
+            e = errno;
+            if (chmod(proc, original) != 0) {
+                int restore = errno;
+                if (rc == 0) {
+                    if (old == (ssize_t)sizeof previous)
+                        setxattr(proc, FP_XATTR_ATTRS, previous, sizeof previous, 0);
+                    else removexattr(proc, FP_XATTR_ATTRS);
+                }
+                g_last_error = wcos_errno(restore);
+                goto done;
+            }
+        }
+        if (rc != 0) {
+            /* Filesystems without user extended attributes can still change read-only permissions. */
+            DWORD defaults = find_attributes(&st, path, 0) & ~(0x01u | 0x10u | 0x80u);
+            if ((e != ENOTSUP && e != EOPNOTSUPP) || stored != defaults) {
+                g_last_error = fp_xattr_error(e);
+                goto done;
+            }
+        } else changed_xattr = 1;
+    }
+
+    if (mode != original && chmod(proc, mode) != 0) {
+        int e = errno;
+        if (changed_xattr) {
+            if (old == (ssize_t)sizeof previous) setxattr(proc, FP_XATTR_ATTRS, previous, sizeof previous, 0);
+            else removexattr(proc, FP_XATTR_ATTRS);
+        }
+        g_last_error = wcos_errno(e);
+        goto done;
+    }
+    result = 1;
+done:
+    close(fd);
+    return result;
 }
 
 static WINAPI void unimplemented(void)
@@ -6966,6 +7296,12 @@ static const export_entry exports[] = {
     {"kernel32.dll", "FindClose", (void *)k32_FindClose},
     {"kernel32.dll", "GetFileAttributesW", (void *)k32_GetFileAttributesW},
     {"kernel32.dll", "GetFileInformationByHandle", (void *)k32_GetFileInformationByHandle},
+    {"kernel32.dll", "GetFileSize", (void *)k32_GetFileSize},
+    {"kernel32.dll", "SetFilePointer", (void *)k32_SetFilePointer},
+    {"kernel32.dll", "SetEndOfFile", (void *)k32_SetEndOfFile},
+    {"kernel32.dll", "GetTempPathW", (void *)k32_GetTempPathW},
+    {"kernel32.dll", "SetFileTime", (void *)k32_SetFileTime},
+    {"kernel32.dll", "SetFileAttributesW", (void *)k32_SetFileAttributesW},
     {"kernel32.dll", "CreateDirectoryW", (void *)k32_CreateDirectoryW},
     {"kernel32.dll", "RemoveDirectoryW", (void *)k32_RemoveDirectoryW},
     {"kernel32.dll", "DeleteFileW", (void *)k32_DeleteFileW},
