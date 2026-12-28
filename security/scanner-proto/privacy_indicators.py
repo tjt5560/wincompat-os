@@ -605,6 +605,34 @@ def probe_proc_cameras(proc_root: Path) -> ProbeResult:
     )
 
 
+def _process_session_key(session: ActiveSession) -> tuple[str, int] | None:
+    """Identify camera and microphone sessions only by a known positive process ID."""
+    pid = session.pid
+    if (session.channel in ("camera", "microphone")
+            and isinstance(pid, int) and not isinstance(pid, bool) and pid > 0):
+        return (session.channel, pid)
+    return None
+
+
+def _deduplicate_with_proc(sessions: list[ActiveSession]) -> list[ActiveSession]:
+    """Keep the first session when different sources report the same process and channel."""
+    seen: set[tuple[str, str, int | None, str]] = set()
+    first_sources: dict[tuple[str, int], str] = {}
+    unique: list[ActiveSession] = []
+    for session in sessions:
+        exact = (session.channel, session.app_name, session.pid, session.source)
+        if exact in seen:
+            continue
+        key = _process_session_key(session)
+        if key is not None:
+            if key in first_sources and first_sources[key] != session.source:
+                continue
+            first_sources[key] = session.source
+        seen.add(exact)
+        unique.append(session)
+    return unique
+
+
 def build_snapshot(
     pw_result: ProbeResult,
     portal_result: ProbeResult,
@@ -617,7 +645,7 @@ def build_snapshot(
     proc_status = proc_result.status if proc_result is not None else "ok"
     proc_reason = proc_result.reason if proc_result is not None else ""
     if proc_result is not None:
-        combined = combined + proc_result.sessions
+        combined = _deduplicate_with_proc(combined + proc_result.sessions)
         if len(combined) >= MAX_ACTIVE_SESSIONS:
             proc_status = "degraded"
             if len(combined) > MAX_ACTIVE_SESSIONS:
