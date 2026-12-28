@@ -667,6 +667,20 @@ stage_system_check_into_rootfs() {
   if [ -f "$ROOT/security/scanner-proto/live_usb_trust.py" ] && [ ! -L "$ROOT/security/scanner-proto/live_usb_trust.py" ]; then
     "${_inst[@]}" -m 0755 "$ROOT/security/scanner-proto/live_usb_trust.py" "$dst/usr/libexec/wcos/live_usb_trust.py"
   fi
+  # Both security modules import these files from their own directory.
+  if { [ -f "$ROOT/security/scanner-proto/security_system_check.py" ] && [ ! -L "$ROOT/security/scanner-proto/security_system_check.py" ]; } ||
+     { [ -f "$ROOT/security/scanner-proto/live_usb_trust.py" ] && [ ! -L "$ROOT/security/scanner-proto/live_usb_trust.py" ]; }; then
+    local _sec_dep
+    for _sec_dep in installer_image_verify.py definitions.py; do
+      if [ -f "$ROOT/security/scanner-proto/$_sec_dep" ] && [ ! -L "$ROOT/security/scanner-proto/$_sec_dep" ]; then
+        if [ -L "$dst/usr/libexec/wcos/$_sec_dep" ]; then
+          echo "error: symlink security dependency destination refused: $_sec_dep" >&2
+          return 2
+        fi
+        "${_inst[@]}" -m 0644 "$ROOT/security/scanner-proto/$_sec_dep" "$dst/usr/libexec/wcos/$_sec_dep" || return $?
+      fi
+    done
+  fi
   # Optional desktop icon launcher when Shell lands org.wcos.SystemCheck.desktop
   local desktop_src="$ROOT/shell/session/applications/org.wcos.SystemCheck.desktop"
   if [ -f "$desktop_src" ] && [ ! -L "$desktop_src" ]; then
