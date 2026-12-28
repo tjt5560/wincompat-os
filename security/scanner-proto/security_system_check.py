@@ -15,6 +15,9 @@ Checks:
 
 Never opens network sockets, never invokes a shell, and fails closed on symlinks,
 ``..`` path traversal, and raw or resolved ``/dev|/proc|/sys`` paths.
+The optional ``--hardware-diagnostics`` check only reads a fixed set of kernel security
+interfaces under ``/proc/sys/kernel``, ``/sys/kernel/security``, and
+``/sys/devices/system/cpu/vulnerabilities``.
 """
 from __future__ import annotations
 
@@ -688,6 +691,228 @@ def verify_bundle_pii_scrubbed(
     )
 
 
+_HW_CPU_VULNERABILITIES = frozenset({
+    "gather_data_sampling", "ghostwrite", "indirect_target_selection", "itlb_multihit",
+    "l1tf", "mds", "meltdown", "mmio_stale_data", "old_microcode",
+    "reg_file_data_sampling", "retbleed", "spec_rstack_overflow", "spec_store_bypass",
+    "spectre_v1", "spectre_v2", "spectre_v2_user", "srbds", "tsa",
+    "tsx_async_abort", "vmscape",
+})
+_HW_MAX_BYTES = 4096
+_HW_MAX_CPU_ENTRIES = 128
+
+
+def _hw_open_dir(root: str, parts: tuple[str, ...] = ()) -> int:
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open("/", flags)
+    try:
+        for part in (*Path(root).parts[1:], *parts):
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _hw_read_at(dirfd: int, name: str) -> tuple[str | None, str | None]:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOCTTY
+    try:
+        fd = os.open(name, flags, dir_fd=dirfd)
+    except FileNotFoundError:
+        return None, "missing"
+    except OSError:
+        return None, "unreadable"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, "invalid"
+        if not st.st_mode & 0o444:
+            return None, "unreadable"
+        data = bytearray()
+        while len(data) <= _HW_MAX_BYTES:
+            chunk = os.read(fd, _HW_MAX_BYTES + 1 - len(data))
+            if not chunk:
+                break
+            data.extend(chunk)
+    except OSError:
+        return None, "unreadable"
+    finally:
+        os.close(fd)
+    if len(data) > _HW_MAX_BYTES:
+        return None, "invalid"
+    try:
+        value = bytes(data).decode("ascii")
+    except UnicodeDecodeError:
+        return None, "invalid"
+    if value.endswith("\n"):
+        value = value[:-1]
+    if not value or any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+        return None, "invalid"
+    return value, None
+
+
+def _hw_read(root: str, relative: str) -> tuple[str | None, str | None]:
+    parts = tuple(relative.split("/"))
+    try:
+        fd = _hw_open_dir(root, parts[:-1])
+    except FileNotFoundError:
+        return None, "missing"
+    except OSError:
+        return None, "unreadable"
+    try:
+        return _hw_read_at(fd, parts[-1])
+    finally:
+        os.close(fd)
+
+
+def _hw_item(check_id: str, status: str, value: str, reason: str | None = None) -> dict[str, Any]:
+    item: dict[str, Any] = {"id": check_id, "status": status, "value": value}
+    if reason is not None:
+        item["reason"] = reason
+    return item
+
+
+def _hw_cpu_state(value: str) -> str:
+    lower = value.lower()
+    if value == "Not affected":
+        return "not_affected"
+    if value == "Vulnerable" or value.startswith("Vulnerable:") or value.startswith("Vulnerable "):
+        return "vulnerable"
+    if value.startswith("Mitigation:") and value[len("Mitigation:"):].strip():
+        if re.search(r"\bvulnerable\b", lower):
+            return "vulnerable"
+        if re.search(r"\bunknown\b", lower):
+            return "unknown"
+        return "mitigated"
+    return "unknown"
+
+
+def _hw_cpu_check(root: str) -> dict[str, Any]:
+    check_id = "cpu_vulnerabilities"
+    try:
+        fd = _hw_open_dir(root, ("sys", "devices", "system", "cpu", "vulnerabilities"))
+    except FileNotFoundError:
+        return _hw_item(check_id, "unknown", "unknown", "missing")
+    except OSError:
+        return _hw_item(check_id, "unknown", "unknown", "unreadable")
+    entries: list[dict[str, Any]] = []
+    unrecognized = 0
+    try:
+        names: list[str] = []
+        with os.scandir(fd) as it:
+            for entry in it:
+                if len(names) >= _HW_MAX_CPU_ENTRIES:
+                    return _hw_item(check_id, "unknown", "unknown", "too_many_entries")
+                names.append(entry.name)
+        for name in sorted(names):
+            if name not in _HW_CPU_VULNERABILITIES:
+                unrecognized += 1
+                continue
+            raw, reason = _hw_read_at(fd, name)
+            state = "unknown" if raw is None else _hw_cpu_state(raw)
+            entry_doc: dict[str, Any] = {"name": name, "state": state}
+            if state == "unknown":
+                entry_doc["reason"] = reason or "invalid"
+            entries.append(entry_doc)
+    except OSError:
+        return _hw_item(check_id, "unknown", "unknown", "unreadable")
+    finally:
+        os.close(fd)
+
+    states = {entry["state"] for entry in entries}
+    reason = None
+    if "vulnerable" in states:
+        status, value = "warn", "vulnerable"
+    elif not entries and not unrecognized:
+        status, value, reason = "unknown", "unknown", "missing"
+    elif "unknown" in states or unrecognized:
+        status, value, reason = "unknown", "unknown", "incomplete"
+    elif "mitigated" in states:
+        status, value = "pass", "mitigated"
+    else:
+        status, value = "pass", "not_affected"
+    result = _hw_item(check_id, status, value, reason)
+    result["vulnerabilities"] = entries
+    result["unrecognized_count"] = unrecognized
+    return result
+
+
+def check_hardware_diagnostics(root: str | Path | None = None) -> dict[str, Any]:
+    """Read fixed kernel security interfaces without changing the system.
+
+    An alternate root is an offline fixture or snapshot with the same proc/ and sys/ layout.
+    Only fixed, normalized values are returned.
+    """
+    if root is None:
+        base = "/"
+    else:
+        try:
+            base = str(_validate_safe_path(root, label="hardware_root"))
+        except (OSError, ValueError):
+            raise SecuritySystemCheckError("invalid or unsafe hardware_root") from None
+
+    checks: list[dict[str, Any]] = []
+    numeric = (
+        ("address_space_randomization", "proc/sys/kernel/randomize_va_space", {
+            "0": ("warn", "disabled"),
+            "1": ("warn", "partial"),
+            "2": ("pass", "full"),
+        }),
+        ("kernel_pointer_restriction", "proc/sys/kernel/kptr_restrict", {
+            "0": ("warn", "unrestricted"),
+            "1": ("pass", "restricted"),
+            "2": ("pass", "hidden"),
+        }),
+        ("ptrace_restriction", "proc/sys/kernel/yama/ptrace_scope", {
+            "0": ("warn", "classic"),
+            "1": ("pass", "restricted"),
+            "2": ("pass", "admin_only"),
+            "3": ("pass", "no_attach"),
+        }),
+    )
+    for check_id, relative, mapping in numeric:
+        raw, reason = _hw_read(base, relative)
+        if raw is not None and raw in mapping:
+            status, value = mapping[raw]
+            checks.append(_hw_item(check_id, status, value))
+        else:
+            checks.append(_hw_item(check_id, "unknown", "unknown", reason or "invalid"))
+
+    raw, reason = _hw_read(base, "sys/kernel/security/lockdown")
+    lockdown = None
+    if raw is not None:
+        tokens = raw.split(" ")
+        levels = ("none", "integrity", "confidentiality")
+        if len(tokens) == len(levels):
+            active = []
+            valid = True
+            for token, level in zip(tokens, levels):
+                if token == f"[{level}]":
+                    active.append(level)
+                elif token != level:
+                    valid = False
+            if valid and len(active) == 1:
+                lockdown = active[0]
+    if lockdown is None:
+        checks.append(_hw_item("kernel_lockdown", "unknown", "unknown", reason or "invalid"))
+    else:
+        checks.append(_hw_item("kernel_lockdown", "warn" if lockdown == "none" else "pass", lockdown))
+
+    checks.append(_hw_cpu_check(base))
+    counts = {"pass": 0, "warn": 0, "unknown": 0}
+    for check in checks:
+        counts[check["status"]] += 1
+    status = "warn" if counts["warn"] else "unknown" if counts["unknown"] else "pass"
+    return {
+        "schema": "wcos.security_hardware_diagnostics.v1",
+        "status": status,
+        "checks": checks,
+        "counts": counts,
+    }
+
+
 def run_security_system_check(
     *,
     rules_path: str | Path | None = None,
@@ -701,8 +926,14 @@ def run_security_system_check(
     extra_usernames: Iterable[str] = (),
     extra_hostnames: Iterable[str] = (),
     env: Mapping[str, str] | None = None,
+    hardware_diagnostics: bool = False,
+    hardware_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run all offline WCOS System Check security checks and return structured JSON."""
+    if not isinstance(hardware_diagnostics, bool):
+        raise SecuritySystemCheckError("hardware_diagnostics must be a boolean")
+    if hardware_root is not None and not hardware_diagnostics:
+        raise SecuritySystemCheckError("hardware_root requires hardware_diagnostics")
     checks = [
         check_yara_rules(rules_path),
         check_quarantine_and_state_permissions(state_dir, quarantine_dir),
@@ -731,13 +962,16 @@ def run_security_system_check(
     else:
         overall = "pass"
 
-    return {
+    report: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "component": "security",
         "status": overall,
         "checks": checks,
         "counts": counts,
     }
+    if hardware_diagnostics:
+        report["hardware_diagnostics"] = check_hardware_diagnostics(hardware_root)
+    return report
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -750,6 +984,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--privacy-config", default=None, help="Path to privacy JSON config")
     p.add_argument("--efivars-dir", default=None, help="Optional UEFI efivars directory for firmware trust posture check")
     p.add_argument("--tpm-dir", default=None, help="Optional TPM sysfs directory for firmware trust posture check")
+    p.add_argument("--hardware-diagnostics", action="store_true",
+                   help="Add optional read-only kernel and CPU security diagnostics")
+    p.add_argument("--hardware-root", default=None,
+                   help="Read hardware diagnostics from an offline root containing proc/ and sys/")
     p.add_argument("--verify-bundle", default=None, help="Verify PII scrubbing on a system-check bundle dir")
     return p
 
@@ -770,8 +1008,15 @@ def main(argv: list[str] | None = None) -> int:
         if val is not None and (not isinstance(val, str) or not val.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in val)):
             print(f"security-system-check: invalid {flag}: empty, whitespace-only, or control character", file=sys.stderr)
             return 2
+    if args.hardware_root is not None and not args.hardware_diagnostics:
+        print("security-system-check: --hardware-root requires --hardware-diagnostics", file=sys.stderr)
+        return 2
     try:
+        optional = {}
+        if args.hardware_diagnostics:
+            optional = {"hardware_diagnostics": True, "hardware_root": args.hardware_root}
         report = run_security_system_check(
+            **optional,
             rules_path=args.rules,
             state_dir=args.state_dir,
             quarantine_dir=args.quarantine_dir,
@@ -791,6 +1036,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"WCOS Security System Check: {report['status'].upper()}")
         for chk in report["checks"]:
             print(f"  [{chk['status'].upper()}] {chk['id']}: {chk['summary']}")
+        if "hardware_diagnostics" in report:
+            hardware = report["hardware_diagnostics"]
+            print(f"Hardware diagnostics: {hardware['status'].upper()}")
+            for chk in hardware["checks"]:
+                print(f"  [{chk['status'].upper()}] {chk['id']}: {chk['value']}")
+                for entry in chk.get("vulnerabilities", []):
+                    print(f"    {entry['name']}: {entry['state']}")
+                if chk.get("unrecognized_count"):
+                    print(f"    unrecognized entries: {chk['unrecognized_count']}")
     return 1 if report["status"] == "fail" else 0
 
 
