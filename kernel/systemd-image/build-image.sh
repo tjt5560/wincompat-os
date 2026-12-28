@@ -681,6 +681,21 @@ stage_system_check_into_rootfs() {
       fi
     done
   fi
+  # Security's firewall tool and policy, copied unchanged (owned by Security, security/firewall/)
+  if [ -f "$ROOT/security/firewall/wcos_fw.py" ] && [ ! -L "$ROOT/security/firewall/wcos_fw.py" ]; then
+    if [ -L "$dst/usr/libexec/wcos/wcos_fw.py" ]; then
+      echo "error: symlink firewall dependency destination refused: wcos_fw.py" >&2
+      return 2
+    fi
+    "${_inst[@]}" -m 0755 "$ROOT/security/firewall/wcos_fw.py" "$dst/usr/libexec/wcos/wcos_fw.py" || return $?
+  fi
+  if [ -f "$ROOT/security/firewall/fw_policy.py" ] && [ ! -L "$ROOT/security/firewall/fw_policy.py" ]; then
+    if [ -L "$dst/usr/libexec/wcos/fw_policy.py" ]; then
+      echo "error: symlink firewall dependency destination refused: fw_policy.py" >&2
+      return 2
+    fi
+    "${_inst[@]}" -m 0644 "$ROOT/security/firewall/fw_policy.py" "$dst/usr/libexec/wcos/fw_policy.py" || return $?
+  fi
   # Optional desktop icon launcher when Shell lands org.wcos.SystemCheck.desktop
   local desktop_src="$ROOT/shell/session/applications/org.wcos.SystemCheck.desktop"
   if [ -f "$desktop_src" ] && [ ! -L "$desktop_src" ]; then
@@ -872,9 +887,7 @@ sudo install -m 0755 "$S/wcos-hwcheck-boot" "$DIR/usr/libexec/wcos/wcos-hwcheck-
 sudo install -m 0644 "$S/wcos-hwcheck.service" "$DIR/etc/systemd/system/"
 stage_hw_report_into_rootfs "$DIR" 1
 stage_system_check_into_rootfs "$DIR" 1
-# Security's firewall tool and policy, copied unchanged (owned by Security, security/firewall/)
-sudo install -m 0755 "$ROOT/security/firewall/wcos_fw.py" "$DIR/usr/libexec/wcos/"
-sudo install -m 0644 "$ROOT/security/firewall/fw_policy.py" "$DIR/usr/libexec/wcos/"
+# Security's firewall policy, copied unchanged (wcos_fw.py and fw_policy.py are staged above)
 sudo install -m 0644 "${FW_POLICY:-$ROOT/security/firewall/examples/default-allow.toml}" "$DIR/etc/wcos/firewall.toml"
 # Security's scan broker (bus-activated, so the unit is not enabled), copied unchanged
 "$ROOT/kernel/boot/install-security.sh" "$DIR"
