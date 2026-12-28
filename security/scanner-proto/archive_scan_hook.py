@@ -470,7 +470,8 @@ def _listing_decompress(data: bytes, tick: Callable[[], None]) -> bytearray:
     return out
 
 
-def _listing_tar(data: bytearray, tick: Callable[[], None]) -> tuple[list[dict[str, Any]], int]:
+def _listing_tar(data: bytearray, tick: Callable[[], None],
+                 locations: dict[str, tuple[int, int]] | None = None) -> tuple[list[dict[str, Any]], int]:
     pos = 0
     entries: list[dict[str, Any]] = []
     total = 0
@@ -672,6 +673,8 @@ def _listing_tar(data: bytearray, tick: Callable[[], None]) -> tuple[list[dict[s
                 raise ValueError("archive total uncompressed size exceeds cap")
             # Tar has no per-member compressed size; retain the existing tar listing convention.
             entries.append({"name": clean, "size": size, "compressed_size": size})
+            if locations is not None:
+                locations[clean] = (start, size)
         pos = start + padded
 
     for name in seen:
@@ -686,6 +689,11 @@ def _listing_tar(data: bytearray, tick: Callable[[], None]) -> tuple[list[dict[s
 
 def list_archive_readonly(archive_path: str | Path) -> dict[str, Any]:
     """List zip, tar, tar.gz, or tar.xz without extracting; use strict checks for compressed tar."""
+    return _read_archive_listing(archive_path)
+
+
+def _read_archive_listing(archive_path: str | Path,
+                          selection: dict[str, Any] | None = None) -> dict[str, Any]:
     _p, fobj = _open_regular_archive(archive_path)
     with fobj:
         magic = fobj.read(6)
@@ -712,7 +720,19 @@ def list_archive_readonly(archive_path: str | Path) -> dict[str, Any]:
     try:
         expanded = _listing_decompress(data, tick)
         del data
-        entries, total = _listing_tar(expanded, tick)
+        if selection is None:
+            entries, total = _listing_tar(expanded, tick)
+        else:
+            locations: dict[str, tuple[int, int]] = {}
+            entries, total = _listing_tar(expanded, tick, locations)
+            requested = selection["name"]
+            wanted = validate_member_name(requested)
+            if "\\" in requested:
+                raise ValueError("tar: backslash in requested member path rejected")
+            selection["compressed"] = True
+            if wanted in locations:
+                start, size = locations[wanted]
+                selection["data"] = bytes(expanded[start:start + size])
         tick()
     except MemoryError:
         raise ValueError("compressed tar listing exceeds memory limit") from None
@@ -739,7 +759,9 @@ def _extract_and_scan_member(
         raise TypeError("scanner_fn must be callable")
     arc_path = _parse_cli_path(archive_path)
     stage_path = _parse_cli_path(staging_root)
-    report = inspect_archive_readonly(arc_path)
+    selection: dict[str, Any] = {"name": member_name, "compressed": False}
+    report = _read_archive_listing(arc_path, selection)
+    compressed_tar = bool(selection["compressed"])
     wanted = validate_member_name(member_name)
     _reject_system_path(stage_path)
     if stage_path.is_symlink() or stage_path.parent.is_symlink():
@@ -755,24 +777,28 @@ def _extract_and_scan_member(
 
     try:
         data: bytes | None = None
-        _p, arc_fobj = _open_regular_archive(arc_path)
-        with arc_fobj:
-            if report["format"] == "zip":
-                with zipfile.ZipFile(arc_fobj, "r") as zf:
-                    for info in zf.infolist():
-                        if not info.is_dir() and validate_member_name(info.filename) == wanted:
-                            with zf.open(info, "r") as zf_in:
-                                data = zf_in.read(MAX_MEMBER_BYTES + 1)
-                            break
-            else:
-                with tarfile.open(fileobj=arc_fobj, mode="r:*") as tf:
-                    for m in tf.getmembers():
-                        if m.isfile() and validate_member_name(m.name) == wanted:
-                            fobj = tf.extractfile(m)
-                            if fobj is not None:
-                                with fobj:
-                                    data = fobj.read(MAX_MEMBER_BYTES + 1)
-                            break
+        if compressed_tar:
+            # Use the same validated snapshot that was checked by the listing parser.
+            data = selection.pop("data", None)
+        else:
+            _p, arc_fobj = _open_regular_archive(arc_path)
+            with arc_fobj:
+                if report["format"] == "zip":
+                    with zipfile.ZipFile(arc_fobj, "r") as zf:
+                        for info in zf.infolist():
+                            if not info.is_dir() and validate_member_name(info.filename) == wanted:
+                                with zf.open(info, "r") as zf_in:
+                                    data = zf_in.read(MAX_MEMBER_BYTES + 1)
+                                break
+                else:
+                    with tarfile.open(fileobj=arc_fobj, mode="r:*") as tf:
+                        for m in tf.getmembers():
+                            if m.isfile() and validate_member_name(m.name) == wanted:
+                                fobj = tf.extractfile(m)
+                                if fobj is not None:
+                                    with fobj:
+                                        data = fobj.read(MAX_MEMBER_BYTES + 1)
+                                break
         if data is None:
             raise KeyError(f"member not found: {wanted}")
         if len(data) > MAX_MEMBER_BYTES:
@@ -793,8 +819,17 @@ def _extract_and_scan_member(
             os.close(fd)
 
         verdict = scanner_fn(out_file)
-        if verdict != "clean":
+        if verdict != "clean" or (compressed_tar and not isinstance(verdict, str)):
             raise PermissionError(f"archive member blocked by scanner verdict: {verdict!r}")
+        if compressed_tar:
+            fd = os.open(str(out_file), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                         | getattr(os, "O_NONBLOCK", 0))
+            with os.fdopen(fd, "rb") as staged:
+                st = os.fstat(staged.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_size != len(data):
+                    raise ValueError("staged file changed during scanning")
+                if hashlib.sha256(staged.read(len(data) + 1)).digest() != hashlib.sha256(data).digest():
+                    raise ValueError("staged file changed during scanning")
         return {
             "schema": SCHEMA_ID,
             "member": wanted,
@@ -810,6 +845,8 @@ def _extract_and_scan_member(
             except OSError:
                 pass
         shutil.rmtree(str(work_dir), ignore_errors=True)
+        if compressed_tar and os.path.lexists(str(work_dir)):
+            raise OSError(errno.EIO, "could not remove blocked staged file") from None
         raise
 
 

@@ -33,7 +33,7 @@ Limits for this listing:
 - An archive can contain at most 4,096 entries, including directories, and at most 4,096 compressed streams. Tar headers and extended metadata can total at most 16 MiB, and each member name can be at most 1,024 bytes.
 - Listing has a time limit of 60 seconds.
 
-This change applies only to listing. The `extract` command, the existing `inspect_archive_readonly()` function used by extraction, and the guest image are unchanged.
+The existing library function `inspect_archive_readonly()` retains its previous behavior. Use `list_archive_readonly()` or the `inspect` command for the strict compressed listing.
 
 ## Extracting a member
 
@@ -74,6 +74,17 @@ On success, exit status is `0` and standard output is one JSON object:
 | `3` | The member could not be fully scanned, including formats the scanner reports as not inspected. |
 
 On failure, standard output is empty and standard error describes the problem. The staged member and its private directory are removed. Other files already in the staging directory are left unchanged. The original archive is not modified, and the command does not quarantine files. The scanner has a time limit of 120 seconds. If cleanup itself fails, the command exits with `2` and reports the cleanup error.
+
+### Extracting from compressed tar archives
+
+```sh
+python3 -B security/scanner-proto/archive_scan_hook.py extract --staging-root "$STAGING" -- archive.tar.gz docs/readme.txt
+python3 -B security/scanner-proto/archive_scan_hook.py extract --staging-root "$STAGING" -- archive.tar.xz docs/readme.txt
+```
+
+The `extract` command and `extract_and_scan_member()` extract one regular file from a gzip or xz tar archive. Before creating a staging directory, they validate the entire archive using the same checks and limits as the compressed listing described above. The selected file is taken from that same validated data and written to the isolated staging directory. Directories and missing members cannot be extracted.
+
+The file is returned only after the scanner reports it as clean. If the scan detects a threat, fails, or cannot fully inspect the file, or if the staged file changes during scanning, the staged file and its directory are removed. Exit statuses and optional receipts are the same as for other archives. This extraction support has not been added to the guest image.
 
 ## Optional extraction receipts
 
