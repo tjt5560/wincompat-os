@@ -15,6 +15,8 @@ import argparse
 import collections
 import contextlib
 import dataclasses
+import fcntl
+import hashlib
 import importlib.util
 import ipaddress
 import json
@@ -784,6 +786,201 @@ def _cli_same_file(a: str, b: str) -> bool:
         return False
 
 
+def _rotation_files(base: str) -> list[str]:
+    return [base] + [f"{base}.{i}" for i in range(1, 16)] + [base + ".rotation", base + ".cursor"]
+
+
+def _rotation_encode(doc: dict) -> bytes:
+    body = {k: v for k, v in doc.items() if k != "checksum"}
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    body["checksum"] = hashlib.sha256(canonical).hexdigest()
+    data = json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    if len(data) >= 4096:
+        raise ValueError("rotation metadata too large")
+    return data + b" " * (4096 - len(data) - 1) + b"\n"
+
+
+def _rotation_read(fd: int) -> tuple[int, dict]:
+    raw = os.pread(fd, 8193, 0)
+    if len(raw) != 8192:
+        raise ValueError("invalid rotation metadata")
+    valid = []
+    for i in range(2):
+        slot = raw[i * 4096:(i + 1) * 4096]
+        try:
+            doc = json.loads(slot.decode("ascii"))
+            if (isinstance(doc, dict) and type(doc.get("generation")) is int
+                    and doc["generation"] >= 0 and _rotation_encode(doc) == slot):
+                valid.append((i, doc))
+        except (ValueError, UnicodeError, TypeError, RecursionError):
+            continue
+    if not valid:
+        raise ValueError("invalid rotation metadata")
+    return max(valid, key=lambda item: item[1]["generation"])
+
+
+class _RotatedInput:
+    """Snapshot unconsumed records and commit the cursor after successful processing."""
+
+    def __init__(self, stack: contextlib.ExitStack, base: str):
+        if not base or base == "-":
+            raise ValueError("--rotated requires an event file path")
+        absolute = bcli._assert_safe_path(base, label="input")
+        parts = [p for p in absolute.split(os.sep) if p]
+        if not parts:
+            raise ValueError("invalid rotated input")
+        directory = os.open(os.sep, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            for part in parts[:-1]:
+                nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                              dir_fd=directory)
+                os.close(directory)
+                directory = nxt
+        except BaseException:
+            os.close(directory)
+            raise
+        self.directory = directory
+        self.name = parts[-1]
+        self.seen: set[tuple[int, int]] = set()
+        stack.callback(os.close, directory)
+        parent = os.fstat(directory)
+        self.owner = parent.st_uid
+        if (stat.S_IMODE(parent.st_mode) != 0o700
+                or (os.geteuid() != 0 and parent.st_uid != os.geteuid())):
+            raise ValueError("rotated input requires a private directory")
+        self.stack = stack
+        self.cursor_fd = self._open(self.name + ".cursor", writable=True)
+        try:
+            fcntl.flock(self.cursor_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("another consumer is reading this rotated input") from None
+        self.meta_fd = self._open(self.name + ".rotation")
+        fcntl.flock(self.meta_fd, fcntl.LOCK_SH)
+        stack.callback(fcntl.flock, self.meta_fd, fcntl.LOCK_UN)
+
+    def _open(self, name: str, writable: bool = False) -> int:
+        fd = os.open(name, (os.O_RDWR if writable else os.O_RDONLY) |
+                     os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOCTTY,
+                     dir_fd=self.directory)
+        self.stack.callback(os.close, fd)
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600
+                or st.st_nlink != 1 or st.st_uid != self.owner):
+            raise ValueError("rotated input must contain private regular files")
+        identity = (st.st_dev, st.st_ino)
+        if identity in self.seen:
+            raise ValueError("rotated input files overlap")
+        self.seen.add(identity)
+        return fd
+
+    def snapshot(self, buffered: BinaryIO, max_bytes: int, max_lines: int) -> dict:
+        _, meta = _rotation_read(self.meta_fd)
+        _, cursor = _rotation_read(self.cursor_fd)
+        meta_keys = {"schema", "generation", "stream", "count", "segments",
+                     "lost_segments", "lost_events", "clearing", "checksum"}
+        if set(meta) != meta_keys or meta["schema"] != "wcos.security.event-rotation.v1":
+            raise ValueError("invalid rotation metadata")
+        stream = meta["stream"]
+        count = meta["count"]
+        if (not isinstance(stream, str) or not re.fullmatch("[0-9a-f]{32}", stream)
+                or type(count) is not int or not 2 <= count <= 16
+                or type(meta["clearing"]) is not bool):
+            raise ValueError("invalid rotation metadata")
+        for key in ("lost_segments", "lost_events"):
+            if type(meta[key]) is not int or meta[key] < 0:
+                raise ValueError("invalid rotation metadata")
+        segments = meta["segments"]
+        if not isinstance(segments, list) or not 1 <= len(segments) <= count:
+            raise ValueError("invalid rotation segments")
+        slots = set()
+        previous = -1
+        for seg in segments:
+            if not isinstance(seg, dict) or set(seg) != {"slot", "start"}:
+                raise ValueError("invalid rotation segments")
+            slot, start = seg["slot"], seg["start"]
+            if (type(slot) is not int or not 0 <= slot < count or slot in slots
+                    or type(start) is not int or start < 0 or start <= previous):
+                raise ValueError("invalid rotation segments")
+            slots.add(slot)
+            previous = start
+        if (set(cursor) != {"schema", "generation", "stream", "offset", "checksum"}
+                or cursor["schema"] != "wcos.security.event-cursor.v1"
+                or cursor["stream"] != stream or type(cursor["offset"]) is not int
+                or cursor["offset"] < 0):
+            raise ValueError("invalid event consumer cursor")
+
+        # Validate unused segments too, without treating their contents as events.
+        for slot in range(count):
+            if slot not in slots:
+                self._open(self.name if slot == 0 else f"{self.name}.{slot}")
+
+        offset = cursor["offset"]
+        position = max(offset, segments[0]["start"])
+        skipped = max(0, segments[0]["start"] - offset)
+        total = 0
+        lines = 0
+        remaining = 0
+        stopped = False
+
+        for index, seg in enumerate(segments):
+            name = self.name if seg["slot"] == 0 else f"{self.name}.{seg['slot']}"
+            fd = self._open(name)
+            size = os.fstat(fd).st_size
+            if size > CLI_MAX_INPUT_BYTES:
+                raise ValueError("event segment exceeds size limit")
+            cleared = meta["clearing"] and index == len(segments) - 1
+            logical = seg["start"]
+            with os.fdopen(os.dup(fd), "rb") as source:
+                read_bytes = 0
+                while not cleared and read_bytes < size:
+                    line = source.readline(min(size - read_bytes, CLI_MAX_INPUT_BYTES))
+                    if not line or not line.endswith(b"\n"):
+                        raise ValueError("event segment ends with an incomplete record")
+                    read_bytes += len(line)
+                    if logical >= position:
+                        if not stopped and total + len(line) <= max_bytes and lines < max_lines:
+                            buffered.write(line)
+                            total += len(line)
+                            lines += 1
+                            position = logical + 1
+                        else:
+                            if lines == 0 and total == 0:
+                                raise ValueError(f"input exceeds maximum of {max_bytes} bytes")
+                            stopped = True
+                            remaining += 1
+                    logical += 1
+            if index + 1 < len(segments) and logical != segments[index + 1]["start"]:
+                raise ValueError("rotated event segments are inconsistent")
+        end = logical
+        if offset > end:
+            raise ValueError("event consumer cursor is ahead of retained events")
+        buffered.seek(0)
+        self.cursor = cursor
+        self.next_offset = position
+        return {
+            "rotation_consumed": lines,
+            "rotation_remaining": remaining,
+            "rotation_lost_events": skipped,
+        }
+
+    def commit(self) -> None:
+        if self.next_offset == self.cursor["offset"]:
+            return
+        active, current = _rotation_read(self.cursor_fd)
+        if current != self.cursor:
+            raise ValueError("event consumer cursor changed")
+        doc = dict(current, generation=current["generation"] + 1, offset=self.next_offset)
+        data = _rotation_encode(doc)
+        target = 1 - active
+        offset = 0
+        while offset < len(data):
+            n = os.pwrite(self.cursor_fd, data[offset:], target * 4096 + offset)
+            if n <= 0:
+                raise OSError("could not save event consumer cursor")
+            offset += n
+        os.fsync(self.cursor_fd)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Consume a bounded JSONL event stream on the host and print a JSON summary."""
     p = argparse.ArgumentParser(
@@ -798,6 +995,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-lines", type=int, default=bcli.MAX_LINES_DEFAULT, help="Maximum input lines")
     p.add_argument("--max-line-bytes", type=int, default=bcli.MAX_LINE_BYTES, help="Maximum bytes per line")
     p.add_argument("--max-input-bytes", type=int, default=CLI_MAX_INPUT_BYTES, help="Maximum total input bytes")
+    p.add_argument("--rotated", action="store_true",
+                   help="Read unconsumed records from the input's retained rotation segments in order")
     p.add_argument("--strict", action="store_true", help="Exit 2 if any malformed line is encountered")
     args = p.parse_args(argv)
 
@@ -825,6 +1024,12 @@ def main(argv: list[str] | None = None) -> int:
             if args.input != "-":
                 if _cli_same_file(args.input, value):
                     raise ValueError(f"{label} must be different from input")
+            if args.rotated:
+                if args.input == "-":
+                    raise ValueError("--rotated requires an event file path")
+                for rotated_path in _rotation_files(args.input):
+                    if _cli_same_file(rotated_path, value):
+                        raise ValueError(f"{label} must be different from rotated input")
             if args.wine_map is not None and _cli_same_file(args.wine_map, value):
                 raise ValueError(f"{label} must be different from wine mapping")
             for other_label, other in outputs:
@@ -833,17 +1038,23 @@ def main(argv: list[str] | None = None) -> int:
             outputs.append((label, value))
 
         with contextlib.ExitStack() as stack:
-            if args.input == "-":
-                source = sys.stdin.buffer
-            else:
-                source = stack.enter_context(bcli._open_input_nosymlink(args.input))
+            rotated = None
             # Check total limits before writing any output. The anonymous file is private
             # and is removed when closed.
             buffered = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+            rotation_summary = {}
+            if args.rotated:
+                rotated = _RotatedInput(stack, args.input)
+                rotation_summary = rotated.snapshot(buffered, args.max_input_bytes, args.max_lines)
+                source = None
+            elif args.input == "-":
+                source = sys.stdin.buffer
+            else:
+                source = stack.enter_context(bcli._open_input_nosymlink(args.input))
             total = 0
             lines = 0
             last = b""
-            while True:
+            while source is not None:
                 chunk = source.read(min(65536, args.max_input_bytes - total + 1))
                 if not chunk:
                     break
@@ -855,6 +1066,15 @@ def main(argv: list[str] | None = None) -> int:
                 if lines + (1 if last != b"\n" else 0) > args.max_lines:
                     raise ValueError(f"input exceeds maximum of {args.max_lines} lines")
                 buffered.write(chunk)
+            if rotated is not None:
+                # Recheck output aliases against the files actually opened.
+                for label, value in outputs:
+                    try:
+                        st = os.stat(value)
+                    except FileNotFoundError:
+                        continue
+                    if (st.st_dev, st.st_ino) in rotated.seen:
+                        raise ValueError(f"{label} must be different from rotated input")
             buffered.seek(0)
             previous_umask = os.umask(0o077)
             try:
@@ -867,6 +1087,9 @@ def main(argv: list[str] | None = None) -> int:
                 )
             finally:
                 os.umask(previous_umask)
+            if rotated is not None:
+                rotated.commit()
+                summary.update(rotation_summary)
     except (OSError, ValueError, RecursionError) as exc:
         print(f"error: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2

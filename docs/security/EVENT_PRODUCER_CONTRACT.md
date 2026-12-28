@@ -352,3 +352,46 @@ failure makes both `monitoring.status` and the overall status `degraded`. A miss
 unreadable record also makes them `degraded`. Without this option, the status report is unchanged.
 
 Host contract: `security/scanner-proto/tests/test_open_gate_monitoring_health_contract.py`.
+
+## 12. Optional Event Output Rotation
+
+Rotation is disabled by default. Enable it on an enabled gate with
+`run --config FILE --events-out /absolute/private/events.jsonl --events-rotation`,
+or set `events_rotation` to `true` in the gate configuration. `--events-segments N`, or
+`events_segments`, sets the number of retained segments, including the active one. The default is
+4 and the allowed range is 2 to 16. Each segment holds at most 64 MiB.
+
+- The parent directory must be owned by the gate and have mode `0700`. All segments and the
+  supporting files are private `0600` regular files without symbolic links or additional hard links.
+- The segments are `events.jsonl`, `events.jsonl.1`, and so on. The gate opens all of them before
+  placing fanotify marks and reuses the oldest segment when all are full. The active segment is
+  therefore not always `events.jsonl`; use the rotated consumer option to read the complete set.
+- `events.jsonl.rotation` stores the segment order and loss counts. `events.jsonl.cursor` stores
+  the progress of a single consumer. Keep the same segment count when restarting. A rotated set
+  cannot be reopened with rotation disabled.
+- An existing event file is retained as the first segment when rotation is first enabled.
+  Sequence numbers continue across restarts while rotation is enabled.
+
+Read unconsumed events with:
+
+```sh
+python3 -B security/scanner-proto/event_consumer.py /absolute/private/events.jsonl --rotated
+```
+
+The consumer reads retained segments from oldest to newest and saves its cursor after processing.
+Subsequent runs return only newer events. If the unconsumed data exceeds the consumer's input
+limits, it processes a prefix and reports `rotation_remaining`; run it again to read the rest.
+The summary also includes `rotation_consumed` and `rotation_lost_events`, the latter being the
+number of events removed since the previous cursor. Only one rotated consumer can run at a time
+for the same set. The consumer holds a shared lock while reading and processing, so the gate's
+background event writer waits during that period; permission decisions do not wait for it.
+If the consumer crashes after writing output but before saving its cursor, the next run can
+repeat that batch.
+
+If rotation removes a segment containing events the consumer has not read, the monitoring health
+record from Section 11 records `rotation_lost_segments` and `rotation_lost_events`. Security Center
+reports `monitoring_rotation_loss` and marks monitoring as degraded. These counts persist across
+restarts. If health recording is enabled later, it picks up the loss counts stored with the
+rotated set. Rotation or output failures do not change the gate's fail-closed permission decisions.
+
+Host contract: `security/scanner-proto/tests/test_open_gate_event_rotation_contract.py`.

@@ -1014,9 +1014,18 @@ def summarize_monitoring_health(path: str | os.PathLike[str]) -> dict[str, Any]:
                 try:
                     doc = json.loads(raw[index * 1024:(index + 1) * 1024].decode("ascii"),
                                      object_pairs_hook=unique)
-                    if (not isinstance(doc, dict) or set(doc) != keys
+                    rotation_keys = {"rotation_lost_segments", "rotation_lost_events", "rotation_stream",
+                                     "rotation_stream_segments", "rotation_stream_events"}
+                    if (not isinstance(doc, dict) or set(doc) not in (keys, keys | rotation_keys)
                             or doc["schema"] != "wcos.security.monitoring-health.v1"):
                         continue
+                    if rotation_keys <= set(doc):
+                        if any(type(doc[k]) is not int or not 0 <= doc[k] <= (1 << 63) - 1
+                               for k in rotation_keys - {"rotation_stream"}):
+                            continue
+                        if not isinstance(doc["rotation_stream"], str) or not re.fullmatch(
+                                "[0-9a-f]{32}", doc["rotation_stream"]):
+                            continue
                     if any(type(doc[k]) is not int or not 0 <= doc[k] <= (1 << 63) - 1
                            for k in ("generation", "dropped_events", "output_failures", "pending_events")):
                         continue
@@ -1046,7 +1055,9 @@ def summarize_monitoring_health(path: str | os.PathLike[str]) -> dict[str, Any]:
             reasons.append("monitoring_events_dropped")
         if best["output_failures"]:
             reasons.append("monitoring_output_failed")
-        return {
+        if best.get("rotation_lost_segments", 0):
+            reasons.append("monitoring_rotation_loss")
+        result = {
             "status": "degraded" if reasons else "ok",
             "reasons": reasons,
             "dropped_events": best["dropped_events"],
@@ -1055,6 +1066,10 @@ def summarize_monitoring_health(path: str | os.PathLike[str]) -> dict[str, Any]:
             "pending_events": best["pending_events"],
             "state": best["state"],
         }
+        if "rotation_lost_segments" in best:
+            result["rotation_lost_segments"] = best["rotation_lost_segments"]
+            result["rotation_lost_events"] = best["rotation_lost_events"]
+        return result
     except _MonitoringHealthError as exc:
         return unavailable(str(exc))
     except FileNotFoundError:

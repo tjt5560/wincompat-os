@@ -233,6 +233,8 @@ class GateConfig:
     events_queue_size: int = 256
     events_process_identity: bool = False
     events_health: str = ""                # optional monitoring health record, OFF by default
+    events_rotation: bool = False          # optional bounded rotation, OFF by default
+    events_segments: int = 4
 
     FIELDS = {
         "enabled": bool,
@@ -250,6 +252,8 @@ class GateConfig:
         "events_queue_size": int,
         "events_process_identity": bool,
         "events_health": str,
+        "events_rotation": bool,
+        "events_segments": int,
     }
 
     @classmethod
@@ -310,6 +314,8 @@ class GateConfig:
                     _check_safe_path(v, k)
             kw[k] = v
         cfg = cls(**kw)
+        if not 2 <= cfg.events_segments <= 16:
+            raise ValueError("gate config key 'events_segments' must be between 2 and 16")
         if not 1 <= cfg.events_queue_size <= 4096:
             raise ValueError("gate config key 'events_queue_size' must be between 1 and 4096")
         if cfg.events_out:
@@ -745,7 +751,11 @@ def _check_monitoring_health_path(cfg: "GateConfig", config_path: str = "") -> s
     if not isinstance(path, str) or not path.startswith("/") or path.endswith("/"):
         raise ValueError("events_health must be an absolute file path")
     path = _check_safe_path(path, "events_health", check_final_symlink=True)
-    for other in (cfg.events_out, cfg.pending_file, cfg.deny_log, cfg.broker_socket, config_path):
+    rotation_files = []
+    if cfg.events_out and (cfg.events_rotation or os.path.lexists(cfg.events_out + ".rotation")):
+        rotation_files = _rotation_paths(cfg.events_out)[1:]
+    for other in (cfg.events_out, cfg.pending_file, cfg.deny_log, cfg.broker_socket, config_path,
+                  *rotation_files):
         if not other:
             continue
         if os.path.realpath(path) == os.path.realpath(other):
@@ -779,8 +789,15 @@ def _decode_monitoring_health(raw: bytes) -> tuple[int, dict]:
         slot = raw[index * MONITORING_HEALTH_SLOT:(index + 1) * MONITORING_HEALTH_SLOT]
         try:
             doc = json.loads(slot.decode("ascii"))
-            if not isinstance(doc, dict) or set(doc) != keys or doc["schema"] != MONITORING_HEALTH_SCHEMA:
+            if (not isinstance(doc, dict) or set(doc) not in (keys, keys | ROTATION_HEALTH_KEYS)
+                    or doc["schema"] != MONITORING_HEALTH_SCHEMA):
                 continue
+            if ROTATION_HEALTH_KEYS <= set(doc):
+                if any(type(doc[k]) is not int or not 0 <= doc[k] <= MONITORING_HEALTH_MAX
+                       for k in ROTATION_HEALTH_KEYS - {"rotation_stream"}):
+                    continue
+                if not isinstance(doc["rotation_stream"], str) or not re.fullmatch("[0-9a-f]{32}", doc["rotation_stream"]):
+                    continue
             if any(type(doc[k]) is not int or not 0 <= doc[k] <= MONITORING_HEALTH_MAX
                    for k in ("generation", "dropped_events", "output_failures", "pending_events")):
                 continue
@@ -831,7 +848,8 @@ class GateMonitoringHealth:
                     or stat.S_IMODE(st.st_mode) != 0o600 or st.st_nlink != 1):
                 raise ValueError("events_health must be a private regular file owned by the gate")
             self.identity = (st.st_dev, st.st_ino)
-            if self.identity == output._identity:
+            if (self.identity == output._identity
+                    or (output._rotation is not None and self.identity in output._rotation.identities)):
                 raise ValueError("events_health overlaps event output")
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self._fd = fd
@@ -881,6 +899,23 @@ class GateMonitoringHealth:
             failures = min(MONITORING_HEALTH_MAX, self._previous["output_failures"] + out.output_failures)
             last = out.last_output_failure or self._previous["last_output_failure"]
             pending = len(out._queue) if final and out.last_output_failure == "shutdown_timeout" else 0
+            rotation_losses = out._rotation_losses
+        rotation_health = {k: self._previous[k] for k in ROTATION_HEALTH_KEYS if k in self._previous}
+        if rotation_losses is not None:
+            stream, lost_segments, lost_events = rotation_losses
+            if lost_segments or rotation_health:
+                same = rotation_health.get("rotation_stream") == stream
+                total_segments = rotation_health.get("rotation_lost_segments", 0)
+                total_events = rotation_health.get("rotation_lost_events", 0)
+                total_segments += max(0, lost_segments - (rotation_health.get("rotation_stream_segments", 0) if same else 0))
+                total_events += max(0, lost_events - (rotation_health.get("rotation_stream_events", 0) if same else 0))
+                rotation_health = {
+                    "rotation_lost_segments": min(MONITORING_HEALTH_MAX, total_segments),
+                    "rotation_lost_events": min(MONITORING_HEALTH_MAX, total_events),
+                    "rotation_stream": stream,
+                    "rotation_stream_segments": min(MONITORING_HEALTH_MAX, lost_segments),
+                    "rotation_stream_events": min(MONITORING_HEALTH_MAX, lost_events),
+                }
         content = {
             "schema": MONITORING_HEALTH_SCHEMA,
             "dropped_events": dropped,
@@ -889,6 +924,7 @@ class GateMonitoringHealth:
             "pending_events": pending,
             "state": "stopped" if final else "running",
         }
+        content.update(rotation_health)
         if not force and not self._failed and content == self._last:
             return
         st = os.fstat(self._fd)
@@ -943,6 +979,299 @@ class GateMonitoringHealth:
                 print("WCOS-GATE warning: monitoring health shutdown timed out", file=sys.stderr)
 
 
+ROTATION_SLOT = 4096
+ROTATION_MAX_SEGMENTS = 16
+ROTATION_HEALTH_KEYS = {
+    "rotation_lost_segments", "rotation_lost_events", "rotation_stream",
+    "rotation_stream_segments", "rotation_stream_events",
+}
+
+
+def _rotation_paths(base: str, count: int = ROTATION_MAX_SEGMENTS) -> list[str]:
+    return [base] + [f"{base}.{i}" for i in range(1, count)] + [base + ".rotation", base + ".cursor"]
+
+
+def _rotation_encode(doc: dict) -> bytes:
+    body = dict(doc)
+    body.pop("checksum", None)
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    body["checksum"] = hashlib.sha256(canonical).hexdigest()
+    data = json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    if len(data) >= ROTATION_SLOT:
+        raise ValueError("rotation metadata too large")
+    return data + b" " * (ROTATION_SLOT - len(data) - 1) + b"\n"
+
+
+def _rotation_read(fd: int) -> tuple[int, dict]:
+    raw = os.pread(fd, 2 * ROTATION_SLOT + 1, 0)
+    if len(raw) != 2 * ROTATION_SLOT:
+        raise ValueError("invalid rotation metadata")
+    valid = []
+    for i in range(2):
+        slot = raw[i * ROTATION_SLOT:(i + 1) * ROTATION_SLOT]
+        try:
+            doc = json.loads(slot.decode("ascii"))
+            if (isinstance(doc, dict) and type(doc.get("generation")) is int
+                    and doc["generation"] >= 0 and _rotation_encode(doc) == slot):
+                valid.append((i, doc))
+        except (ValueError, UnicodeError, TypeError, RecursionError):
+            continue
+    if not valid:
+        raise ValueError("invalid rotation metadata")
+    return max(valid, key=lambda item: item[1]["generation"])
+
+
+def _rotation_save(fd: int, doc: dict, *, initial: bool = False) -> None:
+    if initial:
+        active = 1
+        generation = 0
+    else:
+        active, previous = _rotation_read(fd)
+        generation = previous["generation"] + 1
+    data = _rotation_encode(dict(doc, generation=generation))
+    targets = [0, 1] if initial else [1 - active]
+    for target in targets:
+        offset = 0
+        while offset < len(data):
+            n = os.pwrite(fd, data[offset:], target * ROTATION_SLOT + offset)
+            if n <= 0:
+                raise OSError(errno.EIO, "short rotation metadata write")
+            offset += n
+    os.fsync(fd)
+    doc["generation"] = generation
+
+
+def _rotation_private(fd: int) -> os.stat_result:
+    st = os.fstat(fd)
+    if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o600 or st.st_nlink != 1):
+        raise ValueError("rotation files must be private regular files owned by the gate")
+    return st
+
+
+def _rotation_count_lines(fd: int) -> int:
+    size = os.fstat(fd).st_size
+    if size > EVENT_MAX_FILE:
+        raise ValueError("event segment exceeds size limit")
+    offset = 0
+    count = 0
+    last = b"\n"
+    while offset < size:
+        chunk = os.pread(fd, min(65536, size - offset), offset)
+        if not chunk:
+            raise OSError(errno.EIO, "short event segment read")
+        count += chunk.count(b"\n")
+        last = chunk[-1:]
+        offset += len(chunk)
+    if last != b"\n":
+        raise ValueError("event segment ends with an incomplete record")
+    return count
+
+
+def _rotation_validate(meta: dict, count: int) -> None:
+    keys = {"schema", "generation", "stream", "count", "segments",
+            "lost_segments", "lost_events", "clearing", "checksum"}
+    if set(meta) != keys or meta["schema"] != "wcos.security.event-rotation.v1":
+        raise ValueError("invalid rotation metadata")
+    if meta["count"] != count or not isinstance(meta["stream"], str) or not re.fullmatch("[0-9a-f]{32}", meta["stream"]):
+        raise ValueError("rotation settings differ from existing segments")
+    if type(meta["clearing"]) is not bool:
+        raise ValueError("invalid rotation metadata")
+    for key in ("lost_segments", "lost_events"):
+        if type(meta[key]) is not int or meta[key] < 0:
+            raise ValueError("invalid rotation metadata")
+    segments = meta["segments"]
+    if not isinstance(segments, list) or not 1 <= len(segments) <= count:
+        raise ValueError("invalid rotation segments")
+    seen = set()
+    previous = -1
+    for seg in segments:
+        if not isinstance(seg, dict) or set(seg) != {"slot", "start"}:
+            raise ValueError("invalid rotation segments")
+        slot, start = seg["slot"], seg["start"]
+        if (type(slot) is not int or not 0 <= slot < count or slot in seen
+                or type(start) is not int or start < 0 or start <= previous):
+            raise ValueError("invalid rotation segments")
+        seen.add(slot)
+        previous = start
+
+
+class GateEventRotation:
+    """Bounded ring of preopened event segments; no files are opened after startup."""
+
+    def __init__(self, output: "GateEventOutput", cfg: "GateConfig"):
+        self.output = output
+        self.fds: list[int] = []
+        self.meta_fd = -1
+        self.cursor_fd = -1
+        self.broken = False
+        self.identities: set[tuple[int, int]] = set()
+        count = cfg.events_segments
+        if type(count) is not int or not 2 <= count <= ROTATION_MAX_SEGMENTS:
+            raise ValueError("events_segments must be between 2 and 16")
+        base = _check_event_output_path(cfg)
+        paths = _rotation_paths(base, count)
+        others = [cfg.pending_file, cfg.deny_log, cfg.broker_socket, cfg.events_health]
+        for path in paths[1:]:
+            for other in others:
+                if other and (os.path.realpath(path) == os.path.realpath(other)):
+                    raise ValueError("rotation file overlaps another gate file")
+        directory = os.open(os.sep, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            for part in [p for p in os.path.dirname(base).split(os.sep) if p]:
+                nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                              dir_fd=directory)
+                os.close(directory)
+                directory = nxt
+            parent = os.fstat(directory)
+            if parent.st_uid != os.geteuid() or stat.S_IMODE(parent.st_mode) != 0o700:
+                raise ValueError("event rotation requires a private directory owned by the gate")
+            flags = os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+
+            def exists(path):
+                try:
+                    os.stat(os.path.basename(path), dir_fd=directory, follow_symlinks=False)
+                    return True
+                except FileNotFoundError:
+                    return False
+
+            existing = exists(base + ".rotation")
+            if not existing and any(exists(p) for p in paths[1:]):
+                raise ValueError("rotation files exist without rotation metadata")
+
+            self.fds.append(output._fd)
+            for path in paths[1:count]:
+                mode = flags | os.O_APPEND
+                if not existing:
+                    mode |= os.O_CREAT | os.O_EXCL
+                fd = os.open(os.path.basename(path), mode, 0o600, dir_fd=directory)
+                self.fds.append(fd)
+            for attr, path in (("meta_fd", base + ".rotation"), ("cursor_fd", base + ".cursor")):
+                mode = flags if existing else flags | os.O_CREAT | os.O_EXCL
+                fd = os.open(os.path.basename(path), mode, 0o600, dir_fd=directory)
+                setattr(self, attr, fd)
+            for fd in self.fds + [self.meta_fd, self.cursor_fd]:
+                st = _rotation_private(fd)
+                identity = (st.st_dev, st.st_ino)
+                if identity in self.identities:
+                    raise ValueError("rotation files overlap")
+                self.identities.add(identity)
+
+            fcntl.flock(self.meta_fd, fcntl.LOCK_EX)
+            try:
+                if not existing:
+                    _rotation_count_lines(self.fds[0])
+                    self.meta = {
+                        "schema": "wcos.security.event-rotation.v1",
+                        "generation": 0,
+                        "stream": os.urandom(16).hex(),
+                        "count": count,
+                        "segments": [{"slot": 0, "start": 0}],
+                        "lost_segments": 0,
+                        "lost_events": 0,
+                        "clearing": False,
+                    }
+                    _rotation_save(self.cursor_fd, {
+                        "schema": "wcos.security.event-cursor.v1",
+                        "stream": self.meta["stream"], "offset": 0,
+                    }, initial=True)
+                    _rotation_save(self.meta_fd, self.meta, initial=True)
+                else:
+                    _, self.meta = _rotation_read(self.meta_fd)
+                    self.meta.pop("checksum", None)
+                    _rotation_validate(dict(self.meta, checksum=""), count)
+                active = self.meta["segments"][-1]
+                if self.meta["clearing"]:
+                    os.ftruncate(self.fds[active["slot"]], 0)
+                    self.meta["clearing"] = False
+                    _rotation_save(self.meta_fd, self.meta)
+                for seg in self.meta["segments"][:-1]:
+                    _rotation_count_lines(self.fds[seg["slot"]])
+                output._seq = active["start"] + _rotation_count_lines(self.fds[active["slot"]])
+                output._fd = self.fds[active["slot"]]
+                st = os.fstat(output._fd)
+                output._identity = (st.st_dev, st.st_ino)
+                self._snapshot()
+            finally:
+                fcntl.flock(self.meta_fd, fcntl.LOCK_UN)
+        except BaseException:
+            # The caller still owns and closes the original output descriptor.
+            for fd in self.fds[1:] + [self.meta_fd, self.cursor_fd]:
+                if fd >= 0:
+                    _close_quiet(fd)
+            output._fd = self.fds[0] if self.fds else output._fd
+            raise
+        finally:
+            os.close(directory)
+
+    def _snapshot(self) -> None:
+        with self.output._cond:
+            self.output._rotation_losses = (
+                self.meta["stream"], self.meta["lost_segments"], self.meta["lost_events"])
+            if self.output._health is not None:
+                self.output._health.notify()
+
+    def lock(self) -> None:
+        fcntl.flock(self.meta_fd, fcntl.LOCK_EX)
+
+    def unlock(self) -> None:
+        fcntl.flock(self.meta_fd, fcntl.LOCK_UN)
+
+    def rotate(self) -> None:
+        out = self.output
+        try:
+            meta = json.loads(json.dumps(self.meta))
+            segments = meta["segments"]
+            count = meta["count"]
+            if len(segments) < count:
+                used = {s["slot"] for s in segments}
+                slot = next(i for i in range(count) if i not in used)
+            else:
+                old = segments.pop(0)
+                slot = old["slot"]
+                end = segments[0]["start"]
+                try:
+                    _rotation_private(self.cursor_fd)
+                    _, cursor = _rotation_read(self.cursor_fd)
+                    if (set(cursor) != {"schema", "generation", "stream", "offset", "checksum"}
+                            or cursor["schema"] != "wcos.security.event-cursor.v1"
+                            or cursor["stream"] != meta["stream"]
+                            or type(cursor["offset"]) is not int
+                            or not 0 <= cursor["offset"] <= out._seq):
+                        raise ValueError("invalid event cursor")
+                    consumed = cursor["offset"]
+                except (OSError, ValueError):
+                    consumed = old["start"]
+                lost = max(0, end - max(consumed, old["start"]))
+                if lost:
+                    meta["lost_segments"] += 1
+                    meta["lost_events"] += lost
+            fd = self.fds[slot]
+            _rotation_private(fd)
+            segments.append({"slot": slot, "start": out._seq})
+            meta["clearing"] = True
+            _rotation_save(self.meta_fd, meta)
+            self.meta = meta
+            self._snapshot()
+            os.ftruncate(fd, 0)
+            meta["clearing"] = False
+            _rotation_save(self.meta_fd, meta)
+            out._fd = fd
+            st = os.fstat(fd)
+            out._identity = (st.st_dev, st.st_ino)
+        except BaseException:
+            self.broken = True
+            raise
+
+    def close(self, already_closed: int) -> None:
+        for fd in self.fds + [self.meta_fd, self.cursor_fd]:
+            if fd >= 0 and fd != already_closed:
+                _close_quiet(fd)
+        self.fds = []
+        self.meta_fd = -1
+        self.cursor_fd = -1
+
+
 class GateEventOutput:
     """Optional bounded writer for FAN_CLOSE_WRITE events. Never changes gate decisions."""
 
@@ -952,7 +1281,19 @@ class GateEventOutput:
         self._health: GateMonitoringHealth | None = None
         self.output_failures = 0
         self.last_output_failure = ""
+        self._rotation: GateEventRotation | None = None
+        self._rotation_losses = None
         self._init_output(cfg, proc_root, deferred=deferred, start_worker=start_worker)
+        if cfg.events_rotation and self._fd >= 0:
+            try:
+                self._rotation = GateEventRotation(self, cfg)
+                if start_worker:
+                    self._thread = threading.Thread(target=self._worker, name="wcos-gate-events", daemon=True)
+                    self._thread.start()
+            except (OSError, ValueError, RuntimeError):
+                self._release_files()
+                self._thread = None
+                print("WCOS-GATE warning: event rotation unavailable; gate continues", file=sys.stderr)
         if cfg.events_health:
             if self._fd < 0:
                 self.output_failures = 1
@@ -990,7 +1331,10 @@ class GateEventOutput:
         fd = -1
         try:
             path = _check_event_output_path(cfg)
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC |
+            if not cfg.events_rotation and os.path.lexists(path + ".rotation"):
+                raise ValueError("event output belongs to a rotated set")
+            access = os.O_RDWR if cfg.events_rotation else os.O_WRONLY
+            fd = os.open(path, access | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC |
                          os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
             st = os.fstat(fd)
             if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
@@ -1000,7 +1344,7 @@ class GateEventOutput:
             self._fd = fd
             self._identity = (st.st_dev, st.st_ino)
             fd = -1
-            if start_worker:
+            if start_worker and not cfg.events_rotation:
                 self._thread = threading.Thread(target=self._worker, name="wcos-gate-events", daemon=True)
                 self._thread.start()
         except (OSError, ValueError, RuntimeError):
@@ -1127,6 +1471,8 @@ class GateEventOutput:
                         return
                     if self._health is not None and (st.st_dev, st.st_ino) == self._health.identity:
                         return
+                    if self._rotation is not None and (st.st_dev, st.st_ino) in self._rotation.identities:
+                        return
                 except OSError:
                     pass
             with self._cond:
@@ -1146,6 +1492,16 @@ class GateEventOutput:
             self.drop()
 
     def _write_one(self, rec: dict) -> None:
+        if self._rotation is None:
+            self._write_record(rec)
+            return
+        self._rotation.lock()
+        try:
+            self._write_record(rec)
+        finally:
+            self._rotation.unlock()
+
+    def _write_record(self, rec: dict) -> None:
         with self._cond:
             drops = self._unreported
             self._unreported = 0
@@ -1156,6 +1512,15 @@ class GateEventOutput:
             rec["ring_drops"] = drops
             data = self._encode(rec)
             original_size = os.fstat(self._fd).st_size
+            if self._rotation is not None:
+                if self._rotation.broken:
+                    raise OSError(errno.EIO, "event rotation failed")
+                if (original_size > 0 and len(data) <= EVENT_MAX_LINE
+                        and len(data) <= EVENT_MAX_FILE
+                        and original_size + len(data) > EVENT_MAX_FILE):
+                    original_size = None
+                    self._rotation.rotate()
+                    original_size = os.fstat(self._fd).st_size
             if len(data) > EVENT_MAX_LINE or original_size + len(data) > EVENT_MAX_FILE:
                 raise OSError(errno.EFBIG, "event output limit reached")
             view = memoryview(data)
@@ -1184,6 +1549,13 @@ class GateEventOutput:
             self.written += 1
             self._seq += 1
 
+    def _release_files(self) -> None:
+        fd = self._fd
+        _close_quiet(fd)
+        self._fd = -1
+        if self._rotation is not None:
+            self._rotation.close(fd)
+
     def flush(self) -> None:
         """Write currently queued records; used directly when no worker is running."""
         with self._write_lock:
@@ -1206,8 +1578,7 @@ class GateEventOutput:
         finally:
             with self._write_lock:
                 with self._cond:
-                    _close_quiet(self._fd)
-                    self._fd = -1
+                    self._release_files()
 
     def close(self) -> None:
         with self._cond:
@@ -1221,8 +1592,7 @@ class GateEventOutput:
             try:
                 self.flush()
             finally:
-                _close_quiet(self._fd)
-                self._fd = -1
+                self._release_files()
         with self._cond:
             dropped = self.dropped
             unreported = self._unreported
@@ -1807,6 +2177,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    help="include process start time and boot ID in optional write events (disabled by default)")
     r.add_argument("--events-out", default=None, metavar="PATH",
                    help="write optional FAN_CLOSE_WRITE events to this absolute JSONL path (disabled by default)")
+    r.add_argument("--events-rotation", action="store_true",
+                   help="rotate optional event output through a bounded set of private segments (disabled by default)")
+    r.add_argument("--events-segments", type=int, default=None, metavar="N",
+                   help="number of retained event segments when rotation is enabled, 2 to 16 (default 4)")
     r.add_argument("--events-health", default=None, metavar="PATH",
                    help="write an optional private monitoring health record to this absolute path (disabled by default)")
     return p
@@ -1841,6 +2215,19 @@ def main(argv=None) -> int:
         except (OSError, ValueError) as exc:
             print(f"WCOS-GATE error: bad event output: {_scrub_user_path(exc)}", file=sys.stderr)
             return 2
+
+    if args.events_rotation:
+        cfg.events_rotation = True
+    if args.events_segments is not None:
+        if not 2 <= args.events_segments <= ROTATION_MAX_SEGMENTS:
+            print("WCOS-GATE error: --events-segments must be between 2 and 16", file=sys.stderr)
+            return 2
+        cfg.events_segments = args.events_segments
+    if cfg.events_rotation and cfg.events_out:
+        for path in _rotation_paths(cfg.events_out, cfg.events_segments)[1:]:
+            if args.config and os.path.realpath(path) == os.path.realpath(args.config):
+                print("WCOS-GATE error: event rotation overlaps gate configuration", file=sys.stderr)
+                return 2
 
     if args.events_health is not None:
         cfg.events_health = args.events_health
