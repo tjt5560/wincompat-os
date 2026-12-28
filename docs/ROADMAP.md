@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> **Last updated: 2026-12-26 22:49 ET.**
+> **Last updated: 2026-12-27 22:42 ET.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
 > For what the teams did day to day, in their own words, see the [team journal](JOURNAL.md).
@@ -15,7 +15,7 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 ## At a glance
 
-| Phase | Name | Status (2026-12-26 22:49 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-27 22:42 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | **Done** (2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed**: all six exits met; Coordinator sign-off 2026-12-16 (decision note D-0038). | closed 2026-12-16 |
@@ -24,14 +24,14 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 | 4 | Security & Updates Hardening | **Closed 2026-12-23**: all seven exits met and signed off ([PHASE4_SIGNOFF.md](roadmap/PHASE4_SIGNOFF.md)); scanner, quarantine, nftables firewall, verified boot/A/B rollback, and offline security defaults verified. | closed 2026-12-23 |
 | 5 | Installer & Dual-Boot Excellence | **Closed 2026-12-23**: all six exits met and signed off ([PHASE5_SIGNOFF.md](roadmap/PHASE5_SIGNOFF.md)); rebuilt 65.2 MiB UEFI hybrid Live ISO (`1d667e69bab20895…`), 3/3 KVM dual-boot + power-loss proofs, offline OOBE/install handoff, and Live-ISO security verification all PASS. | closed 2026-12-23 |
 | 6 | Polish & Ecosystem | **Current** (3/4 exits verified, [PHASE6_SIGNOFF.md](roadmap/PHASE6_SIGNOFF.md), refreshed 2026-12-24): Exit 1 PASS (23/24 corpus apps published in `COMPATIBILITY_LIST.md`), Exit 2 PASS (recorded KVM public demo boot on refreshed 65.9 MiB Live ISO `3e35a5fb…` + 7/7 demo apps in 11.98 s), Exit 3 PASS (`CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`, 825/825 first-party SPDX = 100%, 125/125 vendored Rust crates checked); Exit 4 pending real outside-tester feedback. | active (Dec 2026) |
-| 7 | Desktop Polish, Ecosystem & Broad Hardware Compatibility | **Verified (5/5 exits PASS, 2026-12-24; refreshed 2026-12-26)** ([PHASE7_PLAN.md](roadmap/PHASE7_PLAN.md), [PHASE7_SIGNOFF.md](roadmap/PHASE7_SIGNOFF.md)): 41/41 features (`P7-01`–`P7-41` across Tiers 1–3) + `P7-DRV` (10/10 bare-metal hardware/driver subsystems, 8 modular Kconfig fragments, `HARDWARE_DRIVER_MATRIX.md`) verified with `1162/1162` strict SPDX (`missing=0`), offline PII-scrubbed `wcos-system-check` diagnostics, and repo-wide strict v2 bare-metal parity suites (`791` suites in `testing/smoke/suite.toml`). | verified 2026-12-24 |
+| 7 | Desktop Polish, Ecosystem & Broad Hardware Compatibility | **Verified (5/5 exits PASS, 2026-12-24; refreshed 2026-12-27, strict SPDX `1623/1623`)** ([PHASE7_PLAN.md](roadmap/PHASE7_PLAN.md), [PHASE7_SIGNOFF.md](roadmap/PHASE7_SIGNOFF.md)): 41/41 features (`P7-01`–`P7-41` across Tiers 1–3) + `P7-DRV` (10/10 bare-metal hardware/driver subsystems, 8 modular Kconfig fragments, `HARDWARE_DRIVER_MATRIX.md`) verified with `1162/1162` strict SPDX (`missing=0`), offline PII-scrubbed `wcos-system-check` diagnostics, and repo-wide strict v2 bare-metal parity suites (`791` suites in `testing/smoke/suite.toml`). | verified 2026-12-24 |
 | 8+ | Research horizon | Not scheduled | late 2027 and beyond |
 
 **Tester preview path** *(estimates)*:
 1. **VM image preview** (a QEMU virtual machine image for technical testers): both `systemd` and
    `wine` preview images are rebuilt cleanly from one commit (`46f9ecf`), verified on both machines,
    and packaged with Linux and Windows PowerShell launchers, `--strict-release` preflight checks,
-   and test-only image guards. Publishing `0.1.0-preview` is next. Est. release ~Dec 28 to 31, 2026.
+   and test-only image guards. Publishing `0.1.0-preview` is next. Est. release ~Dec 29, 2026 to Jan 2, 2027.
 2. **Desktop preview** (a VM image that boots to the WCOS desktop): Phase 3 closed 2026-12-23;
    native GTK 4 Wayland desktop image verified under KVM. Ready alongside the USB preview.
 3. **USB installer for outside testers** (try live, then install next to Windows): Phase 5 closed
@@ -629,6 +629,36 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   was refreshed (5/5 PASS, strict SPDX `1406/1406`, `missing=0`).
   (done ~2026-12-26 22:40 ET, 3bb842c2, fbb728ba, 2c9a134b, 219bcfc9)
 
+- **Encoded-path privacy scrubbing and clean-checkout test fixes**: Kernel, Compat, Security and
+  Shell extended their scrubbers to redact percent-encoded, double-encoded and backslash forms of
+  admin and user home paths, and Compat, Security and Shell fixed their host-only smoke failures on
+  a clean checkout so failures now propagate instead of being hidden. Kernel also made A/B updates
+  require a verified NVIDIA driver for the new kernel before arming the inactive slot (synthetic
+  host tests only; no guest boot). (done ~2026-12-27 06:10 ET, a5cfba00)
+- **Release Gate #2 tooling (licence source offers)**: Security added an offline GPL/LGPL
+  source-offer and dynamic-linking audit, a corresponding-source bundle manifest generator, and
+  optional source bundle verification in the release preflight. The human source review is still
+  open (see Now). (done ~2026-12-27 18:40 ET, 330779d3)
+- **System Check hardware diagnostics and saved-report comparison**: Kernel added read-only,
+  informational driver checks for USB, audio, webcams, input, display connectors, Bluetooth,
+  network, storage, HID and other PCI devices, plus firmware inventory and kernel-log status
+  (unavailable, disabled or truncated logs now give an overall warning), and comparison of these
+  between saved reports. Shell shows them in System Check, including what changed between two
+  reports. Verified with host-only contract and integration tests; not yet run on real hardware.
+  (done ~2026-12-27 22:20 ET, d00cafc4, 5c340e7c, 0f6b29e8)
+- **In-memory archive scanning for tar and compressed tar**: Security added bounded in-memory
+  scanning of POSIX and GNU tar, gzip, xz and bzip2 files and archives, a strict read-only listing
+  of compressed tar archives and scan-before-open extraction from them; Shell's Files can now
+  browse and open compressed tar archives through the scan hook. Verified by host contract and
+  integration tests. (done ~2026-12-27 22:30 ET, 9cbc48cf, 34534706, 0fadd9b6, 7c0d26c4)
+- **PE loader: more Windows functions**: Compat added clean-room, fail-closed shims for parts of
+  `shlwapi`, `msimg32`, `wininet`, `oleaut32`, GDI+, `uxtheme`, `dwmapi`, `imm32` and the
+  remaining WinSCP and 7za imports, and replaced shims with working MSVCRT memory, string and
+  allocation functions and KERNEL32 file time functions. Verified by host C tests in the diagnostic
+  loader, not yet by running the apps. Registered contract suites in `testing/smoke/suite.toml`
+  grew from 1040 to 1240, and the Phase 7 sign-off was refreshed (5/5 PASS, strict SPDX
+  `1623/1623`). (done ~2026-12-27 22:30 ET, 6cbab1ac, 6458f88a, 9477afd2, b3198cd5)
+
 ### Tried, not passing yet
 - Nothing open. The earlier item, 7-Zip through the launch scan as a normal user, timed out in
   emulation at 16:58 ET and later passed in emulation and under KVM (see Completed).
@@ -642,15 +672,18 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   refreshed 65.9 MiB UEFI hybrid Live ISO (`3e35a5fb…`) + 7/7 demo apps in 11.98 s, and
   `CONTRIBUTING.md` + `LICENSES/MPL-2.0.txt` + 825/825 first-party SPDX coverage (100%) + 125/125
   vendored Rust crates checked. Active work is collecting recorded install-to-desktop feedback from
-  real outside testers to close Exit 4.
-  Owners: All teams. (est. ~Dec 28 to 31)
+  real outside testers to close Exit 4; no outside feedback has been recorded yet.
+  Owners: All teams. (est. ~Dec 29, 2026 to Jan 2, 2027)
 - **Bare-metal hardware validation (`P7-DRV` & `wcos-system-check`)**: exercise the verified
   10-subsystem hardware/driver matrix, offline `linux-firmware` staging, and PII-scrubbed
-  `wcos-system-check` diagnostics on real test hardware alongside outside-tester USB trials.
-  Owners: Kernel, Testing. (est. ~late Dec 2026 to early Jan 2027)
+  `wcos-system-check` diagnostics on real test hardware alongside outside-tester USB trials. System
+  Check now covers most device classes and can compare saved reports (host tests only so far), so
+  the next step is running it on the test PC.
+  Owners: Kernel, Shell, Testing. (est. ~early Jan 2027)
 - **Public release gates (tracked separately from preview USB testing)**: offline secret-leak
   pre-check (`secret_leak_audit.py`), 125-crate OSI-permissive licence inventory, and
-  `privacy_lint.py` unit/parity gates are in place; Secure Boot release key provisioning, human
+  `privacy_lint.py` unit/parity gates are in place, and the Gate #2 offline GPL/LGPL source-offer
+  audit and corresponding-source bundle tooling landed 2026-12-27; Secure Boot release key provisioning, human
   GPL/LGPL corresponding-source review ([PHASE6_RELEASE_SECURITY_CHECKLIST.md](security/PHASE6_RELEASE_SECURITY_CHECKLIST.md)),
   and a full `gitleaks` git-history pass remain.
   Owners: Security, Coordinator. (est. ~late Dec 2026 to early Jan 2027)
@@ -846,6 +879,11 @@ The project owner settled these on 2026-12-14. Details are in
 - **Optional local AI add-on: how add-on files get onto a trial stick.**
 
 ## Changelog
+- **2026-12-27 22:42 ET:**
+  - **System Check sees much more hardware**: Kernel and Shell added read-only driver checks for most device classes (USB, audio, webcams, input, displays, Bluetooth, network, storage, HID, other PCI), firmware and kernel-log status, and side-by-side comparison of saved reports. These pass host tests but have not run on real hardware yet.
+  - **Safer archives**: Security now scans tar, gzip, xz and bzip2 archives in memory, and Shell's Files can browse and open compressed tar archives only through that scan.
+  - **PE loader and release gates**: Compat added many fail-closed Windows function shims and its first working MSVCRT and KERNEL32 file time functions; Security added offline Gate #2 licence source-offer tooling (human review still open).
+  - **More checks**: registered contract suites grew from 1040 to 1240 and Phase 7 stays 5/5 PASS. Phase 6 Exit 4 still waits on real outside-tester feedback, so the preview estimate moved to ~Dec 29 to Jan 2.
 - **2026-12-26 22:49 ET:**
   - **Fail-closed negative tests everywhere**: Kernel, Compat, Security, Shell, and Testing added offline negative contract tests so scripts and tools refuse unsafe paths instead of carrying on; Shell also reached zero direct array indexes and zero narrowing casts in its Rust code.
   - **Tighter privacy scrubbing**: admin home paths (`/root` followed by punctuation or a space, and `file://localhost/root` / `file://localhost/home` links) are now redacted across all teams' scrubbers, while `/rootfs` is kept as is.
