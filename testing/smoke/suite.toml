@@ -12267,3 +12267,12 @@ timeout_sec = 120
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "contracts.firewall-live-reports-integration"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/contracts/test_firewall_live_reports_integration_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
