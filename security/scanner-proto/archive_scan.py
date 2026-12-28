@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Bounded archive scanning for the WCOS scanner prototype (zip, 7z, cab, uncompressed POSIX tar, gzip, xz, bzip2).
+"""Bounded archive scanning for the WCOS scanner prototype (zip, 7z, cab, POSIX and GNU tar, gzip, xz, bzip2).
 
 Everything is decompressed in memory only. Nothing from an archive is ever written to disk and no
 member name is ever used as a filesystem path, so path traversal and symlink tricks have nothing
@@ -169,7 +169,7 @@ class Ctx:
 
 
 def detect_format(data: bytes) -> str | None:
-    if data[257:265] == b"ustar\x0000" and _tar_checksum_ok(data[:512]):
+    if data[257:265] in (b"ustar\x0000", b"ustar  \x00") and _tar_checksum_ok(data[:512]):
         return "tar"
     if data[:4] in ZIP_MAGICS or (data[:4] in ZIP_SPLIT_MARKERS and data[4:8] == ZIP_LOCAL):
         return "zip"
@@ -1585,11 +1585,13 @@ def _cab_blocks(ctx: Ctx, data: bytes, coff: int, ndata: int, method: int, res: 
 # --------------------------------------------------------------------------- tar
 
 def _is_posix_tar(data: bytes) -> bool:
-    if data[257:265] == b"ustar\x0000":
+    """Recognise supported tar headers, both POSIX and GNU."""
+    magics = (b"ustar\x0000", b"ustar  \x00")
+    if data[257:265] in magics:
         return True
     # A truncated first header is still recognisable once the ustar marker is present.
     return (262 <= len(data) < 512 and data[257:262] == b"ustar"
-            and b"ustar\x0000".startswith(data[257:265]))
+            and any(m.startswith(data[257:265]) for m in magics))
 
 
 def _tar_octal(field: bytes, what: str, allow_empty: bool = False) -> int:
@@ -1683,6 +1685,7 @@ def _tar_members(ctx: Ctx, data: bytes):
     global_pax: dict[str, str] = {}
     local_pax: dict[str, str] = {}
     pending_local = False
+    gnu_name: str | None = None
     extensions = 0
 
     def header_charge(n: int):
@@ -1713,13 +1716,59 @@ def _tar_members(ctx: Ctx, data: bytes):
         header_charge(512)
         if not _tar_checksum_ok(header):
             raise ArchiveProblem("corrupt", f"tar: header checksum mismatch at offset {pos}")
-        if header[257:265] != b"ustar\x0000":
-            raise ArchiveProblem("unsupported", "tar: member is not a POSIX ustar or pax header")
+        magic = header[257:265]
+        if magic not in (b"ustar\x0000", b"ustar  \x00"):
+            raise ArchiveProblem("unsupported", "tar: member is not a POSIX ustar, pax, or GNU tar header")
+        is_gnu = magic == b"ustar  \x00"
 
         kind = header[156:157]
         start = pos + 512
 
+        if is_gnu and header[386:498].strip(b"\x00"):
+            ctx.problem("unsupported", "tar: GNU sparse metadata cannot be fully inspected")
+
+        if is_gnu and kind == b"L":
+            extensions += 1
+            if extensions > max(2, lim.max_members * 2):
+                raise ArchiveProblem("limit_members", "tar has too many extended headers", True)
+            if pending_local:
+                raise ArchiveProblem("corrupt", "tar: repeated or conflicting extended header")
+            size = _tar_octal(header[124:136], "size")
+            header_charge(size)
+            if size > lim.max_member_size:
+                raise ArchiveProblem("limit_member", "tar long-name record exceeds member size limit", True)
+            if ctx.tar_active_memory + size > lim.max_dict_size:
+                raise ArchiveProblem("limit_memory", "tar long-name record exceeds memory limit", True)
+            padded = (size + 511) // 512 * 512
+            if start + padded > len(data):
+                available = min(size, len(data) - start)
+                if available:
+                    ctx.charge(available)
+                    _tar_scan_extra(ctx, data[start:start + available], UNLISTED)
+                raise ArchiveProblem("corrupt", "tar: truncated GNU long-name record")
+            blob = data[start:start + size]
+            ctx.charge(size)
+            if blob:
+                _tar_scan_extra(ctx, blob, UNLISTED)
+            if _tar_nonzero(ctx, data, start + size, start + padded):
+                ctx.problem("corrupt", "tar: nonzero padding in GNU long-name record")
+                _tar_scan_extra(ctx, data[start + size:start + padded], UNLISTED)
+            raw_long, sep, rest = blob.partition(b"\x00")
+            if not raw_long or rest.strip(b"\x00"):
+                raise ArchiveProblem("corrupt", "tar: empty or invalid GNU long-name record")
+            try:
+                gnu_name = raw_long.decode("utf-8")
+            except UnicodeDecodeError:
+                raise ArchiveProblem("unsupported", "tar: GNU long name is not UTF-8") from None
+            if len(gnu_name) > lim.max_name_len:
+                raise ArchiveProblem("unsupported", "tar: GNU long name exceeds the name length limit")
+            pending_local = True
+            pos = start + padded
+            continue
+
         if kind in (b"x", b"g"):
+            if gnu_name is not None:
+                raise ArchiveProblem("corrupt", "tar: GNU long-name record followed by another extended header")
             extensions += 1
             if extensions > max(2, lim.max_members * 2):
                 raise ArchiveProblem("limit_members", "tar has too many extended headers", True)
@@ -1773,9 +1822,15 @@ def _tar_members(ctx: Ctx, data: bytes):
         pending_local = False
 
         raw_name = _tar_string(header[:100])
-        prefix = _tar_string(header[345:500])
+        # GNU headers store timestamps and sparse metadata where POSIX headers store a prefix.
+        prefix = "" if is_gnu else _tar_string(header[345:500])
         if prefix:
             raw_name = prefix + "/" + raw_name
+        if gnu_name is not None:
+            raw_name = gnu_name
+            gnu_name = None
+            if "path" in effective and effective["path"] != raw_name:
+                ctx.problem("corrupt", "tar: conflicting GNU and pax member names")
         if "path" in effective:
             raw_name = effective["path"]
         name = clean_name(raw_name, lim.max_name_len)

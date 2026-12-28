@@ -8,7 +8,7 @@ PE files get basic header info (machine, section count) attached to the verdict.
   wcos_scan.py scan PATH [PATH...] [--quarantine] [--store DIR] [--json] [--rules FILE] [--hashes FILE]
   wcos_scan.py quarantine list|restore|delete [--store DIR] [ID] [--to PATH] [--overwrite]
 
-Archives (zip, 7z, cab, uncompressed POSIX tar, gzip, xz, bzip2) are unpacked in memory under hard limits (see archive_scan.py) and every
+Archives (zip, 7z, cab, POSIX and GNU tar, gzip, xz, bzip2) are unpacked in memory under hard limits (see archive_scan.py) and every
 member is scanned, including nested archives. An archive that cannot be scanned completely gets the
 verdict "unscannable" with a reason_code; it is never reported clean.
 

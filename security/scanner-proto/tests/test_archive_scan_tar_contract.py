@@ -227,10 +227,12 @@ class TestArchiveScanTarContract(unittest.TestCase):
         self.assertEqual(scan(compressed)["verdict"], "clean")
         self.assertNotIn("not_inspected", scan(compressed))
 
-        gnu = tar([("a", b"hello")], fmt=tarfile.GNU_FORMAT)
-        self.assertIsNone(ascan.scan_archive(gnu, lambda b: []))
-        self.assertEqual(scan(gnu).get("not_inspected"), ["tar"])
-        nested = self.scan(tar([("legacy.tar", gnu), ("compressed.zst", b"\x28\xb5\x2f\xfd" + bytes(12))]))
+        legacy = bytearray(tar([("a", b"hello")]))
+        legacy[257:265] = b"ustar\x00xx"
+        legacy = fix_checksum(legacy)
+        self.assertIsNone(ascan.scan_archive(legacy, lambda b: []))
+        self.assertEqual(scan(legacy).get("not_inspected"), ["tar"])
+        nested = self.scan(tar([("legacy.tar", legacy), ("compressed.zst", b"\x28\xb5\x2f\xfd" + bytes(12))]))
         self.assertEqual(nested["not_inspected"], {"tar", "zstd"})
 
 
