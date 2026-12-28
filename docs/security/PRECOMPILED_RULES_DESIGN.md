@@ -131,3 +131,9 @@ pack must be built the same way.
 - `copy_rules_to_sealed_memfd()` pre-checks `st_size == size` before `memfd_create()`, re-verifies exact byte count and SHA-256 on the copied bytes, applies `F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`, and confirms the seals with `F_GET_SEALS` (`verify_memfd_seals()`).
 - `BadPackGuard.is_skipped()` fails closed (`True`) on unreadable, symlinked, group/world-writable (`mode & 0o022`), truncated/oversized, wrong-typed (`format` not exact `int == 1`), or malformed-hash skip records.
 - `load_rules_with_fallback()` reports monotonic millisecond timings (`verify_ms`, `memfd_copy_ms`, `load_ms`, `total_ms`) against `ENGINE_LOAD_BUDGET_MS` (10,000 ms) so load-time regressions surface immediately in tests and diagnostics.
+
+## Read-only inspection (`wcos_defs.py pack-status`)
+
+`wcos_defs.py pack-status --store DIR --keys DIR --compiled-pack-dir DIR [--skip-record FILE] [--json]` inspects an optional signed compiled rule pack against the store's active verified definition slot without modifying the store, pack directory, or skip record and without loading `rules.bin` into YARA. Existing `wcos_defs.py status` output is unchanged.
+
+It returns structured JSON (`schema: "wcos.defs.pack_status.v1"`) with `status` in `absent`, `valid`, `skipped`, `mismatch`, or `invalid`, along with the exact `reason`, `rule_count`, `pack_yara_build`, `local_yara_build`, and `yara_build_match`.
