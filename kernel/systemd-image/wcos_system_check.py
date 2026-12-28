@@ -2360,6 +2360,12 @@ def run_system_check(
                 f"pci_devices={len(mod_fw['pci_devices'])}, "
                 f"unbound_pci={len(mod_fw['unbound_pci_devices'])}, "
                 f"firmware_files={mod_fw['firmware_file_count']}"
+                + (
+                    ", pci_directory=unreadable"
+                    if isinstance(hwcheck_section.get("gpus"), dict)
+                    and hwcheck_section["gpus"].get("pci_directory_status") == "unreadable"
+                    else ""
+                )
             ),
         },
         "dmesg_errors": {

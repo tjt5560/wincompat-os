@@ -413,8 +413,14 @@ def inspect_gpus(sysfs_dir: Path) -> dict[str, Any]:
     pci_dir = sysfs_dir / "bus" / "pci" / "devices"
     gpus: list[dict[str, Any]] = []
 
+    pci_entries: list[Path] = []
+    pci_unreadable = False
     if pci_dir.is_dir():
-        for dev_path in sorted(pci_dir.iterdir()):
+        try:
+            pci_entries = sorted(pci_dir.iterdir())
+        except OSError:
+            pci_unreadable = True
+        for dev_path in pci_entries:
             cls_raw = _read_text(dev_path / "class")
             cls_val = _parse_hex_id(cls_raw)
             if cls_val is None or ((cls_val >> 16) & 0xFF) != 0x03:
@@ -467,7 +473,7 @@ def inspect_gpus(sysfs_dir: Path) -> dict[str, Any]:
         best_tier = best_gpu["tier"]
         status = "fail" if best_tier == "Unsupported" else "pass"
 
-    return {
+    result = {
         "count": len(gpus),
         "drm_cards": drm_cards,
         "render_nodes": render_nodes,
@@ -477,6 +483,11 @@ def inspect_gpus(sysfs_dir: Path) -> dict[str, Any]:
         "devices": gpus,
         "status": status,
     }
+    if pci_unreadable:
+        result["pci_directory_status"] = "unreadable"
+        result["best_tier"] = "unknown"
+        result["status"] = "warn"
+    return result
 
 
 def _assert_safe_probe_root(path: Path, label: str, *, require_dir_if_exists: bool = False) -> None:
@@ -597,6 +608,8 @@ def format_human(report: dict[str, Any]) -> str:
         f"  Input:    {ev['status'].upper()}  evdev_nodes={ev['event_nodes']} virtio_inputs={ev['virtio_inputs']}",
         f"  GPUs:     {gpus['status'].upper()}  count={gpus['count']} best_tier={gpus['best_tier']} drm_cards={','.join(gpus['drm_cards']) or 'none'}",
     ]
+    if gpus.get("pci_directory_status") == "unreadable":
+        lines[-1] = "  GPUs:     WARN  PCI directory unreadable"
     for g in gpus["devices"]:
         opt = f" optional={g['optional_package']}" if g["optional_package"] else ""
         lines.append(
