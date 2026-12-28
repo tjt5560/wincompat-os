@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import ctypes
 import datetime
 import hashlib
 import json
@@ -30,6 +31,7 @@ GUEST_DIR = Path("usr/local/lib/wcos-pack-status-test")
 UNIT = "wcos-pack-status-test.service"
 DESKTOP_SERVICE = "wcos-security-status.service"
 LIVE_STATUS_PATH = Path("/run/wcos/security-status/status.json")
+_EVP_PKEY_ED25519 = 1087
 
 SCANNER_MODULES = (
     "amsi_stub",
@@ -206,19 +208,160 @@ def _import_proto():
     return d, pr
 
 
-def _setup_fixture(base: Path):
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from cryptography.hazmat.primitives import serialization
+class EphemeralEd25519Key:
+    """Throwaway per-run Ed25519 key for synthetic guest/host verification only.
 
+    Uses cryptography when available, falling back to libcrypto.so.3 (ctypes)
+    and then the openssl CLI so lean guests without python3-cryptography work.
+    """
+
+    def __init__(self, defs_mod, *, tmp_parent: Path | None = None) -> None:
+        self._backend = None
+        self._priv = None
+        self._seed = None
+        self._lib = None
+        self._tmp_dir: str | None = None
+        self._pem_path: str | None = None
+
+        try:
+            from cryptography.hazmat.primitives import serialization  # noqa: PLC0415
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: PLC0415
+
+            self._priv = Ed25519PrivateKey.generate()
+            self.pub = self._priv.public_key().public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw
+            )
+            self._backend = "cryptography"
+        except ImportError:
+            lib = self._load_libcrypto()
+            if lib is not None:
+                self._lib = lib
+                self._seed = os.urandom(32)
+                self.pub = self._libcrypto_pub(lib, self._seed)
+                self._backend = "libcrypto"
+            else:
+                self._tmp_dir = tempfile.mkdtemp(
+                    prefix="wcos-pack-key-",
+                    dir=str(tmp_parent) if tmp_parent is not None else None,
+                )
+                os.chmod(self._tmp_dir, 0o700)
+                self._pem_path = os.path.join(self._tmp_dir, "k.pem")
+                subprocess.run(
+                    ["openssl", "genpkey", "-algorithm", "ed25519", "-out", self._pem_path],
+                    check=True,
+                    capture_output=True,
+                )
+                der = subprocess.run(
+                    ["openssl", "pkey", "-in", self._pem_path, "-pubout", "-outform", "DER"],
+                    check=True,
+                    capture_output=True,
+                ).stdout
+                require(len(der) >= 32, "openssl pkey -pubout returned short DER")
+                self.pub = der[-32:]
+                self._backend = "openssl"
+        self.key_id = defs_mod.key_id_of(self.pub)
+
+    @staticmethod
+    def _load_libcrypto():
+        for soname in ("libcrypto.so.3", "libcrypto.so.1.1"):
+            try:
+                lib = ctypes.CDLL(soname)
+                lib.EVP_PKEY_new_raw_private_key.argtypes = [
+                    ctypes.c_int,
+                    ctypes.c_void_p,
+                    ctypes.c_char_p,
+                    ctypes.c_size_t,
+                ]
+                lib.EVP_PKEY_new_raw_private_key.restype = ctypes.c_void_p
+                lib.EVP_PKEY_get_raw_public_key.argtypes = [
+                    ctypes.c_void_p,
+                    ctypes.c_char_p,
+                    ctypes.POINTER(ctypes.c_size_t),
+                ]
+                lib.EVP_PKEY_get_raw_public_key.restype = ctypes.c_int
+                lib.EVP_PKEY_free.argtypes = [ctypes.c_void_p]
+                lib.EVP_MD_CTX_new.restype = ctypes.c_void_p
+                lib.EVP_MD_CTX_free.argtypes = [ctypes.c_void_p]
+                lib.EVP_DigestSignInit.argtypes = [
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                ]
+                lib.EVP_DigestSignInit.restype = ctypes.c_int
+                lib.EVP_DigestSign.argtypes = [
+                    ctypes.c_void_p,
+                    ctypes.c_char_p,
+                    ctypes.POINTER(ctypes.c_size_t),
+                    ctypes.c_char_p,
+                    ctypes.c_size_t,
+                ]
+                lib.EVP_DigestSign.restype = ctypes.c_int
+                return lib
+            except (OSError, AttributeError):
+                continue
+        return None
+
+    @staticmethod
+    def _libcrypto_pub(lib, seed: bytes) -> bytes:
+        pkey = lib.EVP_PKEY_new_raw_private_key(_EVP_PKEY_ED25519, None, seed, len(seed))
+        require(bool(pkey), "libcrypto failed to create ephemeral Ed25519 key")
+        try:
+            pub = ctypes.create_string_buffer(32)
+            pub_len = ctypes.c_size_t(32)
+            ok = lib.EVP_PKEY_get_raw_public_key(pkey, pub, ctypes.byref(pub_len))
+            require(ok == 1 and pub_len.value == 32, "libcrypto failed to derive Ed25519 public key")
+            return pub.raw
+        finally:
+            lib.EVP_PKEY_free(pkey)
+
+    def sign(self, msg: bytes) -> bytes:
+        if self._backend == "cryptography":
+            return self._priv.sign(msg)
+        if self._backend == "libcrypto":
+            pkey = self._lib.EVP_PKEY_new_raw_private_key(
+                _EVP_PKEY_ED25519, None, self._seed, len(self._seed)
+            )
+            require(bool(pkey), "libcrypto failed to load ephemeral Ed25519 key")
+            try:
+                ctx = self._lib.EVP_MD_CTX_new()
+                require(bool(ctx), "libcrypto EVP_MD_CTX_new failed")
+                try:
+                    ok = self._lib.EVP_DigestSignInit(ctx, None, None, None, pkey)
+                    require(ok == 1, "libcrypto EVP_DigestSignInit failed")
+                    sig = ctypes.create_string_buffer(64)
+                    sig_len = ctypes.c_size_t(64)
+                    ok = self._lib.EVP_DigestSign(ctx, sig, ctypes.byref(sig_len), msg, len(msg))
+                    require(ok == 1 and sig_len.value == 64, "libcrypto EVP_DigestSign failed")
+                    return sig.raw
+                finally:
+                    self._lib.EVP_MD_CTX_free(ctx)
+            finally:
+                self._lib.EVP_PKEY_free(pkey)
+        require(bool(self._tmp_dir and self._pem_path), "openssl key not initialized")
+        msg_path = os.path.join(self._tmp_dir, "msg")
+        with open(msg_path, "wb") as fh:
+            fh.write(msg)
+        return subprocess.run(
+            ["openssl", "pkeyutl", "-sign", "-inkey", self._pem_path, "-rawin", "-in", msg_path],
+            check=True,
+            capture_output=True,
+        ).stdout
+
+    def cleanup(self) -> None:
+        if self._tmp_dir:
+            shutil.rmtree(self._tmp_dir, ignore_errors=True)
+            self._tmp_dir = None
+
+
+def _setup_fixture(base: Path):
     d, pr = _import_proto()
-    priv = Ed25519PrivateKey.generate()
-    pub = priv.public_key().public_bytes(
-        encoding=serialization.Encoding.Raw,
-        format=serialization.PublicFormat.Raw,
-    )
+    priv = EphemeralEd25519Key(d, tmp_parent=base)
+    pub = priv.pub
     keys_dir = base / "keys"
     keys_dir.mkdir(parents=True, exist_ok=True)
-    kid = d.key_id_of(pub)
+    kid = priv.key_id
     (keys_dir / f"{kid}.pub").write_text(
         f"ed25519 {base64.b64encode(pub).decode('ascii')}\n",
         encoding="utf-8",

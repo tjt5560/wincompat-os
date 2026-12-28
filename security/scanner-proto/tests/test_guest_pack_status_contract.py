@@ -165,5 +165,70 @@ class TestGuestPackStatusContract(unittest.TestCase):
                     mod.check_live_status_untouched(before)
 
 
+    def test_no_cryptography_fallbacks_and_staged_run(self) -> None:
+        mod = _load_verifier()
+        d, _ = mod._import_proto()
+
+        # 1. Verify both non-cryptography backends (libcrypto and openssl CLI) produce
+        #    valid Ed25519 signatures verified by definitions.py.
+        orig_import = __import__
+
+        def block_cryptography(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "cryptography" or name.startswith("cryptography."):
+                raise ImportError("blocked cryptography for fallback test")
+            return orig_import(name, globals, locals, fromlist, level)
+
+        msg = b"wcos-pack-status-fallback-check"
+        with mock.patch("builtins.__import__", side_effect=block_cryptography):
+            key_lib = mod.EphemeralEd25519Key(d)
+            try:
+                self.assertIn(key_lib._backend, ("libcrypto", "openssl"))
+                sig_lib = key_lib.sign(msg)
+                self.assertEqual(len(sig_lib), 64)
+                self.assertTrue(d.ed25519_verify(key_lib.pub, sig_lib, msg))
+            finally:
+                key_lib.cleanup()
+
+            with mock.patch.object(mod.EphemeralEd25519Key, "_load_libcrypto", return_value=None):
+                key_cli = mod.EphemeralEd25519Key(d)
+                tmp_dir = key_cli._tmp_dir
+                try:
+                    self.assertEqual(key_cli._backend, "openssl")
+                    sig_cli = key_cli.sign(msg)
+                    self.assertEqual(len(sig_cli), 64)
+                    self.assertTrue(d.ed25519_verify(key_cli.pub, sig_cli, msg))
+                finally:
+                    key_cli.cleanup()
+                self.assertIsNotNone(tmp_dir)
+                self.assertFalse(os.path.exists(tmp_dir))
+
+        # 2. End-to-end staged verifier run in a subprocess where importing cryptography fails.
+        with tempfile.TemporaryDirectory(prefix="wcos-guest-pack-nocrypto-") as td:
+            stage_dir = Path(td) / "stage"
+            p_stage = _run([str(VERIFIER), "--stage", str(stage_dir)])
+            self.assertEqual(p_stage.returncode, 0, p_stage.stdout + p_stage.stderr)
+
+            blocker = Path(td) / "block_crypto"
+            blocker.mkdir()
+            (blocker / "cryptography.py").write_text(
+                'raise ImportError("blocked cryptography for guest fallback test")\n',
+                encoding="utf-8",
+            )
+            staged_verifier = stage_dir / "usr/local/lib/wcos-pack-status-test/verify_pack_status.py"
+            env = os.environ.copy()
+            env["PYTHONPATH"] = str(blocker)
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            p_nocrypto = subprocess.run(
+                [sys.executable, "-B", "-W", "error::ResourceWarning", str(staged_verifier)],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(p_nocrypto.returncode, 0, p_nocrypto.stdout + p_nocrypto.stderr)
+            self.assertIn("PACK-STATUS: RESULT HOST PASS", p_nocrypto.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
