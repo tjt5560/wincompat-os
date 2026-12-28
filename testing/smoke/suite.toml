@@ -11592,3 +11592,21 @@ timeout_sec = 180
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.system-check-storage-dmesg-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_system_check_storage_dmesg_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.system-check-peripheral-summary-safety-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_system_check_peripheral_summary_safety_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
