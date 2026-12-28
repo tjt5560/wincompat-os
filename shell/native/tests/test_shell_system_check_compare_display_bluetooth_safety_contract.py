@@ -238,6 +238,7 @@ class SystemCheckCompareDisplayBluetoothSafetyContractTest(unittest.TestCase):
                 "audio": {"present": True, "card_count": 0, "cards": []},
                 "webcams": empty(),
                 "input_devices": empty(),
+                "network_interfaces": empty(),
             },
         }
         for section, devices in (("display_connectors", displays), ("bluetooth", adapters)):

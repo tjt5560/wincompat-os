@@ -733,6 +733,175 @@ fn parse_class_drivers(val: &Value, section: &str, prefix: &str) -> Option<Vec<P
     Some(result)
 }
 
+fn parse_network_interface_drivers(val: &Value) -> Option<Vec<PeripheralDriver>> {
+    let devices = peripheral_devices(val, "network_interfaces")?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut result = Vec::new();
+    for item in devices {
+        let name = obj_get(item, "interface").and_then(val_str)?;
+        if name.is_empty()
+            || name.len() > 15
+            || matches!(name, "." | "..")
+            || name
+                .chars()
+                .any(|c| c == '/' || c == ':' || c.is_whitespace() || c.is_control())
+            || text::clean(name, 15) != name
+            || !seen.insert(name)
+        {
+            return None;
+        }
+        let driver = match obj_get(item, "driver")? {
+            Value::Null => None,
+            Value::Str(driver) => {
+                if driver.is_empty()
+                    || driver.chars().count() > 128
+                    || driver
+                        .chars()
+                        .any(|c| c.is_control() || c == '/' || c == '\\' || c == '%' || c == '&')
+                    || text::clean(driver, 128) != *driver
+                {
+                    return None;
+                }
+                Some(driver.clone())
+            }
+            _ => return None,
+        };
+        if let Some(bound) = obj_get(item, "bound") {
+            if val_bool(bound) != Some(driver.is_some()) {
+                return None;
+            }
+        }
+        result.push(PeripheralDriver {
+            video: name.to_string(),
+            driver,
+        });
+    }
+    Some(result)
+}
+
+/// Collect private network values only to prevent them from appearing in comparison rows.
+fn network_private_values(val: &Value) -> Vec<String> {
+    fn collect(value: &Value, private: bool, out: &mut Vec<String>, depth: usize) {
+        if depth > 16 {
+            return;
+        }
+        match value {
+            Value::Str(s) if private && !s.is_empty() && s != "<redacted>" => {
+                out.push(s.to_lowercase());
+            }
+            Value::Arr(items) => {
+                for item in items {
+                    collect(item, private, out, depth.saturating_add(1));
+                }
+            }
+            Value::Obj(entries) => {
+                for (key, item) in entries {
+                    let key = key.to_lowercase();
+                    let sensitive = private
+                        || matches!(key.as_str(), "address" | "addresses" | "ip" | "mac")
+                        || [
+                            "ssid",
+                            "mac_address",
+                            "hwaddr",
+                            "ip_address",
+                            "ipv4",
+                            "ipv6",
+                            "wifi_network",
+                            "wi_fi_network",
+                            "wireless_network",
+                        ]
+                        .iter()
+                        .any(|token| key.contains(token));
+                    collect(item, sensitive, out, depth.saturating_add(1));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(data) = nested(val, &["details", "peripherals", "network_interfaces"]) {
+        collect(data, false, &mut out, 0);
+    }
+    out
+}
+
+pub fn network_text_is_private(value: &str, private: &[&str]) -> bool {
+    let lower = value.to_lowercase();
+    if private
+        .iter()
+        .any(|secret| lower == *secret || (secret.chars().count() >= 3 && lower.contains(*secret)))
+    {
+        return true;
+    }
+    if ["ssid=", "ssid:", "ssid ="]
+        .iter()
+        .any(|m| lower.contains(m))
+    {
+        return true;
+    }
+    let bytes = lower.as_bytes();
+
+    // systemd can name interfaces after a MAC address, for example enx followed by 12 hex digits.
+    let mut hex_run = 0usize;
+    for b in bytes {
+        if b.is_ascii_hexdigit() {
+            hex_run = hex_run.saturating_add(1);
+            if hex_run >= 12 {
+                return true;
+            }
+        } else {
+            hex_run = 0;
+        }
+    }
+    for window in bytes.windows(17) {
+        for separator in [b':', b'-', b'_', b'.'] {
+            if window.iter().enumerate().all(|(i, b)| {
+                if i % 3 == 2 {
+                    *b == separator
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            }) {
+                return true;
+            }
+        }
+    }
+    // Cisco-style dotted MAC addresses.
+    for window in bytes.windows(14) {
+        if window.iter().enumerate().all(|(i, b)| {
+            if i == 4 || i == 9 {
+                *b == b'.'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        }) {
+            return true;
+        }
+    }
+    for token in lower.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
+        let parts: Vec<&str> = token.split('.').collect();
+        if parts.windows(4).any(|w| {
+            w.iter().all(|part| {
+                !part.is_empty()
+                    && part.len() <= 3
+                    && part.bytes().all(|b| b.is_ascii_digit())
+                    && part.parse::<u16>().is_ok_and(|n| n <= 255)
+            })
+        }) {
+            return true;
+        }
+    }
+    lower
+        .split(|c: char| !(c.is_ascii_hexdigit() || c == ':' || c == '.'))
+        .any(|token| {
+            let colons = token.chars().filter(|c| *c == ':').count();
+            colons >= 2
+                && token
+                    .split(':')
+                    .all(|part| part.len() <= 4 || part.contains('.'))
+        })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplayConnector {
     pub connector: String,
@@ -796,6 +965,8 @@ fn parse_display_connectors(val: &Value) -> Option<Vec<DisplayConnector>> {
 pub struct SystemCheckSummary {
     pub display_connectors: Option<Vec<DisplayConnector>>,
     pub bluetooth_drivers: Option<Vec<PeripheralDriver>>,
+    pub network_interface_drivers: Option<Vec<PeripheralDriver>>,
+    pub network_private_values: Vec<String>,
     pub webcam_drivers: Option<Vec<PeripheralDriver>>,
     pub input_device_drivers: Option<Vec<PeripheralDriver>>,
     pub audio_card_drivers: Option<Vec<AudioCardDriver>>,
@@ -1380,6 +1551,8 @@ fn adapt_launcher_report(
         input_device_drivers: parse_input_device_drivers(val),
         display_connectors: parse_display_connectors(val),
         bluetooth_drivers: parse_class_drivers(val, "bluetooth", "hci"),
+        network_interface_drivers: parse_network_interface_drivers(val),
+        network_private_values: network_private_values(val),
         driver_readiness,
         overall,
         pii_scrubbed: true,
@@ -1504,6 +1677,8 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         input_device_drivers: parse_input_device_drivers(&val),
         display_connectors: parse_display_connectors(&val),
         bluetooth_drivers: parse_class_drivers(&val, "bluetooth", "hci"),
+        network_interface_drivers: parse_network_interface_drivers(&val),
+        network_private_values: network_private_values(&val),
         driver_readiness,
         overall,
         pii_scrubbed,

@@ -801,6 +801,103 @@ fn bluetooth_comparison_rows(
     )
 }
 
+fn network_comparison_rows(
+    saved: &SystemCheckSummary,
+    current: &SystemCheckSummary,
+) -> Vec<ComparisonRow> {
+    use std::borrow::Cow;
+    use std::collections::{BTreeMap, BTreeSet};
+    let collect = |summary: &'_ SystemCheckSummary| -> BTreeMap<String, Option<String>> {
+        summary
+            .network_interface_drivers
+            .iter()
+            .flatten()
+            .map(|d| (d.video.clone(), d.driver.clone()))
+            .collect()
+    };
+    let left = collect(saved);
+    let right = collect(current);
+    let saved_known = saved.network_interface_drivers.is_some();
+    let current_known = current.network_interface_drivers.is_some();
+    let mut names: Vec<&String> = left
+        .keys()
+        .chain(right.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    names.sort_by(|a, b| {
+        display_sort_key(a)
+            .cmp(&display_sort_key(b))
+            .then_with(|| a.cmp(b))
+    });
+    if names.is_empty() {
+        let value = |known| {
+            Cow::Borrowed(if known {
+                "No network interfaces detected"
+            } else {
+                "Unknown"
+            })
+        };
+        return vec![ComparisonRow {
+            label: "Network interface drivers".to_string(),
+            saved: value(saved_known),
+            current: value(current_known),
+            change: if saved_known && current_known {
+                "Unchanged"
+            } else {
+                "Unknown"
+            },
+            usb_interface: true,
+        }];
+    }
+    let private: Vec<&str> = saved
+        .network_private_values
+        .iter()
+        .chain(current.network_private_values.iter())
+        .map(String::as_str)
+        .collect();
+    let hidden = |value: &str| crate::system_check::network_text_is_private(value, &private);
+    let side = |known: bool, driver: Option<&Option<String>>| -> Cow<'static, str> {
+        if !known {
+            Cow::Borrowed("Unknown")
+        } else {
+            match driver {
+                None => Cow::Borrowed("Not present"),
+                Some(None) => Cow::Borrowed("No driver"),
+                Some(Some(driver)) if hidden(driver) => Cow::Borrowed("Redacted"),
+                Some(Some(driver)) => Cow::Owned(driver.clone()),
+            }
+        }
+    };
+    let mut redacted = 0usize;
+    names
+        .into_iter()
+        .map(|name| {
+            let a = left.get(name);
+            let b = right.get(name);
+            let label = if hidden(name) {
+                redacted = redacted.saturating_add(1);
+                format!("Network interface (redacted {redacted})")
+            } else {
+                format!("Network interface {name}")
+            };
+            ComparisonRow {
+                label,
+                saved: side(saved_known, a),
+                current: side(current_known, b),
+                change: if !saved_known || !current_known {
+                    "Unknown"
+                } else if a == b {
+                    "Unchanged"
+                } else {
+                    "Changed"
+                },
+                usb_interface: true,
+            }
+        })
+        .collect()
+}
+
 fn device_comparison_rows(
     saved: Option<&[crate::system_check::UsbInterfaceDriver]>,
     current: Option<&[crate::system_check::UsbInterfaceDriver]>,
@@ -983,6 +1080,7 @@ fn compare_summaries(
     checks.extend(input_device_comparison_rows(saved, current));
     checks.extend(display_comparison_rows(saved, current));
     checks.extend(bluetooth_comparison_rows(saved, current));
+    checks.extend(network_comparison_rows(saved, current));
     SystemCheckComparison {
         overall: comparison_row(
             "Overall status".to_string(),
