@@ -104,8 +104,9 @@ VALID_PRODUCER_KINDS = frozenset({
 })
 ALLOWED_PRODUCER_KEYS = frozenset({
     "schema", "seq", "ts", "source", "kind", "pid", "ppid", "uid",
-    "app_id", "exe", "path", "dst_path", "bytes_written", "ring_drops", "wine",
+    "app_id", "exe", "path", "dst_path", "bytes_written", "ring_drops", "wine", "process_start_time", "boot_id",
 })
+_BOOT_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 ALLOWED_WINE_KEYS = frozenset({"pid", "wineserver_pid", "prefix", "pe_path"})
 
 
@@ -235,6 +236,14 @@ def parse_producer_record(obj: dict) -> dict:
         val = obj.get(int_key, 0)
         if isinstance(val, bool) or not isinstance(val, int) or val < 0:
             raise ValueError(f"{int_key} must be a non-negative integer")
+    if "process_start_time" in obj:
+        start = obj["process_start_time"]
+        if isinstance(start, bool) or not isinstance(start, int) or start < 0:
+            raise ValueError("process_start_time must be a non-negative integer")
+    if "boot_id" in obj:
+        boot = obj["boot_id"]
+        if not isinstance(boot, str) or not _BOOT_ID_RE.fullmatch(boot):
+            raise ValueError("boot_id must be a lowercase UUID")
     for str_key in ("app_id", "exe", "path", "dst_path"):
         val = obj.get(str_key, "")
         if not isinstance(val, str) or any(ord(c) < 0x20 or ord(c) == 0x7F for c in val):
@@ -326,6 +335,160 @@ def _receipt_app(ar, app_id: str) -> tuple[str, str]:
     return aid, aid
 
 
+WINE_MAPPING_SCHEMA = "wcos.wine.mapping.v1"
+WINE_MAPPING_MAX_BYTES = 1024 * 1024
+WINE_MAPPING_MAX_ENTRIES = 4096
+
+
+def _mapping_int(value: object, name: str, minimum: int = 0) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ValueError(f"wine mapping {name} must be an integer >= {minimum}")
+    return value
+
+
+def _mapping_text(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value or len(value) > br.MAX_PATH_LEN:
+        raise ValueError(f"wine mapping {name} must be a non-empty bounded string")
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+        raise ValueError(f"wine mapping {name} contains control characters")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"wine mapping {name} is not valid UTF-8") from None
+    return value
+
+
+def _mapping_time(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("wine mapping validity time must be a finite non-negative number")
+    try:
+        result = float(value)
+    except OverflowError:
+        raise ValueError("wine mapping validity time is out of range") from None
+    if not math.isfinite(result) or result < 0:
+        raise ValueError("wine mapping validity time must be a finite non-negative number")
+    return result
+
+
+def _read_private_mapping(path: str | os.PathLike) -> bytes:
+    value = os.fspath(path)
+    if not isinstance(value, str) or not value or any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+        raise ValueError("invalid wine mapping path")
+    if ".." in value.split("/"):
+        raise ValueError("wine mapping path must not contain '..'")
+    absolute = value if value.startswith("/") else os.path.join(os.getcwd(), value)
+    parts = [part for part in absolute.split("/") if part not in ("", ".")]
+    if not parts:
+        raise ValueError("invalid wine mapping path")
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    trusted = {0, os.geteuid()}
+    fd = os.open("/", directory_flags)
+    try:
+        for part in parts[:-1]:
+            next_fd = os.open(part, directory_flags, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        parent = os.fstat(fd)
+        if parent.st_uid not in trusted or stat.S_IMODE(parent.st_mode) != 0o700:
+            raise ValueError("wine mapping directory must be private (0700) and owned by root or the current user")
+        file_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+        try:
+            st = os.fstat(file_fd)
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid not in trusted
+                    or stat.S_IMODE(st.st_mode) != 0o600 or st.st_nlink != 1):
+                raise ValueError("wine mapping must be a private regular file (0600) owned by root or the current user")
+            chunks = []
+            total = 0
+            while total <= WINE_MAPPING_MAX_BYTES:
+                chunk = os.read(file_fd, min(65536, WINE_MAPPING_MAX_BYTES + 1 - total))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+            if total > WINE_MAPPING_MAX_BYTES:
+                raise ValueError("wine mapping exceeds maximum size")
+            return b"".join(chunks)
+        finally:
+            os.close(file_fd)
+    finally:
+        os.close(fd)
+
+
+class TrustedWineMapping:
+    """Snapshot of a private mapping supplied by the trusted compatibility launcher."""
+
+    def __init__(self, path: str | os.PathLike):
+        data = _read_private_mapping(path)
+        self.path = os.fspath(path)
+
+        def pairs(items):
+            result = {}
+            for key, value in items:
+                if key in result:
+                    raise ValueError("wine mapping contains a duplicate JSON key")
+                result[key] = value
+            return result
+
+        def constant(_token):
+            raise ValueError("wine mapping contains a non-finite number")
+
+        try:
+            doc = json.loads(data.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
+        except UnicodeDecodeError:
+            raise ValueError("wine mapping is not valid UTF-8") from None
+        if not isinstance(doc, dict) or set(doc) != {"schema", "boot_id", "processes"}:
+            raise ValueError("wine mapping must contain schema, boot_id, and processes")
+        if doc["schema"] != WINE_MAPPING_SCHEMA:
+            raise ValueError("unsupported wine mapping schema")
+        boot = doc["boot_id"]
+        if not isinstance(boot, str) or not _BOOT_ID_RE.fullmatch(boot):
+            raise ValueError("wine mapping boot_id is invalid")
+        self.boot_id = boot
+        processes = doc["processes"]
+        if not isinstance(processes, list) or len(processes) > WINE_MAPPING_MAX_ENTRIES:
+            raise ValueError("wine mapping processes must be a bounded list")
+        self.entries: dict[tuple[int, int], list] = {}
+        required = {"pid", "process_start_time", "uid", "wineserver_pid", "prefix", "pe_path"}
+        for entry in processes:
+            if (not isinstance(entry, dict) or not required <= set(entry)
+                    or set(entry) - required - {"valid_from", "valid_until"}):
+                raise ValueError("wine mapping process has missing or unknown fields")
+            pid = _mapping_int(entry["pid"], "pid", 1)
+            start = _mapping_int(entry["process_start_time"], "process_start_time")
+            uid = _mapping_int(entry["uid"], "uid")
+            server = _mapping_int(entry["wineserver_pid"], "wineserver_pid", 1)
+            prefix = _mapping_text(entry["prefix"], "prefix")
+            pe_path = _mapping_text(entry["pe_path"], "pe_path")
+            if (not prefix.startswith("/") or prefix.startswith("//")
+                    or posixpath.normpath(prefix) != prefix):
+                raise ValueError("wine mapping prefix must be a normalized absolute POSIX path")
+            if not (pe_path.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", pe_path)
+                    or pe_path.startswith("\\\\")):
+                raise ValueError("wine mapping pe_path must be an absolute path")
+            base = pe_path.replace("\\", "/").rsplit("/", 1)[-1].strip()
+            if base in ("", ".", ".."):
+                raise ValueError("wine mapping pe_path must name a program")
+            begin = _mapping_time(entry["valid_from"]) if "valid_from" in entry else -math.inf
+            end = _mapping_time(entry["valid_until"]) if "valid_until" in entry else math.inf
+            if begin >= end:
+                raise ValueError("wine mapping validity interval is empty")
+            self.entries.setdefault((pid, start), []).append(
+                (begin, end, uid, WineProcessInfo(pid, server, prefix, pe_path)))
+        for entries in self.entries.values():
+            entries.sort(key=lambda item: item[0])
+            for previous, current in zip(entries, entries[1:]):
+                if previous[1] > current[0]:
+                    raise ValueError("wine mapping contains overlapping entries for one process")
+
+    def lookup(self, raw: dict, rec: dict) -> WineProcessInfo | None:
+        if raw.get("boot_id") != self.boot_id or "process_start_time" not in raw or "uid" not in raw:
+            return None
+        for begin, end, uid, info in self.entries.get((rec["pid"], raw["process_start_time"]), ()):
+            if begin <= rec["ts"] < end:
+                return info if rec["uid"] == uid else None
+        return None
+
+
 class EventConsumer:
     """Consumes wcos.security.event.v1 records, maintains WineProcessMap, and feeds BehaviouralEvaluator."""
 
@@ -335,7 +498,10 @@ class EventConsumer:
         max_wine_entries: int = 1024,
         *,
         receipts_store: str | os.PathLike | None = None,
+        wine_mapping: str | os.PathLike | None = None,
     ):
+        self.wine_mapping = TrustedWineMapping(wine_mapping) if wine_mapping is not None else None
+        self._mapping_seen: collections.OrderedDict[int, tuple] = collections.OrderedDict()
         self.evaluator = evaluator or br.BehaviouralEvaluator()
         self.wine_map = WineProcessMap(max_entries=max_wine_entries)
         self.stats: collections.Counter = collections.Counter()
@@ -428,15 +594,38 @@ class EventConsumer:
         pid = rec["pid"]
         kind = rec["kind"]
         wine: WineProcessInfo | None = rec["wine"]
+        mapped_write = self.wine_mapping is not None and rec["source"] == "fanotify" and kind == "write"
 
         if kind == "exit":
+            self._mapping_seen.pop(pid, None)
             if self.wine_map.remove(pid):
                 self.stats["wine_exited"] += 1
             pe = br.ProcessEvent(ts=rec["ts"], kind="exit", pid=pid, uid=rec["uid"])
             self.evaluator.process(pe)
             return pe, []
 
-        if wine is not None:
+        if mapped_write:
+            # The trusted snapshot is authoritative for fanotify writes in this mode.
+            wine = self.wine_mapping.lookup(raw_obj, rec)
+            self.wine_map.remove(pid)
+            if wine is not None:
+                self.stats["wine_attributed"] += 1
+                self.stats["wine_mapping_attributed"] += 1
+            else:
+                self.stats["wine_mapping_unattributed"] += 1
+                if rec["app_id"].lower().startswith("wine:"):
+                    rec["app_id"] = "unknown"
+            identity = (raw_obj.get("boot_id"), raw_obj.get("process_start_time"), rec["uid"], wine)
+            previous = self._mapping_seen.get(pid)
+            if previous != identity:
+                states = getattr(self.evaluator, "_pids", None)
+                if isinstance(states, dict):
+                    states.pop(pid, None)
+            self._mapping_seen[pid] = identity
+            self._mapping_seen.move_to_end(pid)
+            if len(self._mapping_seen) > 65536:
+                self._mapping_seen.popitem(last=False)
+        elif wine is not None:
             self.wine_map.put(wine)
             self.stats["wine_attributed"] += 1
         elif kind == "fork" and rec["ppid"] > 0:
@@ -447,6 +636,10 @@ class EventConsumer:
             wine = self.wine_map.get(pid)
             if wine is not None:
                 self.stats["wine_attributed"] += 1
+
+        if self.wine_mapping is not None and not mapped_write:
+            # Another event may change the evaluator's identity for this PID.
+            self._mapping_seen.pop(pid, None)
 
         if kind == "connect" and self.receipts_store is not None:
             summary = "Network connection attempt"
@@ -519,6 +712,10 @@ class EventConsumer:
                         pass
                 if same:
                     raise ValueError("receipts_store must be different from stream output files")
+        if self.wine_mapping is not None:
+            for output in (events_out_path, alerts_out_path, self.receipts_store):
+                if output is not None and _cli_same_file(self.wine_mapping.path, os.fspath(output)):
+                    raise ValueError("wine mapping must be different from output files")
         if events_out_path is not None:
             _assert_writable_parent(events_out_path)
         if alerts_out_path is not None:
@@ -565,6 +762,9 @@ class EventConsumer:
             "wine_attributed": self.stats["wine_attributed"],
             "wine_inherited": self.stats["wine_inherited"],
         }
+        if self.wine_mapping is not None:
+            summary["wine_mapping_attributed"] = self.stats["wine_mapping_attributed"]
+            summary["wine_mapping_unattributed"] = self.stats["wine_mapping_unattributed"]
         if self.receipts_store is not None:
             summary["receipts_written"] = self.stats["receipts_written"]
             summary["receipt_write_failures"] = self.stats["receipt_write_failures"]
@@ -592,6 +792,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("input", nargs="?", default="-", help="Path to events JSONL file, or '-' for stdin (default)")
     p.add_argument("--receipts-store", help="Optional path to append redacted app activity receipts")
+    p.add_argument("--wine-map", metavar="PATH", help="Optional private trusted Wine process mapping file")
     p.add_argument("--events-out", help="Optional path to write normalized events as JSONL")
     p.add_argument("--alerts-out", help="Optional path to write behavioural alerts as JSONL")
     p.add_argument("--max-lines", type=int, default=bcli.MAX_LINES_DEFAULT, help="Maximum input lines")
@@ -609,6 +810,8 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(f"--max-input-bytes must be between 1 and {CLI_MAX_INPUT_BYTES}")
 
         consumer = EventConsumer() if args.receipts_store is None else EventConsumer(receipts_store=args.receipts_store)
+        if args.wine_map is not None:
+            consumer = EventConsumer(receipts_store=args.receipts_store, wine_mapping=args.wine_map)
         outputs = []
         for label, value in (
             ("events output", args.events_out),
@@ -622,6 +825,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.input != "-":
                 if _cli_same_file(args.input, value):
                     raise ValueError(f"{label} must be different from input")
+            if args.wine_map is not None and _cli_same_file(args.wine_map, value):
+                raise ValueError(f"{label} must be different from wine mapping")
             for other_label, other in outputs:
                 if _cli_same_file(other, value):
                     raise ValueError(f"{label} must be different from {other_label}")

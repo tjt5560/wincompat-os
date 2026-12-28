@@ -75,6 +75,7 @@ Required fields: `schema` (`"wcos.security.event.v1"`), `ts` (finite number), `s
 
 Optional fields: `seq` (non-negative int), `ppid`, `uid`, `app_id`, `exe`, `path`, `dst_path`,
 `bytes_written`, `ring_drops` (non-negative int), `wine` (object or `null`).
+Optional process identity fields `process_start_time` and `boot_id` are described in Section 10.
 
 ## 4. Wine Process-Map Attribution
 
@@ -214,3 +215,104 @@ key `events_out` to that path. If the gate itself is disabled, it exits without 
 - The private output contains local file paths and is not uploaded.
 
 Host contract: `security/scanner-proto/tests/test_open_gate_event_output_contract.py`.
+
+## 10. Optional Wine Attribution from a Trusted Mapping
+
+The host-only event consumer can attribute `fanotify` write events to Windows applications using
+a private mapping file written by the trusted compatibility launcher:
+
+```sh
+python3 -B security/scanner-proto/wcos_open_gate.py run --config gate.json \
+  --events-out /absolute/private/events.jsonl --events-process-identity
+python3 -B security/scanner-proto/event_consumer.py /absolute/private/events.jsonl \
+  --wine-map /absolute/private/wine-map.json --events-out /absolute/private/normalized.jsonl
+```
+
+Both options are disabled by default and neither is enabled in the guest. Without `--wine-map`,
+the consumer keeps its existing behavior and reads no mapping file. The Python equivalent is
+`EventConsumer(wine_mapping=PATH)`.
+
+The open gate's existing write events do not contain the process start time. Enable
+`--events-process-identity`, or set the gate configuration field `events_process_identity` to
+`true`, to add two optional fields to those events:
+
+- `process_start_time`: field 22 of `/proc/<pid>/stat`, the process start time in clock ticks
+  since boot.
+- `boot_id`: the contents of `/proc/sys/kernel/random/boot_id`, without the trailing newline.
+
+These fields are recorded when the gate receives the event, so the consumer can process the file
+after the process exits. If the boot ID cannot be read, the gate still records the event without
+it, and the consumer leaves that event unattributed.
+
+### Mapping format for the compatibility launcher
+
+The mapping is one UTF-8 JSON object:
+
+```json
+{
+  "schema": "wcos.wine.mapping.v1",
+  "boot_id": "01234567-89ab-cdef-0123-456789abcdef",
+  "processes": [
+    {
+      "pid": 4201,
+      "process_start_time": 123456,
+      "uid": 1000,
+      "wineserver_pid": 4180,
+      "prefix": "/srv/wine/example",
+      "pe_path": "C:\\Program Files\\Example\\Editor.exe"
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema` | Must be `wcos.wine.mapping.v1`. |
+| `boot_id` | Lowercase boot ID of the Linux boot in which these processes ran. |
+| `processes` | List of process entries; may be empty. |
+| `pid` | Positive Linux PID of the process that writes files, in the same PID namespace as the gate. |
+| `process_start_time` | Non-negative integer from field 22 of that process's `/proc/<pid>/stat`. |
+| `uid` | Real user ID of the process, the first `Uid` value in `/proc/<pid>/status`. |
+| `wineserver_pid` | Positive Linux PID of the owning `wineserver`. |
+| `prefix` | Normalized absolute POSIX path of the Wine prefix. |
+| `pe_path` | Absolute Windows or POSIX path of the Windows program. |
+| `valid_from`, `valid_until` | Optional Unix timestamps in seconds. The entry applies from `valid_from` (inclusive) until `valid_until` (exclusive). An omitted boundary is unbounded. |
+
+Paths are limited to 512 characters and must not contain control characters. The file may be at
+most 1 MiB and contain at most 4096 entries. Unknown fields, duplicate JSON keys, and overlapping
+entries for the same PID and start time reject the entire file. Different generations of a reused
+PID can appear as separate entries.
+
+The trusted launcher must record the PID, start time, and user ID itself and verify that the
+process did not change while reading them. It must not accept these identities directly from an
+untrusted Windows application. Each child process needs its own entry; mapped write attribution
+is not inherited from a parent. If a process replaces its program with `exec`, its PID and start
+time stay the same. In that case, close the previous entry with `valid_until` and add a new entry
+with the same time as `valid_from`, or remove the old entry.
+
+Store the file with mode `0600` in a directory with mode `0700`. Both must be owned by root or the
+user running the consumer. The file must be a regular file with one hard link, and no component
+of its path may be a symbolic link. Publish updates by writing a new private file in the same
+directory and atomically renaming it over the previous one. The consumer reads one snapshot when
+it starts. An unsafe, missing, or invalid mapping causes the command to exit with status 2 before
+writing output. The mapping cannot also be an output or receipts file.
+
+### Matching behavior
+
+A `fanotify` write is attributed only when its PID, process start time, boot ID, and user ID match
+an entry and its timestamp falls within that entry's interval. The normalized event then uses
+`wine:<pe_basename>` and the Windows program path, and behavioural alerts and optional receipts
+use the same application.
+
+Unknown processes, reused PIDs, different users or boots, and older events without process start
+information remain unattributed. They keep their original Linux application ID and executable,
+except that an original application ID beginning with `wine:` becomes `unknown`. In this mode,
+embedded `wine` data and earlier consumer state do not attribute `fanotify` writes. Other event
+types retain their existing behavior. When the process identity or attribution changes between
+write events, the consumer clears that PID's previous behavioural state so separate processes do
+not share attribution or document counts.
+
+The summary includes `wine_mapping_attributed` and `wine_mapping_unattributed` only when the
+mapping is enabled. The mapping is local and is not uploaded.
+
+Host contract: `security/scanner-proto/tests/test_event_consumer_wine_mapping_contract.py`.

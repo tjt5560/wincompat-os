@@ -230,6 +230,7 @@ class GateConfig:
     slow_warn_s: float = 0.0
     events_out: str = ""                   # optional event output, OFF by default
     events_queue_size: int = 256
+    events_process_identity: bool = False
 
     FIELDS = {
         "enabled": bool,
@@ -245,6 +246,7 @@ class GateConfig:
         "slow_warn_s": float,
         "events_out": str,
         "events_queue_size": int,
+        "events_process_identity": bool,
     }
 
     @classmethod
@@ -735,6 +737,8 @@ class GateEventOutput:
     def __init__(self, cfg: "GateConfig", proc_root: str = "/proc", *,
                  deferred: bool = False, start_worker: bool = True):
         self.proc_root = proc_root
+        self.process_identity = cfg.events_process_identity
+        self._boot_id = ""
         self.capacity = cfg.events_queue_size
         if isinstance(self.capacity, bool) or not isinstance(self.capacity, int) or not 1 <= self.capacity <= 4096:
             raise ValueError("events_queue_size must be between 1 and 4096")
@@ -858,6 +862,18 @@ class GateEventOutput:
             "seq": 0,
             "ring_drops": 0,
         }
+        if self.process_identity:
+            rec["process_start_time"] = start
+            if not self._boot_id:
+                try:
+                    boot = self._read(os.path.join(self.proc_root, "sys", "kernel", "random", "boot_id"), 128)
+                    boot_id = boot.decode("ascii").strip()
+                    if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", boot_id):
+                        self._boot_id = boot_id
+                except (OSError, ValueError):
+                    pass
+            if self._boot_id:
+                rec["boot_id"] = self._boot_id
         # Leave room for the numeric counters added when the record is written.
         if len(self._encode(rec)) > EVENT_MAX_LINE - 64:
             raise ValueError("event record too large")
@@ -1533,6 +1549,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     r.add_argument("--config", default="", help="JSON config file")
     r.add_argument("--enable", action="store_true", help="override enabled=false (for testing)")
     r.add_argument("--deadline", type=float, default=None, help="override open deadline in seconds")
+    r.add_argument("--events-process-identity", action="store_true",
+                   help="include process start time and boot ID in optional write events (disabled by default)")
     r.add_argument("--events-out", default=None, metavar="PATH",
                    help="write optional FAN_CLOSE_WRITE events to this absolute JSONL path (disabled by default)")
     return p
@@ -1557,6 +1575,8 @@ def main(argv=None) -> int:
         print("WCOS-GATE disabled (off by default); exiting without setting fanotify marks", file=sys.stderr)
         return 0
 
+    if args.events_process_identity:
+        cfg.events_process_identity = True
     if args.events_out is not None:
         cfg.events_out = args.events_out
     if cfg.events_out or args.events_out is not None:
