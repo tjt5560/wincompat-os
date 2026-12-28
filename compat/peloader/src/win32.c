@@ -6246,6 +6246,14 @@ typedef struct crt_startup {
 } crt_startup;
 static crt_startup *crt_startups;
 static crt_callback *crt_exit_callbacks;
+typedef int (WINAPI *crt_matherr_fn)(void *);
+static char **crt_initenv;
+static crt_vector crt_initial_env;
+static int32_t crt_commode;
+static int32_t crt_fmode = 0x4000; /* _O_TEXT */
+static crt_matherr_fn crt_matherr;
+static int crt_app_type;
+static int crt_prepare_initial_env(void);
 static size_t crt_exit_count, crt_exit_capacity;
 
 static void crt_vector_free(crt_vector *v)
@@ -6264,6 +6272,12 @@ static void crt_startup_free(crt_startup *s)
 
 static void crt_runtime_release(void)
 {
+    crt_vector_free(&crt_initial_env);
+    crt_initenv = NULL;
+    crt_commode = 0;
+    crt_fmode = 0x4000;
+    crt_matherr = NULL;
+    crt_app_type = 0;
     while (crt_startups) {
         crt_startup *next = crt_startups->next;
         crt_startup_free(crt_startups);
@@ -6391,12 +6405,100 @@ static WINAPI int crt_getmainargs(int *argc, char ***argv, char ***envp, int wil
         g_last_error = ERROR_NOT_ENOUGH_MEMORY;
         return -1;
     }
+    if (!crt_prepare_initial_env()) {
+        crt_startup_free(s);
+        return -1;
+    }
     s->next = crt_startups;
     crt_startups = s;
     *argc = (int)s->args.count;
     *argv = s->args.items;
     *envp = s->env.items;
     return 0;
+}
+
+static int crt_prepare_initial_env(void)
+{
+    if (crt_initenv) return 1;
+    if (!wcos_register_cleanup()) {
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return 0;
+    }
+    crt_vector v = {0};
+    int ok = 1;
+    if (environ) {
+        for (char **e = environ; *e && ok; e++) ok = crt_vector_add(&v, *e);
+    }
+    if (ok && !v.items) {
+        v.items = calloc(1, sizeof(char *));
+        if (v.items) v.capacity = 1;
+        else ok = 0;
+    }
+    if (!ok) {
+        crt_vector_free(&v);
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return 0;
+    }
+    crt_initial_env = v;
+    crt_initenv = v.items;
+    return 1;
+}
+
+static WINAPI void crt_setusermatherr(crt_matherr_fn fn)
+{
+    TH_GUARD;
+    if (!wcos_register_cleanup()) {
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return;
+    }
+    crt_matherr = fn;
+}
+
+static WINAPI void crt_set_app_type(int type)
+{
+    TH_GUARD;
+    if (type < 0 || type > 2) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return;
+    }
+    if (!wcos_register_cleanup()) {
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return;
+    }
+    crt_app_type = type;
+}
+
+static int crt_fd_open(int fd)
+{
+    return fcntl(fd, F_GETFD) != -1;
+}
+
+static WINAPI int crt_isatty(int fd)
+{
+    TH_GUARD;
+    int saved = errno;
+    int result = 0;
+    if (fd < 0 || fd > 2 || !crt_fd_open(fd)) g_last_error = ERROR_INVALID_HANDLE;
+    else result = isatty(fd) ? 1 : 0;
+    errno = saved;
+    return result;
+}
+
+static WINAPI intptr_t crt_get_osfhandle(int fd)
+{
+    TH_GUARD;
+    int saved = errno;
+    intptr_t result;
+    if (fd < 0 || fd > 2) {
+        g_last_error = ERROR_INVALID_HANDLE;
+        result = -1;
+    } else if (!crt_fd_open(fd)) {
+        result = -2;
+    } else {
+        result = (intptr_t)k32_GetStdHandle((DWORD)(-10 - fd));
+    }
+    errno = saved;
+    return result;
 }
 
 static WINAPI void crt_initterm(crt_callback *start, crt_callback *end)
@@ -8855,6 +8957,13 @@ static const export_entry exports[] = {
     {"kernel32.dll", "VirtualAlloc", (void *)k32_VirtualAlloc},
     {"kernel32.dll", "VirtualFree", (void *)k32_VirtualFree},
     {"msvcrt.dll", "_beginthreadex", (void *)crt_beginthreadex},
+    {"msvcrt.dll", "__initenv", (void *)&crt_initenv},
+    {"msvcrt.dll", "__setusermatherr", (void *)crt_setusermatherr},
+    {"msvcrt.dll", "_commode", (void *)&crt_commode},
+    {"msvcrt.dll", "_fmode", (void *)&crt_fmode},
+    {"msvcrt.dll", "__set_app_type", (void *)crt_set_app_type},
+    {"msvcrt.dll", "_isatty", (void *)crt_isatty},
+    {"msvcrt.dll", "_get_osfhandle", (void *)crt_get_osfhandle},
     {"kernel32.dll", "ResumeThread", (void *)k32_ResumeThread},
     {"kernel32.dll", "OpenEventW", (void *)k32_OpenEventW},
     {"kernel32.dll", "GetProcessAffinityMask", (void *)k32_GetProcessAffinityMask},
@@ -8880,6 +8989,12 @@ void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_
     if (dll && *dll && by_ordinal && strcasecmp(dll, "shlwapi.dll") == 0 && ordinal == 219)
         return (void *)fc_QISearch;
     if (!dll || !*dll || by_ordinal || !name || !*name) return NULL;
+    if (strcasecmp(dll, "msvcrt.dll") == 0 && strcmp(name, "__initenv") == 0) {
+        th_lock();
+        void *result = crt_prepare_initial_env() ? (void *)&crt_initenv : NULL;
+        th_unlock();
+        return result;
+    }
     for (size_t i = 0; i < sizeof exports / sizeof exports[0]; i++)
         if (strcasecmp(dll, exports[i].dll) == 0 && strcmp(name, exports[i].name) == 0) return exports[i].fn;
     return NULL;
@@ -8907,6 +9022,10 @@ int win32_run_exe(void *entry, const char *cmdline)
     g_cmdline = cmdline ? cmdline : "";
     wcos_release_objects();
     fflush(NULL);
+    th_lock();
+    int env_ready = crt_prepare_initial_env();
+    th_unlock();
+    if (!env_ready) return -1;
     g_in_run = 1;
     if (setjmp(g_exit_jmp) == 0) {
         DWORD r = ((exe_entry)entry)();

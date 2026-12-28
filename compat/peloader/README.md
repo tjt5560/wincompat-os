@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 352-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 359-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,7 +74,7 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 352-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 359-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **File, console and event shims:** `GetCommandLineW` returns the command line as UTF-16.
@@ -389,6 +389,16 @@ standard output and standard error. `_exit` skips callbacks and the CRT flush. B
 to the loader and release the program's arguments, environment, callbacks and remaining allocations. The current
 MSVCRT streams are unbuffered, so their output is already written when each write returns. Returning directly from
 the entry point or calling `ExitProcess` releases memory without running CRT exit callbacks.
+
+**MSVCRT initial environment, startup settings and file descriptors:** `__initenv` is a data export pointing to a
+copy of the environment captured before the program starts; later changes to the host environment do not change it.
+`_fmode` and `_commode` are writable data exports that start as `_O_TEXT` (0x4000) and 0. `__setusermatherr` stores
+or clears a math error handler, and `__set_app_type` records an application type of 0 (unknown), 1 (console) or
+2 (GUI). These four settings are only stored: the loader has no MSVCRT math functions or MSVCRT file-opening
+functions that would use them, and its standard streams remain unbuffered. All of this state is reset when the
+program ends. `_isatty` reports whether a standard descriptor is a terminal. `_get_osfhandle` returns the same
+handle as `GetStdHandle` for descriptors 0, 1 and 2, -2 for a closed standard descriptor, and -1 for any other
+descriptor. Both descriptor functions support only the three standard descriptors.
 
 **Working KERNEL32 directory and file management:** `kernel32.dll` provides working Windows x64 implementations of
 `CreateDirectoryW`, `RemoveDirectoryW`, `DeleteFileW`, `MoveFileW`, `GetCurrentDirectoryW` and

@@ -240,6 +240,7 @@ class TestNotreadyBrokerPeloaderAndCompatListStrictParityContract(unittest.TestC
             "compat/peloader/tests/test_win32_kernel32_sysinfo.c",
             "compat/peloader/tests/test_win32_kernel32_mapsync.c",
             "compat/peloader/tests/test_win32_kernel32_threads.c",
+            "compat/peloader/tests/test_win32_msvcrt_startup_extra.c",
             "compat/peloader/tests/test_win32_imm32.c",
             "compat/peloader/tests/test_win32_dwmapi.c",
             "compat/peloader/tests/test_win32_user32.c",

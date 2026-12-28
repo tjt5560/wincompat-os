@@ -9,7 +9,7 @@ make -C compat/peloader && python3 compat/peloader/tools/corpus_coverage.py --wr
 ```
 
 This is a static report of what each binary asks of the platform. "implemented" counts imports
-that the 352-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
+that the 359-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
 The apps themselves are verified by the Wine guest checks (`kernel/boot/guest/wcos-wine-tests.sh`
 and `docs/compat/COMPATIBILITY_STATUS.md`).
 The ten `wininet.dll` shims are fail-closed: every call returns failure with error 12163 (disconnected).
@@ -43,22 +43,23 @@ The six `kernel32.dll` file position, time and attribute functions (`GetFileSize
 The six `kernel32.dll` system information, disk space and local time functions (`GetSystemInfo`, `GlobalMemoryStatusEx`, `GetDiskFreeSpaceExW`, `GetDiskFreeSpaceW`, `FileTimeToLocalFileTime`, `LocalFileTimeToFileTime`) are working implementations.
 The seven `kernel32.dll` file mapping and synchronization functions (`CreateFileMappingW`, `OpenFileMappingW`, `MapViewOfFile`, `UnmapViewOfFile`, `WaitForMultipleObjects`, `CreateSemaphoreW`, `ReleaseSemaphore`) are working implementations.
 The six thread, named event and processor affinity functions (`msvcrt.dll!_beginthreadex` and `kernel32.dll` `ResumeThread`, `OpenEventW`, `GetProcessAffinityMask`, `SetProcessAffinityMask`, `SetThreadAffinityMask`) are working implementations.
+The seven additional `msvcrt.dll` startup and file-descriptor exports (`__initenv`, `__setusermatherr`, `_commode`, `_fmode`, `__set_app_type`, `_isatty`, `_get_osfhandle`) are resolved. `__initenv` provides the initial environment, and `_isatty` and `_get_osfhandle` support the three standard descriptors. `__setusermatherr`, `_commode`, `_fmode` and `__set_app_type` only store settings.
 
 ## Summary
 
 - Entries parsed: 25/25 (skipped: 0, parse errors: 0)
-- Total ordinary imports: 15176 (1350 resolved by M0 shim); total delay imports: 231
+- Total ordinary imports: 15176 (1374 resolved by M0 shim); total delay imports: 231
 - Delay imports with a matching M0 shim: 231/231 (static match; the loader binds delay imports at load time for x86-64 images and rejects unresolved ones unless --lenient is used)
 - Unique imported DLLs: 113
-- Unique imported Win32 APIs: 10721 (355 resolved by M0 shim)
+- Unique imported Win32 APIs: 10721 (362 resolved by M0 shim)
 
 ## Per-binary import and directory summary
 
 | id | app | file | fmt | imports impl/total | delay | exports | tls cb | errors |
 |---|---|---|---|---|---|---|---|---|
-| `7zip-7zr-26.06` | 7-Zip standalone console, 7z format only (7zr.exe, x86) | 7zr.exe | PE32 | 104/139 (74.8%) | 0 | 0 | - | none |
-| `7zip-x64-installer-26.06` | 7-Zip 64-bit installer (7z2606-x64.exe) and the installed 7z.exe | 7z2606-x64.exe | PE32+ | 32/76 (42.1%) | 0 | 0 | - | none |
-| `7zip-7za-x64-26.06` | 7-Zip standalone console (7za.exe, x64) from 7z2606-extra.7z | 7za.exe | PE32+ | 110/145 (75.9%) | 0 | 0 | - | none |
+| `7zip-7zr-26.06` | 7-Zip standalone console, 7z format only (7zr.exe, x86) | 7zr.exe | PE32 | 108/139 (77.7%) | 0 | 0 | - | none |
+| `7zip-x64-installer-26.06` | 7-Zip 64-bit installer (7z2606-x64.exe) and the installed 7z.exe | 7z2606-x64.exe | PE32+ | 36/76 (47.4%) | 0 | 0 | - | none |
+| `7zip-7za-x64-26.06` | 7-Zip standalone console (7za.exe, x64) from 7z2606-extra.7z | 7za.exe | PE32+ | 117/145 (80.7%) | 0 | 0 | - | none |
 | `putty-0.85` | PuTTY SSH/Telnet client (putty.exe, x64) | putty.exe | PE32+ | 55/348 (15.8%) | 0 | 0 | 0 | none |
 | `plink-0.85` | PuTTY command-line connection tool (plink.exe, x64) | plink.exe | PE32+ | 45/153 (29.4%) | 0 | 0 | - | none |
 | `curl-8.24.0_1` | curl for Windows (curl.exe, x64, mingw build) | curl.exe | PE32+ | 38/278 (13.7%) | 0 | 0 | - | none |
@@ -79,8 +80,8 @@ The six thread, named event and processor affinity functions (`msvcrt.dll!_begin
 | `cpython-3.13.17-x64` | CPython 3.13 embeddable, 64-bit (whole folder, C/ctypes/SQLite/OpenSSL) | python.exe | PE32+ | 10/44 (22.7%) | 0 | 0 | - | none |
 | `sqlitebrowser-3.13.1-x86` | DB Browser for SQLite portable, 32-bit (whole folder, Qt5) | DB Browser for SQLite.exe | PE32 | 18/3257 (0.6%) | 0 | 0 | 0 | none |
 | `qview-7.1-x64` | qView portable image viewer, 64-bit (whole folder, Qt 6.8) | qView/qView.exe | PE32+ | 14/1675 (0.8%) | 0 | 0 | 0 | none |
-| `flac-1.5.0-x64` | FLAC lossless audio codec, 64-bit (flac.exe + metaflac.exe + libFLAC.dll) | flac-1.5.0-win/Win64/flac.exe | PE32+ | 52/286 (18.2%) | 0 | 0 | 3 | none |
-| `wcos-wintext` | wcos-wintext.exe | wcos-wintext.exe | PE32+ | 22/73 (30.1%) | 0 | 0 | 2 | none |
+| `flac-1.5.0-x64` | FLAC lossless audio codec, 64-bit (flac.exe + metaflac.exe + libFLAC.dll) | flac-1.5.0-win/Win64/flac.exe | PE32+ | 57/286 (19.9%) | 0 | 0 | 3 | none |
+| `wcos-wintext` | wcos-wintext.exe | wcos-wintext.exe | PE32+ | 26/73 (35.6%) | 0 | 0 | 2 | none |
 
 ## Imported DLLs across the corpus
 
