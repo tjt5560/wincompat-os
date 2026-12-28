@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MPL-2.0
+[Unit]
+Description=WCOS optional open-gate write events guest test (test-only, injected with --extra-units)
+After=dbus.service multi-user.target wcos-boot-check.service boot-complete.target systemd-bless-boot.service
+Before=wcos-selftest.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -u -I -B /usr/local/lib/wcos-open-gate-events-test/verify_open_gate_events.py --guest
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=600
+KillMode=control-group
