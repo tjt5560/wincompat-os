@@ -177,6 +177,7 @@ struct Widgets {
     location: gtk::Label,
     badges: gtk::Grid,
     driver_readiness: gtk::Box,
+    peripheral_summary: gtk::Box,
     hints: gtk::Box,
     trust: gtk::Box,
     trust_status: gtk::Label,
@@ -221,6 +222,18 @@ fn usb_comparison_widgets(comparison: &gtk::Box) -> Vec<gtk::Widget> {
                 }
                 cell = item.next_sibling();
             }
+        }
+        child = widget.next_sibling();
+    }
+    rows
+}
+
+fn peripheral_summary_widgets(section: &gtk::Box) -> Vec<gtk::Widget> {
+    let mut rows = Vec::new();
+    let mut child = section.first_child();
+    while let Some(widget) = child {
+        if widget.widget_name() == "wcos-peripheral-summary-row" {
+            rows.push(widget.clone());
         }
         child = widget.next_sibling();
     }
@@ -353,6 +366,60 @@ impl Widgets {
             }
             _ => self.driver_readiness.set_visible(false),
         }
+
+        let peripheral_lines: &[String] = if confirmed {
+            &snap.peripheral_summary
+        } else {
+            &[]
+        };
+        let mut previous_peripheral_lines = Vec::new();
+        let mut child = self.peripheral_summary.first_child();
+        let mut focused_peripheral = None;
+        let mut peripheral_index = 0usize;
+        while let Some(widget) = child {
+            if widget.widget_name() == "wcos-peripheral-summary-row" {
+                if let Some(text) = widget.downcast_ref::<gtk::Label>() {
+                    previous_peripheral_lines.push(text.text().to_string());
+                }
+                if widget.has_focus() {
+                    focused_peripheral = Some(peripheral_index);
+                }
+                peripheral_index = peripheral_index.saturating_add(1);
+            }
+            child = widget.next_sibling();
+        }
+        if previous_peripheral_lines != peripheral_lines {
+            clear(&self.peripheral_summary);
+            if !peripheral_lines.is_empty() {
+                self.peripheral_summary
+                    .append(&heading("Peripherals (informational, read-only)"));
+                self.peripheral_summary
+                    .append(&label("These counts do not affect the overall status."));
+                for line in peripheral_lines {
+                    let text = label(line);
+                    text.set_widget_name("wcos-peripheral-summary-row");
+                    text.set_selectable(true);
+                    text.add_css_class("wcos-usb-comparison-row");
+                    text.set_focusable(true);
+                    text.set_can_focus(true);
+                    text.update_property(&[
+                        gtk::accessible::Property::Label(line),
+                        gtk::accessible::Property::Description(
+                            "Informational peripheral count. Use Tab or the Up and Down arrow keys to move between categories.",
+                        ),
+                    ]);
+                    self.peripheral_summary.append(&text);
+                }
+            }
+            if let Some(index) = focused_peripheral {
+                let rows = peripheral_summary_widgets(&self.peripheral_summary);
+                if let Some(target) = rows.get(index).or_else(|| rows.first()) {
+                    target.grab_focus();
+                }
+            }
+        }
+        self.peripheral_summary
+            .set_visible(!peripheral_lines.is_empty());
 
         clear(&self.hints);
         if !snap.remediation_hints.is_empty() {
@@ -1150,6 +1217,13 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
     driver_readiness.add_css_class("wcos-tray-card");
     driver_readiness.set_visible(false);
     results.append(&driver_readiness);
+    let peripheral_summary = vertical(6);
+    peripheral_summary.add_css_class("wcos-tray-card");
+    peripheral_summary.set_visible(false);
+    peripheral_summary.update_property(&[gtk::accessible::Property::Label(
+        "Peripherals (informational, read-only)",
+    )]);
+    results.append(&peripheral_summary);
     let hints = vertical(6);
     results.append(&hints);
 
@@ -1212,6 +1286,7 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
         location,
         badges,
         driver_readiness,
+        peripheral_summary,
         hints,
         trust,
         trust_status,
@@ -1507,6 +1582,36 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
                             me.hide_comparison.grab_focus();
                         }
                         return glib::Propagation::Stop;
+                    }
+                }
+            }
+            if me.peripheral_summary.is_visible() {
+                let rows = peripheral_summary_widgets(&me.peripheral_summary);
+                let focus = GtkWindowExt::focus(&me.window);
+                if let Some(index) = rows.iter().position(|row| Some(row) == focus.as_ref()) {
+                    let backward = key == gtk::gdk::Key::ISO_Left_Tab
+                        || (key == gtk::gdk::Key::Tab
+                            && modifiers == gtk::gdk::ModifierType::SHIFT_MASK);
+                    if modifiers.is_empty() || backward {
+                        let target = if backward || key == gtk::gdk::Key::Up {
+                            index.checked_sub(1).and_then(|i| rows.get(i))
+                        } else {
+                            match key {
+                                gtk::gdk::Key::Tab | gtk::gdk::Key::Down => {
+                                    rows.get(index.saturating_add(1))
+                                }
+                                gtk::gdk::Key::Home => rows.first(),
+                                gtk::gdk::Key::End => rows.last(),
+                                _ => None,
+                            }
+                        };
+                        if let Some(target) = target {
+                            target.grab_focus();
+                            return glib::Propagation::Stop;
+                        }
+                        if key == gtk::gdk::Key::Up || key == gtk::gdk::Key::Down {
+                            return glib::Propagation::Stop;
+                        }
                     }
                 }
             }

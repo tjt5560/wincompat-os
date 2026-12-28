@@ -56,6 +56,7 @@ pub struct ExportActionView {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckViewSnapshot {
+    pub peripheral_summary: Vec<String>,
     pub driver_readiness: Option<crate::system_check::DriverReadinessView>,
     pub title: &'static str,
     pub headline: String,
@@ -391,6 +392,14 @@ impl SystemCheckViewModel {
         };
 
         SystemCheckViewSnapshot {
+            peripheral_summary: if self.closed {
+                Vec::new()
+            } else {
+                self.comparison_source
+                    .as_ref()
+                    .map(|summary| summary.peripheral_summary.clone())
+                    .unwrap_or_default()
+            },
             driver_readiness: self
                 .preview
                 .as_ref()

@@ -1096,8 +1096,137 @@ fn parse_display_connectors(val: &Value) -> Option<Vec<DisplayConnector>> {
     Some(result)
 }
 
+/// Counts only; no device names, drivers, or other identifiers are retained.
+fn parse_peripheral_summary(val: &Value) -> Vec<String> {
+    let drivers = |devices: Option<Vec<PeripheralDriver>>| {
+        devices.map(|devices| {
+            if devices.is_empty() {
+                "None detected".to_string()
+            } else {
+                let unbound = devices.iter().filter(|d| d.driver.is_none()).count();
+                format!(
+                    "{} detected, {} without a bound driver",
+                    devices.len(),
+                    unbound
+                )
+            }
+        })
+    };
+    let displays = parse_display_connectors(val).map(|devices| {
+        if devices.is_empty() {
+            "None detected".to_string()
+        } else {
+            let connected = devices
+                .iter()
+                .filter(|d| d.status.as_deref() == Some("connected"))
+                .count();
+            let disconnected = devices
+                .iter()
+                .filter(|d| d.status.as_deref() == Some("disconnected"))
+                .count();
+            let unknown = devices.iter().filter(|d| d.status.is_none()).count();
+            format!("{connected} connected, {disconnected} disconnected, {unknown} unknown")
+        }
+    });
+    let categories = [
+        ("webcams", "Webcams", drivers(parse_webcam_drivers(val))),
+        (
+            "input_devices",
+            "Input devices",
+            drivers(parse_input_device_drivers(val)),
+        ),
+        (
+            "bluetooth",
+            "Bluetooth adapters",
+            drivers(parse_class_drivers(val, "bluetooth", "hci")),
+        ),
+        (
+            "network_interfaces",
+            "Network interfaces",
+            drivers(parse_network_interface_drivers(val)),
+        ),
+        (
+            "storage_devices",
+            "Storage devices",
+            drivers(parse_storage_device_drivers(val)),
+        ),
+        ("display_connectors", "Display connectors", displays),
+    ];
+    categories
+        .into_iter()
+        .map(|(key, name, counts)| {
+            let description =
+                counts.unwrap_or_else(|| peripheral_summary_problem(val, key).to_string());
+            format!("{name}: {description}")
+        })
+        .collect()
+}
+
+fn peripheral_summary_problem(val: &Value, key: &str) -> &'static str {
+    let status_text = |status: Option<&str>| match status {
+        Some("unavailable" | "not_installed") => Some("Unavailable"),
+        Some("unreadable") => Some("Unreadable"),
+        Some("skip" | "skipped") => Some("Skipped"),
+        _ => None,
+    };
+    let Some(details) = obj_get(val, "details") else {
+        return "Missing";
+    };
+    if matches!(details, Value::Null) {
+        return "Missing";
+    }
+    if !matches!(details, Value::Obj(_)) {
+        return "Unreadable";
+    }
+    let Some(peripherals) = obj_get(details, "peripherals") else {
+        return "Missing";
+    };
+    if matches!(peripherals, Value::Null) {
+        return "Missing";
+    }
+    if !matches!(peripherals, Value::Obj(_)) {
+        return "Unreadable";
+    }
+    if let Some(problem) = status_text(obj_get(peripherals, "status").and_then(val_str)) {
+        return problem;
+    }
+    let data = obj_get(peripherals, key);
+    if let Some(problem) = data.and_then(|d| status_text(obj_get(d, "status").and_then(val_str))) {
+        return problem;
+    }
+    if let Some(parent) = nested(val, &["checks", "peripherals"]) {
+        if let Some(problem) = status_text(obj_get(parent, "status").and_then(val_str)) {
+            return problem;
+        }
+    }
+    if let Some(items) = obj_get(val, "checks")
+        .or_else(|| obj_get(val, "items"))
+        .and_then(val_arr)
+    {
+        for item in items {
+            if obj_get(item, "id").and_then(val_str) == Some("peripherals") {
+                let status = obj_get(item, "status").or_else(|| obj_get(item, "verdict"));
+                if let Some(problem) = status_text(status.and_then(val_str)) {
+                    return problem;
+                }
+            }
+        }
+    }
+    match data {
+        None | Some(Value::Null) => "Missing",
+        Some(_) => {
+            if obj_get(peripherals, "available").is_some_and(|v| val_bool(v) != Some(true)) {
+                "Unavailable"
+            } else {
+                "Unreadable"
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckSummary {
+    pub peripheral_summary: Vec<String>,
     pub display_connectors: Option<Vec<DisplayConnector>>,
     pub bluetooth_drivers: Option<Vec<PeripheralDriver>>,
     pub network_interface_drivers: Option<Vec<PeripheralDriver>>,
@@ -1692,6 +1821,7 @@ fn adapt_launcher_report(
         network_private_values: network_private_values(val),
         storage_device_drivers: parse_storage_device_drivers(val),
         storage_private_values: storage_private_values(val),
+        peripheral_summary: parse_peripheral_summary(val),
         driver_readiness,
         overall,
         pii_scrubbed: true,
@@ -1820,6 +1950,7 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         network_private_values: network_private_values(&val),
         storage_device_drivers: parse_storage_device_drivers(&val),
         storage_private_values: storage_private_values(&val),
+        peripheral_summary: parse_peripheral_summary(&val),
         driver_readiness,
         overall,
         pii_scrubbed,
