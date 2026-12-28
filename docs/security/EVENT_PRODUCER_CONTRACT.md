@@ -176,3 +176,41 @@ and enables nothing in the guest.
   `security/scanner-proto/tests/test_event_consumer_cli_contract.py`.
 - Host-only receipts status check contract:
   `security/scanner-proto/tests/test_event_receipts_status_check_contract.py`.
+
+## 9. Optional Open-Gate Event Output
+
+`security/scanner-proto/wcos_open_gate.py` can append `FAN_CLOSE_WRITE` events as
+`wcos.security.event.v1` JSONL records with `source` set to `fanotify` and `kind` set to `write`.
+This output is disabled by default and is not enabled in the guest. Enable it on an enabled gate
+with `run --config FILE --events-out /absolute/path/events.jsonl`, or set the JSON configuration
+key `events_out` to that path. If the gate itself is disabled, it exits without creating the file.
+
+- The gate opens the output before placing fanotify marks. The file must be a regular file owned
+  by the gate, with mode `0600`, no symbolic links, and a single hard link. It must differ from the
+  gate's configuration, pending-file, denial-log, and broker-socket paths. Only one gate can write
+  to the file at a time. Existing content is preserved and new records are appended.
+- If a restarted gate inherits fanotify marks and the output is on a marked filesystem, the gate
+  skips opening the output to avoid a deadlock.
+- The output includes every `FAN_CLOSE_WRITE` event received from the marked filesystems, including
+  non-executable files, except events from the gate itself or events concerning the output file.
+- The PID comes from the kernel event. The gate checks the pidfd when one is supplied and reads
+  the parent PID, real UID, executable, and cgroup from `/proc`. The application ID is the
+  `app-<id>.scope` cgroup component, or `unknown`. The file path comes from `/proc/self/fd/<fd>`.
+  The gate does not read process command lines or environment variables. Wine attribution remains
+  the responsibility of `event_consumer.py`.
+- Fanotify does not report how many bytes were written, so `bytes_written` is omitted and the
+  consumer treats it as zero.
+- A background thread writes from a queue bounded by `events_queue_size` (default 256, range
+  1–4096). When the queue is full, the new event is dropped. Events whose identity or path cannot
+  be recorded, failed writes, and kernel `FAN_Q_OVERFLOW` notifications also count as drops; one
+  overflow notification counts as one drop because the kernel does not report the number lost.
+- Each written record's `ring_drops` contains the drops not yet reported by an earlier record.
+  `event_consumer.py` adds these values together. On shutdown, the gate prints the total and any
+  still-unreported drops to standard error if any occurred.
+- The output file is limited to 64 MiB, matching the consumer's input limit. It is not rotated
+  automatically; once full, further events are dropped.
+- If the output cannot be opened or written, the gate continues with its existing scanning and
+  fail-closed permission decisions. Invalid output configuration is rejected at startup.
+- The private output contains local file paths and is not uploaded.
+
+Host contract: `security/scanner-proto/tests/test_open_gate_event_output_contract.py`.

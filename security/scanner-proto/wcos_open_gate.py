@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """DN-0005 scan-on-open gate (fanotify FAN_OPEN_PERM + background FAN_CLOSE_WRITE).
 
-  wcos_open_gate.py run [--config FILE] [--enable] [--deadline SEC]
+  wcos_open_gate.py run [--config FILE] [--enable] [--deadline SEC] [--events-out PATH]
 
 Switched OFF by default (`enabled: false`) until the separate app-data partition (DN-0006)
 exists and all DN-0005 guest tests pass.
@@ -40,6 +40,7 @@ import socket
 import stat
 import struct
 import sys
+import threading
 import time
 from typing import Callable
 
@@ -227,6 +228,8 @@ class GateConfig:
     pending_file: str = ""
     deny_log: str = ""
     slow_warn_s: float = 0.0
+    events_out: str = ""                   # optional event output, OFF by default
+    events_queue_size: int = 256
 
     FIELDS = {
         "enabled": bool,
@@ -240,6 +243,8 @@ class GateConfig:
         "pending_file": str,
         "deny_log": str,
         "slow_warn_s": float,
+        "events_out": str,
+        "events_queue_size": int,
     }
 
     @classmethod
@@ -296,10 +301,15 @@ class GateConfig:
             elif want is str:
                 if not isinstance(v, str) or "\x00" in v:
                     raise ValueError(f"gate config key {k!r} must be a string without NUL")
-                if k in ("broker_socket", "pending_file", "deny_log") and v:
+                if k in ("broker_socket", "pending_file", "deny_log", "events_out") and v:
                     _check_safe_path(v, k)
             kw[k] = v
-        return cls(**kw)
+        cfg = cls(**kw)
+        if not 1 <= cfg.events_queue_size <= 4096:
+            raise ValueError("gate config key 'events_queue_size' must be between 1 and 4096")
+        if cfg.events_out:
+            _check_event_output_path(cfg)
+        return cfg
 
     @classmethod
     def load(cls, path: str) -> "GateConfig":
@@ -688,6 +698,285 @@ def _path_on_marked_fs(
     return False
 
 
+# ----------------------------------------------------------------------------- optional event output
+FAN_Q_OVERFLOW = 0x00004000
+EVENT_MAX_LINE = 16 * 1024
+EVENT_MAX_FILE = 64 * 1024 * 1024
+
+
+def _event_text(value: str) -> str:
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+        raise ValueError("event text contains control characters")
+    value.encode("utf-8")
+    return value
+
+
+def _check_event_output_path(cfg: "GateConfig", config_path: str = "") -> str:
+    path = cfg.events_out
+    if not isinstance(path, str) or not path.startswith("/") or path.endswith("/"):
+        raise ValueError("events_out must be an absolute file path")
+    path = _check_safe_path(path, "events_out", check_final_symlink=True)
+    for other in (cfg.pending_file, cfg.deny_log, cfg.broker_socket, config_path):
+        if not other:
+            continue
+        if os.path.realpath(path) == os.path.realpath(other):
+            raise ValueError("events_out overlaps another gate file")
+        try:
+            if os.path.samefile(path, other):
+                raise ValueError("events_out overlaps another gate file")
+        except FileNotFoundError:
+            pass
+    return path
+
+
+class GateEventOutput:
+    """Optional bounded writer for FAN_CLOSE_WRITE events. Never changes gate decisions."""
+
+    def __init__(self, cfg: "GateConfig", proc_root: str = "/proc", *,
+                 deferred: bool = False, start_worker: bool = True):
+        self.proc_root = proc_root
+        self.capacity = cfg.events_queue_size
+        if isinstance(self.capacity, bool) or not isinstance(self.capacity, int) or not 1 <= self.capacity <= 4096:
+            raise ValueError("events_queue_size must be between 1 and 4096")
+        self._cond = threading.Condition()
+        self._write_lock = threading.Lock()
+        self._queue: collections.deque = collections.deque()
+        self._fd = -1
+        self._identity: tuple[int, int] | None = None
+        self._closed = False
+        self._thread: threading.Thread | None = None
+        self.dropped = 0
+        self.written = 0
+        self._unreported = 0
+        self._seq = 0
+        if deferred:
+            print("WCOS-GATE warning: skipping events_out on inherited marked filesystem", file=sys.stderr)
+            return
+        fd = -1
+        try:
+            path = _check_event_output_path(cfg)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC |
+                         os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            st = os.fstat(fd)
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                    or stat.S_IMODE(st.st_mode) != 0o600 or st.st_nlink != 1):
+                raise ValueError("events_out must be a private regular file owned by the gate")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self._fd = fd
+            self._identity = (st.st_dev, st.st_ino)
+            fd = -1
+            if start_worker:
+                self._thread = threading.Thread(target=self._worker, name="wcos-gate-events", daemon=True)
+                self._thread.start()
+        except (OSError, ValueError, RuntimeError):
+            _close_quiet(fd)
+            _close_quiet(self._fd)
+            self._fd = -1
+            self._thread = None
+            print("WCOS-GATE warning: event output unavailable; gate continues", file=sys.stderr)
+
+    def _drop_locked(self, count: int = 1) -> None:
+        self.dropped += count
+        self._unreported += count
+
+    def drop(self) -> None:
+        with self._cond:
+            self._drop_locked()
+
+    def _read(self, path: str, limit: int = 16384) -> bytes:
+        with open(path, "rb") as f:
+            data = f.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("process metadata too large")
+        return data
+
+    def _process_stat(self, pid: int) -> tuple[int, int]:
+        data = self._read(os.path.join(self.proc_root, str(pid), "stat"))
+        head, sep, tail = data.rpartition(b")")
+        if not sep or int(head.split(b" ", 1)[0]) != pid:
+            raise ValueError("invalid process stat")
+        fields = tail.split()
+        ppid, start = int(fields[1]), int(fields[19])
+        if ppid < 0 or start < 0:
+            raise ValueError("invalid process stat")
+        return ppid, start
+
+    def _check_pidfd(self, ev: FanEvent) -> None:
+        if ev.pidfd == FAN_EPIDFD:
+            raise ValueError("process identity unavailable")
+        if ev.pidfd >= 0 and _pid_from_pidfd(ev.pidfd, self.proc_root) != ev.pid:
+            raise ValueError("process identity changed")
+
+    def _record(self, ev: FanEvent) -> dict:
+        pid = ev.pid
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            raise ValueError("invalid process id")
+        self._check_pidfd(ev)
+        ppid, start = self._process_stat(pid)
+        base = os.path.join(self.proc_root, str(pid))
+        uid = None
+        status_pid = None
+        for line in self._read(os.path.join(base, "status")).splitlines():
+            if line.startswith(b"Uid:"):
+                uid = int(line.split()[1])
+            elif line.startswith(b"Pid:"):
+                status_pid = int(line.split()[1])
+        if uid is None or uid < 0 or status_pid != pid:
+            raise ValueError("invalid process status")
+        app_id = "unknown"
+        for line in self._read(os.path.join(base, "cgroup")).decode("utf-8").splitlines():
+            parts = line.split(":", 2)
+            if len(parts) == 3 and parts[0] == "0" and parts[1] == "":
+                for component in reversed(parts[2].split("/")):
+                    if component.startswith("app-") and component.endswith(".scope"):
+                        app_id = component
+                        break
+                break
+        try:
+            exe = os.readlink(os.path.join(base, "exe"))
+        except FileNotFoundError:
+            exe = ""
+        except PermissionError:
+            exe = ""
+        path = os.readlink(os.path.join("/proc/self/fd", str(ev.fd)))
+        after_ppid, after_start = self._process_stat(pid)
+        self._check_pidfd(ev)
+        if after_start != start:
+            raise ValueError("process identity changed")
+        rec = {
+            "schema": "wcos.security.event.v1",
+            "ts": time.time(),
+            "source": "fanotify",
+            "kind": "write",
+            "pid": pid,
+            "ppid": ppid,
+            "uid": uid,
+            "app_id": _event_text(app_id),
+            "exe": _event_text(exe),
+            "path": _event_text(path),
+            "dst_path": "",
+            "seq": 0,
+            "ring_drops": 0,
+        }
+        # Leave room for the numeric counters added when the record is written.
+        if len(self._encode(rec)) > EVENT_MAX_LINE - 64:
+            raise ValueError("event record too large")
+        return rec
+
+    @staticmethod
+    def _encode(rec: dict) -> bytes:
+        return (json.dumps(rec, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+
+    def submit(self, ev: FanEvent) -> None:
+        try:
+            if ev.pid == os.getpid():
+                return
+            if ev.fd >= 0 and self._identity is not None:
+                try:
+                    st = os.fstat(ev.fd)
+                    if (st.st_dev, st.st_ino) == self._identity:
+                        return
+                except OSError:
+                    pass
+            with self._cond:
+                if self._closed or self._fd < 0 or len(self._queue) >= self.capacity:
+                    self._drop_locked()
+                    return
+            if ev.fd < 0:
+                raise ValueError("missing event file")
+            rec = self._record(ev)
+            with self._cond:
+                if self._closed or len(self._queue) >= self.capacity:
+                    self._drop_locked()
+                    return
+                self._queue.append(rec)
+                self._cond.notify()
+        except Exception:
+            self.drop()
+
+    def _write_one(self, rec: dict) -> None:
+        with self._cond:
+            drops = self._unreported
+            self._unreported = 0
+        original_size = None
+        try:
+            rec = dict(rec)
+            rec["seq"] = self._seq
+            rec["ring_drops"] = drops
+            data = self._encode(rec)
+            original_size = os.fstat(self._fd).st_size
+            if len(data) > EVENT_MAX_LINE or original_size + len(data) > EVENT_MAX_FILE:
+                raise OSError(errno.EFBIG, "event output limit reached")
+            view = memoryview(data)
+            while view:
+                n = os.write(self._fd, view)
+                if n <= 0:
+                    raise OSError(errno.EIO, "short event write")
+                view = view[n:]
+        except Exception:
+            if original_size is not None:
+                try:
+                    if os.fstat(self._fd).st_size != original_size:
+                        os.ftruncate(self._fd, original_size)
+                except OSError:
+                    pass
+            with self._cond:
+                self._unreported += drops
+                self._drop_locked()
+            return
+        with self._cond:
+            self.written += 1
+            self._seq += 1
+
+    def flush(self) -> None:
+        """Write currently queued records; used directly when no worker is running."""
+        with self._write_lock:
+            while True:
+                with self._cond:
+                    if not self._queue:
+                        return
+                    rec = self._queue.popleft()
+                self._write_one(rec)
+
+    def _worker(self) -> None:
+        try:
+            while True:
+                with self._cond:
+                    while not self._queue and not self._closed:
+                        self._cond.wait()
+                    if not self._queue and self._closed:
+                        break
+                self.flush()
+        finally:
+            with self._write_lock:
+                with self._cond:
+                    _close_quiet(self._fd)
+                    self._fd = -1
+
+    def close(self) -> None:
+        with self._cond:
+            if self._closed:
+                return
+            self._closed = True
+            self._cond.notify_all()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+        else:
+            try:
+                self.flush()
+            finally:
+                _close_quiet(self._fd)
+                self._fd = -1
+        with self._cond:
+            dropped = self.dropped
+            unreported = self._unreported
+            pending = len(self._queue)
+        if self._thread is not None and self._thread.is_alive():
+            print(f"WCOS-GATE warning: event output shutdown timed out; queued={pending}", file=sys.stderr)
+        if dropped:
+            print(f"WCOS-GATE event output dropped={dropped} unreported={unreported}", file=sys.stderr)
+
+
 # ----------------------------------------------------------------------------- gate engine
 @dataclasses.dataclass
 class _InFlight:
@@ -723,6 +1012,8 @@ class OpenGate:
         deny_log_fd: int | None = None,
         defer_pending_open: bool = False,
         defer_deny_log_open: bool = False,
+        defer_events_out_open: bool = False,
+        events_worker: bool = True,
     ):
         self.cfg = cfg
         self.fan_fd = fan_fd
@@ -779,6 +1070,14 @@ class OpenGate:
         self.slow_events: list[dict] = []
         self.marked_devs: dict[str, int] = {}
         self._stop = False
+        self.event_output: GateEventOutput | None = None
+        if cfg.events_out:
+            try:
+                self.event_output = GateEventOutput(
+                    cfg, proc_root, deferred=defer_events_out_open, start_worker=events_worker)
+            except (OSError, ValueError):
+                print("WCOS-GATE warning: invalid event output settings; gate continues", file=sys.stderr)
+
 
     def _default_write_response(self, fan_fd: int, payload: bytes) -> None:
         os.write(fan_fd, payload)
@@ -875,6 +1174,46 @@ class OpenGate:
         return ft is not None and ft not in UNCACHEABLE_FS_TYPES
 
     def _handle_event(self, ev: FanEvent) -> None:
+        output = self.event_output
+        if output is None:
+            self._handle_gate_event(ev)
+            return
+        if ev.mask & FAN_Q_OVERFLOW:
+            output.drop()
+        if not (ev.mask & FAN_CLOSE_WRITE):
+            self._handle_gate_event(ev)
+            return
+        if ev.mask & FAN_OPEN_PERM:
+            # Preserve the permission decision and answer it before recording anything.
+            copies = []
+            try:
+                fd_copy = os.dup(ev.fd) if ev.fd >= 0 else FAN_NOFD
+                if fd_copy >= 0:
+                    copies.append(fd_copy)
+                pidfd_copy = ev.pidfd
+                if ev.pidfd >= 0:
+                    pidfd_copy = os.dup(ev.pidfd)
+                    copies.append(pidfd_copy)
+            except OSError:
+                for copied in copies:
+                    _close_quiet(copied)
+                output.drop()
+                self._handle_gate_event(ev)
+                return
+            try:
+                self._handle_gate_event(ev)
+                output.submit(FanEvent(ev.mask, fd_copy, ev.pid, pidfd_copy))
+            finally:
+                for copied in copies:
+                    _close_quiet(copied)
+            return
+        try:
+            output.submit(ev)
+        except Exception:
+            pass
+        self._handle_gate_event(ev)
+
+    def _handle_gate_event(self, ev: FanEvent) -> None:
         is_perm = bool(ev.mask & FAN_OPEN_PERM)
         is_close_write = bool(ev.mask & FAN_CLOSE_WRITE)
         fd = ev.fd
@@ -1179,6 +1518,11 @@ class OpenGate:
             _close_quiet(self._deny_log_fd)
         self._deny_log_fd = -1
         self._owns_deny_log_fd = False
+        if self.event_output is not None:
+            try:
+                self.event_output.close()
+            except Exception:
+                pass
 
 
 # ----------------------------------------------------------------------------- CLI
@@ -1189,6 +1533,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     r.add_argument("--config", default="", help="JSON config file")
     r.add_argument("--enable", action="store_true", help="override enabled=false (for testing)")
     r.add_argument("--deadline", type=float, default=None, help="override open deadline in seconds")
+    r.add_argument("--events-out", default=None, metavar="PATH",
+                   help="write optional FAN_CLOSE_WRITE events to this absolute JSONL path (disabled by default)")
     return p
 
 
@@ -1211,6 +1557,15 @@ def main(argv=None) -> int:
         print("WCOS-GATE disabled (off by default); exiting without setting fanotify marks", file=sys.stderr)
         return 0
 
+    if args.events_out is not None:
+        cfg.events_out = args.events_out
+    if cfg.events_out or args.events_out is not None:
+        try:
+            _check_event_output_path(cfg, args.config)
+        except (OSError, ValueError) as exc:
+            print(f"WCOS-GATE error: bad event output: {_scrub_user_path(exc)}", file=sys.stderr)
+            return 2
+
     try:
         system_dev = os.stat(cfg.system_root).st_dev if cfg.system_root else None
     except OSError:
@@ -1231,6 +1586,9 @@ def main(argv=None) -> int:
             print("WCOS-GATE warning: skipping uninherited deny_log on marked fs to avoid self-deadlock", file=sys.stderr)
             defer_deny_log = True
 
+    defer_events_out = bool(
+        inherited and cfg.events_out and _path_on_marked_fs(cfg.events_out, cfg.mark_paths))
+
     if fan_fd is None:
         try:
             fan_fd = fanotify_init(report_pidfd=True)
@@ -1247,6 +1605,7 @@ def main(argv=None) -> int:
         deny_log_fd=deny_log_fd,
         defer_pending_open=defer_pending,
         defer_deny_log_open=defer_deny_log,
+        defer_events_out_open=defer_events_out,
     )
     if not inherited:
         sd_notify("FDSTORE=1\nFDNAME=fanotify", fds=[fan_fd])
