@@ -5049,6 +5049,28 @@ static WINAPI const void * fc_CharPrevExA(uint16_t a0, const void * a1, const vo
     return NULL;
 }
 
+/* Unavailable 7za OLEAUT32 calls. No caller memory is read, changed, or freed. */
+static WINAPI uint16_t *fc_SysAllocStringLen(const uint16_t *s, uint32_t len)
+{
+    (void)s; (void)len;
+    g_last_error = 50U;
+    return NULL;
+}
+
+static WINAPI uint32_t fc_SysStringLen(const uint16_t *s)
+{
+    (void)s;
+    g_last_error = 50U;
+    return 0;
+}
+
+static WINAPI int32_t fc_VariantCopy(void *dest, const void *src)
+{
+    (void)dest; (void)src;
+    g_last_error = 50U;
+    return (int32_t)0x80004001U;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -5345,6 +5367,9 @@ static const export_entry exports[] = {
     {"advapi32.dll", "RegCloseKey", (void *)fc_RegCloseKey},
     {"user32.dll", "CharUpperW", (void *)fc_CharUpperW},
     {"user32.dll", "CharPrevExA", (void *)fc_CharPrevExA},
+    {"oleaut32.dll", "SysAllocStringLen", (void *)fc_SysAllocStringLen},
+    {"oleaut32.dll", "SysStringLen", (void *)fc_SysStringLen},
+    {"oleaut32.dll", "VariantCopy", (void *)fc_VariantCopy},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)
@@ -5352,9 +5377,12 @@ void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_
     if (dll && *dll && by_ordinal && strcasecmp(dll, "oleaut32.dll") == 0) {
         switch (ordinal) {
         case 2: return (void *)oa_SysAllocString;
+        case 4: return (void *)fc_SysAllocStringLen;
         case 6: return (void *)oa_SysFreeString;
+        case 7: return (void *)fc_SysStringLen;
         case 8: return (void *)oa_VariantInit;
         case 9: return (void *)oa_VariantClear;
+        case 10: return (void *)fc_VariantCopy;
         case 12: return (void *)oa_VariantChangeType;
         default: return NULL;
         }

@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 286-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 289-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,7 +74,7 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 286-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 289-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **File, console and event shims:** `GetCommandLineW` returns the command line as UTF-16.
@@ -131,7 +131,7 @@ other output buffers are left unchanged. These imports are counted as resolved b
 do not provide working network functionality.
 
 **OLEAUT32 shims:** `SysAllocString`, `SysFreeString`, `VariantInit`, `VariantClear` and `VariantChangeType`
-resolve by name and by ordinals 2, 6, 8, 9 and 12, for both ordinary and delay-load imports. SHLWAPI ordinal 219 (`QISearch`) also resolves; all other ordinal imports remain unresolved. Strings use the standard BSTR length prefix.
+resolve by name and by ordinals 2, 6, 8, 9 and 12, for both ordinary and delay-load imports. SHLWAPI ordinal 219 (`QISearch`) also resolves; the three fail-closed OLEAUT32 ordinals below also resolve; all other ordinal imports remain unresolved. Strings use the standard BSTR length prefix.
 At most 2,048 strings and 16 MiB in total are allocated, and each string holds at most 1 MiB of UTF-16 data;
 remaining strings are released at the start and end of each program run. Variants support empty and null values,
 signed and unsigned integers, single and double floating-point values, booleans and strings. Arrays, references,
@@ -292,6 +292,12 @@ and executes only x86-64 PE32+ images.
 three registry functions return `ERROR_NOT_SUPPORTED` (50), and the other eight return `FALSE` or `NULL`. All
 eleven set the last error to 50, neither read nor change caller memory, and neither allocate nor free memory.
 Unlike the Windows functions, these shims leave output values unchanged.
+
+**Unavailable 7za OLEAUT32 ordinal shims:** `oleaut32.dll` ordinals 4 (`SysAllocStringLen`), 7 (`SysStringLen`) and
+10 (`VariantCopy`) resolve by ordinal and by name to fail-closed shims. `SysAllocStringLen` returns `NULL`,
+`SysStringLen` returns 0, and `VariantCopy` returns `E_NOTIMPL` (`0x80004001`). All three set the last error to 50
+(`ERROR_NOT_SUPPORTED`), neither read nor change caller memory, and neither allocate nor free memory. The five
+existing OLEAUT32 functions are unchanged.
 
 **Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), SEH/unwind tables, DLL loading,
 resources, or threads, so normal CRT programs don't run. Delay imports are bound at load time through the same resolver as ordinary imports; unresolved delay imports

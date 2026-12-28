@@ -446,7 +446,7 @@ static void build(synth *s)
 
 static void test_delay(void)
 {
-    const uint16_t unknown[] = {0, 1, 4, 7, 10, 219, 65535};
+    const uint16_t unknown[] = {0, 1, 3, 5, 11, 219, 65535};
     for (size_t k = 0; k < 5 + sizeof unknown / sizeof unknown[0] + 1; k++) {
         synth s; build(&s);
         int known = k < 5;
@@ -503,7 +503,7 @@ int main(void)
     for (size_t i = 0; i < 5; i++) CHECK(m && GetProc(m, names[i]) == fns[i]);
     CHECK(win32_resolve("shlwapi.dll", NULL, 218, 1) == NULL);
     CHECK(win32_resolve("shlwapi.dll", NULL, 2, 1) == NULL);
-    CHECK(win32_resolve("oleaut32.dll", NULL, 4, 1) == NULL);
+    CHECK(win32_resolve("oleaut32.dll", NULL, 3, 1) == NULL);
     CHECK(win32_resolve("", NULL, 2, 1) == NULL);
     CHECK(win32_resolve(NULL, NULL, 2, 1) == NULL);
 
