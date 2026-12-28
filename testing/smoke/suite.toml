@@ -11763,3 +11763,21 @@ timeout_sec = 120
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.peloader-kernel32-time-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/peloader/tests/test_peloader_kernel32_time_contract.py"
+timeout = 180
+timeout_sec = 180
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.archive-scan-gnu-tar-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_archive_scan_gnu_tar_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
