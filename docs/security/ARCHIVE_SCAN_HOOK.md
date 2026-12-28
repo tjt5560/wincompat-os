@@ -1,7 +1,7 @@
 # Archive Scan-Before-Open Hook
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 
-`security/scanner-proto/archive_scan_hook.py` lists `.zip`, `.tar`, `.tar.gz`, and `.tar.xz` archives and extracts one member for opening only after an offline scan. It makes no network requests and sends no telemetry.
+`security/scanner-proto/archive_scan_hook.py` lists `.zip`, `.tar`, `.tar.gz`, `.tar.xz`, `.tar.bz2`, and `.tbz2` archives and extracts one member for opening only after an offline scan. It makes no network requests and sends no telemetry.
 
 ## Listing an archive
 
@@ -16,11 +16,12 @@ The JSON response uses schema `wcos-archive-hook-v1`. Each entry in `entries` ha
 ```sh
 python3 -B security/scanner-proto/archive_scan_hook.py inspect archive.tar.gz
 python3 -B security/scanner-proto/archive_scan_hook.py inspect archive.tar.xz
+python3 -B security/scanner-proto/archive_scan_hook.py inspect archive.tar.bz2
 ```
 
-The `inspect` command and the library function `list_archive_readonly(archive_path)` decompress gzip and xz tar archives in memory and return the same JSON listing as for plain tar archives. The response keeps `format` set to `"tar"`. Only regular files are included in `entries`; directories are checked but omitted. Tar has no compressed size for individual members, so each member's `compressed_size` equals its `size`. Listing is not a malware scan.
+The `inspect` command and the library function `list_archive_readonly(archive_path)` decompress gzip, xz, and bzip2 tar archives in memory and return the same JSON listing as for plain tar archives. The response keeps `format` set to `"tar"`. Only regular files are included in `entries`; directories are checked but omitted. Tar has no compressed size for individual members, so each member's `compressed_size` equals its `size`. Listing is not a malware scan.
 
-Compression is detected from the file contents. Files named `.tar.gz` or `.tgz` must contain gzip data, and files named `.tar.xz` or `.txz` must contain xz data. Other archives passed to `list_archive_readonly()` use the existing `inspect_archive_readonly()` behavior.
+Compression is detected from the file contents. Files named `.tar.gz` or `.tgz` must contain gzip data, and files named `.tar.xz` or `.txz` must contain xz data, and files named `.tar.bz2` or `.tbz2` must contain bzip2 data. Files named `.tar` or `.zip` that contain bzip2 data are also rejected. A mismatch causes both `inspect` and `extract` to fail without returning a listing or a file. Other archives passed to `list_archive_readonly()` use the existing `inspect_archive_readonly()` behavior.
 
 The compressed listing supports POSIX ustar and pax archives, and GNU tar archives with long file names. It also supports concatenated compressed streams and valid xz stream padding. It rejects absolute paths, drive prefixes, `..` components, backslashes, control characters, duplicate names, and files used as parent directories. Symbolic links, hard links, devices, FIFOs, sparse files, and other unsupported member types are rejected. The whole compressed stream is checked, including checksums, and corrupt or truncated data, unexpected trailing data, and compressed data that does not contain a tar archive are rejected. If any check fails, no partial listing is returned: the library raises an error, and `inspect` exits with status `2`, writes nothing to standard output, and describes the error on standard error.
 
@@ -80,9 +81,10 @@ On failure, standard output is empty and standard error describes the problem. T
 ```sh
 python3 -B security/scanner-proto/archive_scan_hook.py extract --staging-root "$STAGING" -- archive.tar.gz docs/readme.txt
 python3 -B security/scanner-proto/archive_scan_hook.py extract --staging-root "$STAGING" -- archive.tar.xz docs/readme.txt
+python3 -B security/scanner-proto/archive_scan_hook.py extract --staging-root "$STAGING" -- archive.tar.bz2 docs/readme.txt
 ```
 
-The `extract` command and `extract_and_scan_member()` extract one regular file from a gzip or xz tar archive. Before creating a staging directory, they validate the entire archive using the same checks and limits as the compressed listing described above. The selected file is taken from that same validated data and written to the isolated staging directory. Directories and missing members cannot be extracted.
+The `extract` command and `extract_and_scan_member()` extract one regular file from a gzip, xz, or bzip2 tar archive. Before creating a staging directory, they validate the entire archive using the same checks and limits as the compressed listing described above. The selected file is taken from that same validated data and written to the isolated staging directory. Directories and missing members cannot be extracted.
 
 The file is returned only after the scanner reports it as clean. If the scan detects a threat, fails, or cannot fully inspect the file, or if the staged file changes during scanning, the staged file and its directory are removed. Exit statuses and optional receipts are the same as for other archives. This extraction support has not been added to the guest image.
 

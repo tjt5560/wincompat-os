@@ -21,6 +21,7 @@ Design invariants:
 from __future__ import annotations
 
 import argparse
+import bz2
 import errno
 import hashlib
 import json
@@ -377,6 +378,7 @@ def _listing_xz_memory(data: bytes, pos: int) -> int:
 
 def _listing_decompress(data: bytes, tick: Callable[[], None]) -> bytearray:
     is_gzip = data[:2] == b"\x1f\x8b"
+    is_bzip2 = data[:3] == b"BZh"
     out = bytearray()
     pos = 0
     compressed = 0
@@ -389,7 +391,7 @@ def _listing_decompress(data: bytes, tick: Callable[[], None]) -> bytearray:
     try:
         while pos < len(data):
             tick()
-            if not is_gzip and pos and data[pos] == 0:
+            if not is_gzip and not is_bzip2 and pos and data[pos] == 0:
                 end = pos
                 while end < len(data) and data[end] == 0:
                     end += 1
@@ -405,6 +407,15 @@ def _listing_decompress(data: bytes, tick: Callable[[], None]) -> bytearray:
                     raise ValueError("gzip: unexpected trailing data")
                 decoder_memory = 32 * 1024
                 dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            elif is_bzip2:
+                if data[pos:pos + 3] != b"BZh":
+                    raise ValueError("bzip2: unexpected trailing data")
+                if len(data) - pos < 4:
+                    raise ValueError("bzip2: truncated header")
+                if not ord("1") <= data[pos + 3] <= ord("9"):
+                    raise ValueError("bzip2: invalid block size")
+                level = data[pos + 3] - ord("0")
+                decoder_memory = level * 400 * 1024 + 256 * 1024
             else:
                 if data[pos:pos + 6] != _LISTING_XZ_MAGIC:
                     raise ValueError("xz: unexpected trailing data")
@@ -417,7 +428,9 @@ def _listing_decompress(data: bytes, tick: Callable[[], None]) -> bytearray:
                 raise ValueError(f"archive exceeds {MAX_ENTRIES} compressed streams")
             if len(out) + decoder_memory > LISTING_MAX_MEMORY:
                 raise ValueError("compressed tar listing exceeds memory limit")
-            if not is_gzip:
+            if is_bzip2:
+                dec = bz2.BZ2Decompressor()
+            elif not is_gzip:
                 dec = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=decoder_memory)
 
             start = pos
@@ -433,7 +446,8 @@ def _listing_decompress(data: bytes, tick: Callable[[], None]) -> bytearray:
                         pos += len(inp)
                 elif dec.needs_input:
                     if pos >= len(data):
-                        raise ValueError("xz: truncated data")
+                        codec = "bzip2" if is_bzip2 else "xz"
+                        raise ValueError(f"{codec}: truncated data")
                     inp = data[pos:pos + _LISTING_CHUNK]
                     pos += len(inp)
 
@@ -441,7 +455,12 @@ def _listing_decompress(data: bytes, tick: Callable[[], None]) -> bytearray:
                     MAX_TOTAL_UNCOMPRESSED - len(out),
                     LISTING_MAX_MEMORY - decoder_memory - len(out),
                 )
-                chunk = dec.decompress(inp, max_length=min(_LISTING_CHUNK, max(0, remaining) + 1))
+                try:
+                    chunk = dec.decompress(inp, max_length=min(_LISTING_CHUNK, max(0, remaining) + 1))
+                except OSError as exc:
+                    if not is_bzip2:
+                        raise
+                    raise ValueError(f"corrupt or truncated bzip2 archive: {exc}") from None
                 if is_gzip:
                     tail = dec.unconsumed_tail
                 if len(out) + len(chunk) > MAX_TOTAL_UNCOMPRESSED:
@@ -688,7 +707,7 @@ def _listing_tar(data: bytearray, tick: Callable[[], None],
 
 
 def list_archive_readonly(archive_path: str | Path) -> dict[str, Any]:
-    """List zip, tar, tar.gz, or tar.xz without extracting; use strict checks for compressed tar."""
+    """List zip, tar, tar.gz, tar.xz, or tar.bz2 without extracting; use strict checks for compressed tar."""
     return _read_archive_listing(archive_path)
 
 
@@ -697,12 +716,16 @@ def _read_archive_listing(archive_path: str | Path,
     _p, fobj = _open_regular_archive(archive_path)
     with fobj:
         magic = fobj.read(6)
-        compressed = magic[:2] == b"\x1f\x8b" or magic == _LISTING_XZ_MAGIC
+        compressed = magic[:2] == b"\x1f\x8b" or magic == _LISTING_XZ_MAGIC or magic[:3] == b"BZh"
         filename = _p.name.lower()
         if filename.endswith((".tar.gz", ".tgz")) and magic[:2] != b"\x1f\x8b":
             raise ValueError("gzip: missing or truncated compressed archive header")
         if filename.endswith((".tar.xz", ".txz")) and magic != _LISTING_XZ_MAGIC:
             raise ValueError("xz: missing or truncated compressed archive header")
+        if filename.endswith((".tar.bz2", ".tbz2")) and magic[:3] != b"BZh":
+            raise ValueError("bzip2: missing or truncated compressed archive header")
+        if magic[:3] == b"BZh" and filename.endswith((".tar", ".zip")):
+            raise ValueError("bzip2: file extension does not match compressed archive contents")
         if compressed:
             deadline = time.monotonic() + LISTING_MAX_SECONDS
 
@@ -1363,7 +1386,7 @@ def main(argv: list[str] | None = None) -> int:
         description="WCOS P7-18 clean-room read-only archive browser & scan-before-open hook.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
-    p_ls = sub.add_parser("inspect", help="Inspect .zip/.tar/.tar.gz/.tar.xz archive read-only with zip-slip/bomb checks.")
+    p_ls = sub.add_parser("inspect", help="Inspect .zip/.tar/.tar.gz/.tar.xz/.tar.bz2/.tbz2 archive read-only with zip-slip/bomb checks.")
     p_ls.add_argument("archive", type=str)
 
     p_ex = sub.add_parser("extract", help="Extract one member and keep it only if the offline scan is clean.")
