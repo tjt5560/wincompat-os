@@ -21,6 +21,7 @@ from pathlib import Path
 
 STATUS_DIR = "run/wcos/security-status"
 STATUS_FILE = STATUS_DIR + "/status.json"
+MONITORING_PRIVATE_DIR = "run/wcos/.wcos-monitoring-status"
 INTERVAL = 60.0
 TIMEOUT = 60.0
 BROKER_TIMEOUT = 5.0
@@ -106,6 +107,21 @@ def prepare_directory(root: Path, gid: int, owner: int) -> Path:
     return directory
 
 
+def clear_monitoring_private(root: Path) -> None:
+    directory = root / MONITORING_PRIVATE_DIR
+    check_path(root, directory)
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return
+    try:
+        for name in os.listdir(fd):
+            os.unlink(name, dir_fd=fd)
+    finally:
+        os.close(fd)
+    directory.rmdir()
+
+
 def cleanup(root: Path) -> None:
     directory = root / STATUS_DIR
     check_path(root, directory)
@@ -121,6 +137,7 @@ def cleanup(root: Path) -> None:
                 os.unlink(name, dir_fd=fd)
     finally:
         os.close(fd)
+    clear_monitoring_private(root)
 
 
 def unavailable(reason: str) -> dict:
@@ -260,6 +277,28 @@ class Publisher:
         self.test_bus_address: str | None = None
         self.broker_timeout = BROKER_TIMEOUT
         self.broker_queried = False
+        self.monitoring_health: str | None = None
+
+    def set_monitoring_health(self, value: str) -> None:
+        """Enable forwarding of one private health record."""
+        try:
+            valid = (
+                isinstance(value, str) and value.startswith("/")
+                and not value.endswith("/")
+                and not any(part in ("", ".", "..") for part in value.split("/")[1:])
+                and not any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in value)
+                and len(os.fsencode(value)) <= 4096
+            )
+        except UnicodeError:
+            valid = False
+        if not valid:
+            raise ValueError("invalid monitoring health path")
+        status = "/" + STATUS_DIR
+        private = "/" + MONITORING_PRIVATE_DIR
+        if (value == status or value.startswith(status + "/")
+                or value == private or value.startswith(private + "/")):
+            raise ValueError("monitoring health path must be outside the published status directory")
+        self.monitoring_health = value
 
     def path(self, absolute: str) -> str:
         if not isinstance(absolute, str) or not absolute.startswith("/") or ".." in Path(absolute).parts:
@@ -294,6 +333,9 @@ class Publisher:
                 self.seen.add(flag)
             if flag in self.seen:
                 cmd.append(flag + "=" + path)
+        if self.monitoring_health is not None:
+            # Forward even when the record is missing so the report is degraded.
+            cmd.append("--monitoring-health=" + self.path(self.monitoring_health))
         cmd.append("--output=" + str(self.root / STATUS_FILE))
         return cmd
 
@@ -357,6 +399,14 @@ class Publisher:
             raise
 
     def _publish(self) -> bool:
+        if self.monitoring_health is None:
+            return self._publish_report()
+        try:
+            return self._publish_report()
+        finally:
+            clear_monitoring_private(self.root)
+
+    def _publish_report(self) -> bool:
         gid = check_accounts(self.root, system=not self.test)
         directory = prepare_directory(self.root, gid, self.owner)
         output = self.root / STATUS_FILE
@@ -367,16 +417,39 @@ class Publisher:
         if broker is None or self.stop.is_set():
             return False
         check_path(self.root, directory)
+        published = output
+        if self.monitoring_health is not None:
+            # Check the optional report before making it visible to the desktop.
+            private_dir = self.root / MONITORING_PRIVATE_DIR
+            private_dir.mkdir(mode=0o700)
+            os.chown(private_dir, self.owner, gid)
+            os.chmod(private_dir, 0o2700)
+            output = private_dir / "status.json"
+            if os.path.lexists(published):
+                # Preserve the status command's checks on the previous report.
+                source = os.open(published, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(source, "rb") as handle:
+                    if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                        raise ValueError("refusing unsafe status file")
+                    previous = handle.read(65537)
+                dest = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(dest, "wb") as handle:
+                    handle.write(previous)
+            cmd = ["--output=" + str(output) if arg == "--output=" + str(published) else arg
+                   for arg in cmd]
         fd, temporary = tempfile.mkstemp(
             prefix=".wcos-security-status-broker-", suffix=".tmp", dir=directory
         )
+        errors = None
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 os.fchmod(handle.fileno(), 0o600)
                 json.dump(broker, handle)
             cmd.append("--broker-status=" + temporary)
+            if self.monitoring_health is not None:
+                errors = tempfile.TemporaryFile()
             proc = subprocess.Popen(
-                cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
                 env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/nonexistent",
                      "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"},
             )
@@ -397,15 +470,72 @@ class Publisher:
                 proc.wait()
         finally:
             try:
-                os.unlink(temporary)
-            except FileNotFoundError:
-                pass
+                if errors is not None:
+                    with errors:
+                        errors.seek(0)
+                        raw = errors.read(65537)
+                        if len(raw) > 65536:
+                            sys.stderr.write("wcos-security-status: security status command reported an error\n")
+                        elif raw:
+                            message = raw.decode("utf-8", errors="replace")
+                            for private in sorted(self.private_monitoring_paths(), key=len, reverse=True):
+                                message = message.replace(private, "<private>")
+                            sys.stderr.write(message)
+            finally:
+                try:
+                    os.unlink(temporary)
+                except FileNotFoundError:
+                    pass
         st = os.lstat(output)
         if (not stat.S_ISREG(st.st_mode) or st.st_size > 65536
                 or stat.S_IMODE(st.st_mode) != 0o640
                 or st.st_uid != self.owner or st.st_gid != gid):
             raise ValueError("published security status has unsafe permissions or size")
+        if self.monitoring_health is not None:
+            self.check_monitoring_privacy(output)
+            check_path(self.root, directory)
+            if os.path.lexists(published) and not stat.S_ISREG(os.lstat(published).st_mode):
+                raise ValueError("refusing unsafe status file")
+            os.replace(output, published)
         return True
+
+    def private_monitoring_paths(self) -> set[str]:
+        assert self.monitoring_health is not None
+        paths = set()
+        for value in (self.monitoring_health, self.path(self.monitoring_health)):
+            paths.add(value)
+            parent = os.path.dirname(value)
+            if parent and parent != "/":
+                paths.add(parent)
+        return paths
+
+    def check_monitoring_privacy(self, output: Path) -> None:
+        fd = os.open(output, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            data = handle.read(65537)
+        try:
+            report = json.loads(data)
+        except (ValueError, UnicodeError, RecursionError):
+            raise ValueError("published security status is invalid") from None
+        if len(data) > 65536 or not isinstance(report, dict):
+            raise ValueError("published security status is invalid")
+        private = self.private_monitoring_paths()
+
+        def contains(value) -> bool:
+            if isinstance(value, str):
+                return any(path in value for path in private)
+            if isinstance(value, list):
+                return any(contains(item) for item in value)
+            if isinstance(value, dict):
+                return any(contains(key) or contains(item) for key, item in value.items())
+            return False
+
+        try:
+            leaked = contains(report)
+        except RecursionError:
+            raise ValueError("published security status is invalid") from None
+        if leaked:
+            raise ValueError("published security status contains a private monitoring path")
 
     def run(self, interval: float, once: bool) -> int:
         def request_stop(signum, frame):
@@ -461,6 +591,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--interval", type=float, default=INTERVAL)
     parser.add_argument("--once", action="store_true", help="publish once and leave the report (testing only)")
     parser.add_argument("--test-bus-address", help="private Unix D-Bus address (testing only)")
+    parser.add_argument("--monitoring-health", metavar="PATH",
+                        help="optional absolute path to a private monitoring health record (disabled by default)")
     args = parser.parse_args(argv)
     try:
         test = args.test_root is not None
@@ -489,6 +621,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         publisher = Publisher(root, test)
         publisher.test_bus_address = args.test_bus_address
+        if args.monitoring_health is not None:
+            publisher.set_monitoring_health(args.monitoring_health)
         return publisher.run(args.interval, args.once)
     except (OSError, ValueError) as exc:
         print(f"wcos-security-status: {exc}", file=sys.stderr)
