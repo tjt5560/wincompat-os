@@ -11502,3 +11502,21 @@ timeout_sec = 120
 tags = ["fast", "shell"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.storage-system-check-compare-integration-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/contracts/test_storage_system_check_compare_integration_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.system-check-storage-summary-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_system_check_storage_summary_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
