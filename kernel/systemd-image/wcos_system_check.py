@@ -2193,6 +2193,188 @@ def _render_firmware_inventory_summary(details: Any) -> list[str]:
     return ["Firmware inventory (informational):", f"  - {description}", ""]
 
 
+_HARDWARE_VALUES = {
+    "address_space_randomization": {"disabled": "warn", "partial": "warn", "full": "pass"},
+    "kernel_pointer_restriction": {"unrestricted": "warn", "restricted": "pass", "hidden": "pass"},
+    "ptrace_restriction": {"classic": "warn", "restricted": "pass", "admin_only": "pass", "no_attach": "pass"},
+    "kernel_lockdown": {"none": "warn", "integrity": "pass", "confidentiality": "pass"},
+    "cpu_vulnerabilities": {"vulnerable": "warn", "mitigated": "pass", "not_affected": "pass"},
+}
+_HARDWARE_CPU_NAMES = frozenset({
+    "gather_data_sampling", "ghostwrite", "indirect_target_selection", "itlb_multihit",
+    "l1tf", "mds", "meltdown", "mmio_stale_data", "old_microcode",
+    "reg_file_data_sampling", "retbleed", "spec_rstack_overflow", "spec_store_bypass",
+    "spectre_v1", "spectre_v2", "spectre_v2_user", "srbds", "tsa",
+    "tsx_async_abort", "vmscape",
+})
+_HARDWARE_REASONS = frozenset({
+    "missing", "unreadable", "invalid", "incomplete", "too_many_entries", "unavailable",
+})
+
+
+def normalize_hardware_diagnostics(data: Any, *, reason: str = "missing") -> dict[str, Any]:
+    """Return only known diagnostic categories; missing or invalid data is unknown."""
+    found: dict[str, list[dict[str, Any]]] = {}
+    if isinstance(data, dict) and data.get("schema") == "wcos.security_hardware_diagnostics.v1":
+        entries = data.get("checks")
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, dict):
+                    key = entry.get("id")
+                    if isinstance(key, str) and key in _HARDWARE_VALUES:
+                        found.setdefault(key, []).append(entry)
+        else:
+            reason = "invalid"
+    elif data is not None:
+        reason = "invalid"
+
+    def unknown_reason(item: dict[str, Any]) -> str:
+        value = item.get("reason")
+        return value if isinstance(value, str) and value in _HARDWARE_REASONS else "invalid"
+
+    checks: list[dict[str, Any]] = []
+    for key, values in _HARDWARE_VALUES.items():
+        matches = found.get(key, [])
+        item: dict[str, Any] = {"id": key, "status": "unknown", "value": "unknown", "reason": reason}
+        if len(matches) > 1:
+            item["reason"] = "invalid"
+        elif matches:
+            source = matches[0]
+            value = source.get("value")
+            status = source.get("status")
+            if isinstance(value, str) and value in values and status == values[value]:
+                item = {"id": key, "status": status, "value": value}
+            elif value == "unknown" and status == "unknown":
+                item["reason"] = unknown_reason(source)
+            else:
+                item["reason"] = "invalid"
+            if key == "cpu_vulnerabilities":
+                vulns = source.get("vulnerabilities", [])
+                unrecognized = source.get("unrecognized_count", 0)
+                cleaned: list[dict[str, Any]] = []
+                invalid = not isinstance(vulns, list) or type(unrecognized) is not int or not 0 <= unrecognized <= 128
+                seen: set[str] = set()
+                if isinstance(vulns, list):
+                    if len(vulns) > len(_HARDWARE_CPU_NAMES):
+                        invalid = True
+                    for entry in vulns[:len(_HARDWARE_CPU_NAMES)]:
+                        name = entry.get("name") if isinstance(entry, dict) else None
+                        if not isinstance(name, str) or name not in _HARDWARE_CPU_NAMES or name in seen:
+                            invalid = True
+                            continue
+                        seen.add(name)
+                        state = entry.get("state")
+                        if isinstance(state, str) and state in ("not_affected", "mitigated", "vulnerable"):
+                            cleaned.append({"name": name, "state": state})
+                        else:
+                            cleaned.append({"name": name, "state": "unknown", "reason": unknown_reason(entry)})
+                if "vulnerabilities" in source or "unrecognized_count" in source:
+                    item["vulnerabilities"] = sorted(cleaned, key=lambda e: e["name"])
+                    item["unrecognized_count"] = unrecognized if type(unrecognized) is int and 0 <= unrecognized <= 128 else 0
+                states = {entry["state"] for entry in cleaned}
+                if item["status"] != "unknown":
+                    inconsistent = invalid
+                    if item["status"] == "pass":
+                        inconsistent = inconsistent or not cleaned or bool(item.get("unrecognized_count")) or bool(
+                            states & {"unknown", "vulnerable"}
+                        )
+                        if item["value"] == "not_affected" and "mitigated" in states:
+                            inconsistent = True
+                    elif item["value"] == "vulnerable" and "vulnerable" not in states:
+                        inconsistent = True
+                    if inconsistent:
+                        item.update(status="unknown", value="unknown", reason="invalid")
+        checks.append(item)
+    counts = {status: sum(1 for check in checks if check["status"] == status)
+              for status in ("pass", "warn", "unknown")}
+    status = "warn" if counts["warn"] else "unknown" if counts["unknown"] else "pass"
+    return {
+        "schema": "wcos.security_hardware_diagnostics.v1",
+        "status": status,
+        "checks": checks,
+        "counts": counts,
+    }
+
+
+_HARDWARE_READER = """
+import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("wcos_hardware_security", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+check = getattr(module, "check_hardware_diagnostics", None)
+print(json.dumps(check(sys.argv[2] if len(sys.argv) > 2 else None) if callable(check) else None))
+"""
+
+
+def _collect_hardware_diagnostics(
+    security_hook: Path | None,
+    sysfs_root: Path,
+    proc_root: Path,
+    hardware_root: Path | None,
+) -> dict[str, Any]:
+    hook = security_hook
+    if hook is None:
+        for candidate in (
+            REPO_ROOT / "security" / "scanner-proto" / "security_system_check.py",
+            Path("/usr/libexec/wcos/security_system_check.py"),
+        ):
+            if candidate.is_file() and not candidate.is_symlink():
+                hook = candidate
+                break
+    if hook is None:
+        return normalize_hardware_diagnostics(None, reason="unavailable")
+
+    root = hardware_root
+    if root is None:
+        sysfs, proc = Path(sysfs_root), Path(proc_root)
+        if sysfs == Path("/sys") and proc == Path("/proc"):
+            root = None
+        elif sysfs.name == "sys" and proc.name == "proc" and sysfs.parent == proc.parent:
+            root = sysfs.parent
+        else:
+            # Never substitute live host data for an unmatched offline fixture.
+            return normalize_hardware_diagnostics(None, reason="unavailable")
+
+    command = [sys.executable, "-B", "-c", _HARDWARE_READER, str(Path(hook).absolute())]
+    if root is not None:
+        command.append(str(Path(root).absolute()))
+    try:
+        proc_result = subprocess.run(
+            command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            check=False, timeout=10,
+        )
+        if proc_result.returncode != 0:
+            return normalize_hardware_diagnostics(None, reason="unavailable")
+        data = _strict_json_loads(proc_result.stdout)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return normalize_hardware_diagnostics(None, reason="unavailable")
+    except (ValueError, RecursionError):
+        return normalize_hardware_diagnostics(None, reason="invalid")
+    if data is None:
+        return normalize_hardware_diagnostics(None, reason="unavailable")
+    return normalize_hardware_diagnostics(data)
+
+
+def _render_hardware_diagnostics(data: Any) -> list[str]:
+    hardware = normalize_hardware_diagnostics(data)
+    lines = [f"Hardware Security Diagnostics: {hardware['status'].upper()}"]
+    for check in hardware["checks"]:
+        line = f"  - [{check['status'].upper()}] {check['id']}: {check['value']}"
+        if "reason" in check:
+            line += f" ({check['reason']})"
+        lines.append(line)
+        for entry in check.get("vulnerabilities", []):
+            line = f"    - {entry['name']}: {entry['state']}"
+            if "reason" in entry:
+                line += f" ({entry['reason']})"
+            lines.append(line)
+        if check.get("unrecognized_count"):
+            lines.append(f"    - unrecognized entries: {check['unrecognized_count']}")
+    return lines
+
+
 def render_summary_text(report: dict[str, Any], *, bundle_dir_display: str) -> str:
     lines = [
         "WCOS System Check Summary",
@@ -2222,6 +2404,9 @@ def render_summary_text(report: dict[str, Any], *, bundle_dir_display: str) -> s
     if firmware_lines:
         lines.append("")
         lines.extend(firmware_lines[:-1])
+    if "hardware_diagnostics" in report:
+        lines.append("")
+        lines.extend(_render_hardware_diagnostics(report["hardware_diagnostics"]))
     hints = report.get("remediation_hints")
     if isinstance(hints, list) and hints:
         lines.append("")
@@ -2263,7 +2448,18 @@ def run_system_check(
     ab_driver_extension: Path | None = None,
     ab_driver_sha256: str | None = None,
     ab_new_kernel_abi_sha256: str | None = None,
+    hardware_diagnostics: bool = False,
+    hardware_root: Path | None = None,
 ) -> dict[str, Any]:
+    if not isinstance(hardware_diagnostics, bool):
+        raise SystemCheckError("hardware_diagnostics must be a boolean")
+    if hardware_root is not None:
+        if not hardware_diagnostics:
+            raise SystemCheckError("--hardware-root requires --hardware-diagnostics")
+        hardware_root = Path(hardware_root)
+        _assert_no_traversal_or_symlink(hardware_root, "hardware_root")
+        if not hardware_root.is_dir():
+            raise SystemCheckError("hardware_root must be an existing directory")
     _assert_no_traversal_or_symlink(sysfs_root, "sysfs_root", allow_virtual=True)
     _assert_no_traversal_or_symlink(proc_root, "proc_root", allow_virtual=True)
     _assert_no_traversal_or_symlink(dev_root, "dev_root", allow_virtual=True)
@@ -2470,7 +2666,15 @@ def run_system_check(
         },
     }
 
+    if hardware_diagnostics:
+        raw_report["hardware_diagnostics"] = _collect_hardware_diagnostics(
+            security_hook, sysfs_root, proc_root, hardware_root
+        )
     scrubbed_report = scrub_obj(raw_report, extra_tokens=extra_tokens)
+    if hardware_diagnostics:
+        scrubbed_report["hardware_diagnostics"] = normalize_hardware_diagnostics(
+            scrubbed_report.get("hardware_diagnostics")
+        )
     report_json = json.dumps(scrubbed_report, indent=2, sort_keys=True, allow_nan=False) + "\n"
     summary_txt = scrub_text(
         render_summary_text(scrubbed_report, bundle_dir_display=bundle_dir_display),
@@ -2522,6 +2726,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ab-driver-extension", type=Path, default=None, help="Candidate NVIDIA driver extension for the proposed update.")
     p.add_argument("--ab-driver-sha256", default=None, help="Expected SHA-256 of the candidate driver manifest or image.")
     p.add_argument("--ab-new-kernel-abi-sha256", default=None, help="Expected ABI SHA-256 of the proposed kernel.")
+    p.add_argument("--hardware-diagnostics", action="store_true",
+                   help="Add optional read-only kernel and CPU security diagnostics.")
+    p.add_argument("--hardware-root", type=Path, default=None,
+                   help="Read hardware diagnostics from an offline root containing proc/ and sys/.")
     p.add_argument("--json", action="store_true", help="Print full machine-readable JSON to stdout.")
     p.add_argument("--quiet", action="store_true", help="Suppress human-readable stdout summary.")
     return p
@@ -2533,7 +2741,7 @@ def main(argv: list[str] | None = None) -> int:
     path_flags = {
         "--out-dir", "--usb-mount", "--desktop-dir", "--tmp-dir",
         "--sysfs-root", "--proc-root", "--dev-root", "--firmware-root",
-        "--dmesg-file", "--compat-hook", "--security-hook",
+        "--dmesg-file", "--compat-hook", "--security-hook", "--hardware-root",
         "--esp-dir", "--ab-active-extension", "--ab-driver-extension",
     }
     for idx, tok in enumerate(raw_argv):
@@ -2570,6 +2778,8 @@ def main(argv: list[str] | None = None) -> int:
             ab_driver_extension=args.ab_driver_extension,
             ab_driver_sha256=args.ab_driver_sha256,
             ab_new_kernel_abi_sha256=args.ab_new_kernel_abi_sha256,
+            hardware_diagnostics=args.hardware_diagnostics,
+            hardware_root=args.hardware_root,
         )
     except (SystemCheckError, ValueError, OSError) as exc:
         safe_err = scrub_text(str(exc), extra_tokens=_runtime_pii_tokens())

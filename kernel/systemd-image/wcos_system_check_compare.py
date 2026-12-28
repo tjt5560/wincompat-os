@@ -891,6 +891,39 @@ def compare(before, after):
         },
         "pii_scrubbed": True,
     }
+    if "hardware_diagnostics" in a or "hardware_diagnostics" in b:
+        before_hw = SC.normalize_hardware_diagnostics(a.get("hardware_diagnostics"))
+        after_hw = SC.normalize_hardware_diagnostics(b.get("hardware_diagnostics"))
+        compared = {}
+        for x, y in zip(before_hw["checks"], after_hw["checks"]):
+            if x["status"] == "unknown" or y["status"] == "unknown":
+                change = "unknown"
+            elif x == y:
+                change = "unchanged"
+            elif x["status"] == "pass" and y["status"] == "warn":
+                change = "regressed"
+            elif x["status"] == "warn" and y["status"] == "pass":
+                change = "improved"
+            else:
+                change = "changed"
+            compared[x["id"]] = {"change": change, "before": x, "after": y}
+        changes = {entry["change"] for entry in compared.values()}
+        if "regressed" in changes:
+            change = "regressed"
+        elif "unknown" in changes:
+            change = "unknown"
+        elif changes == {"unchanged"}:
+            change = "unchanged"
+        elif changes <= {"unchanged", "improved"}:
+            change = "improved"
+        else:
+            change = "changed"
+        result["hardware_diagnostics"] = {
+            "change": change,
+            "before_status": before_hw["status"],
+            "after_status": after_hw["status"],
+            "checks": compared,
+        }
     return _scrub_result(result, scrubber)
 
 
@@ -1104,6 +1137,35 @@ def render_text(result, scrubber):
         )
     if len(other_pci["devices"]) > 20:
         lines.append(f"    - {len(other_pci['devices']) - 20} more PCI groups; use JSON output to see all")
+
+    if "hardware_diagnostics" in result:
+        hardware = result["hardware_diagnostics"]
+        lines.append(
+            f"Hardware security diagnostics: {safe(hardware['change'])} "
+            f"({safe(hardware['before_status'])} -> {safe(hardware['after_status'])})"
+        )
+        for name, entry in hardware["checks"].items():
+            def describe_hardware(item):
+                text = f"{item['status']} ({item['value']})"
+                if "reason" in item:
+                    text += f" [{item['reason']}]"
+                return safe(text)
+            lines.append(
+                f"  - {safe(name)}: {safe(entry['change'])} "
+                f"({describe_hardware(entry['before'])} -> {describe_hardware(entry['after'])})"
+            )
+            x = {v["name"]: v for v in entry["before"].get("vulnerabilities", [])}
+            y = {v["name"]: v for v in entry["after"].get("vulnerabilities", [])}
+            for cpu in sorted(set(x) | set(y)):
+                if x.get(cpu) != y.get(cpu):
+                    lines.append(
+                        f"    - {safe(cpu)}: {safe(x.get(cpu, {}).get('state', 'unknown'))}"
+                        f" -> {safe(y.get(cpu, {}).get('state', 'unknown'))}"
+                    )
+            xc = entry["before"].get("unrecognized_count", 0)
+            yc = entry["after"].get("unrecognized_count", 0)
+            if xc != yc:
+                lines.append(f"    - unrecognized entries: {safe(xc)} -> {safe(yc)}")
 
     cleaned = []
     for line in lines:
