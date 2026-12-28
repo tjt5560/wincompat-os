@@ -644,7 +644,7 @@ fn parse_input_device_drivers(val: &Value) -> Option<Vec<PeripheralDriver>> {
     parse_class_drivers(val, "input_devices", "input")
 }
 
-fn parse_class_drivers(val: &Value, section: &str, prefix: &str) -> Option<Vec<PeripheralDriver>> {
+fn peripheral_devices<'a>(val: &'a Value, section: &str) -> Option<&'a [Value]> {
     let peripherals = nested(val, &["details", "peripherals"])?;
     let data = obj_get(peripherals, section)?;
     if let Some(status) = obj_get(peripherals, "status") {
@@ -688,6 +688,11 @@ fn parse_class_drivers(val: &Value, section: &str, prefix: &str) -> Option<Vec<P
     if cards.len() > 512 {
         return None;
     }
+    Some(cards)
+}
+
+fn parse_class_drivers(val: &Value, section: &str, prefix: &str) -> Option<Vec<PeripheralDriver>> {
+    let cards = peripheral_devices(val, section)?;
     let mut seen = std::collections::BTreeSet::new();
     let mut result = Vec::new();
     for item in cards {
@@ -729,7 +734,68 @@ fn parse_class_drivers(val: &Value, section: &str, prefix: &str) -> Option<Vec<P
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayConnector {
+    pub connector: String,
+    pub status: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+fn valid_display_connector(name: &str) -> bool {
+    if name.len() > 128 {
+        return false;
+    }
+    let parts: Vec<&str> = name.split('-').collect();
+    if parts.len() < 3 {
+        return false;
+    }
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let (Some(first), Some(last)) = (parts.first(), parts.last()) else {
+        return false;
+    };
+    let Some(card) = first.strip_prefix("card") else {
+        return false;
+    };
+    digits(card)
+        && digits(last)
+        && parts
+            .iter()
+            .skip(1)
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+fn parse_display_connectors(val: &Value) -> Option<Vec<DisplayConnector>> {
+    let devices = peripheral_devices(val, "display_connectors")?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut result = Vec::new();
+    for item in devices {
+        let connector = obj_get(item, "connector").and_then(val_str)?;
+        if !valid_display_connector(connector) || !seen.insert(connector) {
+            return None;
+        }
+        let status = match obj_get(item, "status") {
+            None | Some(Value::Null) => None,
+            Some(Value::Str(s)) if s == "connected" || s == "disconnected" => Some(s.clone()),
+            Some(Value::Str(s)) if s == "unknown" => None,
+            _ => return None,
+        };
+        let enabled = match obj_get(item, "enabled") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(b)) => Some(*b),
+            _ => return None,
+        };
+        result.push(DisplayConnector {
+            connector: connector.to_string(),
+            status,
+            enabled,
+        });
+    }
+    Some(result)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckSummary {
+    pub display_connectors: Option<Vec<DisplayConnector>>,
+    pub bluetooth_drivers: Option<Vec<PeripheralDriver>>,
     pub webcam_drivers: Option<Vec<PeripheralDriver>>,
     pub input_device_drivers: Option<Vec<PeripheralDriver>>,
     pub audio_card_drivers: Option<Vec<AudioCardDriver>>,
@@ -1312,6 +1378,8 @@ fn adapt_launcher_report(
         audio_card_drivers: parse_audio_card_drivers(val),
         webcam_drivers: parse_webcam_drivers(val),
         input_device_drivers: parse_input_device_drivers(val),
+        display_connectors: parse_display_connectors(val),
+        bluetooth_drivers: parse_class_drivers(val, "bluetooth", "hci"),
         driver_readiness,
         overall,
         pii_scrubbed: true,
@@ -1434,6 +1502,8 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         audio_card_drivers: parse_audio_card_drivers(&val),
         webcam_drivers: parse_webcam_drivers(&val),
         input_device_drivers: parse_input_device_drivers(&val),
+        display_connectors: parse_display_connectors(&val),
+        bluetooth_drivers: parse_class_drivers(&val, "bluetooth", "hci"),
         driver_readiness,
         overall,
         pii_scrubbed,

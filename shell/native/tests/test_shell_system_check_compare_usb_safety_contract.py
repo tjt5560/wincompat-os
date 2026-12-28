@@ -266,6 +266,8 @@ class SystemCheckCompareUsbSafetyContractTest(unittest.TestCase):
             item["details"]["peripherals"] = {"audio": {"present": True, "card_count": 0, "cards": []}}
             item["details"]["peripherals"]["webcams"] = {"status": "none_detected", "informational": True, "devices": []}
             item["details"]["peripherals"]["input_devices"] = {"status": "none_detected", "informational": True, "devices": []}
+            item["details"]["peripherals"]["display_connectors"] = {"status": "none_detected", "informational": True, "devices": []}
+            item["details"]["peripherals"]["bluetooth"] = {"status": "none_detected", "informational": True, "devices": []}
         changed = [
             "USB vendor 1234, product 5678, interface 1.0: saved driver_a, current driver_b — Changed",
             "USB vendor 1234, product 5678, interface 1.2: saved No driver, current new_driver — Changed",

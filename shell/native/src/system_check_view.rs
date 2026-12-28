@@ -549,6 +549,7 @@ enum DeviceKind {
     Audio,
     Webcam,
     Input,
+    Bluetooth,
 }
 
 fn audio_comparison_rows(
@@ -629,6 +630,177 @@ fn input_device_comparison_rows(
     )
 }
 
+fn display_connector_text(
+    connector: &crate::system_check::DisplayConnector,
+) -> std::borrow::Cow<'static, str> {
+    use std::borrow::Cow;
+    let status = match connector.status.as_deref() {
+        Some("connected") => "Connected",
+        Some("disconnected") => "Disconnected",
+        _ => "Unknown",
+    };
+    match (connector.status.is_some(), connector.enabled) {
+        (false, None) => Cow::Borrowed("Unknown"),
+        (_, Some(true)) => Cow::Owned(format!("{status}, enabled")),
+        (_, Some(false)) => Cow::Owned(format!("{status}, disabled")),
+        (true, None) => Cow::Owned(format!("{status}, enabled state unknown")),
+    }
+}
+
+fn display_sort_key(name: &str) -> Vec<(bool, usize, String)> {
+    let mut result = Vec::new();
+    let mut chunk = String::new();
+    let mut numeric = false;
+    let mut flush = |chunk: &mut String, numeric: bool| {
+        if chunk.is_empty() {
+            return;
+        }
+        if numeric {
+            let trimmed = chunk.trim_start_matches('0').to_string();
+            result.push((false, trimmed.len(), trimmed));
+        } else {
+            result.push((true, 0, chunk.clone()));
+        }
+        chunk.clear();
+    };
+    for c in name.chars() {
+        let digit = c.is_ascii_digit();
+        if digit != numeric {
+            flush(&mut chunk, numeric);
+            numeric = digit;
+        }
+        chunk.push(c);
+    }
+    flush(&mut chunk, numeric);
+    result
+}
+
+fn display_comparison_rows(
+    saved: &SystemCheckSummary,
+    current: &SystemCheckSummary,
+) -> Vec<ComparisonRow> {
+    use std::borrow::Cow;
+    use std::collections::{BTreeMap, BTreeSet};
+    let collect = |summary: &'_ SystemCheckSummary| -> BTreeMap<String, crate::system_check::DisplayConnector> {
+        summary
+            .display_connectors
+            .iter()
+            .flatten()
+            .map(|c| (c.connector.clone(), c.clone()))
+            .collect()
+    };
+    let left = collect(saved);
+    let right = collect(current);
+    let saved_known = saved.display_connectors.is_some();
+    let current_known = current.display_connectors.is_some();
+    let mut names: Vec<&String> = left
+        .keys()
+        .chain(right.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    names.sort_by(|a, b| {
+        display_sort_key(a)
+            .cmp(&display_sort_key(b))
+            .then_with(|| a.cmp(b))
+    });
+    if names.is_empty() {
+        let value = |known| {
+            Cow::Borrowed(if known {
+                "No display connectors detected"
+            } else {
+                "Unknown"
+            })
+        };
+        return vec![ComparisonRow {
+            label: "Display connectors".to_string(),
+            saved: value(saved_known),
+            current: value(current_known),
+            change: if saved_known && current_known {
+                "Unchanged"
+            } else {
+                "Unknown"
+            },
+            usb_interface: true,
+        }];
+    }
+    let side = |known: bool, connector: Option<&crate::system_check::DisplayConnector>| {
+        if !known {
+            Cow::Borrowed("Unknown")
+        } else {
+            connector
+                .map(display_connector_text)
+                .unwrap_or(Cow::Borrowed("Not present"))
+        }
+    };
+    names
+        .into_iter()
+        .map(|name| {
+            let a = left.get(name);
+            let b = right.get(name);
+            let change = if !saved_known || !current_known {
+                "Unknown"
+            } else {
+                match (a, b) {
+                    (Some(x), Some(y)) => {
+                        let status_changed = matches!(
+                            (&x.status, &y.status),
+                            (Some(before), Some(after)) if before != after
+                        );
+                        let enabled_changed = matches!(
+                            (x.enabled, y.enabled),
+                            (Some(before), Some(after)) if before != after
+                        );
+                        if status_changed || enabled_changed {
+                            "Changed"
+                        } else if [x, y]
+                            .iter()
+                            .any(|c| c.status.is_none() || c.enabled.is_none())
+                        {
+                            "Unknown"
+                        } else {
+                            "Unchanged"
+                        }
+                    }
+                    _ => "Changed",
+                }
+            };
+            ComparisonRow {
+                label: format!("Display {name}"),
+                saved: side(saved_known, a),
+                current: side(current_known, b),
+                change,
+                usb_interface: true,
+            }
+        })
+        .collect()
+}
+
+fn bluetooth_comparison_rows(
+    saved: &SystemCheckSummary,
+    current: &SystemCheckSummary,
+) -> Vec<ComparisonRow> {
+    let convert = |summary: &SystemCheckSummary| {
+        summary.bluetooth_drivers.as_ref().map(|devices| {
+            devices
+                .iter()
+                .map(|device| crate::system_check::UsbInterfaceDriver {
+                    vendor: format!("{:02}{}", device.video.len(), device.video),
+                    product: device.video.clone(),
+                    interface: String::new(),
+                    interface_class: String::new(),
+                    driver: device.driver.clone(),
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    device_comparison_rows(
+        convert(saved).as_deref(),
+        convert(current).as_deref(),
+        DeviceKind::Bluetooth,
+    )
+}
+
 fn device_comparison_rows(
     saved: Option<&[crate::system_check::UsbInterfaceDriver]>,
     current: Option<&[crate::system_check::UsbInterfaceDriver]>,
@@ -657,6 +829,10 @@ fn device_comparison_rows(
             DeviceKind::Audio => ("Audio card drivers", "No audio cards"),
             DeviceKind::Webcam => ("Webcam drivers", "No webcams detected"),
             DeviceKind::Input => ("Input device drivers", "No input devices detected"),
+            DeviceKind::Bluetooth => (
+                "Bluetooth adapter drivers",
+                "No Bluetooth adapters detected",
+            ),
         };
         let value = |known| Cow::Borrowed(if known { empty } else { "Unknown" });
         push(
@@ -681,6 +857,7 @@ fn device_comparison_rows(
             DeviceKind::Audio => format!("Audio card {product}"),
             DeviceKind::Webcam => format!("Webcam {product}"),
             DeviceKind::Input => format!("Input device {product}"),
+            DeviceKind::Bluetooth => format!("Bluetooth {product}"),
         };
         let ambiguous = keys.iter().any(|other| {
             *other != *key && other.0 == *vendor && other.1 == *product && other.2 == *interface
@@ -804,6 +981,8 @@ fn compare_summaries(
     checks.extend(audio_comparison_rows(saved, current));
     checks.extend(webcam_comparison_rows(saved, current));
     checks.extend(input_device_comparison_rows(saved, current));
+    checks.extend(display_comparison_rows(saved, current));
+    checks.extend(bluetooth_comparison_rows(saved, current));
     SystemCheckComparison {
         overall: comparison_row(
             "Overall status".to_string(),

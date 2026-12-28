@@ -235,6 +235,12 @@ class SystemCheckCompareWebcamSafetyContractTest(unittest.TestCase):
         report["details"]["peripherals"]["input_devices"] = {
             "status": "none_detected", "informational": True, "devices": [],
         }
+        report["details"]["peripherals"]["display_connectors"] = {
+            "status": "none_detected", "informational": True, "devices": [],
+        }
+        report["details"]["peripherals"]["bluetooth"] = {
+            "status": "none_detected", "informational": True, "devices": [],
+        }
         if devices is not None:
             report["details"]["peripherals"]["webcams"] = {
                 "status": "detected" if devices else "none_detected",
