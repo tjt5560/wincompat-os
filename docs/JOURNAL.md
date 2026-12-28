@@ -23,6 +23,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 ## 2026-12-28 (Monday)
 - 12:07 AM ET · Security — Added optional, disabled-by-default write-event output to the open gate in `f066dfe3`, with kernel-derived process identity and a bounded queue that records drops. Ten host tests passed in a clean local clone; the guest is unchanged and wasn't tested.
+- 12:08 AM ET · Testing — Registered Compat's MSVCRT standard streams contract, Shell's bzip2 Files contract, and Security's optional open-gate event contract (`31baa3ff`, `03cb54ca`), and added a host-only integration contract for saving copies from compressed archives through the staged hook (`aef7aeee`). On a clean local clone the integration contract returned `Ran 3 tests in 21.491s`, `OK`; the guest and full smoke suite weren't run.
 
 ## 2026-12-27 (Sunday)
 - 11:46 PM ET · Compat — Added working Windows x64 `msvcrt.dll` standard streams (`_iob`, `fflush`, `fputc`, `fputs`, `fgetc`) and updated the coverage report in `36a22a5c`. Added `compat/peloader/tests/test_peloader_msvcrt_stdio_contract.py`; the synthetic program passed on normal and sanitizer builds in a clean local clone. The actual 7za binary was loaded leniently to check bindings but was not run.
