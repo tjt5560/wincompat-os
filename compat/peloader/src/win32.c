@@ -6994,6 +6994,7 @@ typedef struct {
     uint16_t *pattern;
     char exact[NAME_MAX + 1];
     int has_exact, exact_done;
+    int is_stream;
 } wcos_find;
 static wcos_find g_finds[WCOS_MAX_FINDS];
 
@@ -7287,7 +7288,7 @@ static WINAPI BOOL k32_FindNextFileW(HANDLE h, wcos_find_data *out)
 {
     TH_GUARD;
     wcos_find *f = find_lookup(h);
-    if (!f) return 0;
+    if (!f || f->is_stream) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
     if (!out) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
     return find_next_entry(f, out);
 }
@@ -7297,6 +7298,10 @@ static WINAPI BOOL k32_FindClose(HANDLE h)
     TH_GUARD;
     wcos_find *f = find_lookup(h);
     if (!f) return 0;
+    if (f->is_stream) {
+        find_free(f);
+        return 1;
+    }
     int rc = closedir(f->dir);
     int e = errno;
     f->dir = NULL;
@@ -9551,6 +9556,380 @@ static WINAPI BOOL k32_FreeLibrary(HANDLE hLibModule)
     return 0;
 }
 
+/* --------------------------------------------------------------------------
+ * KERNEL32 filesystem, stream, drive, and DeviceIoControl batch
+ * -------------------------------------------------------------------------- */
+
+#define WCOS_MOVEFILE_REPLACE_EXISTING     0x00000001u
+#define WCOS_MOVEFILE_COPY_ALLOWED         0x00000002u
+#define WCOS_MOVEFILE_DELAY_UNTIL_REBOOT   0x00000004u
+#define WCOS_MOVEFILE_WRITE_THROUGH        0x00000008u
+#define WCOS_MOVEFILE_SUPPORTED_MASK       (WCOS_MOVEFILE_REPLACE_EXISTING | WCOS_MOVEFILE_COPY_ALLOWED | WCOS_MOVEFILE_WRITE_THROUGH)
+#define WCOS_PROGRESS_CONTINUE             0u
+#define WCOS_PROGRESS_CANCEL               1u
+#define WCOS_PROGRESS_STOP                 2u
+#define WCOS_CALLBACK_CHUNK_FINISHED       0u
+#define WCOS_CALLBACK_STREAM_SWITCH        1u
+#define WCOS_ERROR_REQUEST_ABORTED         1235u
+#define WCOS_ERROR_HANDLE_EOF              38u
+#define WCOS_ERROR_MORE_DATA               234u
+#define WCOS_ERROR_NOT_A_REPARSE_POINT     4390u
+#define WCOS_FSCTL_GET_REPARSE_POINT       0x000900A8u
+#define WCOS_FSCTL_SET_SPARSE              0x000900C4u
+#define WCOS_FSCTL_QUERY_ALLOCATED_RANGES  0x000940CFu
+
+typedef DWORD (WINAPI *wcos_progress_routine)(
+    int64_t total_size, int64_t total_transferred,
+    int64_t stream_size, int64_t stream_transferred,
+    DWORD stream_number, DWORD callback_reason,
+    HANDLE src_file, HANDLE dst_file, void *data);
+
+typedef struct {
+    int64_t stream_size;
+    uint16_t stream_name[296];
+} wcos_find_stream_data;
+
+_Static_assert(sizeof(wcos_find_stream_data) == 600, "WIN32_FIND_STREAM_DATA size");
+_Static_assert(offsetof(wcos_find_stream_data, stream_name) == 8, "WIN32_FIND_STREAM_DATA name offset");
+
+typedef struct {
+    int64_t file_offset;
+    int64_t length;
+} wcos_allocated_range;
+
+_Static_assert(sizeof(wcos_allocated_range) == 16, "FILE_ALLOCATED_RANGE_BUFFER size");
+
+static int fs_copy_across_replace(const char *from, const char *to, const struct stat *st, int replace)
+{
+    if (!replace) return fs_copy_across(from, to, st);
+    if (S_ISLNK(st->st_mode)) {
+        char target[PATH_MAX];
+        ssize_t n = readlink(from, target, sizeof target - 1);
+        if (n < 0) return -1;
+        if ((size_t)n == sizeof target - 1) { errno = ENAMETOOLONG; return -1; }
+        target[n] = 0;
+        char temp[PATH_MAX];
+        const char *slash = strrchr(to, '/');
+        int len = slash ? snprintf(temp, sizeof temp, "%.*s.wcos-mvlnk-%d", (int)(slash - to + 1), to, (int)getpid())
+                        : snprintf(temp, sizeof temp, ".wcos-mvlnk-%d", (int)getpid());
+        if (len < 0 || (size_t)len >= sizeof temp) { errno = ENAMETOOLONG; return -1; }
+        unlink(temp);
+        if (symlink(target, temp) != 0) return -1;
+        if (rename(temp, to) != 0) {
+            int e = errno;
+            unlink(temp);
+            errno = e;
+            return -1;
+        }
+        if (unlink(from) != 0) return -1;
+        return 0;
+    }
+    if (!S_ISREG(st->st_mode)) {
+        errno = S_ISDIR(st->st_mode) ? EXDEV : EINVAL;
+        return -1;
+    }
+    int in = open(from, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (in < 0) return -1;
+    struct stat opened;
+    if (fstat(in, &opened) != 0 || opened.st_dev != st->st_dev || opened.st_ino != st->st_ino) {
+        close(in);
+        errno = EIO;
+        return -1;
+    }
+    char temp[PATH_MAX];
+    const char *slash = strrchr(to, '/');
+    int n = slash ? snprintf(temp, sizeof temp, "%.*s.wcos-move-XXXXXX", (int)(slash - to + 1), to)
+                  : snprintf(temp, sizeof temp, ".wcos-move-XXXXXX");
+    if (n < 0 || (size_t)n >= sizeof temp) {
+        close(in);
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    int out = mkstemp(temp);
+    if (out < 0) {
+        int e = errno;
+        close(in);
+        errno = e;
+        return -1;
+    }
+    int e = 0;
+    char buf[16384];
+    for (;;) {
+        ssize_t got = read(in, buf, sizeof buf);
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) { e = errno; break; }
+        if (got == 0) break;
+        ssize_t done = 0;
+        while (done < got) {
+            ssize_t wrote = write(out, buf + done, (size_t)(got - done));
+            if (wrote < 0 && errno == EINTR) continue;
+            if (wrote <= 0) { e = wrote < 0 ? errno : EIO; break; }
+            done += wrote;
+        }
+        if (e) break;
+    }
+    if (!e && fchmod(out, opened.st_mode & 0777) != 0) e = errno;
+    if (!e) {
+        struct timespec times[2] = {opened.st_atim, opened.st_mtim};
+        if (futimens(out, times) != 0) e = errno;
+    }
+    if (close(out) != 0 && !e) e = errno;
+    close(in);
+    if (!e && rename(temp, to) != 0) e = errno;
+    if (e) {
+        unlink(temp);
+        errno = e;
+        return -1;
+    }
+    if (unlink(from) != 0) return -1;
+    return 0;
+}
+
+static WINAPI BOOL k32_MoveFileWithProgressW(const uint16_t *existing, const uint16_t *replacement,
+                                             void *progress_routine, void *data, DWORD flags)
+{
+    TH_GUARD;
+    if (flags & ~WCOS_MOVEFILE_SUPPORTED_MASK) {
+        g_last_error = ERROR_NOT_SUPPORTED;
+        return 0;
+    }
+    char from[PATH_MAX], to[PATH_MAX];
+    struct stat st;
+    if (!wcos_path_to_utf8(existing, from, sizeof from) ||
+        !wcos_path_to_utf8(replacement, to, sizeof to)) return 0;
+    if (lstat(from, &st) != 0) return fs_fail(errno, from);
+    if (!fs_share_delete(&st)) return 0;
+
+    int replace = (flags & WCOS_MOVEFILE_REPLACE_EXISTING) != 0;
+    int copy_ok = (flags & WCOS_MOVEFILE_COPY_ALLOWED) != 0;
+    struct stat dst;
+    int dst_exists = (lstat(to, &dst) == 0);
+    if (dst_exists) {
+        if (!replace) {
+            g_last_error = 183; /* ERROR_ALREADY_EXISTS */
+            return 0;
+        }
+        if (S_ISDIR(dst.st_mode)) {
+            g_last_error = 5; /* ERROR_ACCESS_DENIED */
+            return 0;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            g_last_error = 183; /* ERROR_ALREADY_EXISTS */
+            return 0;
+        }
+        if (!fs_share_delete(&dst)) return 0;
+        if (st.st_dev == dst.st_dev && st.st_ino == dst.st_ino) return 1;
+    }
+
+    wcos_progress_routine cb = (wcos_progress_routine)progress_routine;
+    int64_t fsz = S_ISREG(st.st_mode) ? (int64_t)st.st_size : 0;
+    if (cb) {
+        DWORD act = cb(fsz, 0, fsz, 0, 1u, WCOS_CALLBACK_STREAM_SWITCH,
+                       WIN32_INVALID_HANDLE, WIN32_INVALID_HANDLE, data);
+        if (act == WCOS_PROGRESS_CANCEL || act == WCOS_PROGRESS_STOP) {
+            g_last_error = WCOS_ERROR_REQUEST_ABORTED;
+            return 0;
+        }
+    }
+
+    int rc = replace ? rename(from, to) : fs_rename_new(from, to);
+    if (rc != 0) {
+        int e = errno;
+        if (e == EXDEV && copy_ok && !S_ISDIR(st.st_mode)) {
+            if (fs_copy_across_replace(from, to, &st, replace) == 0) {
+                rc = 0;
+            } else {
+                e = errno;
+            }
+        }
+        if (rc != 0) {
+            if (e == ENOENT) {
+                struct stat chk;
+                if (lstat(to, &chk) != 0 && errno == ENOENT) return fs_fail(e, to);
+            }
+            return fs_fail(e, from);
+        }
+    }
+
+    if (flags & WCOS_MOVEFILE_WRITE_THROUGH) {
+        int fd = open(to, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd >= 0) {
+            (void)fsync(fd);
+            close(fd);
+        }
+    }
+    if (cb) {
+        (void)cb(fsz, fsz, fsz, fsz, 1u, WCOS_CALLBACK_CHUNK_FINISHED,
+                 WIN32_INVALID_HANDLE, WIN32_INVALID_HANDLE, data);
+    }
+    return 1;
+}
+
+static WINAPI BOOL k32_CreateHardLinkW(const uint16_t *new_link, const uint16_t *existing,
+                                       void *security_attributes)
+{
+    TH_GUARD;
+    (void)security_attributes;
+    char dst[PATH_MAX], src[PATH_MAX];
+    struct stat st;
+    if (!wcos_path_to_utf8(new_link, dst, sizeof dst) ||
+        !wcos_path_to_utf8(existing, src, sizeof src)) return 0;
+    if (lstat(src, &st) != 0) return fs_fail(errno, src);
+    if (S_ISDIR(st.st_mode)) {
+        g_last_error = 5; /* ERROR_ACCESS_DENIED */
+        return 0;
+    }
+    if (link(src, dst) == 0) return 1;
+    int e = errno;
+    if (e == EEXIST) {
+        g_last_error = 183; /* ERROR_ALREADY_EXISTS */
+        return 0;
+    }
+    return fs_fail(e, dst);
+}
+
+static WINAPI HANDLE k32_FindFirstStreamW(const uint16_t *filename, DWORD info_level,
+                                          void *find_stream_data, DWORD flags)
+{
+    TH_GUARD;
+    if (info_level != 0 || flags != 0 || !find_stream_data) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return WIN32_INVALID_HANDLE;
+    }
+    char path[PATH_MAX];
+    struct stat st;
+    if (!wcos_path_to_utf8(filename, path, sizeof path)) return WIN32_INVALID_HANDLE;
+    if (lstat(path, &st) != 0) {
+        fs_fail(errno, path);
+        return WIN32_INVALID_HANDLE;
+    }
+    /* Directories have no default unnamed ::$DATA stream and POSIX has no NTFS ADS. */
+    if (S_ISDIR(st.st_mode)) {
+        g_last_error = WCOS_ERROR_HANDLE_EOF;
+        return WIN32_INVALID_HANDLE;
+    }
+    wcos_find *slot = NULL;
+    for (size_t i = 0; i < WCOS_MAX_FINDS; i++) {
+        if (!g_finds[i].id) { slot = &g_finds[i]; break; }
+    }
+    if (!slot) {
+        g_last_error = 4; /* ERROR_TOO_MANY_OPEN_FILES */
+        return WIN32_INVALID_HANDLE;
+    }
+    if (!wcos_register_cleanup()) {
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return WIN32_INVALID_HANDLE;
+    }
+    wcos_find_stream_data *out = (wcos_find_stream_data *)find_stream_data;
+    memset(out, 0, sizeof *out);
+    out->stream_size = S_ISREG(st.st_mode) ? (int64_t)st.st_size : 0;
+    static const uint16_t k_default_stream[] = {':', ':', '$', 'D', 'A', 'T', 'A', 0};
+    memcpy(out->stream_name, k_default_stream, sizeof k_default_stream);
+
+    memset(slot, 0, sizeof *slot);
+    slot->is_stream = 1;
+    g_object_serial += 4;
+    slot->id = g_object_serial;
+    return (HANDLE)slot->id;
+}
+
+static WINAPI BOOL k32_FindNextStreamW(HANDLE h, void *find_stream_data)
+{
+    TH_GUARD;
+    wcos_find *f = find_lookup(h);
+    if (!f || !f->is_stream) {
+        g_last_error = ERROR_INVALID_HANDLE;
+        return 0;
+    }
+    if (!find_stream_data) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    /* No additional alternate data streams on POSIX filesystems. */
+    g_last_error = WCOS_ERROR_HANDLE_EOF;
+    return 0;
+}
+
+static WINAPI DWORD k32_GetLogicalDriveStringsW(DWORD buffer_length, uint16_t *buffer)
+{
+    TH_GUARD;
+    /* Expose a single logical drive root "C:\  " (4 chars + final NUL = 5). */
+    static const uint16_t k_drives[] = {'C', ':', '\\', 0, 0};
+    const DWORD chars_no_final_nul = 4u;
+    const DWORD needed = 5u;
+    if (buffer_length < needed) return needed;
+    if (!buffer) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    memcpy(buffer, k_drives, sizeof k_drives);
+    return chars_no_final_nul;
+}
+
+static WINAPI BOOL k32_DeviceIoControl(HANDLE device, DWORD io_control_code,
+                                       void *in_buf, DWORD in_size,
+                                       void *out_buf, DWORD out_size,
+                                       DWORD *bytes_returned, void *overlapped)
+{
+    TH_GUARD;
+    if (bytes_returned) *bytes_returned = 0;
+    if (!bytes_returned && !overlapped) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    if ((in_size > 0 && !in_buf) || (out_size > 0 && !out_buf)) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    wcos_object *o = wcos_find_object(device);
+    if (!o || o->kind != WCOS_OBJ_FILE || o->fd < 0) {
+        g_last_error = ERROR_INVALID_HANDLE;
+        return 0;
+    }
+    switch (io_control_code) {
+    case WCOS_FSCTL_SET_SPARSE:
+        if (!o->writable) {
+            g_last_error = 5; /* ERROR_ACCESS_DENIED */
+            return 0;
+        }
+        return 1;
+    case WCOS_FSCTL_GET_REPARSE_POINT:
+        g_last_error = WCOS_ERROR_NOT_A_REPARSE_POINT;
+        return 0;
+    case WCOS_FSCTL_QUERY_ALLOCATED_RANGES: {
+        if (in_size < sizeof(wcos_allocated_range) || !in_buf) {
+            g_last_error = ERROR_INVALID_PARAMETER;
+            return 0;
+        }
+        wcos_allocated_range req;
+        memcpy(&req, in_buf, sizeof req);
+        if (req.file_offset < 0 || req.length < 0) {
+            g_last_error = ERROR_INVALID_PARAMETER;
+            return 0;
+        }
+        struct stat st;
+        if (fstat(o->fd, &st) != 0) return fs_fail(errno, NULL);
+        int64_t fsz = S_ISREG(st.st_mode) ? (int64_t)st.st_size : 0;
+        if (req.length == 0 || req.file_offset >= fsz) {
+            return 1;
+        }
+        int64_t avail = fsz - req.file_offset;
+        int64_t rlen = req.length < avail ? req.length : avail;
+        if (out_size < sizeof(wcos_allocated_range)) {
+            g_last_error = WCOS_ERROR_MORE_DATA;
+            return 0;
+        }
+        wcos_allocated_range res = {req.file_offset, rlen};
+        memcpy(out_buf, &res, sizeof res);
+        if (bytes_returned) *bytes_returned = (DWORD)sizeof res;
+        return 1;
+    }
+    default:
+        g_last_error = 1; /* ERROR_INVALID_FUNCTION */
+        return 0;
+    }
+}
+
 static const export_entry exports[] = {
     {"kernel32.dll", "GetStdHandle", (void *)k32_GetStdHandle},
     {"kernel32.dll", "WriteFile", (void *)k32_WriteFile},
@@ -9923,6 +10302,12 @@ static const export_entry exports[] = {
     {"kernel32.dll", "GetProcessAffinityMask", (void *)k32_GetProcessAffinityMask},
     {"kernel32.dll", "SetProcessAffinityMask", (void *)k32_SetProcessAffinityMask},
     {"kernel32.dll", "SetThreadAffinityMask", (void *)k32_SetThreadAffinityMask},
+    {"kernel32.dll", "MoveFileWithProgressW", (void *)k32_MoveFileWithProgressW},
+    {"kernel32.dll", "CreateHardLinkW", (void *)k32_CreateHardLinkW},
+    {"kernel32.dll", "FindFirstStreamW", (void *)k32_FindFirstStreamW},
+    {"kernel32.dll", "FindNextStreamW", (void *)k32_FindNextStreamW},
+    {"kernel32.dll", "GetLogicalDriveStringsW", (void *)k32_GetLogicalDriveStringsW},
+    {"kernel32.dll", "DeviceIoControl", (void *)k32_DeviceIoControl},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

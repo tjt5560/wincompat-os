@@ -9,7 +9,7 @@ make -C compat/peloader && python3 compat/peloader/tools/corpus_coverage.py --wr
 ```
 
 This is a static report of what each binary asks of the platform. "implemented" counts imports
-that the 371-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
+that the 377-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.
 The apps themselves are verified by the Wine guest checks (`kernel/boot/guest/wcos-wine-tests.sh`
 and `docs/compat/COMPATIBILITY_STATUS.md`).
 The ten `wininet.dll` shims are fail-closed: every call returns failure with error 12163 (disconnected).
@@ -47,21 +47,23 @@ The seven additional `msvcrt.dll` startup and file-descriptor exports (`__initen
 The six `kernel32.dll` console, code page and version functions (`SetConsoleMode`, `GetConsoleScreenBufferInfo`, `SetConsoleCtrlHandler`, `GetOEMCP`, `SetFileApisToOEM`, `GetVersion`) are working implementations. Console functions use the host terminal, the code page is UTF-8 (65001), and `GetVersion` reports the compatibility version 10.0.19043.
 The six `kernel32.dll` module, process time, large page, and message functions (`GetLargePageMinimum`, `GetProcessTimes`, `GetModuleFileNameW`, `FormatMessageW`, `LoadLibraryW`, `FreeLibrary`) are working implementations. `GetLargePageMinimum` returns 0 because `VirtualAlloc` does not allocate large pages, `GetProcessTimes` reads host process CPU usage, `GetModuleFileNameW` reports the executable or built-in DLL path, `FormatMessageW` formats system or template messages (supporting `LocalFree`-managed allocation), and `LoadLibraryW`/`FreeLibrary` resolve built-in shim modules and fail closed on unknown DLLs.
 
+The final six `kernel32.dll` imports for `7za.exe` (`MoveFileWithProgressW`, `CreateHardLinkW`, `FindFirstStreamW`, `FindNextStreamW`, `GetLogicalDriveStringsW`, `DeviceIoControl`) are clean-room implementations: `MoveFileWithProgressW` supports replace, cross-volume copy, write-through, and progress callbacks while rejecting `MOVEFILE_DELAY_UNTIL_REBOOT`; `CreateHardLinkW` creates POSIX hard links for non-directory files; `FindFirstStreamW`/`FindNextStreamW` report the default `::$DATA` stream on regular files and `ERROR_HANDLE_EOF` on directories or subsequent calls (closed via `FindClose`); `GetLogicalDriveStringsW` exposes `C:\`; and `DeviceIoControl` handles `FSCTL_SET_SPARSE`, `FSCTL_GET_REPARSE_POINT`, and `FSCTL_QUERY_ALLOCATED_RANGES` on open file handles while failing closed on unsupported IOCTLs.
+
 ## Summary
 
 - Entries parsed: 25/25 (skipped: 0, parse errors: 0)
-- Total ordinary imports: 15176 (1475 resolved by M0 shim); total delay imports: 231
+- Total ordinary imports: 15176 (1495 resolved by M0 shim); total delay imports: 231
 - Delay imports with a matching M0 shim: 231/231 (static match; the loader binds delay imports at load time for x86-64 images and rejects unresolved ones unless --lenient is used)
 - Unique imported DLLs: 113
-- Unique imported Win32 APIs: 10721 (374 resolved by M0 shim)
+- Unique imported Win32 APIs: 10721 (380 resolved by M0 shim)
 
 ## Per-binary import and directory summary
 
 | id | app | file | fmt | imports impl/total | delay | exports | tls cb | errors |
 |---|---|---|---|---|---|---|---|---|
-| `7zip-7zr-26.06` | 7-Zip standalone console, 7z format only (7zr.exe, x86) | 7zr.exe | PE32 | 118/139 (84.9%) | 0 | 0 | - | none |
+| `7zip-7zr-26.06` | 7-Zip standalone console, 7z format only (7zr.exe, x86) | 7zr.exe | PE32 | 122/139 (87.8%) | 0 | 0 | - | none |
 | `7zip-x64-installer-26.06` | 7-Zip 64-bit installer (7z2606-x64.exe) and the installed 7z.exe | 7z2606-x64.exe | PE32+ | 40/76 (52.6%) | 0 | 0 | - | none |
-| `7zip-7za-x64-26.06` | 7-Zip standalone console (7za.exe, x64) from 7z2606-extra.7z | 7za.exe | PE32+ | 129/145 (89.0%) | 0 | 0 | - | none |
+| `7zip-7za-x64-26.06` | 7-Zip standalone console (7za.exe, x64) from 7z2606-extra.7z | 7za.exe | PE32+ | 135/145 (93.1%) | 0 | 0 | - | none |
 | `putty-0.85` | PuTTY SSH/Telnet client (putty.exe, x64) | putty.exe | PE32+ | 59/348 (17.0%) | 0 | 0 | 0 | none |
 | `plink-0.85` | PuTTY command-line connection tool (plink.exe, x64) | plink.exe | PE32+ | 50/153 (32.7%) | 0 | 0 | - | none |
 | `curl-8.24.0_1` | curl for Windows (curl.exe, x64, mingw build) | curl.exe | PE32+ | 41/278 (14.7%) | 0 | 0 | - | none |
@@ -70,15 +72,15 @@ The six `kernel32.dll` module, process time, large page, and message functions (
 | `jq-1.8.2` | jq JSON processor (jq-windows-amd64.exe) | jq.exe | PE32+ | 35/214 (16.4%) | 0 | 0 | 3 | none |
 | `ripgrep-16.0.0` | ripgrep (rg.exe, x64 MSVC build) | rg.exe | PE32+ | 53/131 (40.5%) | 1 | 0 | 0 | none |
 | `psftp-0.85` | PuTTY SFTP client (psftp.exe, x64) | psftp.exe | PE32+ | 52/157 (33.1%) | 0 | 0 | - | none |
-| `sumatrapdf-3.6.1-x64` | SumatraPDF portable PDF reader (SumatraPDF.exe, x64) | SumatraPDF.exe | PE32+ | 107/595 (18.0%) | 139 | 0 | 0 | none |
+| `sumatrapdf-3.6.1-x64` | SumatraPDF portable PDF reader (SumatraPDF.exe, x64) | SumatraPDF.exe | PE32+ | 109/595 (18.3%) | 139 | 0 | 0 | none |
 | `age-1.4.0-x64` | age file encryption tool (age.exe, x64, Go) | age.exe | PE32+ | 19/48 (39.6%) | 0 | 0 | - | none |
-| `windirstat-2.9.3-x64` | WinDirStat portable (WinDirStat.exe, x64) | WinDirStat.exe | PE32+ | 131/578 (22.7%) | 24 | 0 | 2 | none |
+| `windirstat-2.9.3-x64` | WinDirStat portable (WinDirStat.exe, x64) | WinDirStat.exe | PE32+ | 133/578 (23.0%) | 24 | 0 | 2 | none |
 | `syncthing-2.2.0-x64` | Syncthing (syncthing.exe, x64, Go) | syncthing.exe | PE32+ | 43/139 (30.9%) | 0 | 9 | 2 | none |
-| `notepadpp-x64-8.9.9.1` | Notepad++ portable, x64 (whole folder) | notepad++.exe | PE32+ | 108/633 (17.1%) | 0 | 0 | 0 | none |
-| `notepadpp-x86-8.9.9.1` | Notepad++ portable, 32-bit (whole folder) | notepad++.exe | PE32 | 108/627 (17.2%) | 0 | 0 | 0 | none |
-| `winscp-portable-6.7.2` | WinSCP portable, 32-bit (whole folder) | WinSCP.exe | PE32 | 104/887 (11.7%) | 67 | 647 | 0 | none |
+| `notepadpp-x64-8.9.9.1` | Notepad++ portable, x64 (whole folder) | notepad++.exe | PE32+ | 109/633 (17.2%) | 0 | 0 | 0 | none |
+| `notepadpp-x86-8.9.9.1` | Notepad++ portable, 32-bit (whole folder) | notepad++.exe | PE32 | 109/627 (17.4%) | 0 | 0 | 0 | none |
+| `winscp-portable-6.7.2` | WinSCP portable, 32-bit (whole folder) | WinSCP.exe | PE32 | 106/887 (12.0%) | 67 | 647 | 0 | none |
 | `keepassxc-portable-2.7.12` | KeePassXC portable, 64-bit (whole folder) | KeePassXC-2.7.12-Win64/KeePassXC.exe | PE32+ | 4/3913 (0.1%) | 0 | 46 | 0 | none |
-| `peazip-portable-11.5.0` | PeaZip portable, 64-bit (whole folder, LCL) | peazip_portable-11.5.0.WIN64/peazip.exe | PE32+ | 75/522 (14.4%) | 0 | 0 | 1 | none |
+| `peazip-portable-11.5.0` | PeaZip portable, 64-bit (whole folder, LCL) | peazip_portable-11.5.0.WIN64/peazip.exe | PE32+ | 77/522 (14.8%) | 0 | 0 | 1 | none |
 | `cpython-3.13.17-x64` | CPython 3.13 embeddable, 64-bit (whole folder, C/ctypes/SQLite/OpenSSL) | python.exe | PE32+ | 10/44 (22.7%) | 0 | 0 | - | none |
 | `sqlitebrowser-3.13.1-x86` | DB Browser for SQLite portable, 32-bit (whole folder, Qt5) | DB Browser for SQLite.exe | PE32 | 18/3257 (0.6%) | 0 | 0 | 0 | none |
 | `qview-7.1-x64` | qView portable image viewer, 64-bit (whole folder, Qt 6.8) | qView/qView.exe | PE32+ | 14/1675 (0.8%) | 0 | 0 | 0 | none |
