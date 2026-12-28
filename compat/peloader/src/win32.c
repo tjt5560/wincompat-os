@@ -16,6 +16,8 @@
 #include <sys/mman.h>
 #include <sys/types.h>
 #include <termios.h>
+#include <poll.h>
+#include <sys/ioctl.h>
 #include <limits.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -1118,6 +1120,8 @@ static void fs_restore_cwd(void);
 static void find_release_all(void);
 static void ms_drop(ms_shared *m);
 static void ms_release_all(void);
+static void con_release_all(void);
+static void cc_stop(void);
 static void wcos_release_objects(void)
 {
     th_lock();
@@ -1136,6 +1140,7 @@ static void wcos_release_objects(void)
     crt_stdio_reset();
     crt_runtime_release();
     find_release_all();
+    con_release_all();
     fs_restore_cwd();
     th_unlock();
 }
@@ -1265,6 +1270,68 @@ static int wcos_console_fd(HANDLE h, struct termios *t)
     return fd;
 }
 
+typedef struct con_saved {
+    struct con_saved *next;
+    int fd;
+    struct stat id;
+    struct termios original;
+    int wrap_disabled;
+    int cursor_unresponsive;
+} con_saved;
+
+static con_saved *con_saved_list;
+static struct {
+    int set;
+    struct stat id;
+    DWORD extra;
+} con_mode[3];
+static int con_file_oem;
+
+static int con_same(const struct stat *a, const struct stat *b)
+{
+    return a->st_dev == b->st_dev && a->st_rdev == b->st_rdev && a->st_ino == b->st_ino;
+}
+
+static con_saved *con_find(int fd)
+{
+    struct stat st;
+    if (fstat(fd, &st) != 0) return NULL;
+    for (con_saved *c = con_saved_list; c; c = c->next)
+        if (con_same(&c->id, &st)) return c;
+    return NULL;
+}
+
+static con_saved *con_save(int fd, const struct termios *t)
+{
+    con_saved *c = con_find(fd);
+    if (c) return c;
+    if (!wcos_register_cleanup()) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; return NULL; }
+    c = calloc(1, sizeof *c);
+    if (!c) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; return NULL; }
+    if (fstat(fd, &c->id) != 0) {
+        g_last_error = wcos_errno(errno);
+        free(c);
+        return NULL;
+    }
+    c->fd = fcntl(fd, F_DUPFD_CLOEXEC, 10);
+    if (c->fd < 0) {
+        g_last_error = wcos_errno(errno);
+        free(c);
+        return NULL;
+    }
+    c->original = *t;
+    c->next = con_saved_list;
+    con_saved_list = c;
+    return c;
+}
+
+static DWORD con_extra(int fd)
+{
+    struct stat st;
+    if (fd < 0 || fd > 2 || !con_mode[fd].set || fstat(fd, &st) != 0) return 0;
+    return con_same(&con_mode[fd].id, &st) ? con_mode[fd].extra : 0;
+}
+
 static WINAPI BOOL k32_GetConsoleMode(HANDLE h, DWORD *mode)
 {
     TH_GUARD;
@@ -1277,9 +1344,12 @@ static WINAPI BOOL k32_GetConsoleMode(HANDLE h, DWORD *mode)
         if (t.c_lflag & ISIG) m |= 0x0001;   /* ENABLE_PROCESSED_INPUT */
         if (t.c_lflag & ICANON) m |= 0x0002; /* ENABLE_LINE_INPUT */
         if (t.c_lflag & ECHO) m |= 0x0004;   /* ENABLE_ECHO_INPUT */
+        m |= con_extra(fd) & 0x0200u;
     } else {
         if (t.c_oflag & OPOST) m |= 0x0001;  /* ENABLE_PROCESSED_OUTPUT */
-        m |= 0x0002;                         /* ENABLE_WRAP_AT_EOL_OUTPUT */
+        DWORD extra = con_extra(fd);
+        if (!(extra & 0x80000000u)) m |= 0x0002; /* ENABLE_WRAP_AT_EOL_OUTPUT */
+        m |= extra & 0x000cu;
     }
     *mode = m;
     return 1;
@@ -8429,6 +8499,7 @@ static void *th_entry(void *arg)
 
 static void th_shutdown(void)
 {
+    cc_stop();
     if (th_threads) {
         th_stopping = 1;
         th_notify();
@@ -8609,6 +8680,390 @@ static WINAPI void unimplemented(void)
 }
 
 typedef struct { const char *dll, *name; void *fn; } export_entry;
+typedef BOOL (WINAPI *cc_handler)(DWORD);
+#define CC_MAX_HANDLERS 32
+static cc_handler cc_handlers[CC_MAX_HANDLERS];
+static unsigned cc_count;
+static int cc_ignore, cc_installed, cc_started;
+static int cc_pipe[2] = {-1, -1};
+static volatile sig_atomic_t cc_signal_fd = -1;
+static const int cc_signals[3] = {SIGINT, SIGQUIT, SIGHUP};
+static struct sigaction cc_previous[3];
+
+static void cc_on_signal(int sig)
+{
+    int saved = errno;
+    int fd = cc_signal_fd;
+    if (fd >= 0) {
+        unsigned char event = sig == SIGINT ? 0 : sig == SIGQUIT ? 1 : 2;
+        ssize_t n = write(fd, &event, 1);
+        (void)n;
+    }
+    errno = saved;
+}
+
+static void cc_restore_signals(void)
+{
+    if (!cc_installed) return;
+    for (unsigned i = 0; i < 3; i++) {
+        struct sigaction current;
+        if (sigaction(cc_signals[i], NULL, &current) == 0 &&
+            !(current.sa_flags & SA_SIGINFO) && current.sa_handler == cc_on_signal)
+            sigaction(cc_signals[i], &cc_previous[i], NULL);
+    }
+    cc_installed = 0;
+}
+
+static void cc_stop(void)
+{
+    cc_restore_signals();
+    cc_signal_fd = -1;
+    if (cc_pipe[1] >= 0) {
+        unsigned char stop = 0xff;
+        ssize_t n = write(cc_pipe[1], &stop, 1);
+        (void)n;
+    }
+}
+
+static void con_release_all(void)
+{
+    cc_restore_signals();
+    cc_signal_fd = -1;
+    for (unsigned i = 0; i < 2; i++) {
+        if (cc_pipe[i] >= 0) close(cc_pipe[i]);
+        cc_pipe[i] = -1;
+    }
+    cc_count = 0;
+    cc_ignore = cc_started = 0;
+    memset(cc_handlers, 0, sizeof cc_handlers);
+    while (con_saved_list) {
+        con_saved *c = con_saved_list;
+        con_saved_list = c->next;
+        while (tcsetattr(c->fd, TCSANOW, &c->original) < 0 && errno == EINTR) {}
+        if (c->wrap_disabled) {
+            static const char enable[] = "\033[?7h";
+            (void)wcos_write_fd(c->fd, enable, sizeof enable - 1);
+        }
+        close(c->fd);
+        free(c);
+    }
+    memset(con_mode, 0, sizeof con_mode);
+    con_file_oem = 0;
+}
+
+static WINAPI BOOL k32_SetConsoleMode(HANDLE h, DWORD mode)
+{
+    TH_GUARD;
+    struct termios t;
+    int fd = wcos_console_fd(h, &t);
+    if (fd < 0) return 0;
+    DWORD allowed = fd == 0 ? 0x0207u : 0x000fu;
+    if (mode & ~allowed) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+    if (fd == 0 && (mode & 0x0004u) && !(mode & 0x0002u)) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    con_saved *c = con_save(fd, &t);
+    if (!c) return 0;
+    DWORD extra = 0;
+    if (fd == 0) {
+        if (mode & 1u) t.c_lflag |= ISIG; else t.c_lflag &= ~(tcflag_t)ISIG;
+        if (mode & 2u) {
+            t.c_lflag |= ICANON;
+            t.c_cc[VMIN] = c->original.c_cc[VMIN];
+            t.c_cc[VTIME] = c->original.c_cc[VTIME];
+        } else {
+            t.c_lflag &= ~(tcflag_t)ICANON;
+            t.c_cc[VMIN] = 1;
+            t.c_cc[VTIME] = 0;
+        }
+        if (mode & 4u) t.c_lflag |= ECHO; else t.c_lflag &= ~(tcflag_t)ECHO;
+        extra = mode & 0x0200u;
+    } else {
+        if (mode & 1u) t.c_oflag |= OPOST; else t.c_oflag &= ~(tcflag_t)OPOST;
+        if (mode & 8u) t.c_oflag &= ~(tcflag_t)ONLCR;
+        else if (con_extra(fd) & 8u)
+            t.c_oflag = (t.c_oflag & ~(tcflag_t)ONLCR) | (c->original.c_oflag & ONLCR);
+        extra = mode & 0x000cu;
+        if (!(mode & 2u)) extra |= 0x80000000u;
+    }
+    int rc;
+    do { rc = tcsetattr(fd, TCSANOW, &t); } while (rc < 0 && errno == EINTR);
+    if (rc < 0) { g_last_error = wcos_errno(errno); return 0; }
+    if (fd != 0) {
+        int disable = !(mode & 2u);
+        if (disable || c->wrap_disabled) {
+            const char *seq = disable ? "\033[?7l" : "\033[?7h";
+            if (wcos_write_fd(fd, seq, 5) != 5) {
+                g_last_error = ERROR_WRITE_FAULT;
+                return 0;
+            }
+            c->wrap_disabled = disable;
+        }
+    }
+    con_mode[fd].set = 1;
+    con_mode[fd].id = c->id;
+    con_mode[fd].extra = extra;
+    return 1;
+}
+
+typedef struct {
+    int16_t size_x, size_y;
+    int16_t cursor_x, cursor_y;
+    uint16_t attributes;
+    int16_t left, top, right, bottom;
+    int16_t max_x, max_y;
+} k32_console_screen_info;
+_Static_assert(sizeof(k32_console_screen_info) == 22, "CONSOLE_SCREEN_BUFFER_INFO layout");
+
+/* Ask the terminal for its cursor position without consuming input that is
+ * already waiting. Terminals that do not answer leave the cursor at 0,0. */
+static void con_cursor(int fd, k32_console_screen_info *info)
+{
+    con_saved *saved = con_find(fd);
+    if (saved && saved->cursor_unresponsive) return;
+    char name[128];
+    if (ttyname_r(fd, name, sizeof name) != 0) return;
+    int tfd = open(name, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    if (tfd < 0) return;
+    struct pollfd p = {tfd, POLLIN, 0};
+    struct termios old, raw;
+    if (poll(&p, 1, 0) != 0 || tcgetattr(tfd, &old) != 0) {
+        close(tfd);
+        return;
+    }
+    raw = old;
+    raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO);
+    raw.c_cc[VMIN] = 0;
+    raw.c_cc[VTIME] = 0;
+    if (tcsetattr(tfd, TCSANOW, &raw) != 0) {
+        close(tfd);
+        return;
+    }
+    static const char query[] = "\033[6n";
+    int got = 0, row = 0, col = 0, state = 0;
+    if (wcos_write_fd(tfd, query, sizeof query - 1) == (ssize_t)(sizeof query - 1)) {
+        uint64_t end = th_now() + UINT64_C(100000000);
+        while (state >= 0 && !got) {
+            uint64_t now = th_now();
+            if (now >= end) break;
+            int ms = (int)((end - now + 999999u) / 1000000u);
+            p.revents = 0;
+            int rc = poll(&p, 1, ms);
+            if (rc < 0 && errno == EINTR) continue;
+            if (rc <= 0) break;
+            unsigned char ch;
+            ssize_t n = read(tfd, &ch, 1);
+            if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (n <= 0) break;
+            if (state == 0) state = ch == 033 ? 1 : -1;
+            else if (state == 1) state = ch == '[' ? 2 : -1;
+            else if (ch >= '0' && ch <= '9') {
+                int *v = state == 2 ? &row : &col;
+                if (*v > 32767) state = -1;
+                else *v = *v * 10 + (ch - '0');
+            } else if (ch == ';' && state == 2) state = 3;
+            else if (ch == 'R' && state == 3) got = row > 0 && col > 0;
+            else state = -1;
+        }
+    }
+    while (tcsetattr(tfd, TCSANOW, &old) < 0 && errno == EINTR) {}
+    close(tfd);
+    if (got) {
+        row--; col--;
+        if (row > info->bottom) row = info->bottom;
+        if (col > info->right) col = info->right;
+        info->cursor_x = (int16_t)col;
+        info->cursor_y = (int16_t)row;
+    } else {
+        saved = con_save(fd, &old);
+        if (saved) saved->cursor_unresponsive = 1;
+    }
+}
+
+static WINAPI BOOL k32_GetConsoleScreenBufferInfo(HANDLE h, k32_console_screen_info *info)
+{
+    TH_GUARD;
+    struct termios t;
+    int fd = wcos_console_fd(h, &t);
+    if (fd < 0) return 0;
+    if (fd == 0) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+    if (!info) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+    struct winsize ws;
+    memset(&ws, 0, sizeof ws);
+    if (ioctl(fd, TIOCGWINSZ, &ws) != 0) {
+        g_last_error = wcos_errno(errno);
+        return 0;
+    }
+    int cols = ws.ws_col ? ws.ws_col : 80;
+    int rows = ws.ws_row ? ws.ws_row : 24;
+    if (cols > 32767) cols = 32767;
+    if (rows > 32767) rows = 32767;
+    k32_console_screen_info out;
+    memset(&out, 0, sizeof out);
+    out.size_x = out.max_x = (int16_t)cols;
+    out.size_y = out.max_y = (int16_t)rows;
+    out.right = (int16_t)(cols - 1);
+    out.bottom = (int16_t)(rows - 1);
+    out.attributes = 7; /* light gray on black */
+    DWORD previous = g_last_error;
+    con_cursor(fd, &out);
+    g_last_error = previous;
+    *info = out;
+    return 1;
+}
+
+static WINAPI unsigned cc_dispatch(void *arg)
+{
+    (void)arg;
+    sigset_t set;
+    sigemptyset(&set);
+    for (unsigned i = 0; i < 3; i++) sigaddset(&set, cc_signals[i]);
+    pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+    for (;;) {
+        th_lock();
+        th_checkpoint();
+        int fd = cc_pipe[0];
+        th_unlock();
+        struct pollfd p = {fd, POLLIN, 0};
+        int rc = poll(&p, 1, 100);
+        if (rc < 0 && errno != EINTR) return 1;
+        th_lock();
+        th_checkpoint();
+        unsigned char event;
+        ssize_t n = read(cc_pipe[0], &event, 1);
+        if (n != 1 || event == 0xff) {
+            th_unlock();
+            continue;
+        }
+        if (event == 0 && cc_ignore) {
+            th_unlock();
+            continue;
+        }
+        cc_handler snapshot[CC_MAX_HANDLERS];
+        unsigned count = cc_count;
+        memcpy(snapshot, cc_handlers, sizeof snapshot);
+        th_unlock();
+        BOOL handled = 0;
+        for (unsigned i = count; i > 0 && !handled; i--) {
+            cc_handler fn = snapshot[i - 1];
+            int present = 0;
+            th_lock();
+            th_checkpoint();
+            for (unsigned j = 0; j < cc_count; j++)
+                if (cc_handlers[j] == fn) present = 1;
+            th_unlock();
+            if (present) handled = fn((DWORD)event);
+        }
+        /* Windows terminates after a close event even when a handler returns. */
+        if (!handled || event == 2) k32_ExitProcess(0xC000013Au);
+    }
+}
+
+static int cc_start(void)
+{
+    if (cc_started) return 1;
+    if (!wcos_register_cleanup()) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
+    int fds[2];
+    if (pipe2(fds, O_NONBLOCK | O_CLOEXEC) != 0) {
+        g_last_error = wcos_errno(errno);
+        return 0;
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        if (fds[i] < 10) {
+            int high = fcntl(fds[i], F_DUPFD_CLOEXEC, 10);
+            if (high < 0) {
+                g_last_error = wcos_errno(errno);
+                close(fds[0]); close(fds[1]);
+                return 0;
+            }
+            close(fds[i]);
+            fds[i] = high;
+        }
+    }
+    cc_pipe[0] = fds[0];
+    cc_pipe[1] = fds[1];
+    uintptr_t h = crt_beginthreadex(NULL, 0, cc_dispatch, NULL, 0, NULL);
+    if (!h) {
+        close(cc_pipe[0]); close(cc_pipe[1]);
+        cc_pipe[0] = cc_pipe[1] = -1;
+        return 0;
+    }
+    wcos_close_object((HANDLE)h);
+    cc_started = 1;
+    cc_signal_fd = cc_pipe[1];
+    return 1;
+}
+
+static int cc_install(void)
+{
+    if (cc_installed) return 1;
+    if (!cc_start()) return 0;
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = cc_on_signal;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_RESTART;
+    for (unsigned i = 0; i < 3; i++) {
+        if (sigaction(cc_signals[i], &action, &cc_previous[i]) != 0) {
+            int saved = errno;
+            while (i > 0) {
+                i--;
+                sigaction(cc_signals[i], &cc_previous[i], NULL);
+            }
+            g_last_error = wcos_errno(saved);
+            return 0;
+        }
+    }
+    cc_installed = 1;
+    return 1;
+}
+
+static WINAPI BOOL k32_SetConsoleCtrlHandler(cc_handler handler, BOOL add)
+{
+    TH_GUARD;
+    DWORD previous = g_last_error;
+    if (!handler) {
+        if (add && !cc_install()) return 0;
+        cc_ignore = add != 0;
+    } else if (add) {
+        if (cc_count == CC_MAX_HANDLERS) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
+        if (!cc_install()) return 0;
+        cc_handlers[cc_count++] = handler;
+    } else {
+        unsigned i = cc_count;
+        while (i > 0 && cc_handlers[i - 1] != handler) i--;
+        if (!i) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+        memmove(&cc_handlers[i - 1], &cc_handlers[i], (cc_count - i) * sizeof cc_handlers[0]);
+        cc_count--;
+    }
+    if (!cc_count && !cc_ignore) cc_restore_signals();
+    g_last_error = previous;
+    return 1;
+}
+
+/* The loader's text conversion and file system use UTF-8. */
+static WINAPI unsigned k32_GetOEMCP(void)
+{
+    TH_GUARD;
+    return 65001u;
+}
+
+static WINAPI BOOL k32_SetFileApisToOEM(void)
+{
+    TH_GUARD;
+    if (!wcos_register_cleanup()) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
+    con_file_oem = 1;
+    return 1;
+}
+
+/* Compatibility version matching the Windows 10 version reported by Wine. */
+static WINAPI DWORD k32_GetVersion(void)
+{
+    TH_GUARD;
+    return ((DWORD)19043u << 16) | 10u;
+}
+
 static const export_entry exports[] = {
     {"kernel32.dll", "GetStdHandle", (void *)k32_GetStdHandle},
     {"kernel32.dll", "WriteFile", (void *)k32_WriteFile},
@@ -8646,6 +9101,12 @@ static const export_entry exports[] = {
     {"kernel32.dll", "WideCharToMultiByte", (void *)k32_WideCharToMultiByte},
     {"kernel32.dll", "GetCommandLineW", (void *)k32_GetCommandLineW},
     {"kernel32.dll", "GetConsoleMode", (void *)k32_GetConsoleMode},
+    {"kernel32.dll", "SetConsoleMode", (void *)k32_SetConsoleMode},
+    {"kernel32.dll", "GetConsoleScreenBufferInfo", (void *)k32_GetConsoleScreenBufferInfo},
+    {"kernel32.dll", "SetConsoleCtrlHandler", (void *)k32_SetConsoleCtrlHandler},
+    {"kernel32.dll", "GetOEMCP", (void *)k32_GetOEMCP},
+    {"kernel32.dll", "SetFileApisToOEM", (void *)k32_SetFileApisToOEM},
+    {"kernel32.dll", "GetVersion", (void *)k32_GetVersion},
     {"kernel32.dll", "WriteConsoleW", (void *)k32_WriteConsoleW},
     {"kernel32.dll", "ReadFile", (void *)k32_ReadFile},
     {"kernel32.dll", "CreateFileW", (void *)k32_CreateFileW},
