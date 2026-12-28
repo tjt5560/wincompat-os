@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 304-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 306-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,7 +74,7 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 304-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 306-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **File, console and event shims:** `GetCommandLineW` returns the command line as UTF-16.
@@ -346,6 +346,24 @@ rules apply, including the non-leap centuries 1700, 1800, 1900 and 2100.
 Conversions fail with error 87 (`ERROR_INVALID_PARAMETER`) for null pointers, out-of-range times and invalid DOS
 dates or times, and leave their outputs unchanged. `CompareFileTime` also sets error 87 and returns zero if either
 pointer is null. Successful calls preserve the last error.
+
+**Working KERNEL32 virtual memory functions:** `kernel32.dll` provides working implementations of `VirtualAlloc`
+and `VirtualFree`, using the Windows x64 calling convention. Reservations are aligned to 64 KiB and pages are 4
+KiB. A region can be reserved and committed together, or reserved first and committed in parts. `MEM_COMMIT` with a
+null address also creates a new committed region. Newly committed and recommitted decommitted pages are
+zero-filled; committing an already committed page preserves its contents and applies the requested protection.
+`MEM_TOP_DOWN` is accepted as a hint. Each reservation is limited to 4 GiB.
+
+Supported protections are no access, read-only, read-write, execute and execute-read. Writable-and-executable
+protections, including write-copy executable protection, fail with error 5 (`ERROR_ACCESS_DENIED`) and create no
+mapping. Other unsupported protections and allocation types fail with error 50 (`ERROR_NOT_SUPPORTED`). Invalid
+sizes, flags or protection values fail with error 87 (`ERROR_INVALID_PARAMETER`). Addresses outside a tracked
+region, occupied fixed addresses and ranges crossing a region's end fail with error 487 (`ERROR_INVALID_ADDRESS`).
+Host allocation failures return error 8 (`ERROR_NOT_ENOUGH_MEMORY`).
+
+`MEM_DECOMMIT` discards the contents of the selected pages and keeps the address range reserved. `MEM_RELEASE`
+requires the original base address and a size of zero, and releases the whole region. Successful calls preserve the
+last error. Any remaining regions are released when the loaded program ends and at normal host process exit.
 
 **Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), SEH/unwind tables, DLL loading,
 resources, or threads, so normal CRT programs don't run. Delay imports are bound at load time through the same resolver as ordinary imports; unresolved delay imports

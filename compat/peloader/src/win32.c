@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <sys/types.h>
 #include <termios.h>
 #include <limits.h>
@@ -908,6 +909,7 @@ static void gd_release_all(void);
 static void reg_release_all(void);
 static void oa_release_all(void);
 static void crt_release_all(void);
+static void vm_release_all(void);
 static void wcos_release_objects(void)
 {
     for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++) {
@@ -919,6 +921,7 @@ static void wcos_release_objects(void)
     reg_release_all();
     oa_release_all();
     crt_release_all();
+    vm_release_all();
 }
 
 static void wcos_cleanup_at_exit(void)
@@ -5225,6 +5228,7 @@ static void crt_invalid_allocation(void)
     g_exit_code = 3;
     if (g_in_run) longjmp(g_exit_jmp, 1);
     crt_release_all();
+    vm_release_all();
     _exit(3);
 }
 
@@ -5374,6 +5378,239 @@ static WINAPI BOOL k32_DosDateTimeToFileTime(uint16_t date, uint16_t time, WCOS_
                      (uint64_t)(hour * 3600u + minute * 60u + second) * FT_TICKS_PER_SECOND;
     WCOS_FILETIME v = {(DWORD)ticks, (DWORD)(ticks >> 32)};
     memcpy(out, &v, sizeof v);
+    return 1;
+}
+
+/* Working kernel32.dll virtual memory functions. Each reservation is aligned
+ * to 64 KiB; committed pages are tracked individually. */
+#define VM_PAGE 4096u
+#define VM_GRANULARITY 65536u
+#define VM_COMMIT 0x00001000u
+#define VM_RESERVE 0x00002000u
+#define VM_DECOMMIT 0x00004000u
+#define VM_RELEASE 0x00008000u
+#define VM_TOP_DOWN 0x00100000u
+#define VM_MAX_REGION (UINT64_C(4) * 1024u * 1024u * 1024u)
+#define VM_INVALID_ADDRESS 487u
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
+
+typedef struct vm_region {
+    struct vm_region *next;
+    uintptr_t base;
+    size_t len;
+    unsigned char *pages; /* 0 = reserved; otherwise the committed Windows protection. */
+} vm_region;
+static vm_region *vm_regions;
+
+static void vm_release_all(void)
+{
+    while (vm_regions) {
+        vm_region *r = vm_regions;
+        vm_regions = r->next;
+        munmap((void *)r->base, r->len);
+        free(r->pages);
+        free(r);
+    }
+}
+
+static void *vm_fail(DWORD error)
+{
+    g_last_error = error;
+    return NULL;
+}
+
+static int vm_protection(DWORD protect)
+{
+    switch (protect) {
+    case 0x01: return PROT_NONE;                 /* PAGE_NOACCESS */
+    case 0x02: return PROT_READ;                 /* PAGE_READONLY */
+    case 0x04: return PROT_READ | PROT_WRITE;    /* PAGE_READWRITE */
+    case 0x10: return PROT_EXEC;                 /* PAGE_EXECUTE */
+    case 0x20: return PROT_READ | PROT_EXEC;     /* PAGE_EXECUTE_READ */
+    case 0x40: case 0x80:                        /* writable and executable */
+        g_last_error = 5; return -1;
+    case 0x08:                                   /* PAGE_WRITECOPY */
+        g_last_error = 50; return -1;
+    default: {
+        DWORD base = protect & 0xffu;
+        if ((protect & ~0x7ffu) == 0 && (protect & 0x700u)) {
+            if (base == 0x40 || base == 0x80) { g_last_error = 5; return -1; }
+            if (base == 0x01 || base == 0x02 || base == 0x04 || base == 0x08 ||
+                base == 0x10 || base == 0x20) { g_last_error = 50; return -1; }
+        }
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return -1;
+    }
+    }
+}
+
+static vm_region *vm_find(uintptr_t address)
+{
+    for (vm_region *r = vm_regions; r; r = r->next)
+        if (address >= r->base && address - r->base < r->len) return r;
+    return NULL;
+}
+
+static int vm_range(vm_region *r, uintptr_t address, uint64_t size, size_t *first, size_t *count)
+{
+    if (!r) return 0;
+    size_t offset = (size_t)(address - r->base);
+    if (size > r->len - offset) return 0;
+    size_t start = offset & ~(size_t)(VM_PAGE - 1);
+    size_t end = (offset + (size_t)size + VM_PAGE - 1) & ~(size_t)(VM_PAGE - 1);
+    *first = start / VM_PAGE;
+    *count = (end - start) / VM_PAGE;
+    return 1;
+}
+
+static int vm_commit(vm_region *r, size_t first, size_t count, DWORD protect, int host)
+{
+    if (mprotect((void *)(r->base + first * VM_PAGE), count * VM_PAGE, host) != 0) {
+        /* Restore every page to its previous protection if the host fails. */
+        size_t i = 0;
+        while (i < count) {
+            unsigned char old = r->pages[first + i];
+            size_t j = i + 1;
+            while (j < count && r->pages[first + j] == old) j++;
+            DWORD saved = g_last_error;
+            int previous = old ? vm_protection(old) : PROT_NONE;
+            g_last_error = saved;
+            mprotect((void *)(r->base + (first + i) * VM_PAGE), (j - i) * VM_PAGE, previous);
+            i = j;
+        }
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return 0;
+    }
+    memset(r->pages + first, (int)protect, count);
+    return 1;
+}
+
+static WINAPI void *k32_VirtualAlloc(void *address, uint64_t size, DWORD type, DWORD protect)
+{
+    DWORD basic = type & ~VM_TOP_DOWN;
+    if (!size) return vm_fail(ERROR_INVALID_PARAMETER);
+    if (basic != VM_COMMIT && basic != VM_RESERVE && basic != (VM_COMMIT | VM_RESERVE)) {
+        DWORD known = VM_COMMIT | VM_RESERVE | VM_TOP_DOWN | 0x00080000u | 0x01000000u |
+                      0x20000000u | 0x00400000u | 0x00200000u;
+        DWORD unsupported = 0x00080000u | 0x01000000u | 0x20000000u | 0x00400000u | 0x00200000u;
+        if ((type & ~known) == 0 && (type & unsupported)) return vm_fail(50);
+        return vm_fail(ERROR_INVALID_PARAMETER);
+    }
+    int host = vm_protection(protect);
+    if (host < 0) return NULL;
+    if (sysconf(_SC_PAGESIZE) != VM_PAGE) return vm_fail(50);
+
+    uintptr_t a = (uintptr_t)address;
+    if (a && basic == VM_COMMIT) {
+        if (type & VM_TOP_DOWN) return vm_fail(ERROR_INVALID_PARAMETER);
+        vm_region *r = vm_find(a);
+        size_t first, count;
+        if (!vm_range(r, a, size, &first, &count)) return vm_fail(VM_INVALID_ADDRESS);
+        if (!vm_commit(r, first, count, protect, host)) return NULL;
+        return (void *)(r->base + first * VM_PAGE);
+    }
+
+    uintptr_t start = a & ~(uintptr_t)(VM_GRANULARITY - 1);
+    uint64_t prefix = a ? (uint64_t)(a - start) : 0;
+    if (a && !start) return vm_fail(VM_INVALID_ADDRESS);
+    if (size > VM_MAX_REGION || prefix > VM_MAX_REGION - size) {
+        if (a && size > UINTPTR_MAX - a) return vm_fail(VM_INVALID_ADDRESS);
+        return vm_fail(ERROR_NOT_ENOUGH_MEMORY);
+    }
+    size_t len = (size_t)((prefix + size + VM_PAGE - 1) & ~(uint64_t)(VM_PAGE - 1));
+    if (a && len > UINTPTR_MAX - start) return vm_fail(VM_INVALID_ADDRESS);
+    if (!wcos_register_cleanup()) return vm_fail(ERROR_NOT_ENOUGH_MEMORY);
+
+    vm_region *r = calloc(1, sizeof *r);
+    if (!r) return vm_fail(ERROR_NOT_ENOUGH_MEMORY);
+    r->pages = calloc(len / VM_PAGE, 1);
+    if (!r->pages) { free(r); return vm_fail(ERROR_NOT_ENOUGH_MEMORY); }
+
+    int initial = (basic & VM_COMMIT) ? host : PROT_NONE;
+    void *mapped = MAP_FAILED;
+    if (a) {
+        mapped = mmap((void *)start, len, initial,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        DWORD host_error = errno == ENOMEM ? ERROR_NOT_ENOUGH_MEMORY : VM_INVALID_ADDRESS;
+        if (mapped != MAP_FAILED && (uintptr_t)mapped != start) {
+            munmap(mapped, len);
+            mapped = MAP_FAILED;
+            host_error = VM_INVALID_ADDRESS;
+        }
+        if (mapped == MAP_FAILED) {
+            DWORD error = host_error;
+            free(r->pages); free(r);
+            return vm_fail(error);
+        }
+    } else {
+        size_t total = len + VM_GRANULARITY;
+        void *raw = mmap(NULL, total, initial, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (raw == MAP_FAILED) {
+            free(r->pages); free(r);
+            return vm_fail(ERROR_NOT_ENOUGH_MEMORY);
+        }
+        uintptr_t p = (uintptr_t)raw;
+        uintptr_t aligned = (p + VM_GRANULARITY - 1) & ~(uintptr_t)(VM_GRANULARITY - 1);
+        size_t before = (size_t)(aligned - p);
+        size_t after = total - before - len;
+        if (before) munmap(raw, before);
+        if (after) munmap((void *)(aligned + len), after);
+        mapped = (void *)aligned;
+    }
+    r->base = (uintptr_t)mapped;
+    r->len = len;
+    if (basic & VM_COMMIT) memset(r->pages, (int)protect, len / VM_PAGE);
+    r->next = vm_regions;
+    vm_regions = r;
+    return mapped;
+}
+
+static WINAPI BOOL k32_VirtualFree(void *address, uint64_t size, DWORD type)
+{
+    if (type != VM_RELEASE && type != VM_DECOMMIT) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    uintptr_t a = (uintptr_t)address;
+    vm_region **link = &vm_regions;
+    while (*link) {
+        vm_region *r = *link;
+        if (a >= r->base && a - r->base < r->len) break;
+        link = &r->next;
+    }
+    vm_region *r = *link;
+    if (!r) { g_last_error = VM_INVALID_ADDRESS; return 0; }
+
+    if (type == VM_RELEASE) {
+        if (a != r->base) { g_last_error = VM_INVALID_ADDRESS; return 0; }
+        if (size != 0) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+        if (munmap((void *)r->base, r->len) != 0) {
+            g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+            return 0;
+        }
+        *link = r->next;
+        free(r->pages);
+        free(r);
+        return 1;
+    }
+
+    size_t first = 0, count = r->len / VM_PAGE;
+    if (size == 0) {
+        if (a != r->base) { g_last_error = ERROR_INVALID_PARAMETER; return 0; }
+    } else if (!vm_range(r, a, size, &first, &count)) {
+        g_last_error = VM_INVALID_ADDRESS;
+        return 0;
+    }
+    void *target = (void *)(r->base + first * VM_PAGE);
+    size_t len = count * VM_PAGE;
+    void *p = mmap(target, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (p == MAP_FAILED) {
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return 0;
+    }
+    memset(r->pages + first, 0, count);
     return 1;
 }
 
@@ -5691,6 +5928,8 @@ static const export_entry exports[] = {
     {"kernel32.dll", "FileTimeToSystemTime", (void *)k32_FileTimeToSystemTime},
     {"kernel32.dll", "FileTimeToDosDateTime", (void *)k32_FileTimeToDosDateTime},
     {"kernel32.dll", "DosDateTimeToFileTime", (void *)k32_DosDateTimeToFileTime},
+    {"kernel32.dll", "VirtualAlloc", (void *)k32_VirtualAlloc},
+    {"kernel32.dll", "VirtualFree", (void *)k32_VirtualFree},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)
