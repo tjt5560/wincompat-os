@@ -622,6 +622,11 @@ fn execute(request: &Request, shared: &Shared) -> Result<ArchiveScanState, Strin
                         return Err(message);
                     }
                 }
+                if is_cab_archive(&request.archive) {
+                    if let Some(message) = cab_error(detail) {
+                        return Err(message);
+                    }
+                }
                 Err(format!(
                     "{reason}: {}",
                     crate::text::clean(&preview_display(detail), 300)
@@ -1314,6 +1319,97 @@ fn seven_zip_error(detail: &str) -> Option<String> {
     ))
 }
 
+/// Cabinet archives are listed through the same archive hook.
+pub fn is_cab_archive(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|name| name.len() > 4 && name.ends_with(".cab"))
+}
+
+fn cab_error(detail: &str) -> Option<String> {
+    let detail = detail.trim();
+    let multi = "this CAB archive is part of a multi-cabinet set. Files can open only single-cabinet archives";
+    let damaged =
+        "this CAB archive is damaged or incomplete. Get another copy of the archive and try again";
+    // A 7z file renamed to .cab is reported by the hook as a 7z mismatch.
+    if detail == "archive-scan-hook: 7z: file extension does not match archive contents" {
+        return Some("this file is not a CAB archive, although its name ends in .cab".into());
+    }
+    let message = detail.strip_prefix("archive-scan-hook: cab: ")?;
+    if message == "multi-cabinet set rejected"
+        || message == "unsupported: cab: block continues in another cabinet"
+    {
+        return Some(multi.into());
+    }
+    if message == "multi-cabinet continuation or empty data block rejected" {
+        return Some(
+            "this CAB archive contains a multi-cabinet continuation or an empty data block, which Files cannot open".into(),
+        );
+    }
+    if message.starts_with("unsupported")
+        || message == "directory, link, or unsupported file attributes rejected"
+    {
+        let reason = message
+            .strip_prefix("unsupported:")
+            .unwrap_or(message)
+            .trim();
+        let reason = reason.strip_prefix("cab:").unwrap_or(reason).trim();
+        return Some(format!(
+            "this CAB archive uses an unsupported feature ({})",
+            crate::text::clean(&preview_display(reason), 200)
+        ));
+    }
+    if message.starts_with("limit_")
+        || message == "archive exceeds memory limit"
+        || message == "too many files or folders"
+        || message == "member exceeds size cap"
+        || message == "archive total uncompressed size exceeds cap"
+        || message == "header exceeds size limit"
+        || message == "member name exceeds length limit"
+    {
+        return Some("this CAB archive exceeds the limits for opening archives in Files".into());
+    }
+    if message.starts_with("archive reader is unavailable") {
+        return Some("the CAB archive reader is not installed or cannot be read".into());
+    }
+    let damaged_messages = [
+        "missing or truncated archive header",
+        "damaged header",
+        "damaged or truncated archive: size does not match header",
+        "truncated reserved header",
+        "truncated folder table",
+        "truncated header",
+        "file table out of range or truncated",
+        "file table out of range",
+        "unterminated or oversized member name",
+        "invalid folder index",
+        "invalid member name encoding",
+        "overlapping or unlisted file data",
+        "truncated data block",
+        "damaged data block",
+        "stored block size mismatch",
+        "data block checksum mismatch",
+        "file sizes do not match folder data",
+        "overlapping archive structures",
+        "unexpected data outside archive structures",
+        "unexpected trailing data",
+        "unexpected decoded member",
+        "decoded member does not match file table",
+        "member data missing",
+    ];
+    if message.starts_with("corrupt:")
+        || message.starts_with("invalid archive (")
+        || damaged_messages.contains(&message)
+    {
+        return Some(damaged.into());
+    }
+    Some(format!(
+        "this CAB archive could not be read safely: {}",
+        crate::text::clean(&preview_display(message), 300)
+    ))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ArchiveStamp {
     id: (u64, u64),
@@ -1641,6 +1737,11 @@ fn run_compressed_inspect(
                 return Err(message);
             }
         }
+        if is_cab_archive(archive) {
+            if let Some(message) = cab_error(&detail) {
+                return Err(message);
+            }
+        }
         let detail = crate::text::clean(&preview_display(detail.trim()), 300);
         return Err(if detail.is_empty() {
             match status.code() {
@@ -1657,7 +1758,13 @@ fn run_compressed_inspect(
 fn parse_compressed_listing(raw: &str, archive: &Path) -> Result<ArchiveListing, String> {
     use crate::json::{self, Value};
     let listing = super::parse_archive_hook_json(raw)?;
-    let expected = if is_7z_archive(archive) { "7z" } else { "tar" };
+    let expected = if is_7z_archive(archive) {
+        "7z"
+    } else if is_cab_archive(archive) {
+        "cab"
+    } else {
+        "tar"
+    };
     if listing.format != expected {
         return Err(format!(
             "the archive scan hook did not return a {expected} listing"
@@ -1721,9 +1828,11 @@ impl CompressedArchive {
         let home = home.to_path_buf();
         let hook = hook.to_path_buf();
         CompressedJob::spawn(move |control| {
-            if !is_compressed_tar(&archive) && !is_7z_archive(&archive) {
+            if !is_compressed_tar(&archive) && !is_7z_archive(&archive) && !is_cab_archive(&archive)
+            {
                 return Err(
-                    "this is not a .tar.gz, .tgz, .tar.xz, .tar.bz2, .tbz2, or .7z archive".into(),
+                    "this is not a .tar.gz, .tgz, .tar.xz, .tar.bz2, .tbz2, .7z, or .cab archive"
+                        .into(),
                 );
             }
             let mut tab = super::FilesTab::folder(

@@ -284,7 +284,7 @@ pub fn is_supported_archive(path: &Path) -> bool {
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     for ext in [
-        ".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tbz2", ".7z",
+        ".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tbz2", ".7z", ".cab",
     ] {
         if lower.ends_with(ext) && lower.len() > ext.len() {
             return true;
@@ -379,7 +379,7 @@ pub fn parse_archive_hook_json(raw: &str) -> Result<ArchiveListing, String> {
         _ => return Err("archive hook telemetry_enabled must be false".into()),
     }
     let format = match obj_get(root, "format") {
-        Some(Value::Str(s)) if matches!(s.as_str(), "zip" | "tar" | "7z") => s.clone(),
+        Some(Value::Str(s)) if matches!(s.as_str(), "zip" | "tar" | "7z" | "cab") => s.clone(),
         _ => return Err("unsupported or missing archive format".into()),
     };
     let total_uncompressed_bytes = match obj_get(root, "total_uncompressed_bytes") {
@@ -580,6 +580,8 @@ impl ArchiveExtractPlan {
         let is_7z = archive_extract::is_7z_archive(archive_path);
         let supported_format = if is_7z {
             listing.format == "7z"
+        } else if archive_extract::is_cab_archive(archive_path) {
+            listing.format == "cab"
         } else {
             matches!(listing.format.as_str(), "zip" | "tar")
                 && !arc_s.to_ascii_lowercase().ends_with(".7z")
@@ -1587,7 +1589,7 @@ fn direct_archive_listing(path: &Path) -> Result<ArchiveListing, String> {
         .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if !is_supported_archive(path) || lower.ends_with(".7z") {
+    if !is_supported_archive(path) || lower.ends_with(".7z") || lower.ends_with(".cab") {
         return Err("preview supports ZIP and uncompressed TAR archives only".into());
     }
     let file = open_preview_file(path)?;
