@@ -200,6 +200,8 @@ Next up: run the new System Check hardware diagnostics on the test PC; collect r
 
 - 11:15 PM ET · Testing — Added and registered staged GNU tar and bzip2 scanner integration in `9ebbb8a5`, registered Security's cancellation contract, and changed the SIGTERM cancellation expected failure into a regular test after Security's fix. On a clean local clone the new integration contract returned `Ran 5 tests in 5.477s`, `OK`, and the compressed extraction contract returned `Ran 5 tests in 19.971s`, `OK`.
 
+- 11:41 PM ET · Testing — Registered Compat's virtual memory contract, Security's bzip2 archive hook contract, and Shell's firmware and PCI System Check contract in `5752c1a6`, and added and registered staged bzip2 archive hook integration in `641819fa`. On a clean local clone the new integration contract returned `Ran 4 tests in 15.335s`, `OK`.
+
 ## 2026-12-26 (Saturday)
 - 11:52 PM ET · Compat — Completed the 23:50 EST host-only double-encoded path PII-scrubbing wave (`370e633a`, zero QEMU, zero network): upgraded token-level percent-decode-on-match wrappers to bounded 3-pass printable-ASCII decoding across all 3 Compat C scrubbers (`compat/peloader/src/win32.c`, `compat/peloader/src/main.c`, `compat/apps/helpers/wcos-wintext.c`) and all 35 Compat Python scrubbers (including `compat/apps/compat_report.py` `redact_text` and `compat/apps/crash_explainer.py` `scrub_pii`), redacting double-encoded user paths and `file:///%2572oot/...` URIs while preserving `/rootfs`, `/root-cert.pem`, their double-encoded forms, and `100%2525 ok` unchanged, backed by standalone contract `compat/peloader/tests/test_compat_double_encoded_path_pii_negative_contract.py`.
 
