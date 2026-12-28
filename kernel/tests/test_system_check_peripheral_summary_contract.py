@@ -191,11 +191,22 @@ class SystemCheckPeripheralSummaryContract(unittest.TestCase):
                     allow_live_dmesg=False,
                 )
 
-            first = run("20261227T120000Z")
+            scrubbed_before_render = []
+            original_scrub = SC.scrub_obj
+
+            def capture_scrubbed(*args, **kwargs):
+                report = original_scrub(*args, **kwargs)
+                scrubbed_before_render.append(copy.deepcopy(report))
+                return report
+
+            with mock.patch.object(SC, "scrub_obj", side_effect=capture_scrubbed):
+                first = run("20261227T120000Z")
             bundle = Path(first["bundle_dir"])
             saved = json.loads((bundle / "report.json").read_text(encoding="utf-8"))
             text = (bundle / "summary.txt").read_text(encoding="utf-8")
             self.assertEqual(saved, first["report"])
+            self.assertTrue(scrubbed_before_render)
+            self.assertEqual(saved, scrubbed_before_render[-1])
             self.assertIn("  - Webcams: 1 detected, 1 without a bound driver", text)
             self.assertIn("  - Bluetooth adapters: none detected", text)
             self.assertIn("  - Input devices: unavailable", text)
@@ -203,17 +214,16 @@ class SystemCheckPeripheralSummaryContract(unittest.TestCase):
             self.assertIn(f"Overall Status: {saved['overall_status'].upper()}", text)
             self.assertEqual({p.name for p in bundle.iterdir()}, {"report.json", "summary.txt"})
 
+            # Compare both renderings of the same report so changing host data,
+            # such as free disk space, cannot affect the result.
+            original = copy.deepcopy(saved)
+            rendered = self.render(saved)
             with mock.patch.object(SC, "_render_peripheral_summary", return_value=[]):
-                second = run("20261227T120001Z")
-            def normalize(value):
-                if isinstance(value, dict):
-                    return {k: normalize(v) for k, v in value.items()
-                            if k not in ("duration_ms", "timestamp_utc", "bundle_dir")}
-                if isinstance(value, list):
-                    return [normalize(v) for v in value]
-                return value
-
-            self.assertEqual(normalize(saved), normalize(second["report"]))
+                without_peripherals = self.render(saved)
+            peripheral_section = self.summary(saved) + "\n"
+            self.assertIn(peripheral_section, rendered)
+            self.assertEqual(rendered.replace(peripheral_section, "", 1), without_peripherals)
+            self.assertEqual(saved, original)
 
 
 if __name__ == "__main__":
