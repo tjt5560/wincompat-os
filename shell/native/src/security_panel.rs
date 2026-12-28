@@ -258,6 +258,34 @@ impl SecurityPanel {
                 self.body.append(&plain_label("wcos-app-note", dropped));
             }
         }
+        // BEGIN monitoring health display
+        if let Some(section) = monitoring_health::from_env() {
+            self.body
+                .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            let card = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(2)
+                .accessible_role(gtk::AccessibleRole::Region)
+                .build();
+            card.add_css_class("wcos-tray-card");
+            card.update_property(&[gtk::accessible::Property::Label(
+                "Event monitoring (read-only)",
+            )]);
+            card.append(&plain_label(
+                "wcos-app-name",
+                "Event monitoring (read-only)",
+            ));
+            for (index, line) in section.lines.iter().enumerate() {
+                let class = if section.degraded && index == 0 {
+                    "wcos-app-name"
+                } else {
+                    "wcos-app-note"
+                };
+                card.append(&plain_label(class, line));
+            }
+            self.body.append(&card);
+        }
+        // END monitoring health display
         if let Some(section) = app_permissions::from_env() {
             self.body
                 .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -1328,6 +1356,283 @@ mod app_receipts {
     }
 }
 // END app receipts reader
+
+// BEGIN monitoring health reader
+mod monitoring_health {
+    use crate::json::Value;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    pub const INVALID: &str =
+        "Monitoring health is unknown because the monitoring data is invalid or incomplete.";
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Section {
+        pub degraded: bool,
+        pub lines: Vec<String>,
+    }
+
+    fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+        match v {
+            Value::Obj(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn ensure(ok: bool) -> Result<(), ()> {
+        if ok {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
+    fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, ()> {
+        match get(v, key) {
+            Some(Value::Str(s)) => Ok(s.as_str()),
+            _ => Err(()),
+        }
+    }
+
+    fn number(v: &Value, key: &str) -> Result<i64, ()> {
+        match get(v, key) {
+            Some(Value::Int(Some(n))) if *n >= 0 => Ok(*n),
+            _ => Err(()),
+        }
+    }
+
+    fn strings(v: &Value, key: &str) -> Result<Vec<String>, ()> {
+        let Some(Value::Arr(items)) = get(v, key) else {
+            return Err(());
+        };
+        items
+            .iter()
+            .map(|item| match item {
+                Value::Str(s) => Ok(s.clone()),
+                _ => Err(()),
+            })
+            .collect()
+    }
+
+    fn parse(root: &Value, m: &Value) -> Result<Section, ()> {
+        ensure(string(root, "schema")? == "wcos.security_center.status.v1")?;
+        ensure(get(root, "schema_version") == Some(&Value::Int(Some(1))))?;
+        ensure(get(root, "telemetry_enabled") == Some(&Value::Bool(false)))?;
+        ensure(get(root, "network_io") == Some(&Value::Bool(false)))?;
+        let overall = string(root, "overall")?;
+        ensure(matches!(overall, "protected" | "attention" | "degraded"))?;
+        let root_reasons = strings(root, "reasons")?;
+        let reasons = strings(m, "reasons")?;
+        let reason_set: BTreeSet<&str> = reasons.iter().map(String::as_str).collect();
+        ensure(reason_set.len() == reasons.len())?;
+        let reported: BTreeSet<&str> = root_reasons
+            .iter()
+            .map(String::as_str)
+            .filter(|r| r.starts_with("monitoring"))
+            .collect();
+        ensure(reported == reason_set)?;
+        let status = string(m, "status")?;
+
+        let unavailable = [
+            (
+                "monitoring_health_missing",
+                "The monitoring health record is missing.",
+            ),
+            (
+                "monitoring_health_unreadable",
+                "The monitoring health record could not be read.",
+            ),
+            (
+                "monitoring_health_malformed",
+                "The monitoring health record is damaged.",
+            ),
+            (
+                "monitoring_health_not_private",
+                "The monitoring health record does not have the required private access settings.",
+            ),
+            (
+                "monitoring_health_invalid_path",
+                "The location configured for the monitoring health record is not allowed.",
+            ),
+        ];
+        let Value::Obj(fields) = m else {
+            return Err(());
+        };
+        let required = [
+            "status",
+            "reasons",
+            "dropped_events",
+            "output_failures",
+            "last_output_failure",
+            "pending_events",
+            "state",
+        ];
+        ensure(required.iter().all(|key| get(m, key).is_some()))?;
+        ensure(fields.iter().all(|(key, _)| {
+            required.contains(&key.as_str())
+                || matches!(
+                    key.as_str(),
+                    "rotation_lost_segments" | "rotation_lost_events"
+                )
+        }))?;
+
+        if let Some((_, message)) = unavailable
+            .iter()
+            .find(|(code, _)| reason_set.contains(code))
+        {
+            ensure(reason_set.len() == 1 && status == "degraded" && overall == "degraded")?;
+            for key in [
+                "dropped_events",
+                "output_failures",
+                "last_output_failure",
+                "pending_events",
+                "state",
+            ] {
+                ensure(get(m, key) == Some(&Value::Null))?;
+            }
+            ensure(fields.len() == required.len())?;
+            return Ok(Section {
+                degraded: true,
+                lines: vec![
+                    "Security status: degraded.".into(),
+                    format!("Monitoring is degraded. {message}"),
+                    "Dropped events, output failures, and rotation loss are unknown.".into(),
+                ],
+            });
+        }
+
+        let dropped = number(m, "dropped_events")?;
+        let failures = number(m, "output_failures")?;
+        let pending = number(m, "pending_events")?;
+        let last = string(m, "last_output_failure")?;
+        let failure_text = match last {
+            "" => None,
+            "output_unavailable" => Some("The event output was unavailable."),
+            "output_full" => Some("The event output was full."),
+            "write_failed" => Some("Writing monitoring events failed."),
+            "shutdown_timeout" => Some("Monitoring timed out while shutting down."),
+            _ => return Err(()),
+        };
+        ensure(failures > 0 || failure_text.is_none())?;
+        let state = string(m, "state")?;
+        ensure(matches!(state, "running" | "stopped"))?;
+
+        let rotation = match (
+            get(m, "rotation_lost_segments"),
+            get(m, "rotation_lost_events"),
+        ) {
+            (None, None) => None,
+            (Some(_), Some(_)) => Some((
+                number(m, "rotation_lost_segments")?,
+                number(m, "rotation_lost_events")?,
+            )),
+            _ => return Err(()),
+        };
+        let mut expected = BTreeSet::new();
+        if dropped > 0 {
+            expected.insert("monitoring_events_dropped");
+        }
+        if failures > 0 {
+            expected.insert("monitoring_output_failed");
+        }
+        if let Some((segments, events)) = rotation {
+            if segments > 0 {
+                expected.insert("monitoring_rotation_loss");
+            } else {
+                ensure(events == 0)?;
+            }
+        }
+        ensure(reason_set == expected)?;
+        let degraded = !expected.is_empty();
+        if degraded {
+            ensure(status == "degraded" && overall == "degraded")?;
+        } else {
+            ensure(status == "ok")?;
+            ensure(pending == 0)?;
+        }
+
+        let mut lines = Vec::new();
+        if degraded {
+            lines.push("Security status: degraded.".into());
+            lines.push(
+                "Monitoring is degraded. Some security events may not have been recorded.".into(),
+            );
+        } else if state == "stopped" {
+            lines.push("No monitoring problems were recorded before monitoring stopped.".into());
+        } else {
+            lines.push(
+                "Monitoring is healthy. No lost events or output failures were recorded.".into(),
+            );
+        }
+        lines.push(
+            if state == "running" {
+                "Event monitoring state: running."
+            } else {
+                "Event monitoring state: stopped."
+            }
+            .into(),
+        );
+        lines.push(format!("Dropped events: {dropped}"));
+        lines.push(format!("Output failures: {failures}"));
+        if let Some(message) = failure_text {
+            lines.push(format!("Last output failure: {message}"));
+        }
+        if pending > 0 {
+            lines.push(format!("Events still pending at shutdown: {pending}"));
+        }
+        match rotation {
+            Some((segments, events)) => {
+                lines.push(format!(
+                    "Rotation loss: {events} unread events in {segments} removed event files."
+                ));
+            }
+            None => lines.push("Rotation loss: not reported.".into()),
+        }
+        lines.push("Counts accumulate across restarts that use the same monitoring record.".into());
+        Ok(Section { degraded, lines })
+    }
+
+    fn invalid() -> Section {
+        Section {
+            degraded: true,
+            lines: vec!["Security status: degraded.".into(), INVALID.into()],
+        }
+    }
+
+    pub fn parse_report(text: &str) -> Option<Section> {
+        let Ok(root @ Value::Obj(_)) = crate::json::parse(text) else {
+            // The app permissions section already reports unreadable reports.
+            return None;
+        };
+        let Some(m) = get(&root, "monitoring") else {
+            if let Some(Value::Arr(items)) = get(&root, "reasons") {
+                if items
+                    .iter()
+                    .any(|item| matches!(item, Value::Str(s) if s.starts_with("monitoring")))
+                {
+                    return Some(invalid());
+                }
+            }
+            return None;
+        };
+        Some(parse(&root, m).unwrap_or_else(|()| invalid()))
+    }
+
+    pub fn load(path: &Path) -> Option<Section> {
+        super::app_permissions::read_report(path).and_then(|text| parse_report(&text))
+    }
+
+    pub fn from_env() -> Option<Section> {
+        let value = std::env::var_os("WCOS_SECURITY_STATUS_FILE")?;
+        let s = value.to_str()?;
+        if s.trim().is_empty() {
+            None
+        } else {
+            load(Path::new(s))
+        }
+    }
+}
+// END monitoring health reader
 
 #[cfg(test)]
 mod tests {
