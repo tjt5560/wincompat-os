@@ -84,9 +84,10 @@ class DesktopSecurityStatusStaging(unittest.TestCase):
         block = doc.split("Install these 15 files", 1)[1].split("```text", 1)[1].split("```", 1)[0]
         names = block.split()
         self.assertEqual(len(names), 15)
+        expected_names = sorted([*names, "precompiled_rules.py", "wcos_defs.py"])
         installed = self.root / "usr/lib/wcos/security"
-        self.assertEqual(sorted(p.name for p in installed.iterdir()), sorted(names))
-        for name in names:
+        self.assertEqual(sorted(p.name for p in installed.iterdir()), expected_names)
+        for name in expected_names:
             self.assertEqual((installed / name).read_bytes(), (SOURCE / name).read_bytes())
             self.assertEqual(stat.S_IMODE((installed / name).stat().st_mode), 0o644)
         self.assertEqual(self.launcher.read_bytes(), b"separate launcher client\n")
@@ -108,6 +109,9 @@ class DesktopSecurityStatusStaging(unittest.TestCase):
         self.assertEqual(service["Service"]["User"], "root")
         self.assertEqual(service["Service"]["PrivateTmp"], "disconnected")
         self.assertIn("wcos_security_status_publisher.py run", service["Service"]["ExecStart"])
+        self.assertNotIn("--pack-status", service["Service"]["ExecStart"])
+        self.assertEqual(service["Service"]["PrivateNetwork"], "yes")
+        self.assertEqual(service["Service"]["RestrictAddressFamilies"], "AF_UNIX")
         self.assertIn("wcos_security_status_publisher.py cleanup", service["Service"]["ExecStopPost"])
         desktop_text = desktop_path.read_text(encoding="utf-8").splitlines()
         self.assertIn("After=wcos-security-status.service", desktop_text)
@@ -135,6 +139,7 @@ class DesktopSecurityStatusStaging(unittest.TestCase):
         report = json.loads(self.output.read_text(encoding="utf-8"))
         self.assertEqual(report["schema"], "wcos.security_center.status.v1")
         self.assertEqual(report["overall"], "degraded")
+        self.assertNotIn("pack_status", report)
         result = self.publish("cleanup")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.output.exists())

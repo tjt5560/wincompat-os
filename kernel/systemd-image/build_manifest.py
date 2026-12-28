@@ -76,6 +76,12 @@ FIREWALL_COLLECTOR_SPECS: tuple[tuple[str, str, bool], ...] = (
     ("firewall-collector-dropin", "/usr/lib/wcos/optional/wcos-security-status-firewall.conf", True),
 )
 
+# Earlier desktop manifests predate the optional pack-status helper modules.
+PACK_STATUS_HELPER_SPECS: tuple[tuple[str, str, bool], ...] = (
+    ("security-module:precompiled_rules", "/usr/lib/wcos/security/precompiled_rules.py", True),
+    ("security-module:wcos_defs", "/usr/lib/wcos/security/wcos_defs.py", True),
+)
+
 USER_PATH_PII_RE = re.compile(
     r"""(?i)([/\\](?:home|Users|run[/\\]media|media|mnt)[/\\]|[A-Za-z]:[/\\]+Users[/\\]+)[^/\s'"\\,;]+|(?:(?<=file://localhost)|(?<![A-Za-z0-9_]))[/\\]root(?:[/\\][^/\s'"\\,;]*|(?![A-Za-z0-9_-]))"""
 )
@@ -741,6 +747,11 @@ def build_manifest(
             for _, path, _ in FIREWALL_COLLECTOR_SPECS
         ):
             security_specs.extend(FIREWALL_COLLECTOR_SPECS)
+        if any(
+            os.path.lexists(rootfs / path.lstrip("/"))
+            for _, path, _ in PACK_STATUS_HELPER_SPECS
+        ):
+            security_specs.extend(PACK_STATUS_HELPER_SPECS)
         known = {name for name, _, _ in security_specs}
         security_specs.extend(
             (name, path, True) for name, path in sorted(security_rules.items()) if name not in known
@@ -921,7 +932,7 @@ def verify_manifest(
             except ManifestError as exc:
                 errors.append(f"{name}: {exc}")
 
-    security_names = {name for name, _, _ in DESKTOP_SECURITY_SPECS + FIREWALL_COLLECTOR_SPECS}
+    security_names = {name for name, _, _ in DESKTOP_SECURITY_SPECS + FIREWALL_COLLECTOR_SPECS + PACK_STATUS_HELPER_SPECS}
     has_security_records = any(
         isinstance(name, str) and (
             name in security_names or name.startswith(("security-rule:", "security-module:"))
@@ -942,6 +953,13 @@ def verify_manifest(
             ):
                 security_specs_by_name.update(
                     {name: path for name, path, _ in FIREWALL_COLLECTOR_SPECS}
+                )
+            if any(
+                name in comps or os.path.lexists(rootfs / path.lstrip("/"))
+                for name, path, _ in PACK_STATUS_HELPER_SPECS
+            ):
+                security_specs_by_name.update(
+                    {name: path for name, path, _ in PACK_STATUS_HELPER_SPECS}
                 )
             actual_rules: dict[str, str] | None
             try:

@@ -17,8 +17,9 @@ SOURCE = ROOT / "security/scanner-proto"
 MODULES = (
     "amsi_stub", "app_permissions", "app_receipts", "archive_scan",
     "behavioural_cli", "behavioural_rules", "crash_rollback", "definitions",
-    "ipc", "quarantine", "sandbox", "security_center_status", "wcos_broker",
-    "wcos_dbus", "wcos_scan",
+    "ipc", "precompiled_rules", "quarantine", "sandbox",
+    "security_center_status", "wcos_broker", "wcos_dbus", "wcos_defs",
+    "wcos_scan",
 )
 
 
