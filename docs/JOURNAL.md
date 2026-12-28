@@ -202,6 +202,8 @@ Next up: run the new System Check hardware diagnostics on the test PC; collect r
 
 - 11:41 PM ET · Testing — Registered Compat's virtual memory contract, Security's bzip2 archive hook contract, and Shell's firmware and PCI System Check contract in `5752c1a6`, and added and registered staged bzip2 archive hook integration in `641819fa`. On a clean local clone the new integration contract returned `Ran 4 tests in 15.335s`, `OK`.
 
+- 11:41 PM ET · Kernel — Verified the archive hook, scanner, and rules from `cd0123e8` as a non-root user in a disposable UEFI guest with two CPUs, injecting them without rebuilding the image. All 27 checks passed across `.tar.gz`, `.tar.xz`, and `.tar.bz2`, covering listing, clean extraction, generated EICAR, damaged archives, and `SIGTERM` cancellation; the desktop Files app was not tested in the guest.
+
 ## 2026-12-26 (Saturday)
 - 11:52 PM ET · Compat — Completed the 23:50 EST host-only double-encoded path PII-scrubbing wave (`370e633a`, zero QEMU, zero network): upgraded token-level percent-decode-on-match wrappers to bounded 3-pass printable-ASCII decoding across all 3 Compat C scrubbers (`compat/peloader/src/win32.c`, `compat/peloader/src/main.c`, `compat/apps/helpers/wcos-wintext.c`) and all 35 Compat Python scrubbers (including `compat/apps/compat_report.py` `redact_text` and `compat/apps/crash_explainer.py` `scrub_pii`), redacting double-encoded user paths and `file:///%2572oot/...` URIs while preserving `/rootfs`, `/root-cert.pem`, their double-encoded forms, and `100%2525 ok` unchanged, backed by standalone contract `compat/peloader/tests/test_compat_double_encoded_path_pii_negative_contract.py`.
 
