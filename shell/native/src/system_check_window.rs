@@ -179,6 +179,7 @@ struct Widgets {
     badges: gtk::Grid,
     driver_readiness: gtk::Box,
     firmware_pci_inventory: gtk::Box,
+    thermal_power_inventory: gtk::Box,
     peripheral_summary: gtk::Box,
     hints: gtk::Box,
     trust: gtk::Box,
@@ -247,6 +248,18 @@ fn firmware_pci_inventory_widgets(section: &gtk::Box) -> Vec<gtk::Widget> {
     let mut child = section.first_child();
     while let Some(widget) = child {
         if widget.widget_name() == "wcos-firmware-pci-row" {
+            rows.push(widget.clone());
+        }
+        child = widget.next_sibling();
+    }
+    rows
+}
+
+fn thermal_power_inventory_widgets(section: &gtk::Box) -> Vec<gtk::Widget> {
+    let mut rows = Vec::new();
+    let mut child = section.first_child();
+    while let Some(widget) = child {
+        if widget.widget_name() == "wcos-thermal-power-row" {
             rows.push(widget.clone());
         }
         child = widget.next_sibling();
@@ -452,6 +465,62 @@ impl Widgets {
         }
         self.firmware_pci_inventory
             .set_visible(!firmware_pci_lines.is_empty());
+
+        let thermal_power_lines: &[String] = if confirmed {
+            &snap.thermal_power_inventory
+        } else {
+            &[]
+        };
+        let mut previous_thermal_power_lines = Vec::new();
+        let mut child = self.thermal_power_inventory.first_child();
+        let mut focused_thermal_power = None;
+        let mut thermal_power_index = 0usize;
+        while let Some(widget) = child {
+            if widget.widget_name() == "wcos-thermal-power-row" {
+                if let Some(text) = widget.downcast_ref::<gtk::Label>() {
+                    previous_thermal_power_lines.push(text.text().to_string());
+                }
+                if widget.has_focus() {
+                    focused_thermal_power = Some(thermal_power_index);
+                }
+                thermal_power_index = thermal_power_index.saturating_add(1);
+            }
+            child = widget.next_sibling();
+        }
+        if previous_thermal_power_lines != thermal_power_lines {
+            clear(&self.thermal_power_inventory);
+            if !thermal_power_lines.is_empty() {
+                self.thermal_power_inventory.append(&heading(
+                    "Temperature and power supplies (informational, read-only)",
+                ));
+                self.thermal_power_inventory.append(&label(
+                    "This information does not affect the overall status.",
+                ));
+                for line in thermal_power_lines {
+                    let text = label(line);
+                    text.set_widget_name("wcos-thermal-power-row");
+                    text.set_selectable(true);
+                    text.add_css_class("wcos-firmware-pci-row");
+                    text.set_focusable(true);
+                    text.set_can_focus(true);
+                    text.update_property(&[
+                        gtk::accessible::Property::Label(line),
+                        gtk::accessible::Property::Description(
+                            "Informational temperature and power supply readings. Use Tab or the Up and Down arrow keys to move between rows.",
+                        ),
+                    ]);
+                    self.thermal_power_inventory.append(&text);
+                }
+            }
+            if let Some(index) = focused_thermal_power {
+                let rows = thermal_power_inventory_widgets(&self.thermal_power_inventory);
+                if let Some(target) = rows.get(index).or_else(|| rows.first()) {
+                    target.grab_focus();
+                }
+            }
+        }
+        self.thermal_power_inventory
+            .set_visible(!thermal_power_lines.is_empty());
 
         let peripheral_lines: &[String] = if confirmed {
             &snap.peripheral_summary
@@ -1314,6 +1383,13 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
         "Firmware and additional PCI devices (informational, read-only)",
     )]);
     results.append(&firmware_pci_inventory);
+    let thermal_power_inventory = vertical(6);
+    thermal_power_inventory.add_css_class("wcos-tray-card");
+    thermal_power_inventory.set_visible(false);
+    thermal_power_inventory.update_property(&[gtk::accessible::Property::Label(
+        "Temperature and power supplies (informational, read-only)",
+    )]);
+    results.append(&thermal_power_inventory);
     let peripheral_summary = vertical(6);
     peripheral_summary.add_css_class("wcos-tray-card");
     peripheral_summary.set_visible(false);
@@ -1385,6 +1461,7 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
         badges,
         driver_readiness,
         firmware_pci_inventory,
+        thermal_power_inventory,
         peripheral_summary,
         hints,
         trust,
@@ -1716,6 +1793,36 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
             }
             if me.firmware_pci_inventory.is_visible() {
                 let rows = firmware_pci_inventory_widgets(&me.firmware_pci_inventory);
+                let focus = GtkWindowExt::focus(&me.window);
+                if let Some(index) = rows.iter().position(|row| Some(row) == focus.as_ref()) {
+                    let backward = key == gtk::gdk::Key::ISO_Left_Tab
+                        || (key == gtk::gdk::Key::Tab
+                            && modifiers == gtk::gdk::ModifierType::SHIFT_MASK);
+                    if modifiers.is_empty() || backward {
+                        let target = if backward || key == gtk::gdk::Key::Up {
+                            index.checked_sub(1).and_then(|i| rows.get(i))
+                        } else {
+                            match key {
+                                gtk::gdk::Key::Tab | gtk::gdk::Key::Down => {
+                                    rows.get(index.saturating_add(1))
+                                }
+                                gtk::gdk::Key::Home => rows.first(),
+                                gtk::gdk::Key::End => rows.last(),
+                                _ => None,
+                            }
+                        };
+                        if let Some(target) = target {
+                            target.grab_focus();
+                            return glib::Propagation::Stop;
+                        }
+                        if key == gtk::gdk::Key::Up || key == gtk::gdk::Key::Down {
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                }
+            }
+            if me.thermal_power_inventory.is_visible() {
+                let rows = thermal_power_inventory_widgets(&me.thermal_power_inventory);
                 let focus = GtkWindowExt::focus(&me.window);
                 if let Some(index) = rows.iter().position(|row| Some(row) == focus.as_ref()) {
                     let backward = key == gtk::gdk::Key::ISO_Left_Tab

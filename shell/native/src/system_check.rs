@@ -1409,6 +1409,308 @@ fn parse_kernel_log_collection(val: &Value) -> KernelLogCollection {
     }
 }
 
+fn thermal_power_unavailable(val: &Value) -> bool {
+    let status = obj_get(val, "status")
+        .or_else(|| obj_get(val, "verdict"))
+        .and_then(val_str);
+    matches!(
+        status,
+        Some(
+            "skip"
+                | "skipped"
+                | "not_installed"
+                | "unknown"
+                | "unavailable"
+                | "unreadable"
+                | "disabled"
+        )
+    ) || obj_get(val, "available").is_some_and(|v| val_bool(v) != Some(true))
+}
+
+struct ThermalMeasurements {
+    prefix: String,
+    values: Vec<String>,
+}
+
+impl ThermalMeasurements {
+    fn temperature(&self, value: Option<&Value>) -> String {
+        let unknown = || "Unknown".to_string();
+        match value {
+            Some(Value::Int(Some(n))) if *n >= -273 => format!("{n} °C"),
+            Some(Value::Str(s)) if !self.prefix.is_empty() => {
+                let Some(token) = s
+                    .strip_prefix(&self.prefix)
+                    .and_then(|i| i.parse::<usize>().ok())
+                    .and_then(|i| self.values.get(i))
+                else {
+                    return unknown();
+                };
+                match token.parse::<f64>() {
+                    Ok(n) if n.is_finite() && n >= -273.15 => {
+                        let shown = if n == 0.0 {
+                            "0".to_string()
+                        } else {
+                            format!("{n}")
+                        };
+                        if shown.len() > 32 {
+                            unknown()
+                        } else {
+                            format!("{shown} °C")
+                        }
+                    }
+                    _ => unknown(),
+                }
+            }
+            _ => unknown(),
+        }
+    }
+}
+
+fn thermal_power_section<'a>(
+    val: &'a Value,
+    key: &str,
+    list: &str,
+    count: Option<&str>,
+) -> Result<(&'a Value, &'a [Value]), &'static str> {
+    let missing = "Unknown. Not recorded in this report.";
+    let invalid = "Unknown. The data in this report is unreadable.";
+    let unavailable = "Unknown. This information was not collected or is unavailable.";
+    let details = match obj_get(val, "details") {
+        None | Some(Value::Null) => return Err(missing),
+        Some(d @ Value::Obj(_)) => d,
+        Some(_) => return Err(invalid),
+    };
+    let peripherals = match obj_get(details, "peripherals") {
+        None | Some(Value::Null) => return Err(missing),
+        Some(p @ Value::Obj(_)) => p,
+        Some(_) => return Err(invalid),
+    };
+    if thermal_power_unavailable(peripherals) {
+        return Err(unavailable);
+    }
+    match obj_get(val, "checks").or_else(|| obj_get(val, "items")) {
+        Some(checks @ Value::Obj(_)) => {
+            if obj_get(checks, "peripherals").is_some_and(thermal_power_unavailable) {
+                return Err(unavailable);
+            }
+        }
+        Some(Value::Arr(items)) => {
+            if items.iter().any(|item| {
+                obj_get(item, "id").and_then(val_str) == Some("peripherals")
+                    && thermal_power_unavailable(item)
+            }) {
+                return Err(unavailable);
+            }
+        }
+        _ => {}
+    }
+    let data = match obj_get(peripherals, key) {
+        None | Some(Value::Null) => return Err(missing),
+        Some(d @ Value::Obj(_)) => d,
+        Some(_) => return Err(invalid),
+    };
+    if thermal_power_unavailable(data) {
+        return Err(unavailable);
+    }
+    let items = obj_get(data, list).and_then(val_arr).ok_or(invalid)?;
+    if items.len() > 32 {
+        return Err(invalid);
+    }
+    let present = obj_get(data, "present").and_then(val_bool).ok_or(invalid)?;
+    if present == items.is_empty() {
+        return Err(invalid);
+    }
+    if let Some(count) = count {
+        if int_value(data, count) != i64::try_from(items.len()).ok() {
+            return Err(invalid);
+        }
+    }
+    Ok((data, items))
+}
+
+fn thermal_lines(val: &Value, measurements: &ThermalMeasurements) -> Vec<String> {
+    let (_, zones) = match thermal_power_section(val, "thermal", "zones", Some("zone_count")) {
+        Ok(data) => data,
+        Err(problem) => return vec![format!("Temperatures: {problem}")],
+    };
+    if zones.is_empty() {
+        return vec!["Temperatures: Unknown. No temperature sensors were reported.".to_string()];
+    }
+    let mut lines = Vec::new();
+    for (index, zone) in zones.iter().enumerate() {
+        let number = index.saturating_add(1);
+        if !matches!(zone, Value::Obj(_)) {
+            lines.push(format!("Temperature sensor {number}: Unknown"));
+            continue;
+        }
+        let name = obj_get(zone, "zone")
+            .and_then(val_str)
+            .filter(|name| {
+                name.strip_prefix("thermal_zone").is_some_and(|suffix| {
+                    !suffix.is_empty()
+                        && suffix.len() <= 10
+                        && suffix.bytes().all(|b| b.is_ascii_digit())
+                })
+            })
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Sensor {number}"));
+        let kind = obj_get(zone, "type")
+            .and_then(val_str)
+            .map(|s| safe_text(s, 64))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unknown".to_string());
+        let temperature = measurements.temperature(obj_get(zone, "temp_c"));
+        lines.push(format!("Temperature, {name} ({kind}): {temperature}"));
+    }
+    lines
+}
+
+fn power_online(value: Option<&Value>) -> &'static str {
+    match value.and_then(val_bool) {
+        Some(true) => "Connected",
+        Some(false) => "Not connected",
+        None => "Unknown",
+    }
+}
+
+fn power_supply_lines(val: &Value) -> Vec<String> {
+    let invalid =
+        || vec!["Power supplies: Unknown. The data in this report is unreadable.".to_string()];
+    let (data, supplies) = match thermal_power_section(val, "power_supply", "supplies", None) {
+        Ok(data) => data,
+        Err(problem) => return vec![format!("Power supplies: {problem}")],
+    };
+    let kind = |s: &Value| {
+        obj_get(s, "type")
+            .and_then(val_str)
+            .unwrap_or("unknown")
+            .to_string()
+    };
+    let batteries = supplies.iter().filter(|s| kind(s) == "battery").count();
+    if int_value(data, "battery_count") != i64::try_from(batteries).ok()
+        || obj_get(data, "has_battery").and_then(val_bool) != Some(batteries > 0)
+    {
+        return invalid();
+    }
+    let uncertain = supplies.iter().any(|s| {
+        !matches!(s, Value::Obj(_))
+            || matches!(
+                obj_get(s, "type").and_then(val_str),
+                None | Some("" | "unknown")
+            )
+    });
+    let mut lines = Vec::new();
+    lines.push(match batteries {
+        0 if uncertain => {
+            "Batteries: Unknown. Some power supply types could not be read.".to_string()
+        }
+        0 => "Batteries: No battery detected.".to_string(),
+        1 => "Batteries: 1 detected.".to_string(),
+        n => format!("Batteries: {n} detected."),
+    });
+    lines.push(format!(
+        "External power: {}",
+        power_online(obj_get(data, "ac_online"))
+    ));
+    if supplies.is_empty() {
+        lines.push("Power supplies: None reported.".to_string());
+    }
+    for (index, supply) in supplies.iter().enumerate() {
+        let number = index.saturating_add(1);
+        let supply_type = kind(supply);
+        let label = match supply_type.as_str() {
+            "battery" => "Battery",
+            "mains" => "AC adapter",
+            "usb" | "usb_c" | "usb_pd" | "usb_dcp" | "usb_cdp" | "usb_aca" => "USB power",
+            "ups" => "Uninterruptible power supply",
+            "wireless" => "Wireless power",
+            _ => "Unknown type",
+        };
+        let status = match obj_get(supply, "status").and_then(val_str) {
+            Some("charging") => "Charging",
+            Some("discharging") => "Discharging",
+            Some("not charging") => "Not charging",
+            Some("full") => "Full",
+            _ => "Unknown",
+        };
+        let online = obj_get(supply, "online");
+        let description = match supply_type.as_str() {
+            "battery" | "ups" => {
+                if online.and_then(val_bool).is_some() {
+                    format!("Status: {status}. Connection: {}", power_online(online))
+                } else {
+                    format!("Status: {status}")
+                }
+            }
+            "mains" | "usb" | "usb_c" | "usb_pd" | "usb_dcp" | "usb_cdp" | "usb_aca" => {
+                let connection = format!("Connection: {}", power_online(online));
+                if obj_get(supply, "status").is_some_and(|s| !matches!(s, Value::Null)) {
+                    format!("{connection}. Status: {status}")
+                } else {
+                    connection
+                }
+            }
+            _ => format!("Connection: {}. Status: {status}", power_online(online)),
+        };
+        // Use numbered entries because device names can contain hardware identifiers.
+        lines.push(format!("Power supply {number} ({label}): {description}"));
+    }
+    lines
+}
+
+fn parse_thermal_power(raw: &str, val: &Value) -> Vec<String> {
+    let mut measurements = ThermalMeasurements {
+        prefix: String::new(),
+        values: Vec::new(),
+    };
+    let preserved;
+    let source = match json::parse(raw) {
+        Ok(_) => val,
+        Err(_) => {
+            let mut prefix = String::from("#wcos-fractional-measurement:");
+            loop {
+                let mut collision = false;
+                let mut stack = vec![val];
+                while let Some(item) = stack.pop() {
+                    match item {
+                        Value::Str(s) if s.starts_with(&prefix) => {
+                            collision = true;
+                            break;
+                        }
+                        Value::Arr(items) => stack.extend(items.iter()),
+                        Value::Obj(entries) => stack.extend(entries.iter().map(|(_, v)| v)),
+                        _ => {}
+                    }
+                }
+                if !collision {
+                    break;
+                }
+                prefix.push('_');
+            }
+            let encoded = normalize_launcher_numbers_with(raw, |token| {
+                let index = measurements.values.len();
+                measurements.values.push(token.to_string());
+                format!("\"{prefix}{index}\"")
+            });
+            preserved = encoded.and_then(|text| json::parse(&text).ok());
+            measurements.prefix = prefix;
+            match preserved.as_ref() {
+                Some(v) => v,
+                None => {
+                    return vec![
+                        "Temperatures: Unknown. The data in this report is unreadable.".to_string(),
+                        "Power supplies: Unknown. The data in this report is unreadable."
+                            .to_string(),
+                    ]
+                }
+            }
+        }
+    };
+    let mut lines = thermal_lines(source, &measurements);
+    lines.extend(power_supply_lines(source));
+    lines
+}
+
 fn parse_firmware_pci_inventory(val: &Value) -> Vec<String> {
     let both = |firmware: &str, pci: &str| {
         vec![
@@ -1757,6 +2059,7 @@ fn other_pci_inventory_lines(modules: &Value) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckSummary {
     pub firmware_pci_inventory: Vec<String>,
+    pub thermal_power_inventory: Vec<String>,
     pub kernel_log_collection: KernelLogCollection,
     pub kernel_log_counts: Vec<(HardwareSubsystem, String)>,
     pub peripheral_summary: Vec<String>,
@@ -1908,6 +2211,13 @@ fn normalize_launcher_measurements(raw: &str) -> Option<String> {
 }
 
 fn normalize_launcher_numbers(raw: &str, replacement: &str) -> Option<String> {
+    normalize_launcher_numbers_with(raw, |_| replacement.to_string())
+}
+
+fn normalize_launcher_numbers_with(
+    raw: &str,
+    mut replacement: impl FnMut(&str) -> String,
+) -> Option<String> {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     let mut in_string = false;
@@ -1941,7 +2251,7 @@ fn normalize_launcher_numbers(raw: &str, replacement: &str) -> Option<String> {
                 if !valid_measurement(&token) {
                     return None;
                 }
-                out.push_str(replacement);
+                out.push_str(&replacement(&token));
                 changed = true;
             } else {
                 out.push_str(&token);
@@ -2370,6 +2680,7 @@ fn adapt_launcher_report(
         kernel_log_counts: parse_kernel_log_counts(val),
         peripheral_summary: parse_peripheral_summary(val),
         firmware_pci_inventory: parse_firmware_pci_inventory(val),
+        thermal_power_inventory: Vec::new(),
         driver_readiness,
         overall,
         pii_scrubbed: true,
@@ -2413,6 +2724,7 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
     }
     if let Some(Value::Obj(checks)) = obj_get(&val, "checks") {
         let mut summary = adapt_launcher_report(&val, checks)?;
+        summary.thermal_power_inventory = parse_thermal_power(raw, &val);
         // Fractional measurements are normalized to zero for the rest of the report.
         // No inventory field accepts an array, so use one to mark invalid fractions.
         if json::parse(raw).is_err() {
@@ -2518,6 +2830,7 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         kernel_log_counts: parse_kernel_log_counts(&val),
         peripheral_summary: parse_peripheral_summary(&val),
         firmware_pci_inventory: parse_firmware_pci_inventory(&val),
+        thermal_power_inventory: parse_thermal_power(raw, &val),
         driver_readiness,
         overall,
         pii_scrubbed,
