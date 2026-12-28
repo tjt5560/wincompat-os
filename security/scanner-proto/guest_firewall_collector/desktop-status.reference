@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MPL-2.0
+[Unit]
+Description=WCOS Security Center status for the desktop
+After=local-fs.target systemd-tmpfiles-setup.service wcos-data-mount.service dbus.service
+Wants=dbus.service
+Before=wcos-desktop.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /usr/libexec/wcos/wcos_security_status_publisher.py run
+ExecStopPost=/usr/bin/python3 -B /usr/libexec/wcos/wcos_security_status_publisher.py cleanup
+StandardInput=null
+TimeoutStartSec=90s
+TimeoutStopSec=15s
+KillMode=control-group
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=disconnected
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/run/wcos
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
