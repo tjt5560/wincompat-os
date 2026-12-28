@@ -17,6 +17,7 @@ Owns exactly one nftables table, "inet wcos_fw". It never lists, flushes or dele
                                         app id, unit name and scope cgroup for an executable path
   wcos_fw.py rollback                   restore the table as it was before the last apply
   wcos_fw.py remove                     delete our table (firewall off)
+  wcos_fw.py diagnose POLICY [--json]   read-only, redacted comparison of loaded rules with POLICY
   wcos_fw.py status [--json]            per-rule packet/byte counters, read from "nft -j list ruleset"
 
 Exit codes: 0 ok, 1 runtime/apply failure (state is rolled back), 2 invalid policy or usage,
@@ -745,6 +746,278 @@ def _app_id(args):
     return 0
 
 
+# ---------------------------------------------------------------- read-only loaded-rule diagnostic
+
+_DIAG_SCHEMA = "wcos.security_firewall_live.v1"
+_DIAG_LAST_RESORT = """table inet wcos_fw {
+	chain input {
+		type filter hook input priority 0; policy drop;
+		iifname "lo" accept
+		ct state established,related accept
+	}
+}
+"""
+
+
+def _diag_result(state: str, reason: str, counts=None) -> dict:
+    result = {
+        "schema": _DIAG_SCHEMA,
+        "status": "pass" if state == "matching" else "unknown" if state == "unknown" else "warn",
+        "state": state,
+        "reason": reason,
+    }
+    if counts is not None:
+        result["counts"] = counts
+    return result
+
+
+def _diag_normalize(line: str) -> str:
+    tokens = re.findall(r'"(?:\\.|[^"\\])*"|[^\s"]+', line)
+    if '"' in re.sub(r'"(?:\\.|[^"\\])*"', "", line):
+        raise ValueError("unterminated quote")
+    out = []
+    i = 0
+    while i < len(tokens):
+        if (tokens[i] == "counter" and i + 4 < len(tokens)
+                and tokens[i + 1] == "packets" and re.fullmatch(r"[0-9]+", tokens[i + 2])
+                and tokens[i + 3] == "bytes" and re.fullmatch(r"[0-9]+", tokens[i + 4])):
+            out.append("counter")
+            i += 5
+            continue
+        if tokens[i:i + 2] in (["priority", "filter"], ["priority", "filter;"]):
+            out.extend(["priority", "0;" if tokens[i + 1].endswith(";") else "0"])
+            i += 2
+            continue
+        if tokens[i:i + 4] == ["reject", "with", "icmpx", "type"]:
+            out.extend(["reject", "with", "icmpx"])
+            i += 4
+            continue
+        if tokens[i:i + 4] == ["meta", "nfproto", "ipv6", "icmpv6"]:
+            i += 3
+            continue
+        if tokens[i:i + 5] == ["meta", "nfproto", "ipv6", "ip6", "daddr"]:
+            i += 3
+            continue
+        out.append(tokens[i])
+        i += 1
+    return " ".join(out)
+
+
+def _diag_parse(text: str, generated: bool = False) -> dict:
+    if not isinstance(text, str) or len(text.encode("utf-8")) > MAX_SNAPSHOT_BYTES:
+        raise ValueError("invalid firewall listing")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if generated:
+        lines = [line for line in lines
+                 if not line.startswith("#") and line not in (f"add table {TABLE}", f"delete table {TABLE}")]
+    if len(lines) < 2 or lines[0] != f"table {TABLE} {{" or lines[-1] != "}":
+        raise ValueError("invalid firewall listing")
+    chains = {}
+    extras = []
+    depth = 1
+    current = None
+    extra = False
+    for index, line in enumerate(lines[1:], 1):
+        if depth == 0:
+            raise ValueError("content after firewall table")
+        unquoted = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
+        if depth == 1:
+            if line == "}":
+                depth = 0
+                continue
+            match = re.fullmatch(r"chain ([A-Za-z0-9_.-]+) \{", line)
+            if match:
+                current = match.group(1)
+                if current in chains:
+                    raise ValueError("duplicate firewall chain")
+                chains[current] = {"header": None, "rules": []}
+                depth = 2
+                extra = False
+            elif line.endswith("{"):
+                extras.append(_diag_normalize(line))
+                depth = 2
+                extra = True
+            else:
+                extras.append(_diag_normalize(line))
+            continue
+        if extra:
+            extras.append(_diag_normalize(line))
+            depth += unquoted.count("{") - unquoted.count("}")
+            if depth < 1:
+                raise ValueError("invalid firewall listing")
+            continue
+        if line == "}":
+            depth = 1
+            current = None
+            continue
+        normalized = _diag_normalize(line)
+        if line.startswith("type ") and chains[current]["header"] is None and not chains[current]["rules"]:
+            chains[current]["header"] = normalized
+        else:
+            chains[current]["rules"].append(normalized)
+    if depth != 0:
+        raise ValueError("incomplete firewall listing")
+    return {"chains": chains, "extras": extras}
+
+
+def _diag_subsequence(small: list, large: list) -> bool:
+    it = iter(large)
+    return all(any(item == candidate for candidate in it) for item in small)
+
+
+def _diag_counts(expected: dict, live: dict) -> dict:
+    import difflib
+
+    counts = {
+        "expected_rules": sum(len(c["rules"]) for c in expected["chains"].values()),
+        "loaded_rules": sum(len(c["rules"]) for c in live["chains"].values()),
+        "missing_rules": 0,
+        "changed_rules": 0,
+        "extra_rules": 0,
+        "missing_chains": 0,
+        "changed_chains": 0,
+        "extra_chains": 0,
+        "extra_object_lines": len(live["extras"]),
+    }
+    for name, want in expected["chains"].items():
+        have = live["chains"].get(name)
+        if have is None:
+            counts["missing_chains"] += 1
+            counts["missing_rules"] += len(want["rules"])
+            continue
+        if want["header"] != have["header"]:
+            counts["changed_chains"] += 1
+        matcher = difflib.SequenceMatcher(None, want["rules"], have["rules"], autojunk=False)
+        for tag, a, b, c, d in matcher.get_opcodes():
+            removed, added = b - a, d - c
+            if tag == "equal":
+                continue
+            paired = min(removed, added)
+            counts["changed_rules"] += paired
+            counts["missing_rules"] += removed - paired
+            counts["extra_rules"] += added - paired
+    for name, have in live["chains"].items():
+        if name not in expected["chains"]:
+            counts["extra_chains"] += 1
+            counts["extra_rules"] += len(have["rules"])
+    return counts
+
+
+def _diag_only_missing(expected: dict, live: dict) -> bool:
+    if live["extras"] or not set(live["chains"]).issubset(expected["chains"]):
+        return False
+    for name, have in live["chains"].items():
+        want = expected["chains"][name]
+        if have["header"] != want["header"] or not _diag_subsequence(have["rules"], want["rules"]):
+            return False
+    return True
+
+
+def _diag_check_cgroups(root: str) -> None:
+    if not os.path.isdir(root):
+        raise OSError("cgroup root unavailable")
+    with os.scandir(root):
+        pass
+
+
+def _diag_generate(policy, root: str) -> dict:
+    # The normal generator skips absent cgroups. Don't treat an unreadable cgroup
+    # directory as absent, because that could make an incomplete ruleset look correct.
+    def exists(rel: str) -> bool:
+        try:
+            return stat.S_ISDIR(os.stat(os.path.join(root, rel)).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+
+    scopes = []
+    if policy.wineserver_network == "deny":
+        try:
+            with os.scandir(os.path.join(root, policy.cgroup_base)) as entries:
+                names = [entry.name for entry in entries]
+        except (FileNotFoundError, NotADirectoryError):
+            names = []
+        for name in sorted(names, key=lambda n: (n != "wineserver.scope", n)):
+            rel = f"{policy.cgroup_base}/{name}"
+            if WINESERVER_SCOPE_RE.match(name) and exists(rel):
+                scopes.append(rel)
+    script, _ = generate(policy, exists, scopes, exists(policy.cgroup_base))
+    return _diag_parse(script, generated=True)
+
+
+def diagnose_loaded(nft: Nft, policy_data: bytes | None, cgroup_root: str = DEFAULT_CGROUP_ROOT) -> dict:
+    """Compare the loaded inet wcos_fw table with saved policy bytes. Read-only and redacted."""
+    try:
+        response = nft._exec(["list", "table", TABLE_FAMILY, TABLE_NAME])
+    except (FirewallError, OSError, subprocess.SubprocessError, UnicodeError):
+        return _diag_result("unknown", "rules_unreadable")
+    if response.returncode != 0:
+        error = (response.stderr or "").lower()
+        if "operation not permitted" in error or "permission denied" in error:
+            return _diag_result("unknown", "permission_denied")
+        if error.splitlines() and error.splitlines()[0].strip() == "error: no such file or directory":
+            return _diag_result("missing", "table_missing")
+        return _diag_result("unknown", "rules_unreadable")
+    try:
+        live = _diag_parse(response.stdout)
+    except (ValueError, UnicodeError):
+        return _diag_result("unknown", "rules_unrecognized")
+
+    policy = None
+    if policy_data is not None:
+        try:
+            policy = fp.parse_policy(policy_data)
+        except (fp.PolicyError, ValueError, UnicodeError):
+            policy = None
+
+    try:
+        _diag_check_cgroups(cgroup_root)
+        expected = _diag_generate(policy, cgroup_root) if policy is not None else None
+        fallback = _diag_generate(fallback_policy(), cgroup_root)
+        last_resort = _diag_parse(_DIAG_LAST_RESORT)
+    except (OSError, FirewallError, ValueError):
+        return _diag_result("unknown", "expected_rules_unavailable")
+
+    if expected is not None and live == expected:
+        return _diag_result("matching", "policy_matches", _diag_counts(expected, live))
+    counts = _diag_counts(expected, live) if expected is not None else None
+    if live == fallback:
+        return _diag_result("fallback", "builtin_fallback", counts)
+    if live == last_resort:
+        return _diag_result("fallback", "last_resort_fallback", counts)
+    if not live["extras"] and all(not chain["rules"] for chain in live["chains"].values()):
+        return _diag_result("missing", "rules_missing", counts)
+    if expected is None:
+        return _diag_result("unknown", "policy_unavailable")
+    if _diag_only_missing(expected, live):
+        return _diag_result("missing", "rules_missing", counts)
+    return _diag_result("changed", "rules_changed", counts)
+
+
+def _diag_read_policy(path: str) -> bytes | None:
+    try:
+        fp._check_safe_path(path)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0 or st.st_size > fp.MAX_POLICY_BYTES:
+                return None
+            chunks = []
+            total = 0
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > fp.MAX_POLICY_BYTES:
+                    return None
+                chunks.append(chunk)
+            return b"".join(chunks)
+        finally:
+            os.close(fd)
+    except (fp.PolicyError, OSError, ValueError):
+        return None
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="wcos_fw", description=__doc__.strip().splitlines()[0])
     ap.add_argument("--nft", help="path to the nft binary (default: search PATH, then /usr/sbin/nft)")
@@ -764,11 +1037,31 @@ def main(argv=None) -> int:
         s = sub.add_parser(name)
         if name == "apply-fallback":
             s.add_argument("--strict-cgroups", action="store_true", help=argparse.SUPPRESS)
+    s = sub.add_parser("diagnose", help="read-only comparison of loaded rules with a saved policy")
+    s.add_argument("policy")
     s = sub.add_parser("app-id")
     s.add_argument("path")
     s.add_argument("--cgroup-base", default=fp.DEFAULT_CGROUP_BASE, help="slice holding the app scopes (default: wcos.slice)")
     os.umask(0o077)
     args = ap.parse_args(argv)
+    if args.cmd == "diagnose":
+        root = args.cgroup_root
+        try:
+            if (not root.strip() or "\x00" in root or _has_control_chars(root)
+                    or ".." in root.replace("\\", "/").split("/")
+                    or os.path.islink(root)):
+                raise ValueError("invalid cgroup root")
+            if args.nft is not None and (not args.nft.strip() or "\x00" in args.nft
+                                         or _has_control_chars(args.nft)):
+                raise ValueError("invalid nft binary")
+            res = diagnose_loaded(Nft(args.nft), _diag_read_policy(args.policy), root)
+        except (ValueError, OSError):
+            res = _diag_result("unknown", "diagnostic_unavailable")
+        if args.json:
+            print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
+        else:
+            print(f"Loaded firewall: {res['state']} ({res['reason']})")
+        return 0
     if args.nft is not None:
         if (
             not args.nft.strip()

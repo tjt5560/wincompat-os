@@ -913,6 +913,83 @@ def check_hardware_diagnostics(root: str | Path | None = None) -> dict[str, Any]
     }
 
 
+def _firewall_live_unknown(reason: str) -> dict[str, Any]:
+    return {
+        "schema": "wcos.security_firewall_live.v1",
+        "status": "unknown",
+        "state": "unknown",
+        "reason": reason,
+    }
+
+
+def check_firewall_live(
+    policy_path: str | Path | None = None,
+    *,
+    cgroup_root: str | Path | None = None,
+    nft_run: Any = None,
+) -> dict[str, Any]:
+    """Read-only comparison of the loaded WCOS firewall table with the saved policy."""
+    import importlib.util
+
+    target = Path(policy_path) if policy_path is not None else Path(_DEFAULT_GUEST_FW)
+    directory = None
+    for candidate in (_HERE.parent / "firewall", _HERE):
+        files = (candidate / "wcos_fw.py", candidate / "fw_policy.py")
+        if any(f.exists() or f.is_symlink() for f in files):
+            try:
+                if all(stat.S_ISREG(f.lstat().st_mode) for f in files):
+                    directory = candidate
+            except OSError:
+                pass
+            break
+    if directory is None:
+        return _firewall_live_unknown("firewall_module_unavailable")
+
+    root = "/sys/fs/cgroup" if cgroup_root is None else os.fspath(cgroup_root)
+    if (not isinstance(root, str) or not root.strip()
+            or any(ord(c) < 0x20 or ord(c) == 0x7F for c in root)
+            or ".." in root.replace("\\", "/").split("/") or os.path.islink(root)):
+        return _firewall_live_unknown("expected_rules_unavailable")
+
+    try:
+        data = _read_regular_bytes_nofollow(target, label="firewall_policy", max_bytes=256 * 1024)
+    except (SecuritySystemCheckError, OSError, ValueError):
+        data = None
+
+    saved_path = list(sys.path)
+    saved_bytecode = sys.dont_write_bytecode
+    absent = object()
+    names = ("fw_policy", "_wcos_firewall_live_diagnostic")
+    saved = {name: sys.modules.get(name, absent) for name in names}
+
+    def load(name: str, filename: str):
+        spec = importlib.util.spec_from_file_location(name, directory / filename)
+        if spec is None or spec.loader is None:
+            raise ImportError("firewall module unavailable")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
+
+    try:
+        sys.dont_write_bytecode = True
+        load("fw_policy", "fw_policy.py")
+        fw = load("_wcos_firewall_live_diagnostic", "wcos_fw.py")
+        nft = fw.Nft() if nft_run is None else fw.Nft(binary="nft", run=nft_run)
+        return fw.diagnose_loaded(nft, data, root)
+    except Exception:
+        # Never expose loader or command errors, which may contain private details.
+        return _firewall_live_unknown("diagnostic_unavailable")
+    finally:
+        sys.path[:] = saved_path
+        sys.dont_write_bytecode = saved_bytecode
+        for name, previous in saved.items():
+            if previous is absent:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = previous
+
+
 def run_security_system_check(
     *,
     rules_path: str | Path | None = None,
@@ -928,12 +1005,18 @@ def run_security_system_check(
     env: Mapping[str, str] | None = None,
     hardware_diagnostics: bool = False,
     hardware_root: str | Path | None = None,
+    firewall_live: bool = False,
+    firewall_cgroup_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run all offline WCOS System Check security checks and return structured JSON."""
     if not isinstance(hardware_diagnostics, bool):
         raise SecuritySystemCheckError("hardware_diagnostics must be a boolean")
     if hardware_root is not None and not hardware_diagnostics:
         raise SecuritySystemCheckError("hardware_root requires hardware_diagnostics")
+    if not isinstance(firewall_live, bool):
+        raise SecuritySystemCheckError("firewall_live must be a boolean")
+    if firewall_cgroup_root is not None and not firewall_live:
+        raise SecuritySystemCheckError("firewall_cgroup_root requires firewall_live")
     checks = [
         check_yara_rules(rules_path),
         check_quarantine_and_state_permissions(state_dir, quarantine_dir),
@@ -971,6 +1054,8 @@ def run_security_system_check(
     }
     if hardware_diagnostics:
         report["hardware_diagnostics"] = check_hardware_diagnostics(hardware_root)
+    if firewall_live:
+        report["firewall_live"] = check_firewall_live(firewall_policy_path, cgroup_root=firewall_cgroup_root)
     return report
 
 
@@ -988,6 +1073,10 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Add optional read-only kernel and CPU security diagnostics")
     p.add_argument("--hardware-root", default=None,
                    help="Read hardware diagnostics from an offline root containing proc/ and sys/")
+    p.add_argument("--firewall-live", action="store_true",
+                   help="Add optional read-only comparison of loaded firewall rules with the saved policy")
+    p.add_argument("--firewall-cgroup-root", default=None,
+                   help="Cgroup root for the loaded firewall comparison (default: /sys/fs/cgroup)")
     p.add_argument("--verify-bundle", default=None, help="Verify PII scrubbing on a system-check bundle dir")
     return p
 
@@ -1011,10 +1100,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.hardware_root is not None and not args.hardware_diagnostics:
         print("security-system-check: --hardware-root requires --hardware-diagnostics", file=sys.stderr)
         return 2
+    if args.firewall_cgroup_root is not None and not args.firewall_live:
+        print("security-system-check: --firewall-cgroup-root requires --firewall-live", file=sys.stderr)
+        return 2
     try:
         optional = {}
+        if args.firewall_live:
+            optional["firewall_live"] = True
+            if args.firewall_cgroup_root is not None:
+                optional["firewall_cgroup_root"] = args.firewall_cgroup_root
         if args.hardware_diagnostics:
-            optional = {"hardware_diagnostics": True, "hardware_root": args.hardware_root}
+            optional.update({"hardware_diagnostics": True, "hardware_root": args.hardware_root})
         report = run_security_system_check(
             **optional,
             rules_path=args.rules,
@@ -1045,6 +1141,9 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"    {entry['name']}: {entry['state']}")
                 if chk.get("unrecognized_count"):
                     print(f"    unrecognized entries: {chk['unrecognized_count']}")
+        if "firewall_live" in report:
+            live = report["firewall_live"]
+            print(f"Loaded firewall: {live['state']} ({live['reason']})")
     return 1 if report["status"] == "fail" else 0
 
 
