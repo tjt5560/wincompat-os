@@ -1092,6 +1092,7 @@ _FIREWALL_LIVE_REASONS = {
         "permission_denied", "rules_unreadable", "rules_unrecognized",
         "policy_unavailable", "expected_rules_unavailable",
         "firewall_module_unavailable", "diagnostic_unavailable",
+        "collector_missing", "collector_stale", "collector_malformed", "collector_untrusted",
     ),
 }
 _FIREWALL_LIVE_COUNTS = (
@@ -1197,6 +1198,42 @@ def summarize_firewall_live(
             sys.modules[name] = previous
 
 
+def summarize_firewall_collected(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Read the separate collector's result without inspecting firewall rules."""
+    import importlib.util
+    from pathlib import Path
+
+    here = Path(PROTO_DIR)
+    source = here / "firewall_live_collector.py"
+    if here == Path("/usr/lib/wcos/security") and not os.path.lexists(source):
+        source = Path("/usr/libexec/wcos/firewall_live_collector.py")
+    name = "_wcos_security_center_firewall_collector"
+    absent = object()
+    previous = sys.modules.get(name, absent)
+    saved_bytecode = sys.dont_write_bytecode
+    try:
+        if not stat.S_ISREG(os.lstat(source).st_mode):
+            return _firewall_live_unknown("firewall_module_unavailable")
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location(name, source)
+        if spec is None or spec.loader is None:
+            return _firewall_live_unknown("firewall_module_unavailable")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return _sanitize_firewall_live(module.read_collected(path))
+    except FileNotFoundError:
+        return _firewall_live_unknown("firewall_module_unavailable")
+    except Exception:
+        return _firewall_live_unknown()
+    finally:
+        sys.dont_write_bytecode = saved_bytecode
+        if previous is absent:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous
+
+
 def build_status(
     *,
     broker_status: dict[str, Any] | None = None,
@@ -1218,6 +1255,7 @@ def build_status(
     firewall_policy_path: str | os.PathLike[str] | None = None,
     firewall_cgroup_root: str | os.PathLike[str] | None = None,
     firewall_nft_run: Any = None,
+    firewall_collected_path: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     """Assemble the complete offline Security Center UI v1 local status document."""
     if not isinstance(firewall_live, bool):
@@ -1225,6 +1263,8 @@ def build_status(
     if not firewall_live and any(v is not None for v in (
             firewall_policy_path, firewall_cgroup_root, firewall_nft_run)):
         raise ValueError("firewall diagnostic inputs require firewall_live")
+    if firewall_live and firewall_collected_path is not None:
+        raise ValueError("firewall_live and firewall_collected_path are mutually exclusive")
     prot = summarize_protection(broker_status=broker_status, broker_status_path=broker_status_path)
     def_sum = summarize_definitions(defs_dir=defs_dir, keys_dir=keys_dir, now_fn=now_fn, backend=defs_backend)
     quar_sum = summarize_quarantine(quarantine_dir=quarantine_dir, recent_limit=recent_limit)
@@ -1266,9 +1306,12 @@ def build_status(
         degraded_reasons.extend(monitoring["reasons"])
 
     firewall = None
-    if firewall_live:
-        firewall = summarize_firewall_live(
-            firewall_policy_path, cgroup_root=firewall_cgroup_root, nft_run=firewall_nft_run)
+    if firewall_live or firewall_collected_path is not None:
+        if firewall_live:
+            firewall = summarize_firewall_live(
+                firewall_policy_path, cgroup_root=firewall_cgroup_root, nft_run=firewall_nft_run)
+        else:
+            firewall = summarize_firewall_collected(firewall_collected_path)
         state = firewall["state"]
         if state == "fallback":
             attention_reasons.append("firewall_live_fallback")
@@ -2001,10 +2044,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="Saved firewall policy for --firewall-live (default: /etc/wcos/firewall.toml)")
     p.add_argument("--firewall-cgroup-root", metavar="PATH",
                    help="Cgroup root for --firewall-live (default: /sys/fs/cgroup)")
+    p.add_argument("--firewall-collected", metavar="PATH",
+                   help="Read the optional separate firewall collector's protected result (read-only; default: off)")
     p.add_argument("--recent-limit", type=int, default=DEFAULT_RECENT_LIMIT, help="Max recent items per list")
     p.add_argument("--output", metavar="PATH", help="Atomically publish the report to this file for the desktop")
     p.add_argument("--pretty", action="store_true", help="Pretty-print JSON output")
     args = p.parse_args(argv)
+    if args.firewall_collected is not None and (
+            args.firewall_live or args.firewall_policy is not None or args.firewall_cgroup_root is not None):
+        p.error("--firewall-collected cannot be combined with --firewall-live, --firewall-policy, or --firewall-cgroup-root")
     if not args.firewall_live and (args.firewall_policy is not None or args.firewall_cgroup_root is not None):
         p.error("--firewall-policy and --firewall-cgroup-root require --firewall-live")
     return args
@@ -2043,6 +2091,10 @@ def main(argv: list[str] | None = None) -> int:
             value for value in (args.defs_dir, args.keys_dir, args.quarantine_dir)
             if value is not None
         ]
+        if args.firewall_collected is not None:
+            input_files.append(args.firewall_collected)
+            if args.firewall_collected:
+                input_dirs.append(os.path.dirname(os.path.abspath(args.firewall_collected)))
         if args.firewall_live:
             input_files.append(args.firewall_policy if args.firewall_policy is not None else "/etc/wcos/firewall.toml")
             input_dirs.append(args.firewall_cgroup_root if args.firewall_cgroup_root is not None else "/sys/fs/cgroup")
@@ -2053,6 +2105,8 @@ def main(argv: list[str] | None = None) -> int:
             privacy_args["privacy_snapshot_path"] = args.privacy_snapshot
         if args.monitoring_health is not None:
             privacy_args["monitoring_health_path"] = args.monitoring_health
+        if args.firewall_collected is not None:
+            privacy_args["firewall_collected_path"] = args.firewall_collected
         if args.firewall_live:
             privacy_args["firewall_live"] = True
             if args.firewall_policy is not None:
