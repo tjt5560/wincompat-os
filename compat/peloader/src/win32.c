@@ -143,10 +143,12 @@ static WINAPI BOOL k32_WriteConsoleA(HANDLE h, const void *buf, DWORD n, DWORD *
     return k32_WriteFile(h, buf, n, written, reserved);
 }
 
+static void wcos_release_objects(void);
 static WINAPI __attribute__((noreturn)) void k32_ExitProcess(DWORD code)
 {
     g_exit_code = (int)code;
     if (g_in_run) longjmp(g_exit_jmp, 1);
+    wcos_release_objects();
     _exit(g_exit_code);
 }
 
@@ -905,6 +907,7 @@ static void bc_release_all(void);
 static void gd_release_all(void);
 static void reg_release_all(void);
 static void oa_release_all(void);
+static void crt_release_all(void);
 static void wcos_release_objects(void)
 {
     for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++) {
@@ -915,6 +918,7 @@ static void wcos_release_objects(void)
     gd_release_all();
     reg_release_all();
     oa_release_all();
+    crt_release_all();
 }
 
 static void wcos_cleanup_at_exit(void)
@@ -5142,6 +5146,126 @@ static WINAPI uint16_t *crt_wcsstr(const uint16_t *s, const uint16_t *sub)
     }
 }
 
+/* Working msvcrt.dll allocation functions for Windows x64.
+ * Separate tracking records keep the returned blocks exact-sized for sanitizers. */
+#define CRT_ALLOC_BUCKETS 1024u
+typedef struct crt_allocation {
+    struct crt_allocation *next;
+    void *ptr;
+    size_t size;
+} crt_allocation;
+static crt_allocation *crt_allocations[CRT_ALLOC_BUCKETS];
+
+static size_t crt_alloc_bucket(const void *p)
+{
+    uint64_t v = (uint64_t)(uintptr_t)p >> 4;
+    v ^= v >> 17;
+    v *= UINT64_C(0x9e3779b97f4a7c15);
+    return (size_t)(v ^ (v >> 29)) % CRT_ALLOC_BUCKETS;
+}
+
+static crt_allocation **crt_alloc_find(const void *p)
+{
+    crt_allocation **link = &crt_allocations[crt_alloc_bucket(p)];
+    while (*link && (*link)->ptr != p) link = &(*link)->next;
+    return link;
+}
+
+static void crt_alloc_insert(crt_allocation *a)
+{
+    size_t b = crt_alloc_bucket(a->ptr);
+    a->next = crt_allocations[b];
+    crt_allocations[b] = a;
+}
+
+static void crt_release_all(void)
+{
+    for (size_t i = 0; i < CRT_ALLOC_BUCKETS; i++) {
+        crt_allocation *a = crt_allocations[i];
+        while (a) {
+            crt_allocation *next = a->next;
+            free(a->ptr);
+            free(a);
+            a = next;
+        }
+        crt_allocations[i] = NULL;
+    }
+}
+
+static void *crt_alloc_fail(void)
+{
+    g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+    return NULL;
+}
+
+static void *crt_alloc_bytes(uint64_t n)
+{
+    if (n > SIZE_MAX) return NULL;
+    return malloc(n ? (size_t)n : 1);
+}
+
+static WINAPI void *crt_malloc(uint64_t n)
+{
+    if (n > SIZE_MAX || !wcos_register_cleanup()) return crt_alloc_fail();
+    crt_allocation *a = malloc(sizeof *a);
+    if (!a) return crt_alloc_fail();
+    a->ptr = crt_alloc_bytes(n);
+    if (!a->ptr) {
+        free(a);
+        return crt_alloc_fail();
+    }
+    a->size = (size_t)n;
+    crt_alloc_insert(a);
+    return a->ptr;
+}
+
+static void crt_invalid_allocation(void)
+{
+    dprintf(2, "wcos-peload: program used an invalid or freed MSVCRT allocation; terminating (exit 3)\n");
+    g_exit_code = 3;
+    if (g_in_run) longjmp(g_exit_jmp, 1);
+    crt_release_all();
+    _exit(3);
+}
+
+static WINAPI void crt_free(void *p)
+{
+    if (!p) return;
+    crt_allocation **link = crt_alloc_find(p);
+    crt_allocation *a = *link;
+    if (!a) {
+        crt_invalid_allocation();
+        return;
+    }
+    *link = a->next;
+    free(a->ptr);
+    free(a);
+}
+
+static WINAPI void *crt_realloc(void *p, uint64_t n)
+{
+    if (!p) return crt_malloc(n);
+    crt_allocation **link = crt_alloc_find(p);
+    crt_allocation *a = *link;
+    if (!a) {
+        crt_invalid_allocation();
+        return NULL;
+    }
+    if (n == 0) {
+        crt_free(p);
+        return NULL;
+    }
+    void *next = crt_alloc_bytes(n);
+    if (!next) return crt_alloc_fail();
+    memcpy(next, a->ptr, a->size < n ? a->size : (size_t)n);
+    *link = a->next;
+    free(a->ptr);
+    a->ptr = next;
+    a->size = (size_t)n;
+    crt_alloc_insert(a);
+    return next;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -5449,6 +5573,9 @@ static const export_entry exports[] = {
     {"msvcrt.dll", "strcmp", (void *)crt_strcmp},
     {"msvcrt.dll", "wcscmp", (void *)crt_wcscmp},
     {"msvcrt.dll", "wcsstr", (void *)crt_wcsstr},
+    {"msvcrt.dll", "malloc", (void *)crt_malloc},
+    {"msvcrt.dll", "realloc", (void *)crt_realloc},
+    {"msvcrt.dll", "free", (void *)crt_free},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

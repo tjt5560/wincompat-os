@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 297-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 300-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,7 +74,7 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 297-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 300-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **File, console and event shims:** `GetCommandLineW` returns the command line as UTF-16.
@@ -314,6 +314,24 @@ exists. All other calls require valid buffers or null-terminated strings.
 it only reads them. `memset` affects a single region. String functions accept overlapping inputs, including
 identical strings, because they only read them; comparisons stop at the first difference or terminator. Other
 `msvcrt.dll` imports remain unresolved.
+
+**Working MSVCRT allocation functions:** `msvcrt.dll` provides working implementations of `malloc`, `realloc` and
+`free`, using the Windows x64 calling convention and 64-bit sizes. Returned blocks are aligned to at least 16
+bytes. Newly allocated memory and the additional bytes of a grown block are uninitialized. Unlike the KERNEL32 heap
+shims, these functions have no fixed 64 MiB limit per allocation.
+
+`malloc(0)` and `realloc(NULL, 0)` return a distinct, freeable block. `realloc(NULL, size)` behaves like
+`malloc(size)`. Resizing a non-null block to zero frees it and returns null. Otherwise, resizing preserves the
+smaller of the old and new sizes in bytes. `free(NULL)` does nothing.
+
+If the host cannot allocate memory, `malloc` and `realloc` return null and set the last error to 8
+(`ERROR_NOT_ENOUGH_MEMORY`). A failed resize leaves the original block and its contents unchanged. Successful calls
+preserve the last error. Freeing or resizing a pointer that is not a live MSVCRT allocation terminates the program
+with exit code 3.
+
+Any remaining MSVCRT allocations are released when the loaded program returns or calls `ExitProcess`, when it
+terminates through an unimplemented import or an invalid allocation, and at normal host process exit for
+allocations made outside a loaded program.
 
 **Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), SEH/unwind tables, DLL loading,
 resources, or threads, so normal CRT programs don't run. Delay imports are bound at load time through the same resolver as ordinary imports; unresolved delay imports
