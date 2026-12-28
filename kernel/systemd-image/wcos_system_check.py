@@ -1725,6 +1725,85 @@ def build_remediation_hints(
     return hints
 
 
+def _render_peripheral_summary(details: Any) -> list[str]:
+    """Summarize peripheral counts without including device or driver identifiers."""
+    peripherals = details.get("peripherals") if isinstance(details, dict) else None
+
+    def describe(key: str) -> str:
+        if not isinstance(peripherals, dict) or key not in peripherals:
+            if isinstance(peripherals, dict):
+                parent = peripherals.get("status")
+                if parent == "unavailable" or parent == "not_installed":
+                    return "unavailable"
+                if parent == "unreadable":
+                    return "unreadable"
+            return "missing"
+        if isinstance(peripherals.get("status"), str) and peripherals.get("status") in (
+            "skip", "not_installed", "unknown", "unavailable", "unreadable"
+        ):
+            parent = peripherals["status"]
+            return {"skip": "skipped", "not_installed": "unavailable"}.get(parent, parent)
+        data = peripherals[key]
+        if data is None:
+            return "missing"
+        if not isinstance(data, dict):
+            return "unknown"
+        status = data.get("status")
+        if not isinstance(status, str):
+            return "unknown"
+        states = {
+            "unavailable": "unavailable",
+            "not_installed": "unavailable",
+            "unreadable": "unreadable",
+            "unknown": "unknown",
+            "skip": "skipped",
+        }
+        if status in states:
+            return states[status]
+        devices = data.get("devices")
+        if not isinstance(devices, list) or any(not isinstance(d, dict) for d in devices):
+            return "unknown"
+        if status == "none_detected" and not devices:
+            return "none detected"
+        if status != "detected" or not devices:
+            return "unknown"
+
+        if key == "display_connectors":
+            connected = sum(d.get("status") == "connected" for d in devices)
+            disconnected = sum(d.get("status") == "disconnected" for d in devices)
+            unknown = len(devices) - connected - disconnected
+            return f"{connected} connected, {disconnected} disconnected, {unknown} unknown"
+
+        unbound = 0
+        unknown = 0
+        for device in devices:
+            driver = device.get("driver")
+            bound = device.get("bound")
+            if "driver" not in device:
+                unknown += 1
+            elif driver is None and ("bound" not in device or bound is False):
+                unbound += 1
+            elif isinstance(driver, str) and driver and ("bound" not in device or bound is True):
+                continue
+            else:
+                unknown += 1
+        text = f"{len(devices)} detected, {unbound} without a bound driver"
+        if unknown:
+            text += f", {unknown} with unknown driver"
+        return text
+
+    categories = (
+        ("webcams", "Webcams"),
+        ("input_devices", "Input devices"),
+        ("bluetooth", "Bluetooth adapters"),
+        ("network_interfaces", "Network interfaces"),
+        ("display_connectors", "Display connectors"),
+    )
+    lines = ["Peripherals (informational):"]
+    lines.extend(f"  - {label}: {describe(key)}" for key, label in categories)
+    return scrub_text("\n".join(lines), extra_tokens=_runtime_pii_tokens()).split("\n")
+
+
 def render_summary_text(report: dict[str, Any], *, bundle_dir_display: str) -> str:
     lines = [
         "WCOS System Check Summary",
@@ -1748,6 +1827,8 @@ def render_summary_text(report: dict[str, Any], *, bundle_dir_display: str) -> s
         lines.append("")
         lines.append("A/B Driver Readiness:")
         lines.append(f"  {str(ab_driver.get('status', 'unknown')).upper()} - {ab_driver.get('summary', '')}")
+    lines.append("")
+    lines.extend(_render_peripheral_summary(details))
     hints = report.get("remediation_hints")
     if isinstance(hints, list) and hints:
         lines.append("")
