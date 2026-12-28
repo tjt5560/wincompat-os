@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <sys/syscall.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <sys/types.h>
@@ -913,6 +914,7 @@ static void crt_release_all(void);
 static void vm_release_all(void);
 static void crt_stdio_reset(void);
 static void crt_runtime_release(void);
+static void fs_restore_cwd(void);
 static void wcos_release_objects(void)
 {
     for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++) {
@@ -927,6 +929,7 @@ static void wcos_release_objects(void)
     vm_release_all();
     crt_stdio_reset();
     crt_runtime_release();
+    fs_restore_cwd();
 }
 
 static void wcos_cleanup_at_exit(void)
@@ -5983,6 +5986,305 @@ static WINAPI __attribute__((noreturn)) void crt_quick_exit(int code)
     _exit(code);
 }
 
+/* Working kernel32.dll directory and file management functions. */
+static int fs_saved_cwd = -1;
+
+static void fs_restore_cwd(void)
+{
+    if (fs_saved_cwd >= 0) {
+        int rc;
+        do { rc = fchdir(fs_saved_cwd); } while (rc < 0 && errno == EINTR);
+        close(fs_saved_cwd);
+        fs_saved_cwd = -1;
+    }
+}
+
+static BOOL fs_fail(int e, const char *path)
+{
+    DWORD error = wcos_errno(e);
+    switch (e) {
+    case EEXIST: error = 183; break;       /* ERROR_ALREADY_EXISTS */
+    case ENOTEMPTY: error = 145; break;    /* ERROR_DIR_NOT_EMPTY */
+    case EXDEV: error = 17; break;         /* ERROR_NOT_SAME_DEVICE */
+    case EBUSY: error = 32; break;         /* ERROR_SHARING_VIOLATION */
+    case ENOTDIR: error = 267; break;      /* ERROR_DIRECTORY */
+    case ENOENT:
+        if (path) {
+            char parent[PATH_MAX];
+            snprintf(parent, sizeof parent, "%s", path);
+            char *slash = strrchr(parent, '/');
+            if (slash && slash != parent) {
+                struct stat st;
+                *slash = 0;
+                if (stat(parent, &st) != 0 || !S_ISDIR(st.st_mode)) error = 3;
+            }
+        }
+        break;
+    default: break;
+    }
+    g_last_error = error;
+    return 0;
+}
+
+static BOOL fs_share_delete(const struct stat *st)
+{
+    if (S_ISLNK(st->st_mode)) return 1;
+    for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++) {
+        const wcos_object *o = &g_objects[i];
+        if (o->kind == WCOS_OBJ_FILE && o->dev == st->st_dev && o->ino == st->st_ino &&
+            !(o->share & 4u)) {
+            g_last_error = 32;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static WINAPI BOOL k32_CreateDirectoryW(const uint16_t *name, void *security)
+{
+    char path[PATH_MAX];
+    if (!wcos_path_to_utf8(name, path, sizeof path)) return 0;
+    if (security) { g_last_error = 50; return 0; }
+    if (mkdir(path, 0777) == 0) return 1;
+    int e = errno;
+    fs_fail(e, path);
+    if (e == ENOENT || e == ENOTDIR) g_last_error = 3;
+    return 0;
+}
+
+static WINAPI BOOL k32_RemoveDirectoryW(const uint16_t *name)
+{
+    char path[PATH_MAX];
+    struct stat st, cwd;
+    if (!wcos_path_to_utf8(name, path, sizeof path)) return 0;
+    if (lstat(path, &st) != 0) return fs_fail(errno, path);
+    if (S_ISLNK(st.st_mode)) {
+        struct stat target;
+        if (stat(path, &target) == 0 && !S_ISDIR(target.st_mode)) {
+            g_last_error = 267;
+            return 0;
+        }
+        return unlink(path) == 0 ? 1 : fs_fail(errno, path);
+    }
+    if (!S_ISDIR(st.st_mode)) { g_last_error = 267; return 0; }
+    if (stat(".", &cwd) == 0 && cwd.st_dev == st.st_dev && cwd.st_ino == st.st_ino) {
+        g_last_error = 5;
+        return 0;
+    }
+    return rmdir(path) == 0 ? 1 : fs_fail(errno, path);
+}
+
+static WINAPI BOOL k32_DeleteFileW(const uint16_t *name)
+{
+    char path[PATH_MAX];
+    struct stat st;
+    if (!wcos_path_to_utf8(name, path, sizeof path)) return 0;
+    if (lstat(path, &st) != 0) return fs_fail(errno, path);
+    if (S_ISDIR(st.st_mode) || (!S_ISLNK(st.st_mode) && !(st.st_mode & 0222))) {
+        g_last_error = 5;
+        return 0;
+    }
+    if (!fs_share_delete(&st)) return 0;
+    return unlink(path) == 0 ? 1 : fs_fail(errno, path);
+}
+
+static int fs_rename_new(const char *from, const char *to)
+{
+    int rc;
+    do {
+        rc = (int)syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, 1u /* RENAME_NOREPLACE */);
+    } while (rc < 0 && errno == EINTR);
+    if (rc == 0 || (errno != ENOSYS && errno != EINVAL)) return rc;
+
+    struct stat st, dest;
+    if (lstat(from, &st) != 0) return -1;
+    if (lstat(to, &dest) == 0) { errno = EEXIST; return -1; }
+    if (errno != ENOENT) return -1;
+    if (S_ISDIR(st.st_mode)) {
+        /* The original EINVAL may mean a directory is being moved into itself. */
+        errno = EINVAL;
+        return -1;
+    }
+    if (link(from, to) != 0) return -1;
+    if (unlink(from) == 0) return 0;
+    int e = errno;
+    unlink(to);
+    errno = e;
+    return -1;
+}
+
+static int fs_copy_across(const char *from, const char *to, const struct stat *st)
+{
+    if (S_ISLNK(st->st_mode)) {
+        char target[PATH_MAX];
+        ssize_t n = readlink(from, target, sizeof target - 1);
+        if (n < 0) return -1;
+        if ((size_t)n == sizeof target - 1) { errno = ENAMETOOLONG; return -1; }
+        target[n] = 0;
+        if (symlink(target, to) != 0) return -1;
+        if (unlink(from) == 0) return 0;
+        int e = errno;
+        unlink(to);
+        errno = e;
+        return -1;
+    }
+    if (!S_ISREG(st->st_mode)) {
+        errno = S_ISDIR(st->st_mode) ? EXDEV : EINVAL;
+        return -1;
+    }
+
+    int in = open(from, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (in < 0) return -1;
+    struct stat opened;
+    if (fstat(in, &opened) != 0 || opened.st_dev != st->st_dev || opened.st_ino != st->st_ino) {
+        close(in);
+        errno = EIO;
+        return -1;
+    }
+    char temp[PATH_MAX];
+    const char *slash = strrchr(to, '/');
+    int n;
+    if (slash) n = snprintf(temp, sizeof temp, "%.*s.wcos-move-XXXXXX", (int)(slash - to + 1), to);
+    else n = snprintf(temp, sizeof temp, ".wcos-move-XXXXXX");
+    if (n < 0 || (size_t)n >= sizeof temp) {
+        close(in);
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    int out = mkstemp(temp);
+    if (out < 0) {
+        int e = errno;
+        close(in);
+        errno = e;
+        return -1;
+    }
+    int e = 0;
+    char buf[16384];
+    for (;;) {
+        ssize_t got = read(in, buf, sizeof buf);
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) { e = errno; break; }
+        if (got == 0) break;
+        ssize_t done = 0;
+        while (done < got) {
+            ssize_t wrote = write(out, buf + done, (size_t)(got - done));
+            if (wrote < 0 && errno == EINTR) continue;
+            if (wrote <= 0) { e = wrote < 0 ? errno : EIO; break; }
+            done += wrote;
+        }
+        if (e) break;
+    }
+    if (!e && fchmod(out, opened.st_mode & 0777) != 0) e = errno;
+    if (!e) {
+        struct timespec times[2] = {opened.st_atim, opened.st_mtim};
+        if (futimens(out, times) != 0) e = errno;
+    }
+    if (close(out) != 0 && !e) e = errno;
+    close(in);
+    if (!e && fs_rename_new(temp, to) != 0) e = errno;
+    if (e) {
+        unlink(temp);
+        errno = e;
+        return -1;
+    }
+    if (unlink(from) != 0) {
+        e = errno;
+        unlink(to);
+        errno = e;
+        return -1;
+    }
+    return 0;
+}
+
+static WINAPI BOOL k32_MoveFileW(const uint16_t *existing, const uint16_t *replacement)
+{
+    char from[PATH_MAX], to[PATH_MAX];
+    struct stat st;
+    if (!wcos_path_to_utf8(existing, from, sizeof from) ||
+        !wcos_path_to_utf8(replacement, to, sizeof to)) return 0;
+    if (lstat(from, &st) != 0) return fs_fail(errno, from);
+    if (!fs_share_delete(&st)) return 0;
+    if (fs_rename_new(from, to) == 0) return 1;
+    int e = errno;
+    if (e == EXDEV && !S_ISDIR(st.st_mode)) {
+        if (fs_copy_across(from, to, &st) == 0) return 1;
+        e = errno;
+    }
+    if (e == ENOENT) {
+        struct stat dest;
+        if (lstat(to, &dest) != 0 && errno == ENOENT) return fs_fail(e, to);
+    }
+    return fs_fail(e, from);
+}
+
+static WINAPI DWORD k32_GetCurrentDirectoryW(DWORD length, uint16_t *buffer)
+{
+    char path[PATH_MAX];
+    if (!getcwd(path, sizeof path)) {
+        fs_fail(errno, NULL);
+        return 0;
+    }
+    uint16_t wide[PATH_MAX];
+    DWORD saved = g_last_error;
+    int n = k32_MultiByteToWideChar(65001, 0x08u, path, -1, wide, PATH_MAX);
+    if (n <= 0) return 0;
+    g_last_error = saved;
+    if (length < (DWORD)n) return (DWORD)n;
+    if (!buffer) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    memcpy(buffer, wide, (size_t)n * sizeof *wide);
+    return (DWORD)n - 1;
+}
+
+static WINAPI BOOL k32_SetCurrentDirectoryW(const uint16_t *name)
+{
+    char path[PATH_MAX];
+    if (!wcos_path_to_utf8(name, path, sizeof path)) return 0;
+    int fd;
+    do { fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC); } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        int e = errno;
+        fs_fail(e, path);
+        if (e == ENOENT) g_last_error = 3;
+        return 0;
+    }
+    char current[PATH_MAX];
+    /* Refuse directories whose paths cannot be returned and reused by these APIs. */
+    char proc[64];
+    snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(proc, current, sizeof current - 1);
+    if (n >= 0) {
+        current[n] = 0;
+        int bad = 0;
+        for (ssize_t i = 0; i < n; i++)
+            if (current[i] == ':' || current[i] == '\\') bad = 1;
+        uint16_t wide[PATH_MAX];
+        DWORD saved = g_last_error;
+        if (!bad && k32_MultiByteToWideChar(65001, 0x08u, current, -1, wide, PATH_MAX) <= 0) bad = 1;
+        if (bad) {
+            close(fd);
+            g_last_error = 50;
+            return 0;
+        }
+        g_last_error = saved;
+    }
+    if (g_in_run && fs_saved_cwd < 0) {
+        fs_saved_cwd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fs_saved_cwd < 0) {
+            int e = errno;
+            close(fd);
+            return fs_fail(e, NULL);
+        }
+    }
+    int rc;
+    do { rc = fchdir(fd); } while (rc < 0 && errno == EINTR);
+    int e = errno;
+    close(fd);
+    return rc == 0 ? 1 : fs_fail(e, path);
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -6303,6 +6605,12 @@ static const export_entry exports[] = {
     {"msvcrt.dll", "_onexit", (void *)crt_onexit},
     {"msvcrt.dll", "exit", (void *)crt_exit},
     {"msvcrt.dll", "_exit", (void *)crt_quick_exit},
+    {"kernel32.dll", "CreateDirectoryW", (void *)k32_CreateDirectoryW},
+    {"kernel32.dll", "RemoveDirectoryW", (void *)k32_RemoveDirectoryW},
+    {"kernel32.dll", "DeleteFileW", (void *)k32_DeleteFileW},
+    {"kernel32.dll", "MoveFileW", (void *)k32_MoveFileW},
+    {"kernel32.dll", "GetCurrentDirectoryW", (void *)k32_GetCurrentDirectoryW},
+    {"kernel32.dll", "SetCurrentDirectoryW", (void *)k32_SetCurrentDirectoryW},
     {"kernel32.dll", "CompareFileTime", (void *)k32_CompareFileTime},
     {"kernel32.dll", "FileTimeToSystemTime", (void *)k32_FileTimeToSystemTime},
     {"kernel32.dll", "FileTimeToDosDateTime", (void *)k32_FileTimeToDosDateTime},
