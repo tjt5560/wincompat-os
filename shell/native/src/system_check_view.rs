@@ -58,6 +58,7 @@ pub struct ExportActionView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckViewSnapshot {
     pub kernel_log_collection: Vec<String>,
+    pub firmware_pci_inventory: Vec<String>,
     pub peripheral_summary: Vec<String>,
     pub driver_readiness: Option<crate::system_check::DriverReadinessView>,
     pub title: &'static str,
@@ -458,6 +459,14 @@ impl SystemCheckViewModel {
                 self.comparison_source
                     .as_ref()
                     .map(|summary| summary.kernel_log_collection.lines.clone())
+                    .unwrap_or_default()
+            },
+            firmware_pci_inventory: if self.closed || self.preview.is_none() {
+                Vec::new()
+            } else {
+                self.comparison_source
+                    .as_ref()
+                    .map(|summary| summary.firmware_pci_inventory.clone())
                     .unwrap_or_default()
             },
             peripheral_summary: if self.closed {

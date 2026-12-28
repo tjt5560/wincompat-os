@@ -65,6 +65,9 @@ button.wcos-action:hover { background-color: alpha(@wcos_accent,0.20); }
 button.wcos-filter-active { background-color: alpha(@wcos_accent,0.20); border: 1px solid @wcos_line; font-weight: 600; }
 label.wcos-usb-comparison-row:focus { outline: 2px solid @wcos_accent; outline-offset: -2px; border-radius: 3px; }
 label.wcos-usb-comparison-row selection { background-color: alpha(@wcos_accent,0.20); color: @wcos_text; }
+label.wcos-firmware-pci-row { padding: 4px 6px; }
+label.wcos-firmware-pci-row:focus { outline: 2px solid @wcos_accent; outline-offset: -2px; border-radius: 3px; }
+label.wcos-firmware-pci-row selection { background-color: alpha(@wcos_accent,0.20); color: @wcos_text; }
 .wcos-placeholder { color: @wcos_muted; }
 .wcos-security-btn { font-size: 13px; padding: 4px 8px; }
 button.wcos-security-alert { background-color: alpha(@wcos_accent,0.20); border: 1px solid @wcos_line; font-weight: 600; }

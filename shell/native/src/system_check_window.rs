@@ -178,6 +178,7 @@ struct Widgets {
     kernel_log_collection: gtk::Box,
     badges: gtk::Grid,
     driver_readiness: gtk::Box,
+    firmware_pci_inventory: gtk::Box,
     peripheral_summary: gtk::Box,
     hints: gtk::Box,
     trust: gtk::Box,
@@ -234,6 +235,18 @@ fn peripheral_summary_widgets(section: &gtk::Box) -> Vec<gtk::Widget> {
     let mut child = section.first_child();
     while let Some(widget) = child {
         if widget.widget_name() == "wcos-peripheral-summary-row" {
+            rows.push(widget.clone());
+        }
+        child = widget.next_sibling();
+    }
+    rows
+}
+
+fn firmware_pci_inventory_widgets(section: &gtk::Box) -> Vec<gtk::Widget> {
+    let mut rows = Vec::new();
+    let mut child = section.first_child();
+    while let Some(widget) = child {
+        if widget.widget_name() == "wcos-firmware-pci-row" {
             rows.push(widget.clone());
         }
         child = widget.next_sibling();
@@ -383,6 +396,62 @@ impl Widgets {
             }
             _ => self.driver_readiness.set_visible(false),
         }
+
+        let firmware_pci_lines: &[String] = if confirmed {
+            &snap.firmware_pci_inventory
+        } else {
+            &[]
+        };
+        let mut previous_firmware_pci_lines = Vec::new();
+        let mut child = self.firmware_pci_inventory.first_child();
+        let mut focused_firmware_pci = None;
+        let mut firmware_pci_index = 0usize;
+        while let Some(widget) = child {
+            if widget.widget_name() == "wcos-firmware-pci-row" {
+                if let Some(text) = widget.downcast_ref::<gtk::Label>() {
+                    previous_firmware_pci_lines.push(text.text().to_string());
+                }
+                if widget.has_focus() {
+                    focused_firmware_pci = Some(firmware_pci_index);
+                }
+                firmware_pci_index = firmware_pci_index.saturating_add(1);
+            }
+            child = widget.next_sibling();
+        }
+        if previous_firmware_pci_lines != firmware_pci_lines {
+            clear(&self.firmware_pci_inventory);
+            if !firmware_pci_lines.is_empty() {
+                self.firmware_pci_inventory.append(&heading(
+                    "Firmware and additional PCI devices (informational, read-only)",
+                ));
+                self.firmware_pci_inventory.append(&label(
+                    "This information does not affect the overall status.",
+                ));
+                for line in firmware_pci_lines {
+                    let text = label(line);
+                    text.set_widget_name("wcos-firmware-pci-row");
+                    text.set_selectable(true);
+                    text.add_css_class("wcos-firmware-pci-row");
+                    text.set_focusable(true);
+                    text.set_can_focus(true);
+                    text.update_property(&[
+                        gtk::accessible::Property::Label(line),
+                        gtk::accessible::Property::Description(
+                            "Informational firmware and additional PCI device inventory. Use Tab or the Up and Down arrow keys to move between rows.",
+                        ),
+                    ]);
+                    self.firmware_pci_inventory.append(&text);
+                }
+            }
+            if let Some(index) = focused_firmware_pci {
+                let rows = firmware_pci_inventory_widgets(&self.firmware_pci_inventory);
+                if let Some(target) = rows.get(index).or_else(|| rows.first()) {
+                    target.grab_focus();
+                }
+            }
+        }
+        self.firmware_pci_inventory
+            .set_visible(!firmware_pci_lines.is_empty());
 
         let peripheral_lines: &[String] = if confirmed {
             &snap.peripheral_summary
@@ -1238,6 +1307,13 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
     driver_readiness.add_css_class("wcos-tray-card");
     driver_readiness.set_visible(false);
     results.append(&driver_readiness);
+    let firmware_pci_inventory = vertical(6);
+    firmware_pci_inventory.add_css_class("wcos-tray-card");
+    firmware_pci_inventory.set_visible(false);
+    firmware_pci_inventory.update_property(&[gtk::accessible::Property::Label(
+        "Firmware and additional PCI devices (informational, read-only)",
+    )]);
+    results.append(&firmware_pci_inventory);
     let peripheral_summary = vertical(6);
     peripheral_summary.add_css_class("wcos-tray-card");
     peripheral_summary.set_visible(false);
@@ -1308,6 +1384,7 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
         kernel_log_collection,
         badges,
         driver_readiness,
+        firmware_pci_inventory,
         peripheral_summary,
         hints,
         trust,
@@ -1609,6 +1686,36 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
             }
             if me.peripheral_summary.is_visible() {
                 let rows = peripheral_summary_widgets(&me.peripheral_summary);
+                let focus = GtkWindowExt::focus(&me.window);
+                if let Some(index) = rows.iter().position(|row| Some(row) == focus.as_ref()) {
+                    let backward = key == gtk::gdk::Key::ISO_Left_Tab
+                        || (key == gtk::gdk::Key::Tab
+                            && modifiers == gtk::gdk::ModifierType::SHIFT_MASK);
+                    if modifiers.is_empty() || backward {
+                        let target = if backward || key == gtk::gdk::Key::Up {
+                            index.checked_sub(1).and_then(|i| rows.get(i))
+                        } else {
+                            match key {
+                                gtk::gdk::Key::Tab | gtk::gdk::Key::Down => {
+                                    rows.get(index.saturating_add(1))
+                                }
+                                gtk::gdk::Key::Home => rows.first(),
+                                gtk::gdk::Key::End => rows.last(),
+                                _ => None,
+                            }
+                        };
+                        if let Some(target) = target {
+                            target.grab_focus();
+                            return glib::Propagation::Stop;
+                        }
+                        if key == gtk::gdk::Key::Up || key == gtk::gdk::Key::Down {
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                }
+            }
+            if me.firmware_pci_inventory.is_visible() {
+                let rows = firmware_pci_inventory_widgets(&me.firmware_pci_inventory);
                 let focus = GtkWindowExt::focus(&me.window);
                 if let Some(index) = rows.iter().position(|row| Some(row) == focus.as_ref()) {
                     let backward = key == gtk::gdk::Key::ISO_Left_Tab

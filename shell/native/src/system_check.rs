@@ -1409,8 +1409,354 @@ fn parse_kernel_log_collection(val: &Value) -> KernelLogCollection {
     }
 }
 
+fn parse_firmware_pci_inventory(val: &Value) -> Vec<String> {
+    let both = |firmware: &str, pci: &str| {
+        vec![
+            format!("Firmware inventory: {firmware}"),
+            format!("Additional PCI devices: {pci}"),
+        ]
+    };
+    let details = match obj_get(val, "details") {
+        None | Some(Value::Null) => {
+            return both(
+                "Not recorded in this report.",
+                "Not recorded in this report.",
+            )
+        }
+        Some(d @ Value::Obj(_)) => d,
+        Some(_) => {
+            return both(
+                "Unreadable. The report details are invalid.",
+                "Unreadable. The report details are invalid.",
+            )
+        }
+    };
+    let modules = match obj_get(details, "modules_and_firmware") {
+        None | Some(Value::Null) => {
+            return both(
+                "Not recorded in this report.",
+                "Not recorded in this report.",
+            )
+        }
+        Some(m @ Value::Obj(_)) => m,
+        Some(_) => {
+            return both(
+                "Unreadable. The driver and firmware details are invalid.",
+                "Unreadable. The driver and firmware details are invalid.",
+            )
+        }
+    };
+
+    let mut parents: Vec<&Value> = vec![modules];
+    match obj_get(val, "checks").or_else(|| obj_get(val, "items")) {
+        Some(checks @ Value::Obj(_)) => {
+            if let Some(parent) = obj_get(checks, "modules_and_firmware") {
+                parents.push(parent);
+            }
+        }
+        Some(Value::Arr(items)) => {
+            for item in items {
+                if obj_get(item, "id").and_then(val_str) == Some("modules_and_firmware") {
+                    parents.push(item);
+                }
+            }
+        }
+        _ => {}
+    }
+    for parent in parents {
+        let status = obj_get(parent, "status")
+            .or_else(|| obj_get(parent, "verdict"))
+            .and_then(val_str);
+        match status {
+            Some("skip" | "skipped") => {
+                return both(
+                    "Skipped. The driver and firmware check was not run.",
+                    "Skipped. The driver and firmware check was not run.",
+                )
+            }
+            Some("not_installed") => {
+                return both(
+                    "Skipped. The driver and firmware check is not installed.",
+                    "Skipped. The driver and firmware check is not installed.",
+                )
+            }
+            Some("unknown" | "unavailable" | "unreadable") => {
+                return both(
+                    "Unknown. The driver and firmware check has no usable result.",
+                    "Unknown. The driver and firmware check has no usable result.",
+                )
+            }
+            _ => {}
+        }
+    }
+
+    let mut lines = firmware_inventory_lines(modules);
+    lines.extend(other_pci_inventory_lines(modules));
+    lines
+}
+
+fn firmware_inventory_lines(modules: &Value) -> Vec<String> {
+    let invalid = || {
+        vec![
+            "Firmware inventory: Unreadable. The inventory data in this report is invalid."
+                .to_string(),
+        ]
+    };
+    let data = match obj_get(modules, "firmware_inventory") {
+        None | Some(Value::Null) => {
+            return vec!["Firmware inventory: Not recorded in this report.".to_string()]
+        }
+        Some(d @ Value::Obj(_)) => d,
+        Some(_) => return invalid(),
+    };
+    if obj_get(data, "informational").is_some_and(|v| val_bool(v) != Some(true)) {
+        return invalid();
+    }
+    let Some(status) = obj_get(data, "status").and_then(val_str) else {
+        return invalid();
+    };
+    let Some(errors) = int_value(data, "unreadable_directory_count").filter(|n| *n >= 0) else {
+        return invalid();
+    };
+    let Some(capped) = obj_get(data, "capped").and_then(val_bool) else {
+        return invalid();
+    };
+    let count = match obj_get(modules, "firmware_file_count") {
+        None | Some(Value::Null) => None,
+        Some(Value::Int(Some(n))) if *n >= 0 => Some(*n),
+        Some(_) => return invalid(),
+    };
+    let files = |n: i64| {
+        if n == 1 {
+            "1 file".to_string()
+        } else {
+            format!("{n} files")
+        }
+    };
+    let mut lines = Vec::new();
+    match status {
+        "complete" if errors == 0 && !capped => lines.push(match count {
+            Some(n) => format!("Firmware inventory: Complete. {} counted.", files(n)),
+            None => "Firmware inventory: Complete. The file count was not recorded.".to_string(),
+        }),
+        "missing" if errors == 0 && !capped => {
+            lines.push("Firmware inventory: Missing. No firmware directory was found.".to_string())
+        }
+        "skipped" if errors == 0 && !capped => lines.push(
+            "Firmware inventory: Skipped. The firmware path is a symbolic link or not a directory."
+                .to_string(),
+        ),
+        "unreadable" => {
+            let mut line = "Firmware inventory: Unreadable.".to_string();
+            if errors > 0 {
+                line.push_str(&format!(
+                    " Directories that could not be read: {errors}."
+                ));
+            }
+            match count {
+                Some(n)
+                    if !matches!(obj_get(modules, "firmware_root"), Some(Value::Null)) =>
+                {
+                    line.push_str(&format!(" Partial count: {}.", files(n)));
+                }
+                _ => line.push_str(" The number of firmware files is unknown."),
+            }
+            lines.push(line);
+            if capped {
+                lines.push(
+                    "Firmware counting was also capped at the 50000-file limit.".to_string(),
+                );
+            }
+        }
+        "capped" if capped && errors == 0 => lines.push(match count {
+            Some(n) => format!(
+                "Firmware inventory: Capped. Counting stopped at the 50000-file limit after {}. The count is partial.",
+                files(n)
+            ),
+            None => "Firmware inventory: Capped. Counting stopped at the 50000-file limit. The count is partial.".to_string(),
+        }),
+        "complete" | "missing" | "skipped" | "capped" => return invalid(),
+        _ => {
+            return vec![
+                "Firmware inventory: Unknown. This report uses an unrecognized inventory state."
+                    .to_string(),
+            ]
+        }
+    }
+    lines
+}
+
+fn other_pci_inventory_lines(modules: &Value) -> Vec<String> {
+    let invalid = || {
+        vec![
+            "Additional PCI devices: Unreadable. The device data in this report is invalid."
+                .to_string(),
+        ]
+    };
+    let data = match obj_get(modules, "other_pci_devices") {
+        None | Some(Value::Null) => {
+            return vec!["Additional PCI devices: Not recorded in this report.".to_string()]
+        }
+        Some(d @ Value::Obj(_)) => d,
+        Some(_) => return invalid(),
+    };
+    if obj_get(data, "informational").is_some_and(|v| val_bool(v) != Some(true)) {
+        return invalid();
+    }
+    let status = obj_get(data, "status").and_then(val_str).unwrap_or("");
+    match status {
+        "unavailable" => {
+            return vec![
+                "Additional PCI devices: Unavailable. The PCI device directory was not found."
+                    .to_string(),
+            ]
+        }
+        "skip" | "skipped" | "not_installed" => {
+            return vec!["Additional PCI devices: Skipped.".to_string()]
+        }
+        "detected" | "none_detected" | "unreadable" => {}
+        _ => {
+            return vec![
+                "Additional PCI devices: Unknown. This report uses an unrecognized device state."
+                    .to_string(),
+            ]
+        }
+    }
+    let Some(devices) = obj_get(data, "devices").and_then(val_arr) else {
+        return invalid();
+    };
+    if (status == "detected" && devices.is_empty())
+        || (status == "none_detected" && !devices.is_empty())
+    {
+        return invalid();
+    }
+    if status == "none_detected" {
+        return vec!["Additional PCI devices: None detected.".to_string()];
+    }
+    if status == "unreadable" && devices.is_empty() {
+        return vec![
+            "Additional PCI devices: Unreadable. The PCI devices could not be read.".to_string(),
+        ];
+    }
+
+    let mut groups: Vec<((String, String, String, String), usize)> = Vec::new();
+    let mut indexes: std::collections::BTreeMap<(String, String, String, String), usize> =
+        std::collections::BTreeMap::new();
+    let mut invalid_entries = 0usize;
+    let mut incomplete = false;
+    for item in devices {
+        let identifier = |name: &str, lengths: &[usize]| -> Option<String> {
+            let value = obj_get(item, name).and_then(val_str)?;
+            if value == "unknown" {
+                return Some("unknown".to_string());
+            }
+            let lower = value.to_ascii_lowercase();
+            let digits = lower.strip_prefix("0x")?;
+            if lengths.contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                Some(lower)
+            } else {
+                None
+            }
+        };
+        let parsed = (|| {
+            let class = identifier("class", &[2, 4, 6])?;
+            let vendor = identifier("vendor", &[4])?;
+            let device = identifier("device", &[4])?;
+            let driver = match (obj_get(item, "driver")?, obj_get(item, "bound")?) {
+                (Value::Null, Value::Bool(false)) => "No bound driver".to_string(),
+                (Value::Null, Value::Null) if status == "unreadable" => {
+                    "Driver unknown".to_string()
+                }
+                (Value::Str(driver), Value::Bool(true)) => {
+                    if driver.is_empty()
+                        || driver.chars().count() > 128
+                        || driver.chars().any(|c| {
+                            c.is_control() || c == '/' || c == '\\' || c == '%' || c == '&'
+                        })
+                        || text::clean(driver, 128) != *driver
+                    {
+                        return None;
+                    }
+                    if network_text_is_private(driver, &[])
+                        || storage_text_is_private(driver, &[])
+                        || driver.contains('@')
+                    {
+                        "Driver name hidden for privacy".to_string()
+                    } else {
+                        format!("Driver {driver}")
+                    }
+                }
+                _ => return None,
+            };
+            Some((class, vendor, device, driver))
+        })();
+        let Some(key) = parsed else {
+            invalid_entries = invalid_entries.saturating_add(1);
+            continue;
+        };
+        if key.0 == "unknown" || key.1 == "unknown" || key.2 == "unknown" {
+            incomplete = true;
+        }
+        if let Some(index) = indexes.get(&key) {
+            if let Some(group) = groups.get_mut(*index) {
+                group.1 = group.1.saturating_add(1);
+            }
+        } else {
+            indexes.insert(key.clone(), groups.len());
+            groups.push((key, 1));
+        }
+    }
+
+    let mut lines = Vec::new();
+    if status == "unreadable" {
+        lines.push(format!(
+            "Additional PCI devices: Unreadable. Some device information could not be read. Recorded devices: {}. This list is partial.",
+            devices.len()
+        ));
+    } else if invalid_entries > 0 || incomplete {
+        lines.push(format!(
+            "Additional PCI devices: Unreadable. Some device information in this report is missing or invalid. Recorded devices: {}. This list is partial.",
+            devices.len()
+        ));
+    } else {
+        lines.push(format!(
+            "Additional PCI devices: {} detected.",
+            devices.len()
+        ));
+    }
+    const DISPLAY_LIMIT: usize = 64;
+    let mut shown = 0usize;
+    for ((class, vendor, device, driver), count) in groups.iter().take(DISPLAY_LIMIT) {
+        let quantity = if *count == 1 {
+            "1 device".to_string()
+        } else {
+            format!("{count} devices")
+        };
+        lines.push(format!(
+            "PCI class {class}, vendor {vendor}, device {device}: {quantity}. {driver}."
+        ));
+        shown = shown.saturating_add(*count);
+    }
+    let hidden = devices
+        .len()
+        .saturating_sub(invalid_entries)
+        .saturating_sub(shown);
+    if hidden > 0 {
+        lines.push(format!(
+            "Additional PCI devices not displayed: {hidden}. The full list is in the saved report."
+        ));
+    }
+    if invalid_entries > 0 {
+        lines.push(format!(
+            "Additional PCI device entries that could not be read: {invalid_entries}."
+        ));
+    }
+    lines
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemCheckSummary {
+    pub firmware_pci_inventory: Vec<String>,
     pub kernel_log_collection: KernelLogCollection,
     pub kernel_log_counts: Vec<(HardwareSubsystem, String)>,
     pub peripheral_summary: Vec<String>,
@@ -1558,6 +1904,10 @@ fn valid_measurement(token: &str) -> bool {
 /// outside strings; the shared reader still checks the rest of the document,
 /// including duplicate keys. Measurements are not used to determine verdicts.
 fn normalize_launcher_measurements(raw: &str) -> Option<String> {
+    normalize_launcher_numbers(raw, "0")
+}
+
+fn normalize_launcher_numbers(raw: &str, replacement: &str) -> Option<String> {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     let mut in_string = false;
@@ -1591,7 +1941,7 @@ fn normalize_launcher_measurements(raw: &str) -> Option<String> {
                 if !valid_measurement(&token) {
                     return None;
                 }
-                out.push('0');
+                out.push_str(replacement);
                 changed = true;
             } else {
                 out.push_str(&token);
@@ -2019,6 +2369,7 @@ fn adapt_launcher_report(
         kernel_log_collection: parse_kernel_log_collection(val),
         kernel_log_counts: parse_kernel_log_counts(val),
         peripheral_summary: parse_peripheral_summary(val),
+        firmware_pci_inventory: parse_firmware_pci_inventory(val),
         driver_readiness,
         overall,
         pii_scrubbed: true,
@@ -2061,7 +2412,23 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         return Err("refusing report that is not PII-scrubbed".to_string());
     }
     if let Some(Value::Obj(checks)) = obj_get(&val, "checks") {
-        return adapt_launcher_report(&val, checks);
+        let mut summary = adapt_launcher_report(&val, checks)?;
+        // Fractional measurements are normalized to zero for the rest of the report.
+        // No inventory field accepts an array, so use one to mark invalid fractions.
+        if json::parse(raw).is_err() {
+            summary.firmware_pci_inventory = match normalize_launcher_numbers(raw, "[]")
+                .and_then(|text| json::parse(&text).ok())
+            {
+                Some(strict) => parse_firmware_pci_inventory(&strict),
+                None => vec![
+                    "Firmware inventory: Unreadable. The inventory data in this report is invalid."
+                        .to_string(),
+                    "Additional PCI devices: Unreadable. The device data in this report is invalid."
+                        .to_string(),
+                ],
+            };
+        }
+        return Ok(summary);
     }
     let report_path_raw = obj_get(&val, "report_path")
         .or_else(|| obj_get(&val, "bundle_dir"))
@@ -2150,6 +2517,7 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
         kernel_log_collection: parse_kernel_log_collection(&val),
         kernel_log_counts: parse_kernel_log_counts(&val),
         peripheral_summary: parse_peripheral_summary(&val),
+        firmware_pci_inventory: parse_firmware_pci_inventory(&val),
         driver_readiness,
         overall,
         pii_scrubbed,
