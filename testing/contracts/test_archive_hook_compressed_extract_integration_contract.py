@@ -396,9 +396,6 @@ class ArchiveHookCompressedExtractIntegrationContract(unittest.TestCase):
     def test_interrupt_during_scan_removes_the_staged_member(self):
         self.check_cancellation(signal.SIGINT)
 
-    # The SIGTERM handler raises InterruptedError, which Python's selector
-    # treats as a retryable interruption while the hook waits for the scanner.
-    @unittest.expectedFailure
     def test_sigterm_during_scan_removes_the_staged_member(self):
         self.check_cancellation(signal.SIGTERM)
 

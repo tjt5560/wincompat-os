@@ -11808,3 +11808,21 @@ timeout_sec = 120
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.scanner-gnu-tar-bzip2-integration-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/contracts/test_scanner_gnu_tar_bzip2_integration_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.archive-scan-hook-cancellation-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_archive_scan_hook_cancellation_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
