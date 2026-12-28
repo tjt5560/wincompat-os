@@ -105,9 +105,16 @@ PCI_CLASS_SUBSYSTEMS = {
     "0x03": "gpu",
     "0x02": "network",
     "0x04": "audio",
-    "0x0c": "usb",
     "0x0d": "bluetooth",
 }
+
+
+def _pci_subsystem(cls_raw: str) -> str | None:
+    cls = cls_raw.lower()
+    # PCI base class 0x0c contains several serial bus types; only 0x0c03 is USB.
+    if re.fullmatch(r"0x0c03(?:[0-9a-f]{2})?", cls):
+        return "usb"
+    return PCI_CLASS_SUBSYSTEMS.get(cls[:4]) if len(cls) >= 4 else None
 
 DMESG_SUBSYSTEM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("gpu", re.compile(r"(?i)\b(drm|amdgpu|i915|xe|nouveau|nvidia|radeon|virtio[-_]gpu|gpu)\b")),
@@ -474,8 +481,7 @@ def _inspect_other_pci_devices(pci_dir: Path) -> dict[str, Any]:
             continue
 
         cls_raw = _read_small_text(dev / "class")
-        cls_prefix = cls_raw[:4].lower() if len(cls_raw) >= 4 else ""
-        if cls_prefix in PCI_CLASS_SUBSYSTEMS:
+        if _pci_subsystem(cls_raw) is not None:
             continue
 
         cls = cls_raw.lower()
@@ -554,8 +560,7 @@ def inspect_modules_and_firmware(
             pci_entries = []
         for dev in pci_entries:
             cls_raw = _read_small_text(dev / "class")
-            cls_prefix = cls_raw[:4].lower() if len(cls_raw) >= 4 else ""
-            subsystem = PCI_CLASS_SUBSYSTEMS.get(cls_prefix)
+            subsystem = _pci_subsystem(cls_raw)
             if subsystem is None:
                 continue
             vendor = _read_small_text(dev / "vendor")

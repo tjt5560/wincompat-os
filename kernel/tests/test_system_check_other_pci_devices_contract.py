@@ -85,9 +85,12 @@ class SystemCheckOtherPCIDevicesContract(unittest.TestCase):
 
     def test_records_remaining_devices_and_preserves_known_devices(self):
         known = []
-        for index, (prefix, subsystem) in enumerate(SC.PCI_CLASS_SUBSYSTEMS.items()):
+        classes = list(SC.PCI_CLASS_SUBSYSTEMS.items())
+        classes.append(("0x0c", "usb"))
+        for index, (prefix, subsystem) in enumerate(classes):
             driver = "known_driver" if index % 2 == 0 else None
-            self.add(prefix + "0000", "0x1111", f"0x{index:04x}", driver)
+            cls = "0x0c0330" if subsystem == "usb" else prefix + "0000"
+            self.add(cls, "0x1111", f"0x{index:04x}", driver)
             known.append({
                 "subsystem": subsystem, "vendor": "0x1111", "device": f"0x{index:04x}",
                 "driver": driver, "bound": driver is not None,
