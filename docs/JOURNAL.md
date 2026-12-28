@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-27 (Sunday)
+- 10:00 PM ET · Security — Added scan-before-open extraction of a single regular file from tar.gz and tar.xz archives in `0fadd9b6`, reusing the compressed listing validation and limits. Added `security/scanner-proto/tests/test_archive_scan_hook_compressed_tar_extract_contract.py` (7 tests) and updated `docs/security/ARCHIVE_SCAN_HOOK.md`. Host tests passed on a clean local clone. The guest image is unchanged; QEMU and the full smoke suite were not run.
 - 9:59 PM ET · Testing — Registered the MSVCRT allocation contract in `1e2faa57`; its two tests passed on a clean local clone.
 - 9:59 PM ET · Compat — Added working Windows x64 `msvcrt.dll` implementations of `malloc`, `realloc` and `free`, with cleanup at program and process exit, and updated the coverage report in `6458f88a`. Added `compat/peloader/tests/test_peloader_msvcrt_alloc_contract.py`; the synthetic program passed on normal and sanitizer builds in a clean local clone. The actual 7za binary was loaded leniently to check bindings but was not run.
 - 9:59 PM ET · Testing — Registered the kernel log overall status contract in `ef49f1c5`; its four tests and the HID and PCI integration contract ran on a clean local clone, with the latter retaining its one expected failure for additional PCI comparison.
