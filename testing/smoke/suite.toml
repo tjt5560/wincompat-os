@@ -11970,3 +11970,12 @@ timeout_sec = 120
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.event-consumer-wine-mapping-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_event_consumer_wine_mapping_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
