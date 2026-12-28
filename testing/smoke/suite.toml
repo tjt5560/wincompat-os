@@ -11709,3 +11709,12 @@ timeout_sec = 180
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.archive-scan-hook-compressed-tar-extract-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_archive_scan_hook_compressed_tar_extract_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
