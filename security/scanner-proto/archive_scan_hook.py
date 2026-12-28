@@ -31,6 +31,7 @@ import posixpath
 import re
 import signal
 import shutil
+import struct
 import stat
 import subprocess
 import sys
@@ -878,8 +879,294 @@ def _read_7z_listing(fobj: Any, selection: dict[str, Any] | None) -> dict[str, A
     }
 
 
+_CAB_MAGIC = b"MSCF"
+
+
+def _cab_member_name(name: str) -> str:
+    if not isinstance(name, str) or not name:
+        raise ValueError("cab: invalid archive member name")
+    # Cabinet files conventionally use backslashes to separate directories.
+    norm = name.replace("\\", "/")
+    if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in norm) or not norm.isprintable():
+        raise ValueError("cab: control or nonprintable character in member path rejected")
+    try:
+        encoded = norm.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("cab: invalid member name encoding") from None
+    if len(encoded) > min(256, LISTING_MAX_NAME_LEN):
+        raise ValueError("cab: member name exceeds length limit")
+    parts = norm.split("/")
+    if norm.startswith("/") or any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"cab: unsafe archive member path rejected: {_scrub_user_path(name)!r}")
+    # Drive prefixes and alternate data streams are not valid member paths.
+    if ":" in norm:
+        raise ValueError(f"cab: colon in archive member path rejected: {_scrub_user_path(name)!r}")
+    return validate_member_name(norm)
+
+
+def _cab_checksum(data: bytes) -> int:
+    result = 0
+    whole = len(data) - len(data) % 4
+    for (word,) in struct.iter_unpack("<I", memoryview(data)[:whole]):
+        result ^= word
+    tail = 0
+    for byte in data[whole:]:
+        tail = (tail << 8) | byte
+    return result ^ tail
+
+
+def _read_cab_listing(fobj: Any, selection: dict[str, Any] | None) -> dict[str, Any]:
+    try:
+        reader = _load_7z_reader()
+    except _ExtractionCancelled:
+        raise
+    except ValueError as exc:
+        raise ValueError(str(exc).replace("7z", "cab")) from None
+
+    limits = reader.Limits(
+        max_members=MAX_ENTRIES,
+        max_total_expanded=min(MAX_TOTAL_UNCOMPRESSED, LISTING_MAX_MEMORY),
+        max_member_size=MAX_MEMBER_BYTES,
+        max_ratio=int(MAX_COMPRESSION_RATIO),
+        ratio_floor=LISTING_RATIO_FLOOR,
+        max_seconds=LISTING_MAX_SECONDS,
+        max_name_len=LISTING_MAX_NAME_LEN,
+        max_header_bytes=LISTING_MAX_HEADER_BYTES,
+        max_dict_size=LISTING_MAX_MEMORY,
+    )
+    ctx = reader.Ctx(
+        limits=limits,
+        scan_blob=lambda _blob: [],
+        deadline=time.monotonic() + LISTING_MAX_SECONDS,
+    )
+    ctx.strict_cab = True
+
+    def fail(reason: str):
+        raise ValueError(f"cab: {reason}")
+
+    try:
+        ctx.tick()
+        fobj.seek(0)
+        data = fobj.read(MAX_ARCHIVE_BYTES + 1)
+        if len(data) > MAX_ARCHIVE_BYTES:
+            raise ValueError(f"archive exceeds {MAX_ARCHIVE_BYTES} bytes")
+        if len(data) < 36 or data[:4] != _CAB_MAGIC:
+            fail("missing or truncated archive header")
+        (signature, reserved1, cb_cab, reserved2, coff_files, reserved3,
+         _vminor, vmajor, nfold, nfiles, flags, _setid, icab) = struct.unpack_from(
+            "<4sIIIIIBBHHHHH", data, 0)
+        if vmajor != 1:
+            fail("unsupported cabinet version")
+        if flags & 0x3 or icab != 0:
+            fail("multi-cabinet set rejected")
+        if flags & ~0x7:
+            fail("unsupported cabinet flags")
+        if reserved1 or reserved2 or reserved3:
+            fail("damaged header")
+        if cb_cab != len(data):
+            if cb_cab < len(data) and data[cb_cab:cb_cab + 4] == _CAB_MAGIC:
+                fail("multi-cabinet set rejected")
+            fail("damaged or truncated archive: size does not match header")
+        if nfiles > MAX_ENTRIES or nfold > MAX_ENTRIES:
+            fail("too many files or folders")
+
+        pos = 36
+        folder_res = data_res = 0
+        if flags & 0x4:
+            if pos + 4 > len(data):
+                fail("truncated reserved header")
+            header_res, folder_res, data_res = struct.unpack_from("<HBB", data, pos)
+            pos += 4 + header_res
+        folders = []
+        for _ in range(nfold):
+            ctx.tick()
+            if pos + 8 + folder_res > len(data):
+                fail("truncated folder table")
+            folders.append(struct.unpack_from("<IHH", data, pos))
+            pos += 8 + folder_res
+        if pos > len(data):
+            fail("truncated header")
+        regions = [(0, pos)]
+        header_size = pos
+
+        files = []
+        seen: set[str] = set()
+        by_folder: dict[int, list] = {}
+        file_pos = coff_files
+        total = 0
+        for index in range(nfiles):
+            ctx.tick()
+            if file_pos < pos or file_pos + 16 > len(data):
+                fail("file table out of range or truncated")
+            size, off, ifold, _date, _time, attrs = struct.unpack_from("<IIHHHH", data, file_pos)
+            end = data.find(b"\x00", file_pos + 16, min(len(data), file_pos + 16 + 257))
+            if end < 0:
+                fail("unterminated or oversized member name")
+            raw = data[file_pos + 16:end]
+            file_pos = end + 1
+            if ifold >= 0xFFFD:
+                fail("multi-cabinet set rejected")
+            if ifold >= nfold:
+                fail("invalid folder index")
+            # Standard cabinet attributes: read-only, hidden, system, archive,
+            # execute after extraction, and UTF-8 name. Never execute members here.
+            if attrs & ~0xE7:
+                fail("directory, link, or unsupported file attributes rejected")
+            try:
+                original = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                fail("invalid member name encoding")
+            clean = _cab_member_name(original)
+            folded = clean.casefold()
+            if folded in seen:
+                fail(f"duplicate member rejected: {_scrub_user_path(clean)}")
+            seen.add(folded)
+            if size > MAX_MEMBER_BYTES:
+                fail("member exceeds size cap")
+            total += size
+            if total > MAX_TOTAL_UNCOMPRESSED:
+                fail("archive total uncompressed size exceeds cap")
+            files.append((original, clean, size))
+            by_folder.setdefault(ifold, []).append((off, size, raw, index))
+
+        if nfiles:
+            regions.append((coff_files, file_pos))
+            header_size += file_pos - coff_files
+        elif coff_files < pos or coff_files >= len(data):
+            fail("file table out of range")
+        if header_size > LISTING_MAX_HEADER_BYTES:
+            fail("header exceeds size limit")
+        for _original, clean, _size in files:
+            ctx.tick()
+            parent = posixpath.dirname(clean.casefold())
+            while parent:
+                if parent in seen:
+                    fail("member is nested under a regular file")
+                parent = posixpath.dirname(parent)
+
+        decoded_total = 0
+        decoder_memory = 0
+        ordered: list[int] = []
+        for ifold, (coff, ndata, ctype) in enumerate(folders):
+            ctx.tick()
+            method = ctype & 0xF
+            if method in (0, 1):
+                if ctype != method:
+                    fail("unsupported compression flags")
+            elif method == 3 and not ctype & ~0x1F0F and 15 <= (ctype >> 8) & 0x1F <= 21:
+                decoder_memory = max(decoder_memory, 1 << ((ctype >> 8) & 0x1F))
+            else:
+                fail(f"unsupported compression type {ctype:#x}")
+
+            entries = by_folder.get(ifold, [])
+            entries.sort(key=lambda e: (e[0], e[1], e[2]))
+            expected = 0
+            for off, size, _raw, index in entries:
+                ctx.tick()
+                if off != expected:
+                    fail("overlapping or unlisted file data")
+                expected += size
+                ordered.append(index)
+
+            at = coff
+            folder_size = 0
+            for _ in range(ndata):
+                ctx.tick()
+                if at + 8 + data_res > len(data):
+                    fail("truncated data block")
+                checksum, cb_data, cb_uncomp = struct.unpack_from("<IHH", data, at)
+                start = at + 8 + data_res
+                end = start + cb_data
+                if end > len(data) or cb_uncomp > 32768:
+                    fail("damaged data block")
+                if cb_uncomp == 0:
+                    fail("multi-cabinet continuation or empty data block rejected")
+                if method == 0 and cb_data != cb_uncomp:
+                    fail("stored block size mismatch")
+                if checksum:
+                    actual = _cab_checksum(data[start:end]) ^ _cab_checksum(data[at + 4:start])
+                    if actual != checksum:
+                        fail("data block checksum mismatch")
+                folder_size += cb_uncomp
+                decoded_total += cb_uncomp
+                if decoded_total > limits.max_total_expanded:
+                    fail("archive exceeds memory limit")
+                at = end
+            if ndata:
+                regions.append((coff, at))
+            if folder_size != expected:
+                fail("file sizes do not match folder data")
+
+        if decoded_total + header_size + decoder_memory > LISTING_MAX_MEMORY:
+            fail("archive exceeds memory limit")
+        reader.ratio_check(ctx, decoded_total, max(len(data), 1), "cab")
+
+        cursor = 0
+        for start, end in sorted(regions):
+            ctx.tick()
+            if start < cursor:
+                fail("overlapping archive structures")
+            if start > cursor and data.count(0, cursor, start) != start - cursor:
+                fail("unexpected data outside archive structures")
+            cursor = end
+        if cursor < len(data) and data.count(0, cursor, len(data)) != len(data) - cursor:
+            fail("unexpected trailing data")
+
+        wanted = None
+        if selection is not None:
+            wanted = _cab_member_name(selection["name"])
+        selected = None
+        count = 0
+        for name, blob in reader._cab_members(ctx, data):
+            ctx.tick()
+            if ctx.problems:
+                problem = ctx.problems[0]
+                fail(f"{problem['code']}: {_scrub_user_path(problem['reason'])}")
+            if count >= len(ordered):
+                fail("unexpected decoded member")
+            original, clean, size = files[ordered[count]]
+            count += 1
+            if name != original or len(blob) != size:
+                fail("decoded member does not match file table")
+            if selection is not None and clean == wanted:
+                selected = blob
+            del blob
+        if ctx.problems:
+            problem = ctx.problems[0]
+            fail(f"{problem['code']}: {_scrub_user_path(problem['reason'])}")
+        if count != len(files):
+            fail("member data missing")
+        ctx.tick()
+        if selection is not None:
+            selection["compressed"] = True
+            if selected is not None:
+                selection["data"] = selected
+    except _ExtractionCancelled:
+        raise
+    except reader.ArchiveProblem as exc:
+        raise ValueError(f"cab: {exc.code}: {_scrub_user_path(exc.reason)}") from None
+    except MemoryError:
+        raise ValueError("cab: archive exceeds memory limit") from None
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"cab: invalid archive ({type(exc).__name__})") from None
+
+    listing = [{"name": clean, "size": size, "compressed_size": size}
+               for _original, clean, size in files]
+    return {
+        "schema": SCHEMA_ID,
+        "schema_version": SCHEMA_VERSION,
+        "telemetry_enabled": False,
+        "format": "cab",
+        "entry_count": len(listing),
+        "total_uncompressed_bytes": total,
+        "entries": listing,
+    }
+
+
 def list_archive_readonly(archive_path: str | Path) -> dict[str, Any]:
-    """List zip, tar, tar.gz, tar.xz, tar.bz2, or 7z without extracting; use strict checks for compressed tar and 7z."""
+    """List zip, tar, tar.gz, tar.xz, tar.bz2, 7z, or cab without extracting; use strict checks for compressed tar, 7z, and cab."""
     return _read_archive_listing(archive_path)
 
 
@@ -893,9 +1180,15 @@ def _read_archive_listing(archive_path: str | Path,
         if magic == _7Z_MAGIC or filename.endswith(".7z"):
             if magic != _7Z_MAGIC:
                 raise ValueError("7z: missing or truncated archive header")
-            if filename.endswith((".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2")):
+            if filename.endswith((".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".cab")):
                 raise ValueError("7z: file extension does not match archive contents")
             return _read_7z_listing(fobj, selection)
+        if magic[:4] == _CAB_MAGIC or filename.endswith(".cab"):
+            if magic[:4] != _CAB_MAGIC:
+                raise ValueError("cab: missing or truncated archive header")
+            if filename.endswith((".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2")):
+                raise ValueError("cab: file extension does not match archive contents")
+            return _read_cab_listing(fobj, selection)
         if filename.endswith((".tar.gz", ".tgz")) and magic[:2] != b"\x1f\x8b":
             raise ValueError("gzip: missing or truncated compressed archive header")
         if filename.endswith((".tar.xz", ".txz")) and magic != _LISTING_XZ_MAGIC:
@@ -964,7 +1257,7 @@ def _extract_and_scan_member(
     report = _read_archive_listing(arc_path, selection)
     compressed_tar = bool(selection["compressed"])
     wanted = validate_member_name(member_name)
-    if report["format"] == "7z" and "data" not in selection:
+    if report["format"] in ("7z", "cab") and "data" not in selection:
         raise KeyError(f"member not found: {wanted}")
     _reject_system_path(stage_path)
     if stage_path.is_symlink() or stage_path.parent.is_symlink():
@@ -1566,7 +1859,7 @@ def main(argv: list[str] | None = None) -> int:
         description="WCOS P7-18 clean-room read-only archive browser & scan-before-open hook.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
-    p_ls = sub.add_parser("inspect", help="Inspect .zip/.tar/.tar.gz/.tar.xz/.tar.bz2/.tbz2/.7z archive read-only with zip-slip/bomb checks.")
+    p_ls = sub.add_parser("inspect", help="Inspect .zip/.tar/.tar.gz/.tar.xz/.tar.bz2/.tbz2/.7z/.cab archive read-only with zip-slip/bomb checks.")
     p_ls.add_argument("archive", type=str)
 
     p_ex = sub.add_parser("extract", help="Extract one member and keep it only if the offline scan is clean.")

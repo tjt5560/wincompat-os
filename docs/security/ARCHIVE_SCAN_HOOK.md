@@ -1,7 +1,7 @@
 # Archive Scan-Before-Open Hook
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 
-`security/scanner-proto/archive_scan_hook.py` lists `.zip`, `.tar`, `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tbz2`, and `.7z` archives and extracts one member for opening only after an offline scan. It makes no network requests and sends no telemetry.
+`security/scanner-proto/archive_scan_hook.py` lists `.zip`, `.tar`, `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tbz2`, `.7z`, and `.cab` archives and extracts one member for opening only after an offline scan. It makes no network requests and sends no telemetry.
 
 ## Listing an archive
 
@@ -117,6 +117,23 @@ No external 7z program or third-party Python package is needed. The reader uses 
 - If `archive_scan.py` is missing, 7z listing and extraction fail closed. Listing and extracting zip and tar archives do not require the hook to load `archive_scan.py`; the separate malware scanner may still use it.
 
 The desktop file manager can use the same procedure described below, checking for `format` equal to `"7z"` when it needs to identify this format. This support has been tested on the host only; the desktop file manager and guest image have not been changed to enable it.
+
+## Listing and extracting cabinet archives
+
+```sh
+python3 -B security/scanner-proto/archive_scan_hook.py inspect archive.cab
+python3 -B security/scanner-proto/archive_scan_hook.py extract --staging-root "$STAGING" -- archive.cab docs/readme.txt
+```
+
+`list_archive_readonly()` and `extract_and_scan_member()` use the existing cabinet reader in `security/scanner-proto/archive_scan.py`. The listing reports `format` as `"cab"`. Entries follow the order in the archive's file table. Cabinet directory separators written as backslashes are returned as forward slashes. Because several members can share compressed data, each entry's `compressed_size` equals its `size`. Listing decodes and checks the archive in memory but is not a malware scan.
+
+Supported data is stored, MSZIP, and LZX, including multiple folders and optional reserved fields. A file named `.cab` must contain cabinet data, and cabinet data named as a zip or tar archive is rejected. The older `inspect_archive_readonly()` function is unchanged.
+
+Both operations reject the entire archive if it belongs to a multi-cabinet set, is damaged or truncated, uses unsupported compression, or contains unlisted data. Nonzero data block checksums are verified; a zero checksum means the cabinet does not provide one. Unsafe paths, duplicate names (including names that differ only by letter case), files used as parent directories, and directory or reparse-point entries are also rejected. Member names must be valid UTF-8 and at most 256 bytes. No partial listing is returned.
+
+The limits are at most 4,096 files and 4,096 folders, 512 MiB for the input archive, 128 MiB per member, 16 MiB for headers, and 60 seconds. Decoded contents, headers, and the LZX window together are limited to 64 MiB. Above 8 MiB, the expansion ratio is limited to 100:1.
+
+Extraction validates the whole archive before creating a staging directory and returns the selected member only after a clean scan. Detected threats, scanner failures, and cancellation remove the staged member. The reader is staged in the same locations as for 7z. This support has been tested on the host only; the desktop file manager and guest image have not been changed to enable it.
 
 ## Optional extraction receipts
 

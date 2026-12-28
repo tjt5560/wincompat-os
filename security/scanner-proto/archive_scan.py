@@ -1821,6 +1821,8 @@ def _cab_blocks(ctx: Ctx, data: bytes, coff: int, ndata: int, method: int, res: 
                 out = d.decompress(raw[2:], 32769)
                 if len(out) != cb_uncomp or not d.eof:
                     raise ArchiveProblem("corrupt", "cab: MSZIP block size mismatch")
+                if getattr(ctx, "strict_cab", False) and (d.unused_data or d.unconsumed_tail):
+                    raise ArchiveProblem("corrupt", "cab: MSZIP block has trailing data")
             except zlib.error as e:
                 raise ArchiveProblem("corrupt", f"cab: MSZIP data error: {e}") from None
         window = (window + out)[-32768:]
