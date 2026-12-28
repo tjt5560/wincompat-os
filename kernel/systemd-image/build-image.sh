@@ -1021,7 +1021,8 @@ sudo mv "$T/esp.img" "$ESP_PART"; sudo rm -rf "$T"
 if [ "$WCOS_WINE" = 1 ]; then
   stripped_any=0
   for spec in "x86_64-linux-gnu/wine/x86_64-windows x86_64-w64-mingw32" "i386-linux-gnu/wine/i386-windows i686-w64-mingw32"; do
-    read -r rel tc <<<"$spec"; d="$DIR/usr/lib/$rel"
+    # The script's IFS excludes spaces; split the directory and toolchain explicitly.
+    IFS=' ' read -r rel tc <<<"$spec"; d="$DIR/usr/lib/$rel"
     sudo test -d "$d" || { echo "WCOS_WINE=1: missing Wine PE directory /usr/lib/$rel in the staged rootfs"; exit 1; }
     echo "wine PE debug strip: /usr/lib/$rel before $(sudo du -sh "$d" | cut -f1)"
     # Collect the files that still carry .debug_* sections, then strip them in one batch, the same
