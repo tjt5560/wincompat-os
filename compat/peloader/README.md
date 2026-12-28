@@ -293,11 +293,11 @@ three registry functions return `ERROR_NOT_SUPPORTED` (50), and the other eight 
 eleven set the last error to 50, neither read nor change caller memory, and neither allocate nor free memory.
 Unlike the Windows functions, these shims leave output values unchanged.
 
-**Unavailable 7za OLEAUT32 ordinal shims:** `oleaut32.dll` ordinals 4 (`SysAllocStringLen`), 7 (`SysStringLen`) and
-10 (`VariantCopy`) resolve by ordinal and by name to fail-closed shims. `SysAllocStringLen` returns `NULL`,
-`SysStringLen` returns 0, and `VariantCopy` returns `E_NOTIMPL` (`0x80004001`). All three set the last error to 50
-(`ERROR_NOT_SUPPORTED`), neither read nor change caller memory, and neither allocate nor free memory. The five
-existing OLEAUT32 functions are unchanged.
+**7za OLEAUT32 & USER32 character shims:** `oleaut32.dll` ordinals 4 (`SysAllocStringLen`), 7 (`SysStringLen`), and
+10 (`VariantCopy`) are clean-room implementations backed by the tracked BSTR table (supporting embedded NULs,
+`SysAllocStringLen(NULL, len)` zero-initialized BSTRs, deep-copied `VT_BSTR` variants, and fail-closed rejection of
+untracked BSTR pointers). `user32.dll!CharUpperW` (single-character atom and in-place UTF-16 string) and
+`user32.dll!CharPrevExA` (ASCII and UTF-8 CP 65001 step-back with clamping) are also implemented cleanly.
 
 **Working MSVCRT memory and string functions:** `msvcrt.dll` provides working implementations of `memcpy`,
 `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `wcscmp` and `wcsstr`, using the Windows x64 calling convention.

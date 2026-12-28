@@ -3548,7 +3548,10 @@ static uint16_t *oa_alloc(const uint16_t *src, size_t chars)
     memset(base, 0, 4);
     memcpy(base + 4, &prefix, 4);
     uint16_t *text = (uint16_t *)(void *)(base + 8);
-    if (bytes) memcpy(text, src, bytes);
+    if (bytes) {
+        if (src) memcpy(text, src, bytes);
+        else memset(text, 0, bytes);
+    }
     text[chars] = 0;
     size_t i = oa_hash(text);
     while (oa_table[i].base) i = (i + 1U) & (OA_BUCKETS - 1U);
@@ -3657,6 +3660,63 @@ static WINAPI int32_t oa_VariantClear(oa_variant *v)
         if (i >= 0) oa_release((size_t)i);
     }
     memset(v, 0, sizeof *v);
+    return OA_S_OK;
+}
+
+static WINAPI uint16_t *oa_SysAllocStringLen(const uint16_t *s, uint32_t len)
+{
+    TH_GUARD;
+    return oa_alloc(s, (size_t)len);
+}
+
+static WINAPI uint32_t oa_SysStringLen(const uint16_t *s)
+{
+    TH_GUARD;
+    if (!s) return 0;
+    int i = oa_find(s);
+    if (i < 0) {
+        g_last_error = ERROR_INVALID_HANDLE;
+        return 0;
+    }
+    uint32_t bytes = 0;
+    memcpy(&bytes, oa_table[i].base + 4, 4);
+    return bytes / 2U;
+}
+
+static WINAPI int32_t oa_VariantCopy(oa_variant *dest, const oa_variant *src)
+{
+    TH_GUARD;
+    if (!dest || !src) return OA_E_INVALIDARG;
+    int32_t hr = oa_validate(src);
+    if (hr) return hr;
+    if (dest == src) return OA_S_OK;
+    oa_variant copy = *src;
+    if (src->vt == OA_BSTR) {
+        uint16_t *p = oa_get_bstr(src);
+        uint16_t *dup = NULL;
+        if (p) {
+            int bi = oa_find(p);
+            if (bi < 0) return OA_E_INVALIDARG;
+            uint32_t bytes = 0;
+            memcpy(&bytes, oa_table[bi].base + 4, 4);
+            dup = oa_alloc(p, (size_t)(bytes / 2U));
+            if (!dup) return (int32_t)0x8007000EU; /* E_OUTOFMEMORY */
+        }
+        memset(copy.value.bytes, 0, sizeof copy.value.bytes);
+        memcpy(copy.value.bytes, &dup, sizeof dup);
+    }
+    hr = oa_VariantClear(dest);
+    if (hr) {
+        if (copy.vt == OA_BSTR) {
+            uint16_t *dup = oa_get_bstr(&copy);
+            if (dup) {
+                int bi = oa_find(dup);
+                if (bi >= 0) oa_release((size_t)bi);
+            }
+        }
+        return hr;
+    }
+    *dest = copy;
     return OA_S_OK;
 }
 
@@ -5579,45 +5639,40 @@ static WINAPI int32_t fc_RegCloseKey(void * a0)
     return 50;
 }
 
-static WINAPI void * fc_CharUpperW(void * a0)
+static uint16_t u32_upper_wch(uint16_t ch)
 {
-    TH_GUARD;
-    (void)a0;
-    g_last_error = 50U;
-    return NULL;
+    if (ch >= 'a' && ch <= 'z') return (uint16_t)(ch - 32U);
+    if ((ch >= 0x00E0U && ch <= 0x00F6U) || (ch >= 0x00F8U && ch <= 0x00FEU))
+        return (uint16_t)(ch - 32U);
+    return ch;
 }
 
-static WINAPI const void * fc_CharPrevExA(uint16_t a0, const void * a1, const void * a2, uint32_t a3)
+static WINAPI uint16_t *u32_CharUpperW(uint16_t *s)
 {
     TH_GUARD;
-    (void)a0; (void)a1; (void)a2; (void)a3;
-    g_last_error = 50U;
-    return NULL;
+    if (!s) return NULL;
+    uintptr_t v = (uintptr_t)s;
+    if (v <= 0xFFFFU) {
+        return (uint16_t *)(uintptr_t)u32_upper_wch((uint16_t)v);
+    }
+    for (uint16_t *q = s; *q; q++) *q = u32_upper_wch(*q);
+    return s;
 }
 
-/* Unavailable 7za OLEAUT32 calls. No caller memory is read, changed, or freed. */
-static WINAPI uint16_t *fc_SysAllocStringLen(const uint16_t *s, uint32_t len)
+static WINAPI char *u32_CharPrevExA(uint16_t cp, const char *start, const char *cur, uint32_t flags)
 {
     TH_GUARD;
-    (void)s; (void)len;
-    g_last_error = 50U;
-    return NULL;
-}
-
-static WINAPI uint32_t fc_SysStringLen(const uint16_t *s)
-{
-    TH_GUARD;
-    (void)s;
-    g_last_error = 50U;
-    return 0;
-}
-
-static WINAPI int32_t fc_VariantCopy(void *dest, const void *src)
-{
-    TH_GUARD;
-    (void)dest; (void)src;
-    g_last_error = 50U;
-    return (int32_t)0x80004001U;
+    (void)flags;
+    if (!start || !cur) {
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    if (cur <= start) return (char *)start;
+    const char *q = cur - 1;
+    if (cp == 65001U) {
+        while (q > start && (((unsigned char)*q) & 0xC0U) == 0x80U) q--;
+    }
+    return (char *)q;
 }
 
 /* Working msvcrt.dll memory and string functions for Windows x64.
@@ -10341,11 +10396,11 @@ static const export_entry exports[] = {
     {"advapi32.dll", "LookupPrivilegeValueW", (void *)fc_LookupPrivilegeValueW},
     {"advapi32.dll", "RegQueryValueExW", (void *)fc_RegQueryValueExW},
     {"advapi32.dll", "RegCloseKey", (void *)fc_RegCloseKey},
-    {"user32.dll", "CharUpperW", (void *)fc_CharUpperW},
-    {"user32.dll", "CharPrevExA", (void *)fc_CharPrevExA},
-    {"oleaut32.dll", "SysAllocStringLen", (void *)fc_SysAllocStringLen},
-    {"oleaut32.dll", "SysStringLen", (void *)fc_SysStringLen},
-    {"oleaut32.dll", "VariantCopy", (void *)fc_VariantCopy},
+    {"user32.dll", "CharUpperW", (void *)u32_CharUpperW},
+    {"user32.dll", "CharPrevExA", (void *)u32_CharPrevExA},
+    {"oleaut32.dll", "SysAllocStringLen", (void *)oa_SysAllocStringLen},
+    {"oleaut32.dll", "SysStringLen", (void *)oa_SysStringLen},
+    {"oleaut32.dll", "VariantCopy", (void *)oa_VariantCopy},
     {"msvcrt.dll", "memcpy", (void *)crt_memcpy},
     {"msvcrt.dll", "memmove", (void *)crt_memmove},
     {"msvcrt.dll", "memset", (void *)crt_memset},
@@ -10439,12 +10494,12 @@ void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_
     if (dll && *dll && by_ordinal && strcasecmp(dll, "oleaut32.dll") == 0) {
         switch (ordinal) {
         case 2: return (void *)oa_SysAllocString;
-        case 4: return (void *)fc_SysAllocStringLen;
+        case 4: return (void *)oa_SysAllocStringLen;
         case 6: return (void *)oa_SysFreeString;
-        case 7: return (void *)fc_SysStringLen;
+        case 7: return (void *)oa_SysStringLen;
         case 8: return (void *)oa_VariantInit;
         case 9: return (void *)oa_VariantClear;
-        case 10: return (void *)fc_VariantCopy;
+        case 10: return (void *)oa_VariantCopy;
         case 12: return (void *)oa_VariantChangeType;
         default: return NULL;
         }

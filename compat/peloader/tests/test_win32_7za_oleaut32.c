@@ -39,72 +39,49 @@ static void (WINAPI *set_error)(U);
 
 static void test_calls(void)
 {
-    void *bad = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (bad == MAP_FAILED) { perror("mmap"); exit(1); }
     uint16_t *(WINAPI *alloc)(const uint16_t *, U) = win32_resolve("OLEAUT32.DLL", NULL, 4, 1);
     U (WINAPI *length)(const uint16_t *) = win32_resolve("OLEAUT32.DLL", NULL, 7, 1);
     int32_t (WINAPI *copy)(void *, const void *) = win32_resolve("OLEAUT32.DLL", NULL, 10, 1);
-    CHECK(alloc && length && copy);
-    if (!alloc || !length || !copy) exit(1);
-
-    union { uint64_t align; unsigned char bytes[128]; } a, b;
-    memset(&a, 0x5a, sizeof a);
-    memset(&b, 0xa5, sizeof b);
-    const U lengths[] = {0, 1, 3, UINT32_MAX};
-    struct mallinfo2 before = mallinfo2();
-    for (size_t i = 0; i < 5; i++) {
-        void *x = i == 0 ? (void *)(a.bytes + 1) : i == 1 ? (void *)a.bytes :
-                  i == 2 ? bad : i == 3 ? NULL : (void *)b.bytes;
-        void *y = i == 0 ? (void *)(b.bytes + 1) : x;
-        for (size_t j = 0; j < 4; j++) {
-            set_error(0);
-            CHECK(alloc(x, lengths[j]) == NULL);
-            CHECK(last_error() == 50U);
-        }
-        set_error(0);
-        CHECK(length(x) == 0);
-        CHECK(last_error() == 50U);
-        set_error(0);
-        CHECK(copy(x, y) == (int32_t)0x80004001U);
-        CHECK(last_error() == 50U);
-        for (size_t j = 0; j < sizeof a.bytes; j++) {
-            CHECK(a.bytes[j] == 0x5a);
-            CHECK(b.bytes[j] == 0xa5);
-        }
-    }
-    struct mallinfo2 after = mallinfo2();
-    CHECK(before.uordblks == after.uordblks && before.hblkhd == after.hblkhd);
-    munmap(bad, 4096);
-
-    /* Existing working OLEAUT32 functions remain usable, and a failed copy
-       neither frees nor replaces an existing BSTR variant. */
     uint16_t *(WINAPI *existing_alloc)(const uint16_t *) = win32_resolve("oleaut32.dll", NULL, 2, 1);
     void (WINAPI *existing_free)(uint16_t *) = win32_resolve("oleaut32.dll", NULL, 6, 1);
     void (WINAPI *init)(void *) = win32_resolve("oleaut32.dll", NULL, 8, 1);
     int32_t (WINAPI *clear)(void *) = win32_resolve("oleaut32.dll", NULL, 9, 1);
-    CHECK(existing_alloc && existing_free && init && clear);
+    CHECK(alloc && length && copy && existing_alloc && existing_free && init && clear);
     CHECK(win32_resolve("oleaut32.dll", NULL, 12, 1) != NULL);
-    if (!existing_alloc || !existing_free || !init || !clear) exit(1);
-    const uint16_t text[] = {'a', 'b', 'c', 0};
-    uint16_t *s = existing_alloc(text);
+    if (!alloc || !length || !copy || !existing_alloc || !existing_free || !init || !clear) exit(1);
+
+    /* Oversized allocation fails closed; NULL/untracked pointers fail closed for SysStringLen & VariantCopy. */
+    set_error(0);
+    CHECK(alloc(NULL, UINT32_MAX) == NULL && last_error() == 8U);
+    CHECK(length(NULL) == 0);
+    const uint16_t stack_buf[] = {'x', 'y', 0};
+    set_error(0);
+    CHECK(length(stack_buf) == 0 && last_error() == 6U);
+    CHECK(copy(NULL, NULL) == (int32_t)0x80070057U);
+
+    /* SysAllocStringLen / SysStringLen / VariantCopy real clean-room semantics. */
+    const uint16_t text[] = {'a', 'b', 0, 'c', 0};
+    uint16_t *s = alloc(text, 4);
     CHECK(s != NULL);
     if (s) {
+        CHECK(length(s) == 4);
+        CHECK(memcmp(s, text, 4 * sizeof(uint16_t)) == 0 && s[4] == 0);
         union { uint64_t align; unsigned char bytes[24]; } dest, src;
         init(dest.bytes); init(src.bytes);
         uint16_t vt = 8;
-        memcpy(dest.bytes, &vt, sizeof vt);
-        memcpy(dest.bytes + 8, &s, sizeof s);
-        unsigned char saved[24];
-        memcpy(saved, dest.bytes, sizeof saved);
-        CHECK(length(s) == 0 && last_error() == 50U);
-        CHECK(memcmp(s, text, sizeof text) == 0);
-        CHECK(copy(dest.bytes, src.bytes) == (int32_t)0x80004001U);
-        CHECK(memcmp(dest.bytes, saved, sizeof saved) == 0);
+        memcpy(src.bytes, &vt, sizeof vt);
+        memcpy(src.bytes + 8, &s, sizeof s);
+        CHECK(copy(dest.bytes, src.bytes) == 0);
+        uint16_t *dup = NULL;
+        memcpy(&dup, dest.bytes + 8, sizeof dup);
+        CHECK(dup != NULL && dup != s && length(dup) == 4);
+        CHECK(memcmp(dup, text, 4 * sizeof(uint16_t)) == 0);
         CHECK(clear(dest.bytes) == 0);
-        s = existing_alloc(text);
-        CHECK(s != NULL);
-        existing_free(s);
+        CHECK(clear(src.bytes) == 0);
     }
+    uint16_t *z = alloc(NULL, 3);
+    CHECK(z != NULL && length(z) == 3 && z[0] == 0 && z[1] == 0 && z[2] == 0 && z[3] == 0);
+    existing_free(z);
 }
 
 #define SEC_RVA 0x1000u
@@ -207,13 +184,16 @@ static void build(synth *s)
     const uint8_t code[] = {
         0x48, 0x83, 0xec, 0x28,       /* sub rsp, 40 */
         0x48, 0x8d, 0x0d, 0, 0, 0, 0, /* lea rcx, [rip+disp] */
+        0x31, 0xd2,                   /* xor edx, edx */
+        0x45, 0x31, 0xc0,             /* xor r8d, r8d */
+        0x45, 0x31, 0xc9,             /* xor r9d, r9d */
         0xff, 0x15, 0, 0, 0, 0,       /* call [rip+disp] */
         0x48, 0x83, 0xc4, 0x28,       /* add rsp, 40 */
         0xc3                          /* ret */
     };
     memcpy(c, code, sizeof code);
     w32(c + 7, 0x1a80 - (0x1a00 + 11));
-    w32(c + 13, IAT - (0x1a00 + 17));
+    w32(c + 21, IAT - (0x1a00 + 25));
     w32(s->buf + s->opt_off + 16, 0x1a00);
     uint8_t *sh = s->buf + s->opt_off + 240;
     w32(sh + 36, 0xE0000060u);
@@ -241,7 +221,7 @@ static void test_ordinary(void)
             put_str(&s, 0x1200, "shlwapi.dll");
             put_ptr(&s, 0x1840, 0x8000000000000000ULL | 4);
         }
-        w32(at(&s, 0x1a00) + 13, ORDINARY_IAT - (0x1a00 + 17));
+        w32(at(&s, 0x1a00) + 21, ORDINARY_IAT - (0x1a00 + 25));
         pe_image img; pe_loaded l; char err[256] = "";
         pe_load_opts o = {.force_relocate = 1, .resolve = win32_resolve,
                           .unimplemented_stub = win32_unimplemented_stub(), .quiet = 1};
@@ -258,12 +238,23 @@ static void test_ordinary(void)
         memcpy(&bound, l.base + ORDINARY_IAT, 8);
         CHECK(bound == (uint64_t)(uintptr_t)res(apis[i].dll, apis[i].name));
         CHECK(l.imports_bound == 1 && l.delay_imports_bound == 0 && l.imports_unresolved == 0);
-        memset(l.base + 0x1a80, 0x5a, 16);
+        memset(l.base + 0x1a80, 0, 24);
         set_error(0);
-        U result = (U)win32_run_exe(l.base + 0x1a00, "");
-        CHECK(result == apis[i].expected);
-        CHECK(last_error() == 50U);
-        for (size_t j = 0; j < 16; j++) CHECK(l.base[0x1a80 + j] == 0x5a);
+        if (i == 0) {
+            /* SysAllocStringLen(ptr, 0) allocates an empty BSTR (non-NULL). */
+            uint16_t *b = (uint16_t *)(uintptr_t)win32_run_exe(l.base + 0x1a00, "");
+            CHECK(b != NULL);
+            void (WINAPI *sys_free)(uint16_t *) = win32_resolve("oleaut32.dll", NULL, 6, 1);
+            if (b && sys_free) sys_free(b);
+        } else if (i == 1) {
+            /* SysStringLen on untracked buffer fails closed with 0 and ERROR_INVALID_HANDLE. */
+            U result = (U)win32_run_exe(l.base + 0x1a00, "");
+            CHECK(result == 0 && last_error() == 6U);
+        } else {
+            /* VariantCopy(ptr, NULL) returns E_INVALIDARG (0x80070057). */
+            U result = (U)win32_run_exe(l.base + 0x1a00, "");
+            CHECK(result == 0x80070057U);
+        }
         pe_unload(&l);
     }
 }

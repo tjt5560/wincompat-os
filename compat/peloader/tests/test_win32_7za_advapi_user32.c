@@ -136,30 +136,19 @@ static void test_calls(void)
                 for (size_t k = 0; k < sizeof objects[j]; k++)
                     CHECK(objects[j][k] == (unsigned char)(0x40 + j));
         }
-        {
-            void * (WINAPI *fn)(void * a0) = res("user32.dll", "CharUpperW");
-            set_error(0);
-            CHECK(fn((i == 0 ? (void *)(objects[0] + 1) : i == 1 ? (void *)(objects[0] + 1) : i == 2 ? bad : NULL)) == NULL);
-            CHECK(last_error() == 50U);
-            for (size_t j = 0; j < 9; j++)
-                for (size_t k = 0; k < sizeof objects[j]; k++)
-                    CHECK(objects[j][k] == (unsigned char)(0x40 + j));
-        }
-        {
-            const void * (WINAPI *fn)(uint16_t a0, const void * a1, const void * a2, uint32_t a3) = res("user32.dll", "CharPrevExA");
-            set_error(0);
-            CHECK(fn((uint16_t)(i == 1 ? 0 : i == 2 ? UINT16_MAX : 1), (i == 0 ? (void *)(objects[1] + 1) : i == 1 ? (void *)(objects[0] + 1) : i == 2 ? bad : NULL), (i == 0 ? (void *)(objects[2] + 1) : i == 1 ? (void *)(objects[0] + 1) : i == 2 ? bad : NULL), i == 1 ? 0U : i == 2 ? UINT32_MAX : 1U) == NULL);
-            CHECK(last_error() == 50U);
-            for (size_t j = 0; j < 9; j++)
-                for (size_t k = 0; k < sizeof objects[j]; k++)
-                    CHECK(objects[j][k] == (unsigned char)(0x40 + j));
-        }
     }
     {
         void *(WINAPI *upper)(void *) = res("user32.dll", "CharUpperW");
+        const void *(WINAPI *prev)(uint16_t, const void *, const void *, uint32_t) = res("user32.dll", "CharPrevExA");
+        CHECK(upper(NULL) == NULL);
+        CHECK(upper((void *)(uintptr_t)'a') == (void *)(uintptr_t)'A');
+        uint16_t wbuf[] = {'a', 'b', 'Z', 0};
+        CHECK(upper(wbuf) == wbuf && wbuf[0] == 'A' && wbuf[1] == 'B' && wbuf[2] == 'Z');
+        const char *ab = "abc";
+        CHECK(prev(0, ab, ab + 2, 0) == ab + 1);
+        CHECK(prev(0, ab, ab, 0) == ab);
         set_error(0);
-        CHECK(upper((void *)(uintptr_t)'a') == NULL);
-        CHECK(last_error() == 50U);
+        CHECK(prev(0, NULL, ab, 0) == NULL && last_error() == 87U);
     }
     struct mallinfo2 after = mallinfo2();
     CHECK(before.uordblks == after.uordblks && before.hblkhd == after.hblkhd);
@@ -266,13 +255,16 @@ static void build(synth *s)
     const uint8_t code[] = {
         0x48, 0x83, 0xec, 0x28,       /* sub rsp, 40 */
         0x48, 0x8d, 0x0d, 0, 0, 0, 0, /* lea rcx, [rip+disp] */
+        0x31, 0xd2,                   /* xor edx, edx */
+        0x45, 0x31, 0xc0,             /* xor r8d, r8d */
+        0x45, 0x31, 0xc9,             /* xor r9d, r9d */
         0xff, 0x15, 0, 0, 0, 0,       /* call [rip+disp] */
         0x48, 0x83, 0xc4, 0x28,       /* add rsp, 40 */
         0xc3                          /* ret */
     };
     memcpy(c, code, sizeof code);
     w32(c + 7, 0x1a80 - (0x1a00 + 11));
-    w32(c + 13, IAT - (0x1a00 + 17));
+    w32(c + 21, IAT - (0x1a00 + 25));
     w32(s->buf + s->opt_off + 16, 0x1a00);
     uint8_t *sh = s->buf + s->opt_off + 240;
     w32(sh + 36, 0xE0000060u);
@@ -294,7 +286,7 @@ static void test_ordinary(void)
         put_str(&s, 0x1602, apis[i].name);
         if (k == NAMES) put_str(&s, 0x1602, "WcosUnknownFunction");
         if (k == NAMES + 1) put_ptr(&s, 0x1840, 0x8000000000000000ULL | 629);
-        w32(at(&s, 0x1a00) + 13, ORDINARY_IAT - (0x1a00 + 17));
+        w32(at(&s, 0x1a00) + 21, ORDINARY_IAT - (0x1a00 + 25));
         pe_image img; pe_loaded l; char err[256] = "";
         pe_load_opts o = {.force_relocate = 1, .resolve = win32_resolve,
                           .unimplemented_stub = win32_unimplemented_stub(), .quiet = 1};
@@ -311,12 +303,17 @@ static void test_ordinary(void)
         memcpy(&bound, l.base + ORDINARY_IAT, 8);
         CHECK(bound == (uint64_t)(uintptr_t)res(apis[i].dll, apis[i].name));
         CHECK(l.imports_bound == 1 && l.delay_imports_bound == 0 && l.imports_unresolved == 0);
-        memset(l.base + 0x1a80, 0x5a, 16);
+        memset(l.base + 0x1a80, 0, 16);
         set_error(0);
         U result = (U)win32_run_exe(l.base + 0x1a00, "");
-        CHECK(result == apis[i].expected);
-        CHECK(last_error() == 50U);
-        for (size_t j = 0; j < 16; j++) CHECK(l.base[0x1a80 + j] == 0x5a);
+        if (strcmp(apis[i].dll, "advapi32.dll") == 0) {
+            CHECK(result == apis[i].expected);
+            CHECK(last_error() == 50U);
+        } else if (strcmp(apis[i].name, "CharUpperW") == 0) {
+            CHECK(result == (U)(uintptr_t)(l.base + 0x1a80));
+        } else {
+            CHECK(result == 0 && last_error() == 87U);
+        }
         pe_unload(&l);
     }
 }
