@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-27 (Sunday)
+- 8:48 PM ET · Kernel — Added storage error warnings and a read-only remediation hint to System Check, along with HID device counts in the peripheral summary, in `1f2917e5`. Added `kernel/tests/test_system_check_storage_dmesg_contract.py`; host tests passed on a clean local clone, and no image was rebuilt.
 - 8:46 PM ET · Testing — Registered the fail-closed 7za OLEAUT32 contract in `00b45e50`. Its targeted host-only smoke run passed on a clean local clone; QEMU and the full smoke suite were not run.
 - 8:46 PM ET · Compat — Added fail-closed `oleaut32.dll` shims for 7za ordinals 4, 7, and 10 and updated the coverage report in `b259ff67`. Added `compat/peloader/tests/test_peloader_7za_oleaut32_contract.py`; normal and sanitizer tests passed on a clean local clone. The actual 7za binary was loaded leniently to check bindings but was not run.
 - 8:46 PM ET · Testing — Registered the gzip scanning contract in `846f5c86`. Its targeted host-only smoke run passed on a clean local clone; QEMU and the full smoke suite were not run.
