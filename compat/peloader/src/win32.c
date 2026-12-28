@@ -5266,6 +5266,117 @@ static WINAPI void *crt_realloc(void *p, uint64_t n)
     return next;
 }
 
+/* Working kernel32.dll file time functions. FILETIME counts 100 ns intervals
+ * from 1601-01-01. Conversions do not apply time zone changes. */
+#define FT_TICKS_PER_SECOND UINT64_C(10000000)
+#define FT_TICKS_PER_DAY (FT_TICKS_PER_SECOND * 86400u)
+
+typedef struct {
+    uint16_t year, month, weekday, day, hour, minute, second, milliseconds;
+} wcos_system_time;
+
+static int ft_leap(unsigned y)
+{
+    return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+}
+
+static unsigned ft_month_days(unsigned y, unsigned m)
+{
+    static const unsigned char days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    return days[m - 1] + (m == 2 && ft_leap(y) ? 1u : 0u);
+}
+
+static uint64_t ft_read(const WCOS_FILETIME *p)
+{
+    WCOS_FILETIME v;
+    memcpy(&v, p, sizeof v);
+    return ((uint64_t)v.dwHighDateTime << 32) | v.dwLowDateTime;
+}
+
+static BOOL ft_invalid(void)
+{
+    g_last_error = ERROR_INVALID_PARAMETER;
+    return 0;
+}
+
+static BOOL ft_decode(uint64_t ticks, wcos_system_time *out)
+{
+    if (ticks > UINT64_C(0x7fffffffffffffff)) return 0;
+    uint64_t days = ticks / FT_TICKS_PER_DAY;
+    uint64_t rem = ticks % FT_TICKS_PER_DAY;
+    out->weekday = (uint16_t)((days + 1) % 7); /* 1601-01-01 was a Monday. */
+    unsigned year = 1601 + (unsigned)(days / 146097u) * 400u;
+    unsigned day = (unsigned)(days % 146097u);
+    while (day >= 365u + (unsigned)ft_leap(year)) {
+        day -= 365u + (unsigned)ft_leap(year);
+        year++;
+    }
+    unsigned month = 1;
+    while (day >= ft_month_days(year, month)) {
+        day -= ft_month_days(year, month);
+        month++;
+    }
+    unsigned seconds = (unsigned)(rem / FT_TICKS_PER_SECOND);
+    out->year = (uint16_t)year;
+    out->month = (uint16_t)month;
+    out->day = (uint16_t)(day + 1);
+    out->hour = (uint16_t)(seconds / 3600);
+    out->minute = (uint16_t)(seconds / 60 % 60);
+    out->second = (uint16_t)(seconds % 60);
+    out->milliseconds = (uint16_t)(rem % FT_TICKS_PER_SECOND / 10000);
+    return 1;
+}
+
+static WINAPI int32_t k32_CompareFileTime(const WCOS_FILETIME *a, const WCOS_FILETIME *b)
+{
+    if (!a || !b) { ft_invalid(); return 0; }
+    uint64_t x = ft_read(a), y = ft_read(b);
+    return (x > y) - (x < y);
+}
+
+static WINAPI BOOL k32_FileTimeToSystemTime(const WCOS_FILETIME *ft, wcos_system_time *out)
+{
+    wcos_system_time v;
+    if (!ft || !out || !ft_decode(ft_read(ft), &v)) return ft_invalid();
+    memcpy(out, &v, sizeof v);
+    return 1;
+}
+
+static WINAPI BOOL k32_FileTimeToDosDateTime(const WCOS_FILETIME *ft, uint16_t *date, uint16_t *time)
+{
+    wcos_system_time v;
+    if (!ft || !date || !time || !ft_decode(ft_read(ft), &v)) return ft_invalid();
+    if (v.year < 1980 || v.year > 2107) return ft_invalid();
+    uint16_t d = (uint16_t)(((unsigned)(v.year - 1980) << 9) | ((unsigned)v.month << 5) | v.day);
+    uint16_t t = (uint16_t)(((unsigned)v.hour << 11) | ((unsigned)v.minute << 5) | (v.second / 2u));
+    memcpy(date, &d, sizeof d);
+    memcpy(time, &t, sizeof t);
+    return 1;
+}
+
+static WINAPI BOOL k32_DosDateTimeToFileTime(uint16_t date, uint16_t time, WCOS_FILETIME *out)
+{
+    unsigned year = 1980u + (date >> 9);
+    unsigned month = (date >> 5) & 15u;
+    unsigned day = date & 31u;
+    unsigned hour = time >> 11;
+    unsigned minute = (time >> 5) & 63u;
+    unsigned second = (time & 31u) * 2u;
+    if (!out || month < 1 || month > 12 || day < 1 || day > ft_month_days(year, month) ||
+        hour > 23 || minute > 59 || second > 59) return ft_invalid();
+
+    unsigned prev = year - 1;
+    unsigned leaps = prev / 4 - prev / 100 + prev / 400;
+    unsigned base_leaps = 1600 / 4 - 1600 / 100 + 1600 / 400;
+    uint64_t days = (uint64_t)(year - 1601) * 365u + leaps - base_leaps + day - 1;
+    for (unsigned m = 1; m < month; m++) days += ft_month_days(year, m);
+    uint64_t ticks = days * FT_TICKS_PER_DAY +
+                     (uint64_t)(hour * 3600u + minute * 60u + second) * FT_TICKS_PER_SECOND;
+    WCOS_FILETIME v = {(DWORD)ticks, (DWORD)(ticks >> 32)};
+    memcpy(out, &v, sizeof v);
+    return 1;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -5576,6 +5687,10 @@ static const export_entry exports[] = {
     {"msvcrt.dll", "malloc", (void *)crt_malloc},
     {"msvcrt.dll", "realloc", (void *)crt_realloc},
     {"msvcrt.dll", "free", (void *)crt_free},
+    {"kernel32.dll", "CompareFileTime", (void *)k32_CompareFileTime},
+    {"kernel32.dll", "FileTimeToSystemTime", (void *)k32_FileTimeToSystemTime},
+    {"kernel32.dll", "FileTimeToDosDateTime", (void *)k32_FileTimeToDosDateTime},
+    {"kernel32.dll", "DosDateTimeToFileTime", (void *)k32_DosDateTimeToFileTime},
 };
 
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)

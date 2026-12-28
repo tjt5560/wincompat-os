@@ -230,6 +230,7 @@ class TestNotreadyBrokerPeloaderAndCompatListStrictParityContract(unittest.TestC
             "compat/peloader/tests/test_win32_7za_oleaut32.c",
             "compat/peloader/tests/test_win32_msvcrt_memory.c",
             "compat/peloader/tests/test_win32_msvcrt_alloc.c",
+            "compat/peloader/tests/test_win32_kernel32_time.c",
             "compat/peloader/tests/test_win32_imm32.c",
             "compat/peloader/tests/test_win32_dwmapi.c",
             "compat/peloader/tests/test_win32_user32.c",

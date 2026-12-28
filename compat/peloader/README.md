@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 300-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 304-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,7 +74,7 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 300-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 304-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **File, console and event shims:** `GetCommandLineW` returns the command line as UTF-16.
@@ -332,6 +332,20 @@ with exit code 3.
 Any remaining MSVCRT allocations are released when the loaded program returns or calls `ExitProcess`, when it
 terminates through an unimplemented import or an invalid allocation, and at normal host process exit for
 allocations made outside a loaded program.
+
+**Working KERNEL32 time functions:** `kernel32.dll` provides working implementations of `CompareFileTime`,
+`FileTimeToSystemTime`, `FileTimeToDosDateTime` and `DosDateTimeToFileTime`, using the Windows x64 calling
+convention. File times count 100 ns intervals since 1601-01-01. `CompareFileTime` compares all 64 bits as unsigned
+values and returns -1, 0 or 1. None of these conversions applies a time zone or daylight saving adjustment.
+
+`FileTimeToSystemTime` accepts values from zero through `0x7fffffffffffffff`, which ends on 30828-09-14, and
+truncates fractional time to milliseconds. Sunday is weekday 0. The DOS formats cover 1980-01-01 through 2107-12-31
+with two-second precision; converting to DOS time truncates to the preceding even second. The Gregorian leap-year
+rules apply, including the non-leap centuries 1700, 1800, 1900 and 2100.
+
+Conversions fail with error 87 (`ERROR_INVALID_PARAMETER`) for null pointers, out-of-range times and invalid DOS
+dates or times, and leave their outputs unchanged. `CompareFileTime` also sets error 87 and returns zero if either
+pointer is null. Successful calls preserve the last error.
 
 **Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), SEH/unwind tables, DLL loading,
 resources, or threads, so normal CRT programs don't run. Delay imports are bound at load time through the same resolver as ordinary imports; unresolved delay imports
