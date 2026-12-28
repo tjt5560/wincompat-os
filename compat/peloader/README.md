@@ -40,7 +40,7 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 `complete`; `null` without `--coverage`) and `relocations` (`total`, `dir64`, `highlow`,
 `absolute`, `error`). A file that doesn't parse gives `{"schema", "file", "error"}` and exit 2.
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
-The resolver is still the 306-function M0 shim; reading Wine `.spec` files is the next step.
+The resolver is still the 311-function M0 shim; reading Wine `.spec` files is the next step.
 
 #### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
 
@@ -74,7 +74,7 @@ section before it is read.
 `tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
 (`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
 `wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
-`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 306-function M0 shim; the apps themselves run
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 311-function M0 shim; the apps themselves run
 under Wine, whose coverage is tracked by the guest checks, not by this number.
 
 **File, console and event shims:** `GetCommandLineW` returns the command line as UTF-16.
@@ -364,6 +364,19 @@ Host allocation failures return error 8 (`ERROR_NOT_ENOUGH_MEMORY`).
 `MEM_DECOMMIT` discards the contents of the selected pages and keeps the address range reserved. `MEM_RELEASE`
 requires the original base address and a size of zero, and releases the whole region. Successful calls preserve the
 last error. Any remaining regions are released when the loaded program ends and at normal host process exit.
+
+**Working MSVCRT standard streams:** `msvcrt.dll` exports the data array `_iob` and working implementations of
+`fflush`, `fputc`, `fputs` and `fgetc`, using the Windows x64 calling convention. The first three 48-byte entries
+of `_iob` are standard input, standard output and standard error, connected to host file descriptors 0, 1 and 2.
+The remaining entries are unused. Streams are unbuffered and transfer bytes unchanged, without translating newlines
+or treating Ctrl-Z as end-of-file. `fgetc` returns an unsigned byte or -1 at end-of-file or on error; `fputc`
+writes and returns the character converted to an unsigned byte; `fputs` writes a string without adding a newline.
+
+The end-of-file indicator remains set until the loaded program ends, and stream indicators are reset before the
+next program. Null, unknown or wrong-direction streams return -1 without accessing unknown memory. A null string
+passed to `fputs` also returns -1. `fflush(NULL)` checks both output streams and returns -1 if either descriptor is
+closed. Failures set the last error and, for known streams, the stream's error indicator. Successful calls preserve
+the last error.
 
 **Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), SEH/unwind tables, DLL loading,
 resources, or threads, so normal CRT programs don't run. Delay imports are bound at load time through the same resolver as ordinary imports; unresolved delay imports

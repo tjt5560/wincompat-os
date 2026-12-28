@@ -910,6 +910,7 @@ static void reg_release_all(void);
 static void oa_release_all(void);
 static void crt_release_all(void);
 static void vm_release_all(void);
+static void crt_stdio_reset(void);
 static void wcos_release_objects(void)
 {
     for (size_t i = 0; i < WCOS_MAX_OBJECTS; i++) {
@@ -922,6 +923,7 @@ static void wcos_release_objects(void)
     oa_release_all();
     crt_release_all();
     vm_release_all();
+    crt_stdio_reset();
 }
 
 static void wcos_cleanup_at_exit(void)
@@ -5614,6 +5616,137 @@ static WINAPI BOOL k32_VirtualFree(void *address, uint64_t size, DWORD type)
     return 1;
 }
 
+/* Working msvcrt.dll standard streams. _iob is a data export: the legacy
+ * MSVCRT FILE structure is 48 bytes on Windows x64. */
+typedef struct {
+    char *ptr;
+    int32_t count;
+    char *base;
+    int32_t flags;
+    int32_t file;
+    int32_t charbuf;
+    int32_t bufsize;
+    char *tmpname;
+} crt_stdio_file;
+_Static_assert(sizeof(crt_stdio_file) == 48, "MSVCRT x64 FILE size");
+
+#define CRT_IOREAD 0x0001
+#define CRT_IOWRT  0x0002
+#define CRT_IONBF  0x0004
+#define CRT_IOEOF  0x0010
+#define CRT_IOERR  0x0020
+static crt_stdio_file crt_iob[20] = {
+    {.flags = CRT_IOREAD | CRT_IONBF, .file = 0},
+    {.flags = CRT_IOWRT | CRT_IONBF, .file = 1},
+    {.flags = CRT_IOWRT | CRT_IONBF, .file = 2}
+};
+
+static void crt_stdio_reset(void)
+{
+    for (int i = 0; i < 3; i++)
+        crt_iob[i].flags = (i == 0 ? CRT_IOREAD : CRT_IOWRT) | CRT_IONBF;
+}
+
+/* Compare addresses without dereferencing an unknown stream. */
+static int crt_stdio_index(void *stream)
+{
+    for (int i = 0; i < 3; i++)
+        if (stream == (void *)&crt_iob[i]) return i;
+    g_last_error = stream ? ERROR_INVALID_HANDLE : ERROR_INVALID_PARAMETER;
+    return -1;
+}
+
+static int crt_stdio_write(void *stream, const void *data, size_t len)
+{
+    int i = crt_stdio_index(stream);
+    if (i < 0) return -1;
+    crt_stdio_file *f = &crt_iob[i];
+    if (i == 0) {
+        f->flags |= CRT_IOERR;
+        g_last_error = ERROR_INVALID_HANDLE;
+        return -1;
+    }
+    const unsigned char *p = data;
+    while (len) {
+        size_t chunk = len > (size_t)INT_MAX ? (size_t)INT_MAX : len;
+        ssize_t n = wcos_write_fd(i, p, chunk);
+        if (n <= 0) {
+            f->flags |= CRT_IOERR;
+            g_last_error = n < 0 ? wcos_errno(errno) : ERROR_WRITE_FAULT;
+            return -1;
+        }
+        p += n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
+static WINAPI int crt_fflush(void *stream)
+{
+    if (!stream) {
+        int result = 0;
+        DWORD error = g_last_error;
+        for (int i = 1; i < 3; i++) {
+            if (fcntl(i, F_GETFD) < 0) {
+                crt_iob[i].flags |= CRT_IOERR;
+                error = wcos_errno(errno);
+                result = -1;
+            }
+        }
+        g_last_error = error;
+        return result;
+    }
+    int i = crt_stdio_index(stream);
+    if (i < 0) return -1;
+    if (i == 0) return 0;
+    if (fcntl(i, F_GETFD) < 0) {
+        crt_iob[i].flags |= CRT_IOERR;
+        g_last_error = wcos_errno(errno);
+        return -1;
+    }
+    return 0;
+}
+
+static WINAPI int crt_fputc(int c, void *stream)
+{
+    unsigned char b = (unsigned char)c;
+    return crt_stdio_write(stream, &b, 1) == 0 ? (int)b : -1;
+}
+
+static WINAPI int crt_fputs(const char *s, void *stream)
+{
+    if (!s) {
+        int i = crt_stdio_index(stream);
+        if (i >= 0) crt_iob[i].flags |= CRT_IOERR;
+        g_last_error = ERROR_INVALID_PARAMETER;
+        return -1;
+    }
+    return crt_stdio_write(stream, s, strlen(s));
+}
+
+static WINAPI int crt_fgetc(void *stream)
+{
+    int i = crt_stdio_index(stream);
+    if (i < 0) return -1;
+    crt_stdio_file *f = &crt_iob[i];
+    if (i != 0) {
+        f->flags |= CRT_IOERR;
+        g_last_error = ERROR_INVALID_HANDLE;
+        return -1;
+    }
+    if (f->flags & CRT_IOEOF) return -1;
+    unsigned char b;
+    ssize_t n;
+    do { n = read(0, &b, 1); } while (n < 0 && errno == EINTR);
+    if (n == 1) return (int)b;
+    if (n == 0) f->flags |= CRT_IOEOF;
+    else {
+        f->flags |= CRT_IOERR;
+        g_last_error = wcos_errno(errno);
+    }
+    return -1;
+}
+
 static WINAPI void unimplemented(void)
 {
     dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
@@ -5924,6 +6057,11 @@ static const export_entry exports[] = {
     {"msvcrt.dll", "malloc", (void *)crt_malloc},
     {"msvcrt.dll", "realloc", (void *)crt_realloc},
     {"msvcrt.dll", "free", (void *)crt_free},
+    {"msvcrt.dll", "_iob", (void *)crt_iob},
+    {"msvcrt.dll", "fflush", (void *)crt_fflush},
+    {"msvcrt.dll", "fputc", (void *)crt_fputc},
+    {"msvcrt.dll", "fputs", (void *)crt_fputs},
+    {"msvcrt.dll", "fgetc", (void *)crt_fgetc},
     {"kernel32.dll", "CompareFileTime", (void *)k32_CompareFileTime},
     {"kernel32.dll", "FileTimeToSystemTime", (void *)k32_FileTimeToSystemTime},
     {"kernel32.dll", "FileTimeToDosDateTime", (void *)k32_FileTimeToDosDateTime},
