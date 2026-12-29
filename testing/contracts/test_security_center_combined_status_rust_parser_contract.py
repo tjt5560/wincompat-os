@@ -255,15 +255,11 @@ class SecurityCenterCombinedStatusRustParserContract(unittest.TestCase):
 
     # -- checks -----------------------------------------------------------
 
-    def _skip_if_known_pack_shape_gap(self, *parsed_reports: dict) -> None:
-        """Known gap (reported 2026-12-29): the committed shell pack card rejects the
-        pack_status shape the emitter really writes (extra offline/telemetry keys, no
-        active_* fields) and shows the generic invalid-data fallback. Firewall and
-        hardware parity are asserted before this point; the pack checks run strictly
-        as soon as the shell accepts the emitted shape."""
+    def _assert_pack_not_generic_fallback(self, *parsed_reports: dict) -> None:
+        """The shell pack card must accept the pack_status shape the emitter really writes."""
         fallback = self._invalid_fallbacks()["pack_status"]
-        if any(r["pack_status"] == fallback for r in parsed_reports):
-            self.skipTest("shell pack card does not yet accept the emitted pack_status shape")
+        for r in parsed_reports:
+            self.assertNotEqual(r["pack_status"], fallback, r["pack_status"])
 
     def _check_healthy(self, parsed: dict) -> None:
         fallback = self._invalid_fallbacks()
@@ -272,7 +268,7 @@ class SecurityCenterCombinedStatusRustParserContract(unittest.TestCase):
             self.assertEqual(parsed[name]["badge"], "PASS", (name, parsed[name]))
             self.assertNotEqual(parsed[name], fallback[name], name)
             self.assertTrue(parsed[name]["lines"], name)
-        self._skip_if_known_pack_shape_gap(parsed)
+        self._assert_pack_not_generic_fallback(parsed)
         self.assertEqual(parsed["pack_status"]["badge"], "PASS", parsed["pack_status"])
         self.assertTrue(parsed["pack_status"]["lines"])
 
@@ -288,7 +284,7 @@ class SecurityCenterCombinedStatusRustParserContract(unittest.TestCase):
         self.assertEqual(deg["firewall_live"]["badge"], "UNKNOWN")
         self.assertNotEqual(deg["firewall_live"], fallback["firewall_live"])
         self.assertEqual(deg["hardware_diagnostics"], attn["hardware_diagnostics"])
-        self._skip_if_known_pack_shape_gap(attn, deg)
+        self._assert_pack_not_generic_fallback(attn, deg)
         self.assertEqual(attn["pack_status"]["badge"], "WARN", attn["pack_status"])
         self.assertIn("different YARA version", "\n".join(attn["pack_status"]["lines"]))
         self.assertEqual(deg["pack_status"], attn["pack_status"])
