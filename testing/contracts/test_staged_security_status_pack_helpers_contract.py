@@ -206,9 +206,11 @@ class StagedSecurityStatusPackHelpersContract(unittest.TestCase):
             self.sec_dir / "precompiled_rules.py"
         ).is_symlink()
 
-        # Declared MODULES must match what stage_security_status.py actually writes.
-        self.assertEqual("wcos_defs" in modules, wcos_defs_staged)
-        self.assertEqual("precompiled_rules" in modules, precompiled_staged)
+        # Since the Kernel staging change, both pack helpers are declared and staged.
+        self.assertIn("wcos_defs", modules)
+        self.assertIn("precompiled_rules", modules)
+        self.assertTrue(wcos_defs_staged, "wcos_defs.py not staged as a regular file")
+        self.assertTrue(precompiled_staged, "precompiled_rules.py not staged as a regular file")
 
         # Default staged output always omits pack_status and keeps core protection healthy.
         rc_default, default_doc = self._run_staged_center([])
@@ -228,34 +230,37 @@ class StagedSecurityStatusPackHelpersContract(unittest.TestCase):
         pk = pack_doc["pack_status"]
         self.assertEqual(pk["schema"], "wcos.defs.pack_status.v1")
 
-        if wcos_defs_staged and precompiled_staged:
-            self.assertEqual(pack_doc["overall"], "protected")
-            self.assertEqual(pack_doc["reasons"], [])
-            self.assertEqual(pk["status"], "absent")
-            self.assertEqual(pk["reason"], "pack_absent")
+        self.assertEqual(pack_doc["overall"], "protected")
+        self.assertEqual(pack_doc["reasons"], [])
+        self.assertEqual(pk["status"], "absent")
+        self.assertEqual(pk["reason"], "pack_absent")
 
-            # Also verify removing wcos_defs.py fails closed cleanly without crashing.
-            (self.sec_dir / "wcos_defs.py").unlink()
-            rc_missing, missing_doc = self._run_staged_center(
-                ["--pack-status", "--compiled-pack-dir", str(absent_pack)]
-            )
-            self.assertEqual(rc_missing, 0, missing_doc)
-            self.assertFalse(missing_doc["protection"]["degraded"])
-            self.assertEqual(missing_doc["overall"], "attention")
-            self.assertEqual(missing_doc["pack_status"]["status"], "unknown")
-            self.assertEqual(
+        # Removing either staged helper must still fail closed without crashing
+        # or degrading core protection.
+        for helper in ("precompiled_rules.py", "wcos_defs.py"):
+            staged = self.sec_dir / helper
+            saved = staged.read_bytes()
+            staged.unlink()
+            try:
+                rc_missing, missing_doc = self._run_staged_center(
+                    ["--pack-status", "--compiled-pack-dir", str(absent_pack)]
+                )
+            finally:
+                staged.write_bytes(saved)
+            self.assertEqual(rc_missing, 0, (helper, missing_doc))
+            self.assertFalse(missing_doc["protection"]["degraded"], helper)
+            self.assertEqual(missing_doc["overall"], "attention", helper)
+            self.assertIn("pack_status_unknown", missing_doc["reasons"], helper)
+            self.assertEqual(missing_doc["pack_status"]["status"], "unknown", helper)
+            self.assertIn(
                 missing_doc["pack_status"]["reason"],
-                "pack_status_module_unavailable",
+                ("pack_status_module_unavailable", "pack_status_error"),
+                helper,
             )
-        else:
-            self.assertEqual(pack_doc["overall"], "attention")
-            self.assertIn("pack_status_unknown", pack_doc["reasons"])
-            self.assertEqual(pk["status"], "unknown")
-            if not wcos_defs_staged:
-                self.assertEqual(pk["reason"], "pack_status_module_unavailable")
-            else:
-                self.assertEqual(pk["reason"], "pack_status_error")
-
+            if helper == "wcos_defs.py":
+                self.assertEqual(
+                    missing_doc["pack_status"]["reason"], "pack_status_module_unavailable"
+                )
 
 if __name__ == "__main__":
     unittest.main()

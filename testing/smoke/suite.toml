@@ -12600,3 +12600,12 @@ timeout_sec = 180
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "contracts.security-center-combined-status-rust-parser"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/contracts/test_security_center_combined_status_rust_parser_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
