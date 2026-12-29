@@ -12681,3 +12681,12 @@ timeout_sec = 180
 tags = ["fast", "compat"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "contracts.peloader-7za-archive-roundtrip"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/contracts/test_peloader_7za_archive_roundtrip_contract.py"
+timeout = 180
+timeout_sec = 180
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
