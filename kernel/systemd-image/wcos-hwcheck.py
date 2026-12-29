@@ -168,12 +168,10 @@ def inspect_memory(proc_dir: Path, min_ram_mib: int, rec_ram_mib: int = 7680) ->
             total_kib = int(m.group(1))
             break
     total_mib = total_kib // 1024
-    total_gib = round(total_mib / 1024.0, 2)
     meets_min = total_mib >= min_ram_mib
     meets_recommended = total_mib >= rec_ram_mib
     return {
         "total_mib": total_mib,
-        "total_gib": total_gib,
         "min_ram_mib": min_ram_mib,
         "meets_min": meets_min,
         "meets_recommended": meets_recommended,
@@ -188,26 +186,33 @@ def inspect_disk(
     override_total_gib: float | None = None,
     override_free_gib: float | None = None,
 ) -> dict[str, Any]:
+    # JSON carries whole MiB only: the shell's strict JSON reader refuses fractions.
+    # Sizes round down and the minimum rounds up, so rounding never turns a fail into a pass.
+    mib = 1024 * 1024
     if override_total_gib is not None:
-        total_gib = round(float(override_total_gib), 2)
-        free_gib = round(float(override_free_gib if override_free_gib is not None else override_total_gib), 2)
+        total_bytes = float(override_total_gib) * 1024**3
+        free_src = override_free_gib if override_free_gib is not None else override_total_gib
+        free_bytes = float(free_src) * 1024**3
     else:
         try:
             st = os.statvfs(str(disk_path))
-            total_gib = round((st.f_frsize * st.f_blocks) / (1024**3), 2)
-            free_gib = round((st.f_frsize * st.f_bavail) / (1024**3), 2)
+            total_bytes = st.f_frsize * st.f_blocks
+            free_bytes = st.f_frsize * st.f_bavail
         except OSError:
-            total_gib = 0.0
-            free_gib = 0.0
+            total_bytes = 0
+            free_bytes = 0
+    total_mib = int(total_bytes // mib)
+    free_mib = int(free_bytes // mib)
+    min_disk_mib = int(math.ceil(float(min_disk_gib) * 1024))
 
-    meets_min = total_gib >= min_disk_gib
+    meets_min = total_mib >= min_disk_mib
     return {
         "path": str(disk_path),
-        "total_gib": total_gib,
-        "free_gib": free_gib,
-        "min_disk_gib": min_disk_gib,
+        "total_mib": total_mib,
+        "free_mib": free_mib,
+        "min_disk_mib": min_disk_mib,
         "meets_min": meets_min,
-        "meets_baremetal_min": total_gib >= 60.0,
+        "meets_baremetal_min": total_mib >= 60 * 1024,
         "status": "pass" if meets_min else "fail",
     }
 
@@ -596,12 +601,12 @@ def format_human(report: dict[str, Any]) -> str:
         ),
         (
             f"  Memory:   {mem['status'].upper()}  "
-            f"total={mem['total_mib']} MiB ({mem['total_gib']} GiB, min={mem['min_ram_mib']} MiB)"
+            f"total={mem['total_mib']} MiB ({mem['total_mib'] / 1024:.2f} GiB, min={mem['min_ram_mib']} MiB)"
         ),
         (
             f"  Disk:     {disk['status'].upper()}  "
-            f"path={disk['path']} total={disk['total_gib']} GiB free={disk['free_gib']} GiB "
-            f"(min={disk['min_disk_gib']} GiB)"
+            f"path={disk['path']} total={disk['total_mib'] / 1024:.2f} GiB free={disk['free_mib'] / 1024:.2f} GiB "
+            f"(min={disk['min_disk_mib'] / 1024:.2f} GiB)"
         ),
         f"  Firmware: {fw['status'].upper()}  mode={fw['mode']} secure_boot={fw['secure_boot']}",
         f"  TPM:      {tpm['status'].upper()}  version={tpm['version']} tpmrm0={'yes' if tpm['tpmrm0_present'] else 'no'}",

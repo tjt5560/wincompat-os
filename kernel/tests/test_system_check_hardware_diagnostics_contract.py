@@ -140,9 +140,9 @@ class SystemCheckHardwareDiagnosticsContract(unittest.TestCase):
         self.assertEqual(enabled["hardware_diagnostics"]["status"], "pass")
         expected_disk = {
             "path": "/",
-            "total_gib": 128.0,
-            "free_gib": 64.0,
-            "min_disk_gib": 20.0,
+            "total_mib": 131072,
+            "free_mib": 65536,
+            "min_disk_mib": 20480,
             "meets_min": True,
             "meets_baremetal_min": True,
             "status": "pass",
