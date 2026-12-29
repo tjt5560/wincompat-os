@@ -1579,6 +1579,19 @@ pub mod optional_diagnostics {
             }
             "unreadable" => Some("Compiled rule pack status could not be read."),
             "invalid" => Some("Compiled rule pack status data was invalid."),
+            "pack_status_unavailable" | "pack_status_error" => {
+                Some("Compiled rule pack inspection is currently unavailable.")
+            }
+            "pack_status_module_unavailable" => {
+                Some("The compiled rule pack inspection module is unavailable.")
+            }
+            "pack_status_malformed" => Some("Compiled rule pack status data was invalid."),
+            "pack_dir_not_configured" => {
+                Some("No compiled rule pack location is configured on this computer.")
+            }
+            "definitions_not_configured" | "definitions_unavailable" => {
+                Some("No verified active definition slot is available to compare against.")
+            }
             _ => None,
         }
     }
@@ -1594,6 +1607,8 @@ pub mod optional_diagnostics {
             ],
         }
     }
+
+    const MAX_YARA_BUILD_CHARS: usize = 160;
 
     fn parse_pack_status(root: &Value, ps: &Value) -> Result<Section, ()> {
         let (_overall, reasons) = validate_root(root)?;
@@ -1619,7 +1634,21 @@ pub mod optional_diagnostics {
                     | "pack_size"
                     | "skip_record_checked"
                     | "skipped"
+                    | "telemetry_enabled"
+                    | "offline_only"
+                    | "network_io"
             ))?;
+        }
+        // Privacy flags emitted by `security_center_status.py`: when present they must state
+        // no telemetry, offline only, and no network I/O, or the card fails closed.
+        if let Some(v) = get(ps, "telemetry_enabled") {
+            ensure(matches!(v, Value::Bool(false)))?;
+        }
+        if let Some(v) = get(ps, "network_io") {
+            ensure(matches!(v, Value::Bool(false)))?;
+        }
+        if let Some(v) = get(ps, "offline_only") {
+            ensure(matches!(v, Value::Bool(true)))?;
         }
         let schema = string(ps, "schema")?;
         ensure(matches!(
@@ -1632,15 +1661,16 @@ pub mod optional_diagnostics {
         if let Some(slot_val) = get(ps, "active_slot") {
             match slot_val {
                 Value::Null => {}
-                Value::Str(s) if matches!(s.as_str(), "a" | "b") => {}
+                Value::Str(s) if matches!(s.as_str(), "a" | "b" | "A" | "B") => {}
                 _ => return Err(()),
             }
         }
         let _ = opt_nullable_nonneg(ps, "active_sequence", MAX_COUNT)?;
         opt_nullable_short_text(ps, "active_version", 64)?;
         opt_nullable_hex64(ps, "active_definitions_sha256")?;
-        opt_nullable_short_text(ps, "local_yara_build", 64)?;
-        opt_nullable_short_text(ps, "pack_yara_build", 64)?;
+        // `<arch>:<64 hex>` builds are up to 97 characters; the producer caps them at 160.
+        opt_nullable_short_text(ps, "local_yara_build", MAX_YARA_BUILD_CHARS)?;
+        opt_nullable_short_text(ps, "pack_yara_build", MAX_YARA_BUILD_CHARS)?;
         let yara_build_match = opt_nullable_bool(ps, "yara_build_match")?;
         let rule_count = opt_nullable_nonneg(ps, "rule_count", MAX_COUNT)?;
         opt_nullable_hex64(ps, "pack_sha256")?;
@@ -2417,5 +2447,127 @@ mod tests {
         let rep_bad_pack = optional_diagnostics::parse_report(bad_pack);
         let ps_bad = rep_bad_pack.pack_status.expect("bad pack_status renders");
         assert_eq!(ps_bad.badge, "UNKNOWN");
+    }
+
+    #[test]
+    fn pack_status_accepts_exact_security_center_status_emitted_shape() {
+        // Shape emitted by `security_center_status.py --pack-status` (privacy flags and
+        // `<arch>:<sha256>` YARA builds included) must render, not fall back to UNKNOWN.
+        let valid = r#"{
+            "schema": "wcos.security_center.status.v1",
+            "schema_version": 1,
+            "telemetry_enabled": false,
+            "network_io": false,
+            "overall": "protected",
+            "reasons": [],
+            "pack_status": {
+                "local_yara_build": "x86_64:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "network_io": false,
+                "offline_only": true,
+                "pack_sha256": "6d150788785b3f8521a97fefbca680fdcacd2bac702dc011143c0da90a503d04",
+                "pack_size": 4729,
+                "pack_yara_build": "x86_64:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "reason": "ok",
+                "rule_count": 1,
+                "schema": "wcos.defs.pack_status.v1",
+                "skip_record_checked": false,
+                "skipped": false,
+                "status": "valid",
+                "telemetry_enabled": false,
+                "yara_build_match": true
+            }
+        }"#;
+        let ps = optional_diagnostics::parse_report(valid)
+            .pack_status
+            .expect("emitted valid pack_status renders");
+        assert_eq!(ps.badge, "PASS");
+        assert!(ps.lines.iter().any(|l| l.contains("1 compiled rules")));
+
+        let mismatch = r#"{
+            "schema": "wcos.security_center.status.v1",
+            "schema_version": 1,
+            "telemetry_enabled": false,
+            "network_io": false,
+            "overall": "attention",
+            "reasons": ["pack_status_mismatch"],
+            "pack_status": {
+                "local_yara_build": "x86_64:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "network_io": false,
+                "offline_only": true,
+                "pack_sha256": "6d150788785b3f8521a97fefbca680fdcacd2bac702dc011143c0da90a503d04",
+                "pack_size": 4729,
+                "pack_yara_build": "x86_64:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "reason": "yara_build_mismatch",
+                "rule_count": 1,
+                "schema": "wcos.defs.pack_status.v1",
+                "skip_record_checked": false,
+                "skipped": false,
+                "status": "mismatch",
+                "telemetry_enabled": false,
+                "yara_build_match": false
+            }
+        }"#;
+        let pm = optional_diagnostics::parse_report(mismatch)
+            .pack_status
+            .expect("emitted mismatch pack_status renders");
+        assert_eq!(pm.badge, "WARN");
+        assert!(pm
+            .lines
+            .iter()
+            .any(|l| l.contains("different YARA version")));
+
+        let leaky = r#"{
+            "schema": "wcos.security_center.status.v1",
+            "schema_version": 1,
+            "telemetry_enabled": false,
+            "network_io": false,
+            "overall": "protected",
+            "reasons": [],
+            "pack_status": {
+                "local_yara_build": "x86_64:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "network_io": true,
+                "offline_only": true,
+                "pack_sha256": "6d150788785b3f8521a97fefbca680fdcacd2bac702dc011143c0da90a503d04",
+                "pack_size": 4729,
+                "pack_yara_build": "x86_64:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "reason": "ok",
+                "rule_count": 1,
+                "schema": "wcos.defs.pack_status.v1",
+                "skip_record_checked": false,
+                "skipped": false,
+                "status": "valid",
+                "telemetry_enabled": false,
+                "yara_build_match": true
+            }
+        }"#;
+        let pl = optional_diagnostics::parse_report(leaky)
+            .pack_status
+            .expect("pack_status with network_io true still renders a card");
+        assert_eq!(pl.badge, "UNKNOWN");
+
+        let unknown = r#"{
+            "schema": "wcos.security_center.status.v1",
+            "schema_version": 1,
+            "telemetry_enabled": false,
+            "network_io": false,
+            "overall": "attention",
+            "reasons": ["pack_status_unknown"],
+            "pack_status": {
+                "schema": "wcos.defs.pack_status.v1", "status": "unknown",
+                "reason": "pack_status_module_unavailable", "rule_count": null,
+                "pack_yara_build": null, "local_yara_build": null, "yara_build_match": null,
+                "pack_sha256": null, "pack_size": null, "skip_record_checked": false,
+                "skipped": false, "telemetry_enabled": false, "offline_only": true,
+                "network_io": false
+            }
+        }"#;
+        let pu = optional_diagnostics::parse_report(unknown)
+            .pack_status
+            .expect("unknown pack_status renders");
+        assert_eq!(pu.badge, "UNKNOWN");
+        assert!(pu
+            .lines
+            .iter()
+            .any(|l| l.contains("inspection module is unavailable")));
     }
 }
