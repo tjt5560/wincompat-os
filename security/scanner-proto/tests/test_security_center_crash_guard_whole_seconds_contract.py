@@ -68,10 +68,15 @@ class TestCrashGuardWholeSeconds(unittest.TestCase):
         self.assertIs(out["d"], True)
         self.assertEqual(_floats(out), [])
 
-    def test_raw_guard_status_still_has_floats(self) -> None:
-        # Guards the premise: the crash guard itself reports float seconds.
-        raw = cr.CrashLoopGuard(self.store, now_fn=lambda: self.clock[0]).status()
-        self.assertIn("$.probation_seconds", _floats(raw))
+    def test_guard_results_are_whole_seconds(self) -> None:
+        guard = cr.CrashLoopGuard(self.store, probation_seconds=300.0, crash_threshold=3,
+                                  now_fn=lambda: self.clock[0])
+        self.clock[0] += 2.5
+        self.assertEqual(_floats(guard.status()), [])
+        res = guard.record_engine_crash("engine_crashed")
+        self.assertEqual(_floats(res), [])
+        self.assertIsInstance(res.get("probation_remaining_seconds"), int)
+        self.assertEqual(_floats(guard.record_healthy_scan()), [])
 
     def test_summary_in_probation_is_integer_only(self) -> None:
         self.clock[0] += 2.5

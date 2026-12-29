@@ -32,6 +32,11 @@ import definitions as defs
 
 SCHEMA_VERSION = "wcos.crash_rollback.state.v1"
 DEFAULT_PROBATION_SECONDS = 300.0   # M2 gate: automatic rollback <= 5 min
+
+
+def _whole_seconds(value: float) -> int:
+    """Round a non-negative duration up to whole seconds for published results (no JSON floats)."""
+    return int(math.ceil(float(value)))
 DEFAULT_CRASH_THRESHOLD = 3
 MAX_STATE_BYTES = 64 * 1024
 STATE_FILENAME = "crash_guard.json"
@@ -382,8 +387,8 @@ class CrashLoopGuard:
                 "active_slot": active,
                 "sequence": seq,
                 "version": ver,
-                "elapsed_seconds": elapsed,
-                "probation_seconds": self.probation_seconds,
+                "elapsed_seconds": _whole_seconds(elapsed),
+                "probation_seconds": _whole_seconds(self.probation_seconds),
                 "crash_count": gs["crash_count"],
                 "telemetry_enabled": False,
                 "network_io": False,
@@ -403,8 +408,8 @@ class CrashLoopGuard:
                 "version": ver,
                 "crash_count": gs["crash_count"],
                 "crash_threshold": self.crash_threshold,
-                "elapsed_seconds": round(elapsed, 3),
-                "probation_remaining_seconds": round(max(0.0, self.probation_seconds - elapsed), 3),
+                "elapsed_seconds": _whole_seconds(elapsed),
+                "probation_remaining_seconds": _whole_seconds(max(0.0, self.probation_seconds - elapsed)),
                 "telemetry_enabled": False,
                 "network_io": False,
             }
@@ -439,7 +444,7 @@ class CrashLoopGuard:
             "to_sequence": to_meta.get("sequence"),
             "to_version": to_meta.get("version"),
             "crash_count": gs["crash_count"],
-            "elapsed_seconds": round(elapsed, 3),
+            "elapsed_seconds": _whole_seconds(elapsed),
             "reason": rb_reason,
         }
         gs["tracked_slot"] = to_slot
@@ -486,7 +491,7 @@ class CrashLoopGuard:
                 "stabilized": True,
                 "active_slot": active,
                 "sequence": seq,
-                "elapsed_seconds": round(elapsed, 3),
+                "elapsed_seconds": _whole_seconds(elapsed),
                 "telemetry_enabled": False,
                 "network_io": False,
             }
@@ -495,8 +500,8 @@ class CrashLoopGuard:
             "reason": "in_probation",
             "active_slot": active,
             "sequence": seq,
-            "elapsed_seconds": round(elapsed, 3) if elapsed is not None else None,
-            "probation_remaining_seconds": round(max(0.0, self.probation_seconds - elapsed), 3)
+            "elapsed_seconds": _whole_seconds(elapsed) if elapsed is not None else None,
+            "probation_remaining_seconds": _whole_seconds(max(0.0, self.probation_seconds - elapsed))
             if elapsed is not None else None,
             "telemetry_enabled": False,
             "network_io": False,
@@ -519,9 +524,9 @@ class CrashLoopGuard:
             "active_sequence": seq,
             "previous_slot": previous,
             "in_probation": in_probation,
-            "probation_seconds": self.probation_seconds,
-            "probation_remaining_seconds": round(max(0.0, self.probation_seconds - elapsed), 3)
-            if in_probation and elapsed is not None else 0.0,
+            "probation_seconds": _whole_seconds(self.probation_seconds),
+            "probation_remaining_seconds": _whole_seconds(max(0.0, self.probation_seconds - elapsed))
+            if in_probation and elapsed is not None else 0,
             "crash_threshold": self.crash_threshold,
             "crash_count": gs["crash_count"] if tracked_match else 0,
             "stabilized": bool(
