@@ -19,6 +19,7 @@ import argparse
 import errno
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -215,6 +216,25 @@ def summarize_protection(
     }
 
 
+def _whole_seconds(value: Any) -> Any:
+    """Return a copy with every float rounded up to whole seconds (non-finite floats become None).
+
+    The desktop shell's status reader accepts integers only, so crash-guard timings are
+    published as whole seconds. Rounding up never under-reports a remaining window.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        return int(math.ceil(value)) if value >= 0 else int(math.floor(value))
+    if isinstance(value, dict):
+        return {k: _whole_seconds(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_whole_seconds(v) for v in value]
+    return value
+
+
 def summarize_definitions(
     defs_dir: str | None = None,
     keys_dir: str | None = None,
@@ -304,7 +324,7 @@ def summarize_definitions(
     version = manifest.get("version") if isinstance(manifest.get("version"), str) else f"seq-{seq}"
 
     try:
-        cg_status = cr.CrashLoopGuard(store, now_fn=now_fn).status()
+        cg_status = _whole_seconds(cr.CrashLoopGuard(store, now_fn=now_fn).status())
     except Exception:
         cg_status = None
     return {
