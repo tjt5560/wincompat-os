@@ -269,8 +269,8 @@ class DesktopSecurityComponentsIntegration(unittest.TestCase):
         # Optional helpers for --pack-status, documented separately from the core set.
         optional = {"precompiled_rules.py", "wcos_defs.py"}
         self.assertTrue(optional.isdisjoint(core), sorted(optional & core))
-        for name in optional:
-            self.assertIn(f"`{name}`", doc, name)
+        opt_block = doc.split("two optional helpers", 1)[1].split("```text", 1)[1].split("```", 1)[0]
+        self.assertEqual(set(opt_block.split()), optional)
         expected.update(optional)
         self.assertEqual(set(files), expected)
         for rel, (data, mode) in files.items():
