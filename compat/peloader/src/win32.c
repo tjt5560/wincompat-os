@@ -52,6 +52,80 @@ static pthread_cond_t th_cond;
 static pthread_once_t th_once = PTHREAD_ONCE_INIT;
 static _Thread_local unsigned th_depth;
 static _Thread_local void *th_self;
+
+/* Minimal per-thread TEB reachable through the GS segment base.
+ * Windows x64 code reads a few publicly documented NT_TIB fields via GS,
+ * most commonly the stack-probe helper comparing the target stack pointer
+ * with StackLimit (gs:0x10). Linux leaves the GS base at 0, so such reads
+ * fault. Only the documented NT_TIB/TEB header fields below are filled in;
+ * everything else stays zero. Written from public documentation only. */
+#ifndef ARCH_SET_GS
+#define ARCH_SET_GS 0x1001
+#endif
+#define TEB_BYTES 0x2000u
+#define TEB_EXCEPTION_LIST 0x00u
+#define TEB_STACK_BASE 0x08u
+#define TEB_STACK_LIMIT 0x10u
+#define TEB_SELF 0x30u
+#define TEB_CLIENT_PROCESS 0x40u
+#define TEB_CLIENT_THREAD 0x48u
+#define TEB_PEB 0x60u
+static uint8_t g_teb_peb[0x1000] __attribute__((aligned(64)));
+static _Thread_local uint8_t *th_teb;
+
+static void teb_put(uint8_t *t, unsigned off, uintptr_t v) { memcpy(t + off, &v, sizeof v); }
+
+/* Install a TEB for the calling thread. Returns 1 on success (or if one is
+ * already installed), 0 if the GS base could not be set. */
+static int teb_install(void)
+{
+    if (th_teb) return 1;
+    void *mem = mmap(NULL, TEB_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mem == MAP_FAILED) return 0;
+    uint8_t *t = mem;
+    const uintptr_t page = 0x1000u;
+    uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+    uintptr_t lo = 0, hi = 0;
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        void *addr = NULL;
+        size_t size = 0;
+        if (pthread_attr_getstack(&attr, &addr, &size) == 0 && size) {
+            lo = (uintptr_t)addr;
+            hi = lo + size;
+        }
+        pthread_attr_destroy(&attr);
+    }
+    if (!hi || sp < lo || sp >= hi) {
+        lo = 0;
+        hi = (sp + page) & ~(page - 1);
+    }
+    /* StackLimit is the lowest page known to be in use; stack probes walk
+     * down from it one page at a time, which is always safe on Linux. */
+    uintptr_t limit = sp & ~(page - 1);
+    if (limit < lo) limit = lo;
+    teb_put(t, TEB_EXCEPTION_LIST, UINTPTR_MAX);
+    teb_put(t, TEB_STACK_BASE, hi);
+    teb_put(t, TEB_STACK_LIMIT, limit);
+    teb_put(t, TEB_SELF, (uintptr_t)t);
+    teb_put(t, TEB_CLIENT_PROCESS, (uintptr_t)getpid());
+    teb_put(t, TEB_CLIENT_THREAD, (uintptr_t)gettid());
+    teb_put(t, TEB_PEB, (uintptr_t)g_teb_peb);
+    if (syscall(SYS_arch_prctl, ARCH_SET_GS, (unsigned long)(uintptr_t)t) != 0) {
+        munmap(mem, TEB_BYTES);
+        return 0;
+    }
+    th_teb = t;
+    return 1;
+}
+
+static void teb_remove(void)
+{
+    if (!th_teb) return;
+    (void)syscall(SYS_arch_prctl, ARCH_SET_GS, 0UL);
+    munmap(th_teb, TEB_BYTES);
+    th_teb = NULL;
+}
 static int th_used, th_stopping, th_exit_pending;
 
 static void th_init_cond(void)
@@ -8522,6 +8596,7 @@ static void th_reap(void)
 
 static __attribute__((noreturn)) void th_finish(unsigned code)
 {
+    teb_remove();
     ms_shared *m = th_self;
     m->th_code = code;
     m->th_done = 1;
@@ -8546,6 +8621,8 @@ static void *th_entry(void *arg)
             th_finish(0);
         }
     }
+    if (!teb_install() && getenv("WCOS_PELOAD_VERBOSE"))
+        fprintf(stderr, "wcos-peload: thread TEB/GS setup failed\n");
     m->th_ready = 1;
     th_notify();
     while (m->th_suspended && !th_stopping && !th_exit_pending)
@@ -10545,6 +10622,8 @@ int win32_run_exe(void *entry, const char *cmdline)
     int env_ready = crt_prepare_initial_env();
     th_unlock();
     if (!env_ready) return -1;
+    if (!teb_install())
+        fprintf(stderr, "wcos-peload: TEB/GS setup failed; GS-relative reads will fault\n");
     g_in_run = 1;
     if (setjmp(g_exit_jmp) == 0) {
         DWORD r = ((exe_entry)entry)();
@@ -10553,6 +10632,7 @@ int win32_run_exe(void *entry, const char *cmdline)
         th_unlock();
     }
     th_unlock_all();
+    teb_remove();
     g_in_run = 0;
     wcos_release_objects();
     fflush(NULL);

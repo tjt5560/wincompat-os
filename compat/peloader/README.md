@@ -299,6 +299,16 @@ Unlike the Windows functions, these shims leave output values unchanged.
 untracked BSTR pointers). `user32.dll!CharUpperW` (single-character atom and in-place UTF-16 string) and
 `user32.dll!CharPrevExA` (ASCII and UTF-8 CP 65001 step-back with clamping) are also implemented cleanly.
 
+**Per-thread TEB through GS:** before an EXE entry point runs, and at the start of every thread created through
+`_beginthreadex`/`CreateThread`, the loader maps a zeroed 8 KiB block and sets it as the thread's GS segment base
+(`arch_prctl(ARCH_SET_GS)`). Only the publicly documented x64 `NT_TIB`/TEB header fields are filled in:
+`ExceptionList` (`gs:0x00`, -1), `StackBase` (`gs:0x08`, top of the thread stack), `StackLimit` (`gs:0x10`, the
+page of the stack pointer when the block was installed), `Self` (`gs:0x30`), `ClientId` (`gs:0x40`/`gs:0x48`,
+process and thread id) and a zeroed PEB pointer (`gs:0x60`). Compiler stack-probe helpers compare against
+`StackLimit` and walk down one page at a time, which works on Linux stacks. The block is removed and GS reset to 0
+when the EXE returns or the thread finishes. Without it, any GS-relative read faults (`.7z` test and extract in
+pinned `7za.exe` used to crash with SIGSEGV inside its stack probe).
+
 **Working MSVCRT memory and string functions:** `msvcrt.dll` provides working implementations of `memcpy`,
 `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `wcscmp` and `wcsstr`, using the Windows x64 calling convention.
 `size_t` is 64-bit and Windows `wchar_t` is an unsigned 16-bit code unit. Comparisons treat bytes and wide code
