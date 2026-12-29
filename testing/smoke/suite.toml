@@ -12627,3 +12627,12 @@ timeout_sec = 120
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "shell.security-center-pack-status-emitted-shape-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_security_center_pack_status_emitted_shape_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "shell"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
