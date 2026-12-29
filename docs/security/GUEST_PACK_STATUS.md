@@ -23,8 +23,20 @@
 
 ## Desktop image staging note
 
-As of `5c4abcde`, `kernel/systemd-image/desktop/stage_security_status.py` stages 15 Python modules into `/usr/lib/wcos/security/` (`MODULES`), and does **not** currently include `wcos_defs.py` or `precompiled_rules.py`:
+Before `ee65733d`, `kernel/systemd-image/desktop/stage_security_status.py` did not stage `wcos_defs.py` or `precompiled_rules.py`, so a staged `security_center_status.py --pack-status` failed closed with `status: "unknown"` and `reason: "pack_status_module_unavailable"`. Since `ee65733d`, `MODULES` includes both helpers, and they are installed in `/usr/lib/wcos/security/` next to `security_center_status.py`. The injectable `guest_pack_status` bundle is still self-contained because `verify_pack_status.py --stage` copies its own helpers.
 
-- The injectable `guest_pack_status` bundle remains self-contained because `verify_pack_status.py --stage` copies `wcos_defs.py` and `precompiled_rules.py` into its own staged bundle directory.
-- In a desktop image staged only by `stage_security_status.py`, invoking `/usr/lib/wcos/security/security_center_status.py --pack-status` against a configured definitions store fails closed (`status: "unknown"`, `reason: "pack_status_module_unavailable"`, without degrading core protection).
-- To support `--pack-status` out of the box in future staged desktop images (still disabled by default in `wcos-security-status.service`), add `"precompiled_rules"` and `"wcos_defs"` to `MODULES` in `kernel/systemd-image/desktop/stage_security_status.py`.
+## Reading the pack-status result in desktop images
+
+`--pack-status` stays off by default. `wcos-security-status.service` does not pass it, so the live `status.json` has no `pack_status` key and Security Center does not show the compiled-pack card. When `--pack-status` is passed with `--compiled-pack-dir`, `--defs-dir` and `--keys-dir`, the top-level `pack_status` object (schema `wcos.defs.pack_status.v1`) matches `wcos_defs.py pack-status --json` field for field. The check is read-only: it never writes to the store, the pack folder or the skip record, and it never loads the pack into YARA.
+
+The compiled pack is only a speed-up. Scanning always falls back to the signed source rules, so no pack state sets `protection.degraded` to `true`. Only `valid` and `absent` leave `reasons` unchanged. Every other state adds `pack_status_<status>` to `reasons`, which on an otherwise healthy system moves `overall` from `protected` to `attention`.
+
+| Status | Reason codes | What it means | Effect on Security Center |
+|---|---|---|---|
+| `absent` | `pack_absent` | No pack folder, or the folder has none of `pack.json`, `pack.sig` or `rules.bin`. This is the normal state on a fresh image. | No reason added, `overall` unchanged. |
+| `valid` | `ok` | The pack signature verifies, the pack was built from the active definition slot and the local YARA build, and `rules.bin` matches its signed size and SHA-256. | No reason added, `overall` unchanged. |
+| `mismatch` | `definitions_mismatch`, `yara_build_mismatch` | The pack is signed but was built for other definitions or another YARA build. The scanner ignores it and compiles from source. | Adds `pack_status_mismatch`. |
+| `skipped` | `bad_pack_skipped` | The pack verifies, but the skip record marks this exact pack, definitions and YARA build as having failed to load before. | Adds `pack_status_skipped`. |
+| `invalid` | for example `rules_sha256_mismatch`, `rules_unreadable`, `not_a_directory`, `bad_pack`, `io`, or a signature error code | The pack is tampered, truncated, unsigned, badly signed or unreadable. It is never loaded. | Adds `pack_status_invalid`. |
+
+If the helpers are missing or the inspection fails, the result is `status: "unknown"` with a reason such as `pack_status_module_unavailable`, `definitions_unavailable` or `pack_status_error`. That adds `pack_status_unknown` and still never degrades core protection.
