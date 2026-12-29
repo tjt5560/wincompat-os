@@ -302,26 +302,19 @@ class SecurityCenterCombinedStatusRustParserContract(unittest.TestCase):
         )
 
     # -- exact emitted JSON ---------------------------------------------------
-    # Known cross-component regression (reported 2026-12-29): the status emitter
-    # writes floats in definitions.crash_guard (probation_seconds,
-    # probation_remaining_seconds), and the shell's strict integer-only JSON reader
-    # refuses the whole document, so all three optional sections are dropped.
-    # These two tests must start passing once that is fixed; remove the
-    # expectedFailure markers then (an unexpected success fails this contract).
+    # definitions.crash_guard used to carry floats, which made the shell's strict
+    # integer-only reader drop every optional section; it now publishes whole seconds.
 
-    def test_exact_output_currently_contains_floats_the_shell_reader_refuses(self) -> None:
+    def test_exact_output_has_no_floats_for_the_shell_reader(self) -> None:
         doc = json.loads(self._healthy_text())
         crash_guard = doc.get("definitions", {}).get("crash_guard", {})
+        self.assertTrue(crash_guard)
         floats = sorted(k for k, v in crash_guard.items() if isinstance(v, float))
-        if not floats:
-            self.skipTest("emitter no longer writes floats; exact-output tests below cover parity")
-        self.assertEqual(floats, ["probation_remaining_seconds", "probation_seconds"])
+        self.assertEqual(floats, [])
 
-    @unittest.expectedFailure
     def test_exact_healthy_output_parses_all_three_sections(self) -> None:
         self._check_healthy(self._parse(self._healthy_text()))
 
-    @unittest.expectedFailure
     def test_exact_attention_and_degraded_output_parses_all_three_sections(self) -> None:
         attn_text, deg_text = self._attention_and_degraded_texts()
         self._check_attention_and_degraded(
