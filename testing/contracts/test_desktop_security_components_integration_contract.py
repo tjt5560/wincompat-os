@@ -262,8 +262,16 @@ class DesktopSecurityComponentsIntegration(unittest.TestCase):
         }
         doc = (ROOT / "docs/security/SECURITY_CENTER_STATUS_FILE.md").read_text(encoding="utf-8")
         block = doc.split("Install these 15 files", 1)[1].split("```text", 1)[1].split("```", 1)[0]
-        expected.update(block.split())
+        core = set(block.split())
+        self.assertEqual(len(core), 15, sorted(core))
+        expected.update(core)
         expected.add("engine_worker.py")
+        # Optional helpers for --pack-status, documented separately from the core set.
+        optional = {"precompiled_rules.py", "wcos_defs.py"}
+        self.assertTrue(optional.isdisjoint(core), sorted(optional & core))
+        for name in optional:
+            self.assertIn(f"`{name}`", doc, name)
+        expected.update(optional)
         self.assertEqual(set(files), expected)
         for rel, (data, mode) in files.items():
             self.assertEqual(data, (SOURCE / rel).read_bytes(), rel)
