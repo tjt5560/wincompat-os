@@ -12618,3 +12618,12 @@ timeout_sec = 120
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.gpl-source-review-packet-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_gpl_source_review_packet_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
