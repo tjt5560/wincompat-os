@@ -309,6 +309,15 @@ process and thread id) and a zeroed PEB pointer (`gs:0x60`). Compiler stack-prob
 when the EXE returns or the thread finishes. Without it, any GS-relative read faults (`.7z` test and extract in
 pinned `7za.exe` used to crash with SIGSEGV inside its stack probe).
 
+**Guest 7-Zip round trip (test-only):** `guest_7za_roundtrip/verify_7za_roundtrip.py --stage DIR` builds
+`wcos-peload`, copies it with the pinned `7za.exe` (SHA-256 checked, never committed) into
+`DIR/usr/local/lib/wcos-7za-roundtrip-test/` with a SHA-256 manifest, and enables
+`wcos-7za-roundtrip-test.service`. Pass `--extra-units DIR` to `run-uefi-qemu.sh` on a disposable image. In the
+guest the unit generates three files (one 300 KB), then for `.zip` and `.7z` creates, lists, tests and extracts
+an archive and compares every file with `cmp`, printing one `7ZA-ROUNDTRIP: PASS <step>` line per step and
+`7ZA-ROUNDTRIP: RESULT GUEST PASS` (or `RESULT FAIL: ...`). Run the script with no flags for the same checks on
+the host.
+
 **Working MSVCRT memory and string functions:** `msvcrt.dll` provides working implementations of `memcpy`,
 `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `wcscmp` and `wcsstr`, using the Windows x64 calling convention.
 `size_t` is 64-bit and Windows `wchar_t` is an unsigned 16-bit code unit. Comparisons treat bytes and wide code

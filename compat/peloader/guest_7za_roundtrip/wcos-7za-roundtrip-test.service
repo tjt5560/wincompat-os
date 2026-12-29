@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MPL-2.0
+[Unit]
+Description=WCOS pinned 7-Zip round trip under wcos-peload (test-only, injected with --extra-units)
+After=multi-user.target wcos-boot-check.service boot-complete.target
+Before=wcos-selftest.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -u -I -B /usr/local/lib/wcos-7za-roundtrip-test/verify_7za_roundtrip.py --guest
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=1800
+KillMode=control-group
