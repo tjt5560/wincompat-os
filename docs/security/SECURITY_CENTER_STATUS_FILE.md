@@ -64,6 +64,15 @@ wcos_dbus.py
 wcos_scan.py
 ```
 
+These 15 files are the core set needed to publish the status report. Desktop images also install two optional helpers in the same folder, with the same owner and mode, so that `--pack-status` can work:
+
+```text
+precompiled_rules.py
+wcos_defs.py
+```
+
+They are only used when `--pack-status` is passed, and `wcos-security-status.service` does not pass it. If they are missing, `--pack-status` reports `status: "unknown"` with `reason: "pack_status_module_unavailable"` and core protection is not marked degraded. See `GUEST_PACK_STATUS.md`.
+
 Run the installed command with Python 3. Verifying signed definitions also requires one of `libcrypto.so.3`, the Python `cryptography` package, or OpenSSL 3. YARA and `dbus_next` are optional for publishing this report. The separate launcher client at `/usr/libexec/wcos/wcos_scan.py` is not used.
 
 The output field `missing_dependencies` lists files missing from the checked source or staged root. The separate field `guest_installer` lists required files that `kernel/boot/install-security.sh` does not currently install. The latter is informational and does not change the exit status of the staged check. This check does not install anything in a guest image.
