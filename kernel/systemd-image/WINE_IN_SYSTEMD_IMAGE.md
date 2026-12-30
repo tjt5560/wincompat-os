@@ -145,3 +145,25 @@ Security:
 2. No build-time prefix: the prefix dir is created empty at boot and the first Wine run initialises it.
    Compat's 7-Zip mode gives that first wineboot a long time budget. No timeout changes on the kernel side.
 4. The `/usr/bin/wine` symlink chain is fine: the helper's symlink check covers only the exe path.
+
+## Guest notepad under Wine's Wayland driver (opt-in smoke, 2026-12-29)
+
+`kernel/systemd-image/guest_notepad_wayland_smoke.py` boots a desktop image once (throwaway overlay) with
+`guest_notepad_wayland/` injected through `--extra-units`. Inside the guest, `wcos-notepad-wayland-test.service`
+runs as `wcos-user`: it starts `labwc` with the headless backend and pixman renderer, copies the Wine prefix
+template, sets `HKCU\Software\Wine\Drivers` `Graphics=wayland`, opens an empty file in Wine's built-in
+`notepad.exe` (Wine LGPL code) with no `DISPLAY`, checks that the process mapped `winewayland.so`, waits for
+the window on the output, types a line, presses Ctrl+S, checks the saved bytes, and takes a `grim`
+screenshot. The screenshot travels back base64-encoded on the serial console and the wrapper verifies its
+SHA-256.
+
+- Opt-in only: `WCOS_GUEST_NOTEPAD=1 WCOS_NOTEPAD_GUEST_IMAGE=<desktop image>` while holding the heavy-job
+  slot; optional `WCOS_NOTEPAD_GUEST_LOGDIR`, `WCOS_NOTEPAD_QEMU_TIMEOUT` (default 3000). Otherwise exit 77.
+- `--stage DIR` writes the root overlay (exit 77 if the typing helper can't be built here);
+  `--check-log SERIAL [--png-out FILE]` checks a log and recovers the screenshot.
+- Typing uses the compat team's `wcos_vkbd_type.c` helper, built at stage time. Stock `wtype` sends a keymap
+  that makes Wine 10.0's Wayland driver exit.
+- The file is opened up front, so Ctrl+S saves without the Save As dialog; that dialog is not covered.
+- First guest run (image `a193c05a…`, 2026-12-29 22:34 ET): all 7 steps PASS, 28 bytes saved, window drawn
+  with title, menus and the typed line, `failed-units=[]`, `WCOS-SYSTEMD-OK`, image unchanged. One run is a
+  smoke result, not a stability run.
