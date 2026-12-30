@@ -2460,6 +2460,16 @@ static void bc_final(bc_state *s, uint8_t *out)
     }
 }
 
+/* SHA-256 of a whole buffer, for the loader's pre-run gate hash check (main.c). */
+void win32_sha256(const void *data, size_t n, uint8_t out[32])
+{
+    bc_state s;
+    bc_init(&s, BC_SHA256);
+    bc_update(&s, (const uint8_t *)data, n);
+    bc_final(&s, out);
+    bc_wipe(&s, sizeof s);
+}
+
 static int bc_wide_eq(const uint16_t *w, const char *s)
 {
     if (!w) return 0;

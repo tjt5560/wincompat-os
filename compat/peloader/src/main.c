@@ -757,6 +757,165 @@ static void usage(void)
     fprintf(stderr, "usage: wcos-peload [--report] [--coverage] [--json] [--run] [--force-relocate] [--lenient] FILE [args...]\n");
 }
 
+/*
+ * Pre-run security gate (docs/security/PE_PRERUN_GATE.md).
+ *
+ * A build configured with -DWCOS_PE_GATE_PATH="\"/abs/pe_prerun_gate.py\"" runs that gate as a
+ * separate process before mapping anything for --run (and for the wcos-binfmt entry). The
+ * program runs only when the gate exits 0 with exactly one JSON line whose schema is
+ * wcos-pe-prerun-gate-v1, decision "allow", reason "clean", and whose sha256 equals the SHA-256
+ * of the bytes this process read and is about to map. Anything else, including a missing gate,
+ * a crash, extra output or a timeout, blocks with exit 126 and one plain line. There is no
+ * runtime flag or environment variable that skips the gate in such a build.
+ * Builds without WCOS_PE_GATE_PATH (developer and unit-test builds) do not run a gate.
+ */
+#ifdef WCOS_PE_GATE_PATH
+#include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <time.h>
+#ifndef WCOS_PE_GATE_PYTHON
+#define WCOS_PE_GATE_PYTHON "/usr/bin/python3"
+#endif
+#ifndef WCOS_PE_GATE_TIMEOUT_S
+#define WCOS_PE_GATE_TIMEOUT_S 120
+#endif
+#define WCOS_PE_GATE_BLOCKED 126
+#define WCOS_PE_GATE_MAX_OUT 65536
+
+/* Copy the string value of top-level "key" from a one-line JSON object. Values with escapes
+ * or longer than outn-1 are rejected (the fields we read never need them). */
+static int gate_json_str(const char *line, const char *key, char *out, size_t outn)
+{
+    char pat[64];
+    int k = snprintf(pat, sizeof pat, "\"%s\":", key);
+    if (k <= 0 || (size_t)k >= sizeof pat) return -1;
+    const char *p = strstr(line, pat);
+    if (!p || strstr(p + 1, pat)) return -1;
+    p += k;
+    while (*p == ' ') p++;
+    if (*p != '"') return -1;
+    p++;
+    size_t n = 0;
+    while (p[n] && p[n] != '"') {
+        if (p[n] == '\\' || (unsigned char)p[n] < 0x20 || n + 1 >= outn) return -1;
+        n++;
+    }
+    if (p[n] != '"') return -1;
+    memcpy(out, p, n);
+    out[n] = '\0';
+    return 0;
+}
+
+static int gate_is_reason_token(const char *s)
+{
+    size_t n = strlen(s);
+    if (n == 0 || n > 32) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!((s[i] >= 'a' && s[i] <= 'z') || s[i] == '_')) return 0;
+    return 1;
+}
+
+static double gate_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+/* Returns 0 when the program may run; otherwise fills reason and returns -1. */
+static int prerun_gate(const char *path, const uint8_t *buf, size_t n, char *reason, size_t rn)
+{
+    snprintf(reason, rn, "gate_error");
+    int pfd[2];
+    if (pipe(pfd) != 0) return -1;
+    fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+    fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid < 0) { close(pfd[0]); close(pfd[1]); return -1; }
+    if (pid == 0) {
+        int dn = open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (dn < 0 || dup2(dn, 0) < 0 || dup2(pfd[1], 1) < 0 || dup2(dn, 2) < 0) _exit(127);
+        char *argv[16];
+        int a = 0;
+        argv[a++] = (char *)WCOS_PE_GATE_PYTHON;
+        argv[a++] = (char *)"-I";
+        argv[a++] = (char *)WCOS_PE_GATE_PATH;
+        argv[a++] = (char *)"check";
+#ifdef WCOS_PE_GATE_DEFINITIONS
+        argv[a++] = (char *)"--definitions";
+        argv[a++] = (char *)WCOS_PE_GATE_DEFINITIONS;
+        argv[a++] = (char *)"--keys";
+        argv[a++] = (char *)WCOS_PE_GATE_KEYS;
+#endif
+        argv[a++] = (char *)"--with-imports";
+        argv[a++] = (char *)"--";
+        argv[a++] = (char *)path;
+        argv[a] = NULL;
+        char *envp[] = {(char *)"PATH=/usr/bin:/bin", (char *)"LC_ALL=C.UTF-8", NULL};
+        execve(WCOS_PE_GATE_PYTHON, argv, envp);
+        _exit(127);
+    }
+    close(pfd[1]);
+    char *out = malloc(WCOS_PE_GATE_MAX_OUT + 1);
+    size_t got = 0;
+    int timed_out = 0, overflow = !out;
+    double deadline = gate_now() + WCOS_PE_GATE_TIMEOUT_S;
+    for (;;) {
+        double left = deadline - gate_now();
+        if (left <= 0) { timed_out = 1; break; }
+        struct pollfd pf = {.fd = pfd[0], .events = POLLIN};
+        int pr = poll(&pf, 1, (int)(left * 1000) + 1);
+        if (pr < 0) { if (errno == EINTR) continue; break; }
+        if (pr == 0) continue;
+        char tmp[4096];
+        ssize_t r = read(pfd[0], tmp, sizeof tmp);
+        if (r < 0) { if (errno == EINTR) continue; break; }
+        if (r == 0) break;
+        if (!overflow && got + (size_t)r <= WCOS_PE_GATE_MAX_OUT) { memcpy(out + got, tmp, (size_t)r); got += (size_t)r; }
+        else overflow = 1;
+    }
+    close(pfd[0]);
+    int status = 0;
+    if (timed_out) kill(pid, SIGKILL);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (timed_out) { snprintf(reason, rn, "gate_timeout"); free(out); return -1; }
+    if (overflow) { free(out); return -1; }
+    out[got] = '\0';
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 127 && got == 0) {
+        snprintf(reason, rn, "gate_unavailable");
+        free(out);
+        return -1;
+    }
+    /* Exactly one line, no NUL bytes, ending in a newline. */
+    if (got < 2 || out[got - 1] != '\n' || memchr(out, '\n', got - 1) || strlen(out) != got) { free(out); return -1; }
+    out[got - 1] = '\0';
+    char schema[40], decision[16], why[40], sha[72];
+    if (out[0] != '{' || out[got - 2] != '}' ||
+        gate_json_str(out, "schema", schema, sizeof schema) != 0 || strcmp(schema, "wcos-pe-prerun-gate-v1") != 0 ||
+        gate_json_str(out, "decision", decision, sizeof decision) != 0 ||
+        gate_json_str(out, "reason", why, sizeof why) != 0 || !gate_is_reason_token(why)) {
+        free(out);
+        return -1;
+    }
+    int sha_ok = gate_json_str(out, "sha256", sha, sizeof sha) == 0;
+    free(out);
+    int exited0 = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (!exited0 || strcmp(decision, "allow") != 0 || strcmp(why, "clean") != 0) {
+        snprintf(reason, rn, "%s", strcmp(why, "clean") == 0 ? "gate_error" : why);
+        return -1;
+    }
+    if (!sha_ok || strlen(sha) != 64) return -1;
+    uint8_t d[32];
+    char hex[65];
+    win32_sha256(buf, n, d);
+    for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", d[i]);
+    if (strcmp(hex, sha) != 0) { snprintf(reason, rn, "hash_mismatch"); return -1; }
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     if (argc <= 0 || !argv || !argv[0]) { usage(); return 2; }
@@ -809,6 +968,17 @@ int main(int argc, char **argv)
     if (do_report) { if (json) report_json(&img, path, coverage); else report(&img, coverage); }
     if (!do_run) { free(buf); return 0; }
 
+#ifdef WCOS_PE_GATE_PATH
+    {
+        char why[48];
+        if (prerun_gate(path, buf, n, why, sizeof why) != 0) {
+            fprintf(stderr, "wcos-peload: blocked by security scan (%s)\n", why);
+            free(buf);
+            return WCOS_PE_GATE_BLOCKED;
+        }
+        if (getenv("WCOS_PELOAD_VERBOSE")) fprintf(stderr, "wcos-peload: pre-run security scan: clean\n");
+    }
+#endif
     pe_load_opts o = {.force_relocate = force_reloc, .lenient = lenient, .resolve = win32_resolve,
                       .unimplemented_stub = win32_unimplemented_stub()};
     pe_loaded l;

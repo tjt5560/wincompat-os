@@ -542,3 +542,22 @@ the product loader comes from Wine (ADR-0002).
 **KERNEL32 filesystem, stream, drive, and DeviceIoControl APIs:** `MoveFileWithProgressW` supports `MOVEFILE_REPLACE_EXISTING`, `MOVEFILE_COPY_ALLOWED`, `MOVEFILE_WRITE_THROUGH`, and `LPPROGRESS_ROUTINE` callbacks (honoring cancel/stop with `ERROR_REQUEST_ABORTED`), while rejecting `MOVEFILE_DELAY_UNTIL_REBOOT` with `ERROR_NOT_SUPPORTED`. `CreateHardLinkW` creates POSIX hard links for non-directory files (`ERROR_ALREADY_EXISTS` on existing target, `ERROR_ACCESS_DENIED` on directories). `FindFirstStreamW` and `FindNextStreamW` expose the default `::$DATA` stream with real file size on regular files and return `ERROR_HANDLE_EOF` for directories or subsequent calls, closing cleanly via `FindClose`. `GetLogicalDriveStringsW` exposes `C:\` with Win32 buffer-sizing semantics. `DeviceIoControl` validates open file handles and handles `FSCTL_SET_SPARSE`, `FSCTL_GET_REPARSE_POINT` (`ERROR_NOT_A_REPARSE_POINT`), and `FSCTL_QUERY_ALLOCATED_RANGES`, failing closed with `ERROR_INVALID_FUNCTION` on unsupported IOCTLs.
 
 **MSVCRT CRT lifecycle and minimal C++/SEH exception-runtime exports:** `_cexit` runs `_onexit` callbacks in LIFO order and flushes stdio without exiting; `_c_exit` clears `_onexit` callbacks without invoking them; `__dllonexit` appends to caller-owned `[*pbegin, *pend)` tables; `_XcptFilter`, `__C_specific_handler`, and `__CxxFrameHandler` return continue-search; `??1type_info@@UEAA@XZ` is a safe no-op; and `?terminate@@YAXXZ`, `_purecall`, and `_CxxThrowException` fail closed via `_exit(3)` (unwinding cleanly inside `win32_run_exe`).
+
+## Pre-run security gate
+
+A build configured with `-DWCOS_PE_GATE_PATH="\"/abs/path/pe_prerun_gate.py\""` runs the
+security pre-run gate (`docs/security/PE_PRERUN_GATE.md`) as a separate process before
+`--run` (or the `wcos-binfmt` entry) maps anything: `python3 -I <gate> check --with-imports -- FILE`,
+with stdin and stderr on `/dev/null` and an environment of only `PATH` and `LC_ALL`.
+The program runs only when the gate exits 0 with exactly one JSON line whose schema is
+`wcos-pe-prerun-gate-v1`, decision `allow`, reason `clean`, and whose `sha256` equals the
+SHA-256 of the bytes the loader read and maps. Anything else (a block, a missing gate or
+interpreter, a crash, extra or malformed output, a timeout after `WCOS_PE_GATE_TIMEOUT_S`,
+default 120 s, or a hash mismatch) exits `126` with one line,
+`wcos-peload: blocked by security scan (<reason>)`. Optional build defines:
+`WCOS_PE_GATE_PYTHON` (default `/usr/bin/python3`), and `WCOS_PE_GATE_DEFINITIONS` with
+`WCOS_PE_GATE_KEYS` for a signed definition set. A gated build has no runtime flag or
+environment variable that skips the gate. Builds without `WCOS_PE_GATE_PATH` (developer and
+unit-test builds) run no gate. `LoadLibrary` currently returns only built-in modules and never
+maps a DLL from disk, so the runtime scan service is not needed by this loader yet.
+Contract: `tests/test_peloader_prerun_gate_contract.py`.
