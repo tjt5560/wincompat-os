@@ -19,3 +19,9 @@ name = "kernel.guest-notepad-wayland"
 owner = "Kernel"
 stage = ["python3", "-B", "kernel/systemd-image/guest_notepad_wayland_smoke.py", "--stage", "{stage}"]
 check = ["python3", "-B", "kernel/systemd-image/guest_notepad_wayland_smoke.py", "--check-log", "{serial}"]
+
+[[smoke]]
+name = "compat.guest-notepad2-wayland"
+owner = "Compat"
+stage = ["python3", "-B", "compat/apps/guest_notepad2_wayland/notepad2_guest_smoke.py", "--stage", "{stage}"]
+check = ["python3", "-B", "compat/apps/guest_notepad2_wayland/notepad2_guest_smoke.py", "--check-log", "{serial}"]
