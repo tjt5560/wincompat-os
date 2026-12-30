@@ -8,7 +8,8 @@ every row's journal commit must exist, must change docs/JOURNAL.md, and its adde
 journal lines must contain the row's quoted text. PASS rows must quote a PASS, and
 N/M rows must quote "N passed and M-N failed". The host, guest and overall verdicts
 are recomputed from the rows, so the record can't claim PASS for an untested or
-failing run. The app pin must match compat/apps/corpus.toml, the image SHA-256 must
+failing run. The host is only PASS once its latest repeat run is a clean N/N with
+N >= 30; until then the record must keep the known failure signatures. The app pin must match compat/apps/corpus.toml, the image SHA-256 must
 appear in the cited image journal commit, and the host contract must be registered.
 Host-only; reads git history and never runs the app.
 """
@@ -28,6 +29,8 @@ CORPUS = ROOT / "compat/apps/corpus.toml"
 SUITE = ROOT / "testing/smoke/suite.toml"
 APP_ID = "7zip-7za-x64-26.06"
 HOST_CONTRACT = "contracts.peloader-7za-archive-roundtrip"
+STABLE_RUNS = 30
+SIGNATURES = ("SIGSEGV", "Data Error : #0", "invalid or freed MSVCRT allocation")
 ROW = re.compile(r"^\| ([a-z0-9-]+) \| (host|guest) \| (PASS|FAIL|\d+/\d+) \| `([0-9a-f]{7,40})` \| `([^`]+)` \|$")
 
 
@@ -64,6 +67,23 @@ def verdict(results: list[str]) -> str:
     return "FAIL"
 
 
+def host_verdict(results: list[str]) -> str:
+    """Latest repeat (N/M) run decides; PASS needs a clean N/N with N >= 30 and no later failure."""
+    counts = [i for i, r in enumerate(results) if "/" in r]
+    if not counts:
+        return "UNPROVEN"
+    last = counts[-1]
+    n, m = (int(x) for x in results[last].split("/"))
+    if n == 0:
+        return "FAIL"
+    if n < m:
+        return "INTERMITTENT"
+    if m < STABLE_RUNS:
+        return "UNPROVEN"
+    later = verdict(results[last + 1:]) if results[last + 1:] else "PASS"
+    return "PASS" if later == "PASS" else "INTERMITTENT"
+
+
 def validate(text: str) -> list[str]:
     errors: list[str] = []
     rows = [ROW.match(l) for l in text.splitlines() if l.startswith("| ") and not l.startswith("| run ") and not l.startswith("|---")]
@@ -84,11 +104,16 @@ def validate(text: str) -> list[str]:
         if quote not in journal_added_text(commit):
             errors.append(f"{run}: journal commit does not record {quote!r}")
         by_where[where].append(result)
-    for label, results in (("Host", by_where["host"]), ("Guest", by_where["guest"]),
-                           ("Overall", by_where["host"] + by_where["guest"])):
-        want = verdict(results)
+    host = host_verdict(by_where["host"])
+    guest = verdict(by_where["guest"])
+    overall = next((v for v in (host, guest) if v != "PASS"), "PASS")
+    for label, want in (("Host", host), ("Guest", guest), ("Overall", overall)):
         if f"- {label} verdict: {want}\n" not in text:
             errors.append(f"{label} verdict must be {want}")
+    if host != "PASS":
+        for sig in SIGNATURES:
+            if sig not in text:
+                errors.append(f"host not stable, so the record must keep the failure signature {sig!r}")
     pin = re.search(r"member SHA-256 `([0-9a-f]{64})`", text)
     app = next((a for a in tomllib.loads(CORPUS.read_text(encoding="utf-8"))["app"] if a["id"] == APP_ID), None)
     if not pin or app is None or pin.group(1) != app["member_sha256"]:
@@ -143,6 +168,23 @@ class Compat7zaEvidenceContract(unittest.TestCase):
         self.assertIn("app pin does not match compat/apps/corpus.toml", self.check(bad_pin))
         bad_image = self.text.replace("Image SHA-256: `ec", "Image SHA-256: `fc")
         self.assertIn("image SHA-256 not recorded in the cited journal commit", self.check(bad_image))
+
+    def test_host_needs_a_clean_thirty_of_thirty(self) -> None:
+        self.assertEqual(host_verdict(["PASS"]), "UNPROVEN")
+        self.assertEqual(host_verdict(["PASS", "24/30"]), "INTERMITTENT")
+        self.assertEqual(host_verdict(["PASS", "24/30", "29/29"]), "UNPROVEN")
+        self.assertEqual(host_verdict(["PASS", "24/30", "30/30"]), "PASS")
+        self.assertEqual(host_verdict(["PASS", "24/30", "30/30", "FAIL"]), "INTERMITTENT")
+        self.assertEqual(host_verdict(["0/30"]), "FAIL")
+
+    def test_stable_claims_are_refused_until_clean_thirty(self) -> None:
+        stable = (self.text.replace("- Host verdict: INTERMITTENT", "- Host verdict: PASS")
+                  .replace("- Overall verdict: INTERMITTENT", "- Overall verdict: PASS"))
+        errors = self.check(stable)
+        self.assertIn("Host verdict must be INTERMITTENT", errors)
+        self.assertIn("Overall verdict must be INTERMITTENT", errors)
+        no_sig = self.text.replace("Data Error : #0", "data problem")
+        self.assertTrue(any("failure signature 'Data Error : #0'" in e for e in self.check(no_sig)))
 
     def test_verdict_rules(self) -> None:
         self.assertEqual(verdict(["PASS", "3/3"]), "PASS")

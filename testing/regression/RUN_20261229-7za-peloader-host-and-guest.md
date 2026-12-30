@@ -27,7 +27,8 @@ below against the journal commit it cites, so a result can't be listed here with
 - Guest verdict: PASS
 - Overall verdict: INTERMITTENT
 
-The host round trip is not stable yet. In 30 back-to-back runs, 6 failed, always while reading a `.7z` back
+The host round trip is not stable yet, and the contract keeps the host verdict below PASS until the latest
+repeat run is a clean 30 of 30 or more. In 30 back-to-back runs, 6 failed, always while reading a `.7z` back
 (`t` or `x`): a SIGSEGV, a `Data Error : #0`, or the loader stopping on an invalid or freed MSVCRT allocation.
 `.zip` and archive creation never failed. The single guest boot passed all 12 steps, but one run can't rule out
 the same fault. The failure is tracked in [FLAKES.md](FLAKES.md) and owned by Compat.
