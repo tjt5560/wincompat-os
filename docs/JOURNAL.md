@@ -66,6 +66,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 - 10:41 PM ET · Kernel — Wine's built-in notepad now opens a window inside the guest under a headless compositor with Wine's Wayland driver, takes a typed line and saves it, and a screenshot comes back over the serial console. It is an opt-in guest smoke with a host contract; one run passed, which is a smoke result, not a stability run.
 
 Next up: run Notepad2 in the guest under Wine's Wayland driver and repeat the GUI smoke checks; connect the loader to the local scan service for DLLs loaded at run time and decide whether to turn the pre-run scan on in the guest image; run the one-boot guest smoke runner in a real guest.
+- 11:41 PM ET · Kernel — The image build now stages the pre-run security gate and the local scan service next to the scanner, switched off: no service starts them and nothing points the loader at the gate. A check at install time fails the build if either part stops being true; the files arrive with the next rebuild.
 
 ## 2026-12-28 (Monday)
 - 12:07 AM ET · Security — Added optional, disabled-by-default write-event output to the open gate in `f066dfe3`, with kernel-derived process identity and a bounded queue that records drops. Ten host tests passed in a clean local clone; the guest is unchanged and wasn't tested.
