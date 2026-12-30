@@ -158,6 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sevenza", type=Path, default=SEVENZA)
     ap.add_argument("--expect-sha256", default=SEVENZA_SHA256)
     ap.add_argument("--timeout", type=int, default=180)
+    os.umask(0o077)
     a = ap.parse_args(argv)
     if not 1 <= a.runs <= 1000:
         print("setup: --runs must be 1..1000", file=sys.stderr)
