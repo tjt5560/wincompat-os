@@ -48,6 +48,7 @@ class Guest7zaSmokeContract(unittest.TestCase):
         src = SCRIPT.read_text(encoding="utf-8")
         self.assertIn("SPDX-License-Identifier: MPL-2.0", src)
         self.assertIn('"--extra-units"', src)
+        self.assertIn("os.umask(0o077)", src)
         self.assertEqual(len(MOD.STEPS), 12)
 
     def test_good_log_passes_and_lines_are_extracted(self) -> None:

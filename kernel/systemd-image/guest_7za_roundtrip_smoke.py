@@ -148,6 +148,7 @@ def run(env: dict[str, str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check-log", metavar="SERIAL", help="check an existing serial log only")
     args = ap.parse_args(argv)
