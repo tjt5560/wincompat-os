@@ -1,0 +1,37 @@
+# 7-Zip command line (7za) under the clean-room loader: host and guest evidence, 2026-12-29
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+
+**Corpus evidence record, not a sign-off run.** It covers the pinned 7za running under `wcos-peload --run`
+(the clean-room PE loader, no Wine) on the host and once inside a testing-only guest image. Times are
+America/Toronto (EST). `testing/contracts/test_compat_corpus_7za_evidence_contract.py` checks every row
+below against the journal commit it cites, so a result can't be listed here without a recorded run.
+
+## Pins
+
+- App: `7zip-7za-x64-26.06`, member SHA-256 `dd3757f31c97e33776f2590317d4fb12f2da075db3dbb1e3f94d0f2a01d84ffa` (from `compat/apps/corpus.toml`)
+- Image SHA-256: `ece0c1fdfc06d22c539ffe7b8788dd801c03155bf74d626c61471abf2e8475ed` (testing-only desktop image, recorded in journal `bc64a862`)
+- Host contract: `contracts.peloader-7za-archive-roundtrip` (`testing/contracts/test_peloader_7za_archive_roundtrip_contract.py`)
+- Guest bundle: `compat/peloader/guest_7za_roundtrip/` (Compat `28459664`)
+
+## Runs
+
+| run | where | result | journal | journal says |
+|---|---|---|---|---|
+| host-clean-clone | host | PASS | `8c020f04` | `passed on a clean clone with the binary staged` |
+| host-30x | host | 24/30 | `41614ff6` | `24 passed and 6 failed` |
+| guest-1x | guest | PASS | `e3f685fd` | `7ZA-ROUNDTRIP: RESULT GUEST PASS` |
+
+## Verdict
+
+- Host verdict: INTERMITTENT
+- Guest verdict: PASS
+- Overall verdict: INTERMITTENT
+
+The host round trip is not stable yet. In 30 back-to-back runs, 6 failed, always while reading a `.7z` back
+(`t` or `x`): a SIGSEGV, a `Data Error : #0`, or the loader stopping on an invalid or freed MSVCRT allocation.
+`.zip` and archive creation never failed. The single guest boot passed all 12 steps, but one run can't rule out
+the same fault. The failure is tracked in [FLAKES.md](FLAKES.md) and owned by Compat.
+
+Logs are git-ignored in `testing/evidence/20261229-7za-host-30x/` (`summary.txt` SHA-256
+`6b67d224c295a6f27e7b3f45e703c812cdad9f0e21f0c1a82ca2bd65c6558216`). Kernel's guest serial and runner logs are
+git-ignored under `kernel/systemd-image/work/7za-guest-run-20261229/`.
