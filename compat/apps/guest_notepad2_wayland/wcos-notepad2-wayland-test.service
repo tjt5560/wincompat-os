@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MPL-2.0
+[Unit]
+Description=WCOS pinned Notepad2 under headless labwc with Wine's Wayland driver (test-only, injected with --extra-units)
+After=multi-user.target wcos-boot-check.service boot-complete.target wcos-notepad-wayland-test.service wcos-7za-roundtrip-test.service
+Before=wcos-selftest.service
+
+[Service]
+Type=oneshot
+User=wcos-user
+Group=wcos-user
+Environment=WCOS_NP2_TIME_SCALE=6
+ExecStart=/usr/bin/python3 -u -I -B /usr/local/lib/wcos-notepad2-wayland/notepad2_wayland_guest.py
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=2400
+KillMode=control-group

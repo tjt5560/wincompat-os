@@ -122,3 +122,25 @@ Next steps:
 2. Kernel closes the EGL and compositor gaps in the desktop image.
 
 Doc test: `compat/apps/tests/test_notepad2_pin_and_gui_window_path_doc_contract.py`.
+
+## Guest smoke, staged but not booted yet (2026-12-29)
+
+`compat/apps/guest_notepad2_wayland/` adds pinned Notepad2 as an opt-in guest smoke on top of the
+Wine notepad guest path. It gives the one-boot guest runner the same pair the other guest smokes use:
+
+- `notepad2_guest_smoke.py --stage DIR` writes a root overlay: the guest script, an enabled unit
+  that runs as the unprivileged test user (ordered after the Wine notepad and 7-Zip smokes and
+  before the selftest), the typing helper built from `compat/apps/wayland_host/wcos_vkbd_type.c`,
+  and `Notepad2.exe` with its `License.txt`, taken from the pinned zip after both SHA-256 pins
+  match. It exits 77 when the pinned zip is not cached or the helper cannot be built.
+- `notepad2_guest_smoke.py --check-log SERIAL [--png-out FILE]` exits 0 only when every step
+  passed (tools with the pin confirmed, compositor, prefix, Notepad2 started with
+  `winewayland.so` loaded, window drawn, typed, saved), the screenshot decodes and matches its
+  hash, `RESULT GUEST PASS` is printed, and the selftest reports no failed units.
+
+What was checked: the staged guest script ran on the build host as a rehearsal (headless labwc,
+no X, a fresh prefix made by `wineboot`). The window was drawn, the line
+`WCOS Notepad2 guest smoke line 2026` was typed, Ctrl+S saved those 35 bytes, and `--check-log`
+accepted the captured output. **It has not run in the guest yet**: the first boot waits until the
+runner's own first boot is done and the heavy-job slot is free. Notepad2 stays out of `corpus.toml`.
+Contract: `compat/apps/tests/test_notepad2_guest_wayland_smoke_strict_parity_contract.py`.
