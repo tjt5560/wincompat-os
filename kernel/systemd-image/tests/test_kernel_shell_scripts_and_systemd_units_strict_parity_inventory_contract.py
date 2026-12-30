@@ -35,6 +35,37 @@ FORBIDDEN_EXEC_PATTERNS = (
 )
 
 
+# Each unit type must carry its own type section. Only .service units run commands, so only
+# they need Exec* lines; a .timer must name what it activates with an On* trigger.
+UNIT_TYPE_SECTION = {".service": "[Service]", ".timer": "[Timer]", ".socket": "[Socket]", ".target": None}
+
+
+def unit_problems(rel: str, src: str) -> list[str]:
+    """Return the structural problems in one tracked unit file (empty list when it is fine)."""
+    problems: list[str] = []
+    suffix = Path(rel).suffix
+    if suffix not in UNIT_TYPE_SECTION:
+        return [f"unsupported unit type in {rel}"]
+    lines = [ln.strip() for ln in src.splitlines()]
+    sections = {ln for ln in lines if ln.startswith("[") and ln.endswith("]")}
+    if "[Unit]" not in sections:
+        problems.append(f"missing [Unit] section in {rel}")
+    wanted = UNIT_TYPE_SECTION[suffix]
+    if wanted is not None and wanted not in sections:
+        problems.append(f"missing {wanted} section in {rel}")
+    for other_suffix, other in UNIT_TYPE_SECTION.items():
+        if other is not None and other_suffix != suffix and other in sections:
+            problems.append(f"{other} section in a {suffix} unit: {rel}")
+    exec_lines = [ln for ln in lines if ln.startswith("Exec")]
+    if suffix == ".service" and not exec_lines:
+        problems.append(f"no Exec* directive in {rel}")
+    if suffix != ".service" and exec_lines:
+        problems.append(f"Exec* directive outside a .service unit: {rel}")
+    if suffix == ".timer" and not any(re.match(r"On[A-Za-z]+Sec=|OnCalendar=", ln) for ln in lines):
+        problems.append(f"timer without an On* trigger in {rel}")
+    return problems
+
+
 class TestKernelShellScriptsAndSystemdUnitsStrictParityInventory(unittest.TestCase):
     def test_self_zero_network_imports_and_spdx(self) -> None:
         src = Path(__file__).read_text(encoding="utf-8")
@@ -101,11 +132,9 @@ class TestKernelShellScriptsAndSystemdUnitsStrictParityInventory(unittest.TestCa
             p = REPO / rel
             src = p.read_text(encoding="utf-8")
             self.assertIn("SPDX-License-Identifier:", src, f"missing SPDX in {rel}")
-            self.assertIn("[Unit]", src, f"missing [Unit] section in {rel}")
-            self.assertIn("[Service]", src, f"missing [Service] section in {rel}")
+            self.assertEqual(unit_problems(rel, src), [])
 
             exec_lines = [ln.strip() for ln in src.splitlines() if ln.strip().startswith("Exec")]
-            self.assertTrue(exec_lines, f"no Exec* directive in {rel}")
             for eln in exec_lines:
                 rhs = eln.split("=", 1)[1].lstrip("-+@!:")
                 self.assertTrue(
@@ -118,6 +147,31 @@ class TestKernelShellScriptsAndSystemdUnitsStrictParityInventory(unittest.TestCa
             if rel in HARDENED_UNITS:
                 self.assertIn("NoNewPrivileges=yes", src, f"missing NoNewPrivileges=yes in {rel}")
                 self.assertIn("UMask=0077", src, f"missing UMask=0077 in {rel}")
+
+
+    def test_timer_units_are_checked_for_timer_not_service(self) -> None:
+        timer = "# SPDX-License-Identifier: MPL-2.0\n[Unit]\nDescription=x\n\n[Timer]\nOnActiveSec=1s\nUnit=x.service\n\n[Install]\nWantedBy=timers.target\n"
+        self.assertEqual(unit_problems("kernel/x.timer", timer), [])
+        self.assertIn("missing [Timer] section in kernel/x.timer",
+                      unit_problems("kernel/x.timer", timer.replace("[Timer]", "[Service]")))
+        self.assertIn("timer without an On* trigger in kernel/x.timer",
+                      unit_problems("kernel/x.timer", timer.replace("OnActiveSec=1s\n", "")))
+        self.assertIn("Exec* directive outside a .service unit: kernel/x.timer",
+                      unit_problems("kernel/x.timer", timer + "ExecStart=/bin/true\n"))
+
+    def test_service_units_still_need_service_section_and_exec(self) -> None:
+        svc = "# SPDX-License-Identifier: MPL-2.0\n[Unit]\nDescription=x\n\n[Service]\nType=oneshot\nExecStart=/usr/bin/true\n"
+        self.assertEqual(unit_problems("kernel/x.service", svc), [])
+        self.assertIn("missing [Service] section in kernel/x.service",
+                      unit_problems("kernel/x.service", svc.replace("[Service]", "[Timer]")))
+        self.assertIn("no Exec* directive in kernel/x.service",
+                      unit_problems("kernel/x.service", svc.replace("ExecStart=/usr/bin/true\n", "")))
+        self.assertIn("missing [Unit] section in kernel/x.service",
+                      unit_problems("kernel/x.service", svc.replace("[Unit]", "")))
+
+    def test_tracked_firewall_collector_timer_passes_unchanged(self) -> None:
+        rel = "kernel/systemd-image/desktop/wcos-firewall-collector.timer"
+        self.assertEqual(unit_problems(rel, (REPO / rel).read_text(encoding="utf-8")), [])
 
 
 if __name__ == "__main__":
