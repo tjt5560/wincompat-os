@@ -126,17 +126,6 @@ class ShellJsonProducersNoFloatContract(unittest.TestCase):
         out = self._run(COMPAT / "setup_manifest.py", ["--state-root", str(self.tmp / "st"), "export"])
         self.assertNoFloats(out, "setup_manifest.py export")
 
-    # Known float producers (reported 2026-12-29; crash_guard fixed the same day). While a producer still writes exactly its
-    # known float fields the check is skipped with the reason shown; any other float fails
-    # at once, and once the producer is fixed the check runs strictly with no edit here.
-
-    def assertOnlyKnownFloats(self, text: str, producer: str, known: set[str]) -> None:
-        found = float_paths(text)
-        if not found:
-            return
-        self.assertTrue(set(found) <= known, f"{producer} wrote new floats: {found}")
-        self.skipTest(f"known float fields pending producer fix: {producer}: {found}")
-
     def test_security_center_status_crash_guard(self) -> None:
         spec = importlib.util.spec_from_file_location("_wcos_nofloat_combined", COMBINED)
         mod = importlib.util.module_from_spec(spec)
@@ -163,10 +152,13 @@ class ShellJsonProducersNoFloatContract(unittest.TestCase):
         out = self._run(ROOT / "kernel/systemd-image/wcos-hwcheck.py", [
             "--vm-mode", "--json", "--disk-total-gib", "64", "--disk-free-gib", "32",
         ])
-        self.assertOnlyKnownFloats(
-            out, "wcos-hwcheck.py --json",
-            {".disk.free_gib", ".disk.min_disk_gib", ".disk.total_gib", ".memory.total_gib"},
-        )
+        self.assertNoFloats(out, "wcos-hwcheck.py --json")
+        doc = json.loads(out)
+        for section, key in (("disk", "total_mib"), ("disk", "free_mib"), ("disk", "min_disk_mib"), ("memory", "total_mib")):
+            value = doc[section][key]
+            self.assertIs(type(value), int, f"{section}.{key} must be a whole number")
+        self.assertEqual(doc["disk"]["total_mib"], 64 * 1024)
+        self.assertEqual(doc["disk"]["free_mib"], 32 * 1024)
 
 
 if __name__ == "__main__":
