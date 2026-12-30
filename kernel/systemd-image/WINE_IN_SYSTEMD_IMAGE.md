@@ -177,3 +177,19 @@ or binfmt entry names them, and nothing sets `WCOS_PE_GATE_PATH`. `kernel/boot/p
 enforces both at install time and fails the build otherwise (`pe-gate: OK staged 4 modules, disabled ...`).
 Turning the gate on for `wcos-binfmt` or starting the scan service is a separate, reviewed change. The current
 image (`a193c05a…`) predates this and doesn't have these files yet; they arrive with the next rebuild.
+
+## PE loader builds: gated and ungated (not the default MZ handler)
+
+With `WCOS_WINE=1`, `build-image.sh` runs `peload/install-peload-variants.sh`, which compiles Compat's
+`compat/peloader/src` twice (sources unchanged, static) into `/usr/lib/wcos/peload/`:
+
+- `wcos-peload-ungated`: the plain build. `wcos-binfmt` is a relative symlink to it by default.
+- `wcos-peload-gated`: built with `-DWCOS_PE_GATE_PATH="/usr/lib/wcos/security/pe_prerun_gate.py"`, so every run
+  goes through Security's pre-run gate first (`python3-yara` is in the image; a blocked run exits 126).
+- `wcos-peload-select gated|ungated|show`: root-only; repoints `wcos-binfmt` atomically, no rebuild.
+
+Neither build is registered with binfmt_misc: `wcos-run` (Wine) stays the only MZ handler, and the gate stays off
+for everything else (`pe_gate_stage_check.py` still passes). `peload/peload_variants_check.py` stops the build unless
+both builds are present, only the gated one embeds the gate, the gate is staged, and the default is ungated.
+Contract: `tests/test_peload_gated_variant_contract.py`. The default switches to gated only once the guest smokes
+pass through the gated path. Not verified in a guest yet: the first image with this is the next rebuild.

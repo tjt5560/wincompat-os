@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# Choose which PE loader build /usr/lib/wcos/peload/wcos-binfmt points at, without rebuilding the image.
+# Usage (root): wcos-peload-select gated|ungated|show
+set -eu
+P=/usr/lib/wcos/peload
+case "${1:-show}" in
+  show) readlink "$P/wcos-binfmt"; exit 0 ;;
+  gated|ungated) v="wcos-peload-$1" ;;
+  *) echo "usage: wcos-peload-select gated|ungated|show" >&2; exit 2 ;;
+esac
+[ "$(id -u)" = 0 ] || { echo "wcos-peload-select: must run as root" >&2; exit 1; }
+[ -f "$P/$v" ] && [ ! -L "$P/$v" ] && [ -x "$P/$v" ] || { echo "wcos-peload-select: $v is missing" >&2; exit 1; }
+ln -sfn "$v" "$P/.wcos-binfmt.new"
+mv -T "$P/.wcos-binfmt.new" "$P/wcos-binfmt"
+readlink "$P/wcos-binfmt"

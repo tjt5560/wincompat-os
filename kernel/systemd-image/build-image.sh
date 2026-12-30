@@ -942,6 +942,9 @@ if [ "$WCOS_WINE" = 1 ]; then
   sudo chroot "$DIR" sh -c 'test -x "$(readlink -f /usr/bin/wine)" && test -x /usr/lib/wine/wine && test -x "$(readlink -f /usr/bin/wineserver)"'     || { echo "wine / wine32 loader / wineserver missing in the rootfs"; exit 1; }
   sudo chroot "$DIR" python3 -c 'import yara' || { echo "python3-yara not importable in the rootfs"; exit 1; }
   sudo python3 -B -I "$WD/wine_pin_check.py" "$DIR" "$WINE_VERSION" || { echo "WCOS_WINE=1: Wine version pin or Wayland driver check failed"; exit 1; }
+  # Compat's PE loader, built twice: ungated (the default wcos-binfmt) and gated by Security's pre-run gate.
+  # wcos-peload-select switches between them without a rebuild; nothing registers either with binfmt_misc.
+  bash "$HERE/peload/install-peload-variants.sh" "$DIR" || { echo "WCOS_WINE=1: PE loader variants check failed"; exit 1; }
 fi
 sudo chroot "$DIR" systemd-sysusers
 # wcos-users may read the security status (DN-0001). Stops the build if the group's number is in doubt.
