@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> **Last updated: 2026-12-27 22:42 ET.**
+> **Last updated: 2026-12-29 22:48 ET.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
 > For what the teams did day to day, in their own words, see the [team journal](JOURNAL.md).
@@ -15,7 +15,7 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 ## At a glance
 
-| Phase | Name | Status (2026-12-27 22:42 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-29 22:48 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | **Done** (2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed**: all six exits met; Coordinator sign-off 2026-12-16 (decision note D-0038). | closed 2026-12-16 |
@@ -31,7 +31,7 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 1. **VM image preview** (a QEMU virtual machine image for technical testers): both `systemd` and
    `wine` preview images are rebuilt cleanly from one commit (`46f9ecf`), verified on both machines,
    and packaged with Linux and Windows PowerShell launchers, `--strict-release` preflight checks,
-   and test-only image guards. Publishing `0.1.0-preview` is next. Est. release ~Dec 29, 2026 to Jan 2, 2027.
+   and test-only image guards. Publishing `0.1.0-preview` is next. Est. release ~Jan 2 to Jan 6, 2027.
 2. **Desktop preview** (a VM image that boots to the WCOS desktop): Phase 3 closed 2026-12-23;
    native GTK 4 Wayland desktop image verified under KVM. Ready alongside the USB preview.
 3. **USB installer for outside testers** (try live, then install next to Windows): Phase 5 closed
@@ -659,6 +659,73 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   grew from 1040 to 1240, and the Phase 7 sign-off was refreshed (5/5 PASS, strict SPDX
   `1623/1623`). (done ~2026-12-27 22:30 ET, 6cbab1ac, 6458f88a, 9477afd2, b3198cd5)
 
+### Recent work: 2026-12-27 evening to 2026-12-29
+
+- **Files scans more archive types before opening or saving**: Security added scan-before-open
+  listing and extraction for 7z and CAB archives and all-or-nothing extraction of several files;
+  cancelled archive scans now stop promptly and leave nothing to open. Shell's Files browses,
+  opens and saves copies from bzip2 tar, 7z and CAB archives, saves several selected files at once,
+  and opens zip and tar archives in the extraction preview. Disposable guest runs opened clean files
+  and blocked a test detection file, and a host check confirmed the zip and tar routing.
+  (done ~2026-12-28 14:40 ET, 07bf665a, 616986d4, 22857e84, bc5e8890, b68b64a9, d37a2602, 5b4b4056)
+- **Optional write-event monitoring with recovery**: Security added write-event output, limited log
+  rotation, recovery after an interruption without duplicate alerts, and optional mapping of events
+  to Wine apps; Shell's Security Center shows monitoring health. The first guest run found that lost
+  events were not reported; after a fix, a guest run passed all 15 recovery checks. Off by default.
+  (done ~2026-12-28 04:20 ET, f066dfe3, 45f2fc77, 5a98162a, 9dcfe7bd, b785be8b)
+- **Optional hardware security and firewall diagnostics in System Check and Security Center**:
+  Kernel, Security and Shell added read-only hardware security checks, a separate optional firewall
+  collector, and views for both, plus temperature, power supply, firmware and additional PCI
+  information in System Check. Unreadable boot information is shown as unknown instead of failing
+  the whole check. Runs as the desktop user in disposable guests passed, as did the firewall guest
+  checks. (done ~2026-12-28 11:00 ET, 2c0791da, 20f7cd9b, 53ad55b2, 80764637, 9194e09c)
+- **Precompiled YARA rules verified in a guest**: Security implemented optional signed precompiled
+  rule packs. A guest run passed all 10 checks, including falling back safely when a pack is
+  tampered with or does not match. Off by default; full-size load time is still to be measured
+  (see Next). (done ~2026-12-28 10:10 ET, 3ffff802, 42aa7ade)
+- **Weekly research brief for 2026-12-28**: Wine 12 release candidates, Wayland fixes and graphics
+  driver fixes ([weekly-2026-12-28.md](research/weekly-2026-12-28.md)).
+  (done ~2026-12-28 09:30 ET, bcec1c2a)
+- **Security Center reads combined status reliably**: Shell accepts the compiled rule pack status;
+  Security changed crash-guard times to whole seconds and Kernel changed hardware-check sizes to
+  whole MiB, so the shell's strict reader accepts them. Desktop images now include the optional pack
+  helpers. Testing's combined check passes with no expected failures, and a host trace of Security
+  Center and the zip preview showed only local connections.
+  (done ~2026-12-29 19:30 ET, 49f6bd48, 30467f36, d437dadf, 40d5f1ed, 7822de0b, 467386b6)
+- **7-Zip runs under our own PE loader**: Compat added the Windows functions 7-Zip needs, then
+  fixed a crash and intermittent `.7z` corruption by correcting the loader's per-thread stack
+  information. 7-Zip creates, lists, tests and extracts `.zip` and `.7z` files and the extracted
+  files match. After the fix, Testing recorded 30/30 host decodes and 30/30 encodes, and a guest
+  passed all 12 steps; this was the second guest run and the first with the fix. Two guest boots are
+  a smoke result, not a stability run
+  ([evidence](../testing/regression/RUN_20261229-7za-peloader-host-and-guest.md)).
+  (done ~2026-12-29 21:40 ET, 90c5e532, 5e3b6cb5, 98c1dd0b, 52e2422e, 11a13f0a, e3647a4d)
+- **Scan before running with our own PE loader**: Security added a check by SHA-256 and YARA that
+  blocks a program when it finds a threat or cannot scan it, including data attached to the program
+  and, with `--with-imports`, its neighbouring DLLs. Compat connected it to `wcos-peload --run` for
+  builds configured with the scanner, with no switch to skip it. Host contracts passed, and CI is
+  set up to fail if these tests skip; the new CI image step has not been confirmed by a CI run.
+  Developer builds do not scan yet.
+  (done ~2026-12-29 22:30 ET, a79447ce, 46c13231, ba19bc90, ad9590a9, 66d639b2)
+- **Local scan service for DLLs loaded later**: Security added a service on a private local socket
+  that blocks the DLL if the service is unavailable or gives a bad reply. Host contract passed; the
+  loader does not call it yet. (done ~2026-12-29 22:20 ET, 8f0d0239)
+- **Pinned Wine and a desktop image with graphics**: Kernel pinned Debian Wine `10.0~repack-6` and
+  requires its Wayland driver, added the graphics packages to the desktop image build, and rebuilt
+  the testing-only desktop image; one boot had no failed units.
+  (done ~2026-12-29 21:30 ET, 1abbf0b8, 9e4452c5, 2b3c6ad5)
+- **Notepad2 on the build host under Wine's Wayland driver**: Compat pinned Notepad2 as the first
+  candidate for GUI apps; on the build host under headless labwc it opens, and a typed line saves
+  exactly. The window buttons show letters because a symbol font is missing. Not yet run in a guest.
+  (done ~2026-12-29 22:20 ET, 896aa17b, c7921433)
+- **One-boot guest smoke runner**: Testing added an optional runner that boots one image once and
+  runs every registered optional guest smoke check. Its contract tests and a dry run passed; it has
+  not done a real guest boot yet. (done ~2026-12-29 22:30 ET, 5075ea84, 49b0d125)
+- **Wine notepad in a guest under Wine's Wayland driver**: Kernel's optional guest smoke opened
+  Wine's built-in notepad under headless labwc, typed a line, saved it and returned a screenshot.
+  One run passed; this is a smoke result, not a stability run.
+  (done ~2026-12-29 22:40 ET, 8bb3cb9c)
+
 ### Tried, not passing yet
 - Nothing open. The earlier item, 7-Zip through the launch scan as a normal user, timed out in
   emulation at 16:58 ET and later passed in emulation and under KVM (see Completed).
@@ -666,6 +733,16 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 ---
 
 ## 🔨 Now / in progress *(estimates are rough)*
+- **Windows GUI apps inside the guest under Wine's Wayland driver**: Wine's built-in notepad passed
+  one guest run, and Notepad2 opens, types and saves on the build host. The remaining work is adding
+  Notepad2 to the guest tests with window, text, save, Save As and close checks, repeating the runs,
+  and fixing the missing symbol font for window buttons
+  ([GUI_EDITOR_WINDOW_PATH.md](compat/GUI_EDITOR_WINDOW_PATH.md)).
+  Owners: Compat, Kernel, Testing. (est. ~Jan 2, 2027)
+- **Finish connecting the scan gate to our own PE loader**: scan DLLs that load while a program is
+  running through the local scan service (they are not scanned until then), and test the pre-run
+  scan in a guest. Enabling it in the guest image is still being decided.
+  Owners: Compat, Security, Kernel. (est. ~Jan 1, 2027)
 - **Phase 6 Polish & Ecosystem (3/4 exits verified; Exit 4 pending outside-tester feedback)**:
   Exits 1–3 are verified PASS ([PHASE6_SIGNOFF.md](roadmap/PHASE6_SIGNOFF.md), refreshed 2026-12-24)
   — 23/24 corpus apps published in `COMPATIBILITY_LIST.md`, recorded KVM public demo boot on the
@@ -673,41 +750,52 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   `CONTRIBUTING.md` + `LICENSES/MPL-2.0.txt` + 825/825 first-party SPDX coverage (100%) + 125/125
   vendored Rust crates checked. Active work is collecting recorded install-to-desktop feedback from
   real outside testers to close Exit 4; no outside feedback has been recorded yet.
-  Owners: All teams. (est. ~Dec 29, 2026 to Jan 2, 2027)
+  Owners: All teams. (est. ~Jan 2 to Jan 6, 2027)
 - **Bare-metal hardware validation (`P7-DRV` & `wcos-system-check`)**: exercise the verified
   10-subsystem hardware/driver matrix, offline `linux-firmware` staging, and PII-scrubbed
   `wcos-system-check` diagnostics on real test hardware alongside outside-tester USB trials. System
-  Check now covers most device classes and can compare saved reports (host tests only so far), so
-  the next step is running it on the test PC.
-  Owners: Kernel, Shell, Testing. (est. ~early Jan 2027)
+  Check now covers most device classes and can compare saved reports. It runs as a normal desktop
+  user in a guest; the next step is running it on the test PC.
+  Owners: Kernel, Shell, Testing. (est. ~Jan 6, 2027)
 - **Public release gates (tracked separately from preview USB testing)**: offline secret-leak
   pre-check (`secret_leak_audit.py`), 125-crate OSI-permissive licence inventory, and
   `privacy_lint.py` unit/parity gates are in place, and the Gate #2 offline GPL/LGPL source-offer
-  audit and corresponding-source bundle tooling landed 2026-12-27; Secure Boot release key provisioning, human
+  audit and corresponding-source bundle tooling landed 2026-12-27. Security wrote a Secure Boot key
+  runbook (no keys generated) and a packet for the human licence review (nothing approved), and
+  scanned the full git history with its own offline tool: no real secrets found, only synthetic test
+  data. Secure Boot release key provisioning, human
   GPL/LGPL corresponding-source review ([PHASE6_RELEASE_SECURITY_CHECKLIST.md](security/PHASE6_RELEASE_SECURITY_CHECKLIST.md)),
   and a full `gitleaks` git-history pass remain.
-  Owners: Security, Coordinator. (est. ~late Dec 2026 to early Jan 2027)
+  Owners: Security, Coordinator. (est. ~Jan 5 to Jan 8, 2027)
 - **Weekly research brief**, every Monday (first issue published 2026-12-21), with the two or three
-  best opportunities or risks for WCOS. Owner: Coordinator.
+  best opportunities or risks for WCOS. Owner: Coordinator. Next issue (est. ~Jan 4, 2027).
 
 ## ⏭️ Next *(estimates are rough)*
+- **Run all guest smoke checks in one real boot**: run Testing's one-boot runner under QEMU, add
+  the Wine notepad check to it, and repeat the 7-Zip and GUI checks several times.
+  Owners: Testing, Kernel. (est. ~Dec 31, 2026)
 - **Team workflow safeguards**: decisions notes, one-page design notes for cross-team work,
   versioned interface contracts (first draft `security-broker.md` 1.0 landed), automatic checks
   (lint before commit, right-commit guard, contradicting-docs check), small always-green changes,
   tried-and-dropped log, weekly review.
-  (est. ~Dec 28 to 31)
+  (est. ~Jan 3, 2027)
 - **Validate the minimum hardware target and GPU policy**: initial KVM and TCG boot, idle RAM, and
   disk baselines (`kernel/baseline/BASELINE_REPORT.md`) pass the `PHASES.md` gates; hardware
   preflight/GPU-tier classifier (`wcos-hwcheck.py`), real-hardware GPU Kconfig fragment
   (`kernel/config/gpu-hardware.config`), `wcos-hwcheck.service` guest unit, and opt-in
   `--config-fragment`/`--with-gpu-sysext` build flags are in place; kernel rebuild with
   real-hardware modules and real-hardware testing remain.
-  Owners: Kernel, Testing, Compat. (est. early Jan 2027)
-- **Precompiled YARA rules and full-size engine load time**: synthetic benchmarks showed 20,000 rules
-  + 180,000 hashes load in ~3 s and 50,000 rules in ~10 s (nearly all compile time; small test rule
-  set starts in 109–119 ms under KVM). A design note for precompiled YARA rules is drafted for
-  review before testing in the guest.
-  Owner: Security. (est. ~late Dec 2026 to early Jan 2027)
+  Owners: Kernel, Testing, Compat. (est. ~Jan 8, 2027)
+- **Full-size scan engine load time**: earlier synthetic benchmarks showed 20,000 rules
+  + 180,000 hashes load in ~3 s and 50,000 rules in ~10 s (nearly all compile time). The guest check
+  of precompiled YARA rules used only three rules; measure a full-size pack before considering
+  turning precompiled packs on by default.
+  Owner: Security. (est. ~Jan 7, 2027)
+- **Try newer Wine and graphics drivers**: test the Wine 12.0 release candidate against the app list,
+  check which Mesa version the images use, and add compositor tests for the Wayland problems noted in
+  the [2026-12-28 research brief](research/weekly-2026-12-28.md). Keep the pinned Wine 10.0 for
+  testers until a newer version passes the full app list.
+  Owners: Compat, Testing, Kernel. (est. ~Jan 15, 2027)
 
 ## 🗓️ Later
 - **Optional local AI add-on** *(design ready as research)*. A separate optional package, never in
@@ -718,6 +806,10 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   trial where the AI model is off by default at boot. Research:
   [LOCAL_MODELS.md](research/LOCAL_MODELS.md). Open questions are listed under
   "Still being decided". (est. around beta)
+
+- **Installer support for the new desktop graphics packages**: add the desktop graphics packages to
+  the installer's package allow-list when installer work resumes.
+  Owner: Kernel. (est. when installer work resumes)
 
 ---
 
@@ -878,7 +970,15 @@ The project owner settled these on 2026-12-14. Details are in
 - **Optional local AI add-on: top-tier model choice.**
 - **Optional local AI add-on: how add-on files get onto a trial stick.**
 
+- **Our own PE loader: whether to turn the pre-run scan on in the guest image.** It is connected
+  for builds configured with the scanner; developer builds do not scan yet.
+
 ## Changelog
+- **2026-12-29 22:48 ET:**
+  - **7-Zip works under our own loader**: Compat added the Windows functions 7-Zip needs and fixed the crash and intermittent corruption when reading .7z files. Testing then recorded 30 clean host runs out of 30, and a second guest run passed.
+  - **Scanning before running**: Security added checks that block unsafe or unscannable Windows programs, and Compat connected them to builds of our loader that are configured to use the scanner. DLLs loaded while a program is running are not scanned yet.
+  - **First Windows GUI apps under Wine's Wayland driver**: Kernel added pinned Wine and graphics to a rebuilt test desktop image. Notepad2 opens, types and saves on the build host, and Wine's notepad passed one guest run.
+  - **More archive and security features**: Files now scans 7z and CAB archives before opening or saving files, and optional monitoring, firewall, hardware and scan-rule status checks were added. Phase 6 is still waiting for outside-tester feedback.
 - **2026-12-27 22:42 ET:**
   - **System Check sees much more hardware**: Kernel and Shell added read-only driver checks for most device classes (USB, audio, webcams, input, displays, Bluetooth, network, storage, HID, other PCI), firmware and kernel-log status, and side-by-side comparison of saved reports. These pass host tests but have not run on real hardware yet.
   - **Safer archives**: Security now scans tar, gzip, xz and bzip2 archives in memory, and Shell's Files can browse and open compressed tar archives only through that scan.
