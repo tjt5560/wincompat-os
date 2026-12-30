@@ -12807,3 +12807,12 @@ timeout_sec = 120
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.prerun-gate-strict-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_check_prerun_gate_strict.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
