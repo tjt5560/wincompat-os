@@ -167,3 +167,13 @@ SHA-256.
 - First guest run (image `a193c05a…`, 2026-12-29 22:34 ET): all 7 steps PASS, 28 bytes saved, window drawn
   with title, menus and the typed line, `failed-units=[]`, `WCOS-SYSTEMD-OK`, image unchanged. One run is a
   smoke result, not a stability run.
+
+## PE pre-run gate and scan service: staged, disabled (2026-12-29)
+
+`kernel/boot/install-security.sh` installs Security's `pe_prerun_gate.py`, `pe_scan_service.py`,
+`pe_scan_client.py` and `archive_scan_hook.py` (`PE_GATE_MODS`) into `/usr/lib/wcos/security` next to
+`wcos_scan.py`, as root-owned `0644` files. Nothing turns them on: no unit, drop-in, preset, environment file
+or binfmt entry names them, and nothing sets `WCOS_PE_GATE_PATH`. `kernel/boot/pe_gate_stage_check.py ROOTFS`
+enforces both at install time and fails the build otherwise (`pe-gate: OK staged 4 modules, disabled ...`).
+Turning the gate on for `wcos-binfmt` or starting the scan service is a separate, reviewed change. The current
+image (`a193c05a…`) predates this and doesn't have these files yet; they arrive with the next rebuild.

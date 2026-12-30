@@ -205,9 +205,14 @@ _reject_readonly_dir "ROOTFS_DIR" "$D"
 SP="$ROOT/security/scanner-proto"
 MODS="wcos_dbus wcos_broker wcos_scan engine_worker ipc sandbox archive_scan quarantine definitions crash_rollback amsi_stub behavioural_rules behavioural_cli wcos_update_check security_center_status app_permissions app_receipts"
 IFS=' ' read -r -a MODS_ARR <<< "$MODS"
+# Security's PE pre-run gate and local scan service: staged next to wcos_scan.py but disabled by default.
+# No unit starts them and nothing sets WCOS_PE_GATE_PATH; pe_gate_stage_check.py enforces both.
+PE_GATE_MODS="pe_prerun_gate pe_scan_service pe_scan_client archive_scan_hook"
+IFS=' ' read -r -a PE_GATE_MODS_ARR <<< "$PE_GATE_MODS"
 need=("$SP/rules" "$SP/dbus/broker.guest.json" "$SP/systemd/wcos-security-broker.service"
       "$SP/dbus/org.wcos.Security1.service" "$SP/dbus/org.wcos.Security1.conf")
 for m in "${MODS_ARR[@]}"; do need+=("$SP/$m.py"); done
+for m in "${PE_GATE_MODS_ARR[@]}"; do need+=("$SP/$m.py"); done
 miss=0
 for p in "${need[@]}"; do
   _reject_unsafe_path "security-source" "$p"
@@ -234,6 +239,7 @@ L="$D/usr/lib/wcos/security"
 sudo install -d -m 0755 "$L" "$D/etc/wcos/security" "$D/usr/lib/systemd/system" \
   "$D/usr/share/dbus-1/system-services" "$D/usr/share/dbus-1/system.d"
 for m in "${MODS_ARR[@]}"; do sudo install -o root -g root -m 0644 "$SP/$m.py" "$L/"; done
+for m in "${PE_GATE_MODS_ARR[@]}"; do sudo install -o root -g root -m 0644 "$SP/$m.py" "$L/"; done
 sudo rm -rf -- "$L/rules"
 (cd "$SP" && find rules -maxdepth 4 -type d) | while IFS= read -r d; do sudo install -d -o root -g root -m 0755 "$L/$d"; done
 (cd "$SP" && find rules -maxdepth 4 -type f) | while IFS= read -r f; do sudo install -o root -g root -m 0644 "$SP/$f" "$L/$f"; done
@@ -241,4 +247,5 @@ sudo install -o root -g root -m 0644 "$SP/dbus/broker.guest.json" "$D/etc/wcos/s
 sudo install -o root -g root -m 0644 "$SP/systemd/wcos-security-broker.service" "$D/usr/lib/systemd/system/"
 sudo install -o root -g root -m 0644 "$SP/dbus/org.wcos.Security1.service" "$D/usr/share/dbus-1/system-services/"
 sudo install -o root -g root -m 0644 "$SP/dbus/org.wcos.Security1.conf" "$D/usr/share/dbus-1/system.d/"
+sudo python3 -B -I "$HERE/pe_gate_stage_check.py" "$D" || { echo "install-security: PE gate staging check failed" >&2; exit 1; }
 echo "install-security: broker files installed into $(_scrub_path "$D")"
