@@ -47,13 +47,23 @@ RUN set -eux; apt-get update --error-on=any; \
 RUN set -eux; apt-get update --error-on=any; \
     apt-get install -y --no-install-recommends \
       build-essential gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 python3 python3-pip python3-venv python3-dev \
-      qemu-system-x86 busybox-static cpio openssl python3-yara xz-utils flex bison bc libelf-dev libssl-dev \
+      qemu-system-x86 busybox-static cpio openssl python3-yara 7zip xz-utils flex bison bc libelf-dev libssl-dev \
       clang clang-18 libclang-rt-18-dev clang-19 libclang-rt-19-dev \
       libgtk-4-dev libgtk4-layer-shell-dev libgtk4-layer-shell0 pkg-config \
       python3-dbus-next dbus \
       git curl wget ca-certificates rsync zstd file sudo kmod procps; \
     rm -rf /var/lib/apt/lists/*; \
     git config --system --add safe.directory '*'
+
+# Pinned 7za.exe for the CI-only pre-run gate check (testing/ci/check_prerun_gate_strict.py): the
+# official 7-Zip 26.06 extra archive and its x64/7za.exe member, both checked against the pins in
+# compat/apps/corpus.toml (id 7zip-7za-x64-26.06). Fetched only at image build time, like rustup.
+RUN set -eux; mkdir -p /opt/wcos-ci/apps; cd /tmp; \
+    curl --proto '=https' --tlsv1.2 -fsSL -o 7z2606-extra.7z https://github.com/ip7z/7zip/releases/download/26.06/7z2606-extra.7z; \
+    echo "396c180f12d2247c24b0b1fcd482c6fc2a2700f61211ffede1061dd971f5e104  7z2606-extra.7z" | sha256sum -c -; \
+    7zz e -y -o/opt/wcos-ci/apps 7z2606-extra.7z x64/7za.exe; \
+    echo "dd3757f31c97e33776f2590317d4fb12f2da075db3dbb1e3f94d0f2a01d84ffa  /opt/wcos-ci/apps/7za.exe" | sha256sum -c -; \
+    chmod 0644 /opt/wcos-ci/apps/7za.exe; rm -f 7z2606-extra.7z
 
 # Pinned Rust toolchain + cargo-deny (ci.yml rust job), installed with the official rustup-init.
 RUN set -eux; \

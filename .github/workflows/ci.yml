@@ -35,6 +35,14 @@ jobs:
         run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work -e WCOS_REQUIRE_DBUS wcos-ci:local testing/ci/container/run-job.sh build-test
       - name: Phase 7 exit criteria dry-run (schema + strict SPDX)
         run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work wcos-ci:local python3 testing/phase7/check_phase7_exits.py --dry-run --strict-spdx
+      # CI-only: Security's pre-run gate contracts must really run (no skip, no degraded scanner).
+      # The image carries python3-yara and the pinned 7za.exe (corpus id 7zip-7za-x64-26.06, member
+      # SHA-256 dd3757f31c97e33776f2590317d4fb12f2da075db3dbb1e3f94d0f2a01d84ffa, fetched and checked when
+      # the image is built); this step copies it into the git-ignored apps dir.
+      - name: stage pinned 7za.exe from the image for the pre-run gate contracts
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work wcos-ci:local sh -c 'mkdir -p kernel/boot/work/apps && cp /opt/wcos-ci/apps/7za.exe kernel/boot/work/apps/7za.exe && echo "dd3757f31c97e33776f2590317d4fb12f2da075db3dbb1e3f94d0f2a01d84ffa  kernel/boot/work/apps/7za.exe" | sha256sum -c -'
+      - name: pre-run gate contracts run for real (fails on any skip or degraded scanner)
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work wcos-ci:local python3 testing/ci/check_prerun_gate_strict.py
       - name: return the workspace to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" .
