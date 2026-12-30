@@ -438,6 +438,9 @@ WINE_PKGS="wine,wine64,wine32:i386,fonts-dejavu-core,sudo,python3-yara"
 # Wine is pinned to one exact Debian version (GPL review: the source offer must match what ships).
 # apt takes name=version; a version the archive no longer has stops mmdebstrap. After install,
 # wine/wine_pin_check.py also requires Wine's Wayland driver (winewayland.drv) in the rootfs.
+# Expected fix when Debian moves past this version and mmdebstrap stops: decide between bumping
+# WINE_VERSION (with a new GPL source offer) or fetching this exact version from snapshot.debian.org.
+# Never drop the pin to get the build going.
 WINE_VERSION="10.0~repack-6"
 WINE_PINS="wine=$WINE_VERSION,wine64=$WINE_VERSION,wine32:i386=$WINE_VERSION,libwine=$WINE_VERSION,libwine:i386=$WINE_VERSION"
 [ "$WCOS_WINE" != 1 ] || PKGS="$PKGS,$WINE_PINS"

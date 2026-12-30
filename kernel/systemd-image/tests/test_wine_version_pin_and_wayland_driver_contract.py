@@ -89,6 +89,8 @@ class WineVersionPinAndWaylandDriver(unittest.TestCase):
         block = src[src.index("python3-yara not importable in the rootfs"):]
         self.assertLess(block.index(call), block.index("\nfi\n"))
         self.assertLess(src.index('WINE_VERSION="'), src.index("WINE_PINS="))
+        self.assertIn("snapshot.debian.org", src)
+        self.assertIn("Never drop the pin", src)
 
     def test_checker_shape(self) -> None:
         self.assertEqual(stat.S_IMODE(CHECK.stat().st_mode), 0o755)
