@@ -56,6 +56,7 @@ ALLOWED_SOCKET_OR_HTTP_MODULES = frozenset(
         ("security/scanner-proto/engine_worker.py", "socket"),
         ("security/scanner-proto/guest_update_check/guest_update_privacy.py", "socket"),
         ("security/scanner-proto/ipc.py", "socket"),
+        ("security/scanner-proto/pe_scan_service.py", "socket"),
         ("security/scanner-proto/privacy_indicators.py", "socket"),
         ("security/scanner-proto/wcos_broker.py", "socket"),
         ("security/scanner-proto/wcos_dbus.py", "socket"),

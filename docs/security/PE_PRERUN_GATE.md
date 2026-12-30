@@ -49,7 +49,7 @@ reason winning (`malicious`, then `unscannable`, then the rest) and the DLL name
 - `ambiguous_dll_name` (two files differing only in case), `bad_import_table` (an import RVA
   outside the file, a runaway table) and `bad_import_name` (a path, a drive or a leading dot in
   a DLL name) block with exit `2`; `too_many_dlls` blocks past 128 DLLs.
-- DLLs loaded at run time by name (`LoadLibrary`) are not covered; that needs the loader.
+- DLLs loaded at run time by name (`LoadLibrary`) go through the scan service (Runtime loads).
 
 ## Call
 
@@ -91,6 +91,51 @@ Fail-closed codes (all exit `2`, decision `block`): `not_pe`, `too_large`, `syml
 and with `--with-imports` also `ambiguous_dll_name`, `bad_import_table`, `bad_import_name`,
 `too_many_dlls`.
 
+## Runtime loads
+
+For `LoadLibrary` and any other DLL mapped after start, use the local scan service instead of a
+gate process per load. It runs the same gate logic (`check_bytes`: SHA-256 + YARA + overlays; no
+import following, since each runtime load is checked on its own) and answers with the same JSON
+verdict plus a boolean `cache_hit`.
+
+Start it once per session (same uid as the loader), with the same rule or definition options:
+
+```bash
+python3 security/scanner-proto/pe_scan_service.py serve --runtime-dir "$XDG_RUNTIME_DIR/wcos-pe-scan" \
+    [--rules R]... [--hashes H] [--definitions STORE --keys KEYS]
+```
+
+- It listens only on `pe-scan.sock` (AF_UNIX stream, mode `0600`) in a runtime dir that must be
+  a real directory, mode `0700`, owned by its uid; anything else, or a live service already on
+  that socket, makes it exit `2`. It opens no network socket and talks only to peers with its
+  own uid (`SO_PEERCRED`). It prints one ready line: `{"ready": true, ...}`. Restart it after a
+  definitions update (the cache is per process).
+- The file travels as an open descriptor (`SCM_RIGHTS`, framed by `ipc.py`: 4-byte big-endian
+  length plus JSON `{"proto": 1, "op": "check"}`), so nothing can swap the path between the check
+  and the load. The service reads the bytes through that descriptor; a file that changes while
+  it is read is `file_changed`.
+- Cache: keyed by device and inode, valid only while size, mtime, ctime and SHA-256 all match;
+  any change drops the entry and rescans. Transient scanner failures are never cached.
+
+Client call for the loader (Python; the C side speaks the same frame):
+
+```python
+import pe_scan_client                      # security/scanner-proto/pe_scan_client.py
+fd = os.open(dll_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+verdict = pe_scan_client.check_fd(fd, socket_path, timeout=30)
+# load only if verdict["decision"] == "allow" and verdict["reason"] == "clean",
+# then read the image from the SAME fd and refuse if its SHA-256 != verdict["sha256"]
+```
+
+or from a shell: `pe_scan_client.py --socket "$XDG_RUNTIME_DIR/wcos-pe-scan/pe-scan.sock" <dll>`
+(exit codes as for the gate). The client never raises and fails closed: no socket or nobody
+listening gives `service_unavailable`, no answer within the timeout gives `service_timeout`, a
+peer with another uid (not root) gives `service_untrusted`, and any reply that is not a
+well-formed verdict (bad frame, not JSON, wrong schema, an `allow` that is not `clean` or has no
+SHA-256 or has detections, a float or boolean where an integer belongs) gives `bad_reply`. All of
+these are `block` with exit `2`. The service itself can also answer `bad_request` and
+`file_changed`.
+
 ## Rules for the loader
 
 1. Run the gate before mapping anything. Run the program **only** when the exit code is `0`
@@ -108,8 +153,8 @@ and with `--with-imports` also `ambiguous_dll_name`, `bad_import_table`, `bad_im
 
 ## What it does not cover
 
-- DLLs the program loads at run time by name (`LoadLibrary`) or from other directories are not
-  scanned by this gate.
+- DLLs loaded at run time are covered only once the loader calls the scan service (Runtime
+  loads); until Compat wires that in, they are not scanned.
 - Behaviour after start is the job of the process monitor, not this gate.
 
 ## Tests
@@ -128,3 +173,9 @@ after-certificate overlays are `unscannable`.
 parsing; a clean exe with clean sibling DLLs (followed transitively) is allowed; an EICAR
 sibling DLL, a delay-load DLL with an encrypted overlay, a symlinked DLL, a non-PE `.dll`, a
 case-ambiguous name, a malformed import table and a sibling file shadowing a system DLL all block.
+`security/scanner-proto/tests/test_pe_scan_service_contract.py`: the service is AF_UNIX only in
+a `0700` dir; a clean DLL is allowed and the second ask is a cache hit; an EICAR DLL is blocked; a
+file rewritten in place with its mtime restored, or replaced by rename, is rescanned, while an fd
+opened earlier keeps its own verdict; pipes, non-PE files and symlinks block; a missing or dead
+service, a silent service and thirteen kinds of malformed reply all block; unsafe runtime dirs
+and a second service on a live socket are refused.

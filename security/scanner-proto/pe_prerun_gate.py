@@ -434,19 +434,27 @@ def _check_one_inner(p: str, *, rules: list[str] | None, hashes: str | None, def
         return _verdict("block", str(exc)), None
     except OSError as exc:
         return _verdict("block", "symlink" if exc.errno == errno.ELOOP else "unreadable", detail=str(exc)), None
+    return check_bytes(data, rules=rules, hashes=hashes, definitions=definitions, keys=keys), data
+
+
+def check_bytes(data: bytes, *, rules: list[str] | None = None, hashes: str | None = None,
+                definitions: str | None = None, keys: str | None = None) -> dict[str, Any]:
+    """Gate verdict for an in-memory snapshot (no imports). Used by the CLI and the scan service."""
+    if len(data) > MAX_PE_BYTES:
+        return _verdict("block", "too_large")
     digest = hashlib.sha256(data).hexdigest()
     base = {"sha256": digest, "size": len(data)}
     if not _is_pe(data):
-        return _verdict("block", "not_pe", **base), data
+        return _verdict("block", "not_pe", **base)
     try:
         overlay = _overlay(data)
     except ValueError as exc:
         reason = str(exc)
         if reason == "not_pe":
-            return _verdict("block", "not_pe", detail="section table does not fit the file", **base), data
-        return _verdict("block", "unscannable", detail="overlay: data after certificate table", **base), data
+            return _verdict("block", "not_pe", detail="section table does not fit the file", **base)
+        return _verdict("block", "unscannable", detail="overlay: data after certificate table", **base)
     if not SCANNER.is_file():
-        return _verdict("block", "scanner_missing", **base), data
+        return _verdict("block", "scanner_missing", **base)
 
     work = tempfile.mkdtemp(prefix="wcos-pe-gate-")
     try:
@@ -468,16 +476,16 @@ def _check_one_inner(p: str, *, rules: list[str] | None, hashes: str | None, def
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=SCAN_TIMEOUT_S,
                                   check=False, cwd=work)
         except subprocess.TimeoutExpired:
-            return _verdict("block", "scanner_timeout", **base), data
+            return _verdict("block", "scanner_timeout", **base)
         doc = _interpret(proc, snap, base)
         if doc["decision"] != "allow" or not overlay:
-            return doc, data
+            return doc
         reason, members, detail = _scan_overlay(overlay, work, scan_args)
         keep = {k: doc[k] for k in ("machine", "engines")}
         if reason == "clean":
-            return _verdict("allow", "clean", overlay_members_scanned=members, **base, **keep), data
+            return _verdict("allow", "clean", overlay_members_scanned=members, **base, **keep)
         dets = [OVERLAY_DETECTION] if reason == "malicious" else None
-        return _verdict("block", reason, detections=dets, detail=detail, **base, **keep), data
+        return _verdict("block", reason, detections=dets, detail=detail, **base, **keep)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
