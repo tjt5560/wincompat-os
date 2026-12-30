@@ -41,6 +41,7 @@ VERIFIERS = (
     "guest_pack_status/verify_pack_status.py",
     "guest_precompiled_rules/verify_precompiled_rules.py",
 )
+COLLECTOR_VERIFIER = "guest_firewall_collector/verify_firewall_collector.py"
 NETWORK_TOP_MODULES = frozenset(
     {"urllib", "http", "requests", "socket", "ftplib", "smtplib", "ssl", "aiohttp", "httpx"}
 )
@@ -83,6 +84,18 @@ def tree_modes(root: Path) -> dict[str, tuple[str, int]]:
     return out
 
 
+def socket_import_only_in_reader_child(tree: ast.Module) -> bool:
+    readers = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "reader_child"]
+    if len(readers) != 1:
+        return False
+    inside = {id(n) for n in ast.walk(readers[0])}
+    imports = [n for n in ast.walk(tree) if isinstance(n, ast.Import)
+               and any(a.name.split(".")[0] == "socket" for a in n.names)]
+    imports += [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+                and n.module and n.module.split(".")[0] == "socket"]
+    return bool(imports) and all(id(n) in inside for n in imports)
+
+
 class GuestVerifierBundlesStrictParityTest(unittest.TestCase):
     def test_spdx_executable_and_main_umask_first(self) -> None:
         for rel in VERIFIERS:
@@ -104,7 +117,15 @@ class GuestVerifierBundlesStrictParityTest(unittest.TestCase):
                         found.update(alias.name.split(".")[0] for alias in node.names)
                     elif isinstance(node, ast.ImportFrom) and node.module:
                         found.add(node.module.split(".")[0])
-                self.assertEqual(found & NETWORK_TOP_MODULES, set(), f"{rel}: network import")
+                net = found & NETWORK_TOP_MODULES
+                if rel == COLLECTOR_VERIFIER:
+                    # Its isolated reader_child imports socket only to prove that non-AF_UNIX
+                    # families are refused; testing/ci hygiene pins that import inside reader_child.
+                    self.assertEqual(net, {"socket"}, f"{rel}: unexpected network imports")
+                    self.assertTrue(socket_import_only_in_reader_child(ast.parse(
+                        (PROTO / rel).read_text(encoding="utf-8"))), f"{rel}: socket import outside reader_child")
+                else:
+                    self.assertEqual(net, set(), f"{rel}: network import")
 
     def test_help_exits_zero_and_unknown_option_is_rejected(self) -> None:
         for rel in VERIFIERS:
