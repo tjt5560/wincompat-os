@@ -442,6 +442,13 @@ WINE_VERSION="10.0~repack-6"
 WINE_PINS="wine=$WINE_VERSION,wine64=$WINE_VERSION,wine32:i386=$WINE_VERSION,libwine=$WINE_VERSION,libwine:i386=$WINE_VERSION"
 [ "$WCOS_WINE" != 1 ] || PKGS="$PKGS,$WINE_PINS"
 [ "$WCOS_DESKTOP" != 1 ] || PKGS="$PKGS,$("$HERE/desktop/install-desktop.sh" --packages)"
+# Desktop variant: the graphics stack a Wine Wayland app needs, named explicitly instead of relying on
+# dependencies: EGL (libglvnd + Mesa vendor), Mesa gallium/llvmpipe and DRI drivers, GBM and GLES for
+# amd64, the same EGL/GL/GBM for i386 (Wine's 32-bit winewayland.so dlopens libEGL.so.1), Xwayland for
+# labwc's X11 fallback, and grim/wtype for screenshot and typed-input checks in the guest.
+# desktop/desktop_gfx_check.py stops the build if any of their files is missing from the staged rootfs.
+DESKTOP_GFX_PKGS="libegl1,libegl-mesa0,libgbm1,libgles2,libgl1,libgl1-mesa-dri,mesa-libgallium,libwayland-egl1,xwayland,grim,wtype,libegl1:i386,libegl-mesa0:i386,libgbm1:i386,libgl1:i386,libgl1-mesa-dri:i386,libwayland-egl1:i386"
+[ "$WCOS_DESKTOP" != 1 ] || PKGS="$PKGS,$DESKTOP_GFX_PKGS"
 WD="$HERE/wine"; L="$ROOT/compat/launcher"; APP7="$ROOT/kernel/boot/work/apps/7zr.exe"
 WINE_TPL="$ROOT/kernel/boot/build-wine-prefix-template.sh"
 if [ "$WCOS_WINE" = 1 ]; then
@@ -954,6 +961,7 @@ if [ -n "$GPU_SYSEXT" ]; then
   sudo chroot "$DIR" systemctl enable systemd-sysext.service
 fi
 [ "$WCOS_DESKTOP" != 1 ] || "$HERE/desktop/install-desktop.sh" "$DIR"
+[ "$WCOS_DESKTOP" != 1 ] || sudo python3 -B -I "$HERE/desktop/desktop_gfx_check.py" "$DIR" || { echo "WCOS_DESKTOP=1: graphics stack check failed"; exit 1; }
 if [ "$WCOS_DATA" = 1 ]; then
   # DN-0006: app-data partition mount/grow/umount/problem units + PrivateTmp=disconnected drop-ins
   sudo install -o root -g root -m 0755 "$S/wcos-data-mount" "$S/wcos-data-umount" "$S/wcos-data-problem" "$DIR/usr/libexec/wcos/"

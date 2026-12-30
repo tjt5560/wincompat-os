@@ -37,6 +37,19 @@ Not added: Xvfb/x11 tools (console 7zr only; a GUI app needs a display decision)
 Debian's `/usr/share/binfmts/wine*` files are inert without binfmt-support.
 `/usr/bin/wine` -> `/etc/alternatives/wine` -> `/usr/bin/wine-stable` (script that execs `/usr/lib/wine/wine`).
 
+### Desktop variant graphics stack (`WCOS_DESKTOP=1`)
+
+`DESKTOP_GFX_PKGS` names the pieces a Wine Wayland app needs instead of relying on dependencies:
+`libegl1`, `libegl-mesa0`, `libgbm1`, `libgles2`, `libgl1`, `libgl1-mesa-dri`, `mesa-libgallium` (llvmpipe
+software rendering under QEMU TCG), `libwayland-egl1`, `xwayland`, `grim` and `wtype`, plus `libegl1`,
+`libegl-mesa0`, `libgbm1`, `libgl1`, `libgl1-mesa-dri` and `libwayland-egl1` for `i386`, because Wine's 32-bit
+`winewayland.so` also loads `libEGL.so.1`. `labwc` comes from `desktop/install-desktop.sh --packages`.
+After the desktop install, `desktop/desktop_gfx_check.py` stops the build unless the staged rootfs has the
+Mesa EGL vendor file, EGL/GL/GBM/Wayland-EGL and the gallium library for both architectures, the
+`swrast`, `kms_swrast` and `virtio_gpu` DRI drivers, `dri_gbm.so`, and `labwc`, `Xwayland`, `grim` and `wtype`.
+The 2026-12-29 testing-only desktop image (`ece0c1fd…`) already had every `amd64` piece; it lacked the
+`i386` EGL/GL/GBM/gallium files, `grim` and `wtype`.
+
 ## 2. Launcher install (docs/compat/LAUNCHER.md section 6 + wcos-scan-step), copied unchanged
 
 | Path | Mode | Source |
