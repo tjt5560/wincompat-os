@@ -1,0 +1,76 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# Pre-run PE scan gate (interface for `wcos-peload --run`)
+
+Status: gate and host contract shipped in `security/scanner-proto/`. **Not wired into the loader
+yet**; that is Compat's step, using the interface below. Offline only: no network, no telemetry.
+
+## What it does
+
+`security/scanner-proto/pe_prerun_gate.py` decides whether one Windows executable may run.
+It opens the file without following symlinks, reads it (max 256 MiB) into a private `0700`
+snapshot, checks the `MZ`/`PE\0\0` headers, then scans that exact snapshot with the offline
+scanner (`wcos_scan.py`: SHA-256 block list plus YARA). It never modifies, moves or quarantines
+the input, and it deletes the snapshot before returning.
+
+## Call
+
+```bash
+python3 security/scanner-proto/pe_prerun_gate.py check [--rules R]... [--hashes H] \
+    [--definitions STORE --keys KEYS] /path/to/app.exe
+```
+
+Run it as a separate process (do not link it in). Use the same `--definitions`/`--keys` as the
+installed scanner so the gate and on-demand scans agree.
+
+## Result
+
+One line of JSON on stdout, integers only (safe for the shell's strict reader):
+
+| Field | Meaning |
+|---|---|
+| `schema` | `wcos-pe-prerun-gate-v1` |
+| `decision` | `allow` or `block` |
+| `reason` | `clean`, `malicious`, `unscannable`, or a fail-closed code (below) |
+| `sha256` | SHA-256 of the bytes that were scanned (null only when the file could not be read) |
+| `size` | byte count of the scanned bytes |
+| `machine` | PE machine (`x86-64`, `i386`, `arm64`) or null |
+| `detections` | sorted rule / block-list names (empty unless `malicious`) |
+| `engines` | engines that ran, must include `sha256` and `yara` for an `allow` |
+| `network_io`, `telemetry_enabled` | always `false` |
+| `detail` | optional short, path-scrubbed hint for logs; never show it as the main message |
+
+Exit codes: `0` allow; `1` malicious; `3` unscannable; `2` every other block.
+
+Fail-closed codes (all exit `2`, decision `block`): `not_pe`, `too_large`, `symlink`,
+`not_regular_file`, `unreadable`, `unsafe_path`, `scanner_missing`, `scanner_timeout`,
+`scanner_error`, `scanner_mismatch`, `scanner_degraded` (YARA unavailable or an engine missing).
+
+## Rules for the loader
+
+1. Run the gate before mapping anything. Run the program **only** when the exit code is `0`
+   **and** `decision == "allow"` **and** `reason == "clean"`. Anything else, including a gate
+   crash, a non-JSON line or a timeout on your side, means do not run.
+2. After the gate allows, hash the exact bytes you map (or read the file once, hash, then map
+   from that buffer) and refuse to run if the hash differs from `sha256`. This closes the window
+   where the file is swapped between scan and run.
+3. Exit with a distinct code when blocked (suggested `126`) and print one plain line such as
+   `wcos-peload: blocked by security scan (malicious)`. Do not print matched content.
+4. Never offer a bypass flag in release builds. A developer-only override must be off by
+   default and must be visible in the run's output.
+5. Do not cache an `allow` across runs unless the cache key is the SHA-256 and the definitions
+   version; re-scan after a definitions update.
+
+## What it does not cover
+
+- Self-extracting archives: an archive appended to a PE without a recognised header at the
+  overlay start may not be inspected. Treat SFX installers through the archive scan hook.
+- DLLs the program loads later are not scanned by this gate.
+- Behaviour after start is the job of the process monitor, not this gate.
+
+## Tests
+
+`security/scanner-proto/tests/test_pe_prerun_gate_contract.py`: pinned `7za.exe` is allowed;
+a PE32+ built at test time with EICAR in its code section is blocked; a clean synthetic PE is
+allowed but blocked once its hash is on the block list; a PE with an unreadable overlay is
+`unscannable`; non-PE, symlink, directory, missing and oversized inputs, and every scanner
+problem fail closed; the verdict is integer-only and the gate imports no network modules.
