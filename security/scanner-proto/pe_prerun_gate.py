@@ -9,8 +9,12 @@ appended after the last section (the overlay, as in self-extracting installers) 
 7z archive (optionally behind a 7z SFX config block); it is listed and every member is extracted
 and scanned by the archive scan hook (``archive_scan_hook.py``) under that hook's size, entry and
 ratio limits. Any other overlay is blocked as unscannable. Zero padding and an Authenticode
-certificate table at the end of the file are not overlay data. It prints one small JSON verdict
-with integers only and exits:
+certificate table at the end of the file are not overlay data. With ``--with-imports`` the
+DLLs named in the import and delay-import tables that sit next to the exe (or next to a DLL
+already found) get the same full gate; a block on any of them blocks the whole verdict. Names on
+the system list (provided by the loader or Wine) are skipped unless a file with that name sits
+next to the exe, in which case it is scanned too. It prints one small JSON verdict with integers
+only and exits:
 
   0  allow   - clean, both engines ran, nothing left uninspected
   1  block   - malicious (any detection)
@@ -32,6 +36,7 @@ import json
 import os
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -49,6 +54,22 @@ SFX_CONFIG_BEGIN = b";!@Install@!UTF-8!"
 SFX_CONFIG_END = b";!@InstallEnd@!"
 MAX_SFX_CONFIG_BYTES = 64 * 1024
 OVERLAY_DETECTION = "WCOS_PE_Overlay_Member_Blocked"
+MAX_DLLS = 128
+MAX_IMPORT_DESCRIPTORS = 1024
+MAX_DLL_NAME = 255
+SEVERITY = ("malicious", "unscannable")  # most severe first; anything else exits 2
+SYSTEM_DLL_PREFIXES = ("api-ms-win-", "ext-ms-win-")
+SYSTEM_DLLS = frozenset("""
+advapi32.dll bcrypt.dll cabinet.dll cfgmgr32.dll comctl32.dll comdlg32.dll crypt32.dll d2d1.dll
+d3d11.dll d3d12.dll d3d9.dll d3dcompiler_47.dll dbghelp.dll dnsapi.dll dsound.dll dwmapi.dll
+dwrite.dll dxgi.dll gdi32.dll gdiplus.dll hid.dll imagehlp.dll imm32.dll iphlpapi.dll kernel32.dll
+kernelbase.dll mpr.dll msacm32.dll mscoree.dll msimg32.dll msvcp140.dll msvcrt.dll mswsock.dll
+ncrypt.dll netapi32.dll ntdll.dll odbc32.dll ole32.dll oleacc.dll oleaut32.dll opengl32.dll
+powrprof.dll psapi.dll rpcrt4.dll secur32.dll setupapi.dll shcore.dll shell32.dll shlwapi.dll
+ucrtbase.dll urlmon.dll user32.dll userenv.dll usp10.dll uxtheme.dll vcruntime140.dll
+vcruntime140_1.dll version.dll winhttp.dll wininet.dll winmm.dll winspool.drv wintrust.dll
+wldap32.dll ws2_32.dll wsock32.dll wtsapi32.dll xinput1_4.dll
+""".split())
 REQUIRED_ENGINES = ("sha256", "yara")
 EXIT = {"allow": 0, "malicious": 1, "error": 2, "unscannable": 3}
 
@@ -68,7 +89,8 @@ def _scrub(text: object) -> str:
 def _verdict(decision: str, reason: str, *, sha256: str | None = None, size: int | None = None,
              machine: str | None = None, detections: list[str] | None = None,
              engines: list[str] | None = None, detail: str | None = None,
-             overlay_members_scanned: int = 0) -> dict[str, Any]:
+             overlay_members_scanned: int = 0, dlls_scanned: int = 0,
+             dlls_blocked: int = 0, dlls_not_found: int = 0) -> dict[str, Any]:
     doc: dict[str, Any] = {
         "schema": SCHEMA,
         "decision": decision,          # "allow" | "block"
@@ -79,6 +101,9 @@ def _verdict(decision: str, reason: str, *, sha256: str | None = None, size: int
         "detections": sorted(set(detections or [])),
         "engines": engines or [],
         "overlay_members_scanned": int(overlay_members_scanned),
+        "dlls_scanned": int(dlls_scanned),
+        "dlls_blocked": int(dlls_blocked),
+        "dlls_not_found": int(dlls_not_found),
         "network_io": False,
         "telemetry_enabled": False,
     }
@@ -92,6 +117,104 @@ def _is_pe(data: bytes) -> bool:
         return False
     off = int.from_bytes(data[0x3C:0x40], "little")
     return 0x40 <= off <= len(data) - 24 and data[off:off + 4] == b"PE\0\0"
+
+
+def _sections(data: bytes) -> tuple[int, int, list[tuple[int, int, int, int]], int, int]:
+    """-> (opt offset, optional-header magic, [(va, vsize, raw ptr, raw size)], rva-and-sizes count, image base)."""
+    e = int.from_bytes(data[0x3C:0x40], "little")
+    nsec = int.from_bytes(data[e + 6:e + 8], "little")
+    opt = e + 24
+    table = opt + int.from_bytes(data[e + 20:e + 22], "little")
+    if not 1 <= nsec <= 96 or table + 40 * nsec > len(data):
+        raise ValueError("not_pe")
+    magic = int.from_bytes(data[opt:opt + 2], "little")
+    if magic not in (0x10B, 0x20B):
+        raise ValueError("not_pe")
+    secs = []
+    for i in range(nsec):
+        sec = table + 40 * i
+        vsize, va, raw_size, raw_ptr = struct.unpack_from("<IIII", data, sec + 8)
+        secs.append((va, vsize, raw_ptr, raw_size))
+    nrva_off = opt + (108 if magic == 0x20B else 92)
+    nrva = int.from_bytes(data[nrva_off:nrva_off + 4], "little")
+    base = (int.from_bytes(data[opt + 24:opt + 32], "little") if magic == 0x20B
+            else int.from_bytes(data[opt + 28:opt + 32], "little"))
+    return opt, magic, secs, min(nrva, 16), base
+
+
+def _rva_to_off(rva: int, secs: list[tuple[int, int, int, int]], size: int) -> int:
+    for va, vsize, raw_ptr, raw_size in secs:
+        span = max(vsize, raw_size)
+        if va <= rva < va + span and rva - va < raw_size:
+            off = raw_ptr + rva - va
+            if off < size:
+                return off
+    raise ValueError("bad_import_table")
+
+
+def _cstr(data: bytes, off: int) -> str:
+    end = data.find(b"\0", off, off + MAX_DLL_NAME + 1)
+    if end < 0:
+        raise ValueError("bad_import_table")
+    raw = data[off:end]
+    if not raw or any(c < 0x21 or c > 0x7E for c in raw):
+        raise ValueError("bad_import_name")
+    name = raw.decode("ascii")
+    if "/" in name or "\\" in name or ":" in name or name.startswith("."):
+        raise ValueError("bad_import_name")
+    return name
+
+
+def imported_dlls(data: bytes) -> list[str]:
+    """Lower-cased DLL names from the import (dir 1) and delay-import (dir 13) tables, in order.
+
+    Raises ValueError("bad_import_table" | "bad_import_name" | "not_pe") on malformed input.
+    """
+    opt, magic, secs, nrva, base = _sections(data)
+    dd = opt + (112 if magic == 0x20B else 96)
+    names: list[str] = []
+
+    def directory(index: int) -> tuple[int, int]:
+        if index >= nrva or dd + 8 * index + 8 > len(data):
+            return 0, 0
+        return struct.unpack_from("<II", data, dd + 8 * index)
+
+    rva, size = directory(1)
+    if rva and size:
+        off = _rva_to_off(rva, secs, len(data))
+        for i in range(MAX_IMPORT_DESCRIPTORS + 1):
+            if i == MAX_IMPORT_DESCRIPTORS or off + 20 * i + 20 > len(data):
+                raise ValueError("bad_import_table")
+            desc = data[off + 20 * i:off + 20 * i + 20]
+            if not desc.strip(b"\0"):
+                break
+            names.append(_cstr(data, _rva_to_off(int.from_bytes(desc[12:16], "little"), secs, len(data))))
+    rva, size = directory(13)
+    if rva and size:
+        off = _rva_to_off(rva, secs, len(data))
+        for i in range(MAX_IMPORT_DESCRIPTORS + 1):
+            if i == MAX_IMPORT_DESCRIPTORS or off + 32 * i + 32 > len(data):
+                raise ValueError("bad_import_table")
+            desc = data[off + 32 * i:off + 32 * i + 32]
+            if not desc.strip(b"\0"):
+                break
+            attrs, name_ref = struct.unpack_from("<II", desc, 0)
+            if not attrs & 1:  # old-style delay descriptor holds a VA, not an RVA
+                name_ref -= base
+                if name_ref < 0:
+                    raise ValueError("bad_import_table")
+            names.append(_cstr(data, _rva_to_off(name_ref, secs, len(data))))
+    out: list[str] = []
+    for n in names:
+        n = n.lower()
+        if n not in out:
+            out.append(n)
+    return out
+
+
+def is_system_dll(name: str) -> bool:
+    n = name.lower()
+    return n in SYSTEM_DLLS or n.startswith(SYSTEM_DLL_PREFIXES)
 
 
 def _overlay(data: bytes) -> bytes:
@@ -221,30 +344,109 @@ def _read_snapshot(path: str) -> bytes:
 
 def check_pe(path: str | os.PathLike[str], *, rules: list[str] | None = None,
              hashes: str | None = None, definitions: str | None = None,
-             keys: str | None = None) -> dict[str, Any]:
+             keys: str | None = None, with_imports: bool = False) -> dict[str, Any]:
     """Return the gate verdict for ``path``. Never raises for file or scanner problems."""
-    p = os.fspath(path)
+    opts = {"rules": rules, "hashes": hashes, "definitions": definitions, "keys": keys}
+    doc, data = _check_one(os.fspath(path), **opts)
+    if not with_imports or doc["decision"] != "allow" or data is None:
+        return doc
+    return _check_imports(os.fspath(path), data, doc, opts)
+
+
+def _sibling(directory: str, name: str) -> tuple[str | None, str | None]:
+    """-> (path, None) for the one entry in ``directory`` matching ``name`` case-insensitively,
+    (None, None) when there is none, (None, reason) when the match is ambiguous or unlistable."""
+    try:
+        hits = [e for e in os.listdir(directory) if e.lower() == name]
+    except OSError:
+        return None, "unreadable"
+    if len(hits) > 1:
+        return None, "ambiguous_dll_name"
+    return (os.path.join(directory, hits[0]), None) if hits else (None, None)
+
+
+def _check_imports(exe: str, data: bytes, doc: dict[str, Any], opts: dict[str, Any]) -> dict[str, Any]:
+    directory = os.path.dirname(os.path.abspath(exe))
+    base = {k: doc[k] for k in ("sha256", "size", "machine", "engines")}
+    base["overlay_members_scanned"] = doc["overlay_members_scanned"]
+    pending: list[tuple[str, bytes]] = [("", data)]
+    seen: set[str] = set()
+    scanned = blocked = not_found = 0
+    worst: tuple[int, str, str | None] | None = None
+    detections: list[str] = []
+    while pending:
+        who, image = pending.pop(0)
+        try:
+            names = imported_dlls(image)
+        except ValueError as exc:
+            reason = str(exc) if str(exc) in ("bad_import_table", "bad_import_name") else "not_pe"
+            blocked += 1 if who else 0
+            cand = (len(SEVERITY), reason, f"imports of {who or 'exe'}")
+            worst = cand if worst is None or cand[0] < worst[0] else worst
+            continue
+        for name in names:
+            if name in seen:
+                continue
+            seen.add(name)
+            path, problem = _sibling(directory, name)
+            if problem:
+                blocked += 1
+                cand = (len(SEVERITY), problem, f"dll {name}")
+                worst = cand if worst is None or cand[0] < worst[0] else worst
+                continue
+            if path is None:
+                if not is_system_dll(name):
+                    not_found += 1
+                continue
+            if scanned + blocked >= MAX_DLLS:
+                return _verdict("block", "too_many_dlls", dlls_scanned=scanned, dlls_blocked=blocked,
+                                dlls_not_found=not_found, **base)
+            sub, sub_data = _check_one(path, **opts)
+            scanned += 1
+            if sub["decision"] != "allow":
+                blocked += 1
+                detections += sub["detections"]
+                rank = SEVERITY.index(sub["reason"]) if sub["reason"] in SEVERITY else len(SEVERITY)
+                cand = (rank, sub["reason"], f"dll {name}: {sub['reason']}")
+                worst = cand if worst is None or cand[0] < worst[0] else worst
+            elif sub_data is not None:
+                pending.append((name, sub_data))
+    counts = {"dlls_scanned": scanned, "dlls_blocked": blocked, "dlls_not_found": not_found}
+    if worst is None:
+        return _verdict("allow", "clean", **counts, **base)
+    return _verdict("block", worst[1], detections=detections, detail=worst[2], **counts, **base)
+
+
+def _check_one(p: str, *, rules: list[str] | None, hashes: str | None, definitions: str | None,
+               keys: str | None) -> tuple[dict[str, Any], bytes | None]:
+    """(verdict, snapshot bytes when the verdict is allow) for one file, without imports."""
+    doc, data = _check_one_inner(p, rules=rules, hashes=hashes, definitions=definitions, keys=keys)
+    return doc, (data if doc["decision"] == "allow" else None)
+
+
+def _check_one_inner(p: str, *, rules: list[str] | None, hashes: str | None, definitions: str | None,
+                     keys: str | None) -> tuple[dict[str, Any], bytes | None]:
     if not p or "\0" in p:
-        return _verdict("block", "unsafe_path")
+        return _verdict("block", "unsafe_path"), None
     try:
         data = _read_snapshot(p)
     except ValueError as exc:
-        return _verdict("block", str(exc))
+        return _verdict("block", str(exc)), None
     except OSError as exc:
-        return _verdict("block", "symlink" if exc.errno == errno.ELOOP else "unreadable", detail=str(exc))
+        return _verdict("block", "symlink" if exc.errno == errno.ELOOP else "unreadable", detail=str(exc)), None
     digest = hashlib.sha256(data).hexdigest()
     base = {"sha256": digest, "size": len(data)}
     if not _is_pe(data):
-        return _verdict("block", "not_pe", **base)
+        return _verdict("block", "not_pe", **base), data
     try:
         overlay = _overlay(data)
     except ValueError as exc:
         reason = str(exc)
         if reason == "not_pe":
-            return _verdict("block", "not_pe", detail="section table does not fit the file", **base)
-        return _verdict("block", "unscannable", detail="overlay: data after certificate table", **base)
+            return _verdict("block", "not_pe", detail="section table does not fit the file", **base), data
+        return _verdict("block", "unscannable", detail="overlay: data after certificate table", **base), data
     if not SCANNER.is_file():
-        return _verdict("block", "scanner_missing", **base)
+        return _verdict("block", "scanner_missing", **base), data
 
     work = tempfile.mkdtemp(prefix="wcos-pe-gate-")
     try:
@@ -266,16 +468,16 @@ def check_pe(path: str | os.PathLike[str], *, rules: list[str] | None = None,
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=SCAN_TIMEOUT_S,
                                   check=False, cwd=work)
         except subprocess.TimeoutExpired:
-            return _verdict("block", "scanner_timeout", **base)
+            return _verdict("block", "scanner_timeout", **base), data
         doc = _interpret(proc, snap, base)
         if doc["decision"] != "allow" or not overlay:
-            return doc
+            return doc, data
         reason, members, detail = _scan_overlay(overlay, work, scan_args)
         keep = {k: doc[k] for k in ("machine", "engines")}
         if reason == "clean":
-            return _verdict("allow", "clean", overlay_members_scanned=members, **base, **keep)
+            return _verdict("allow", "clean", overlay_members_scanned=members, **base, **keep), data
         dets = [OVERLAY_DETECTION] if reason == "malicious" else None
-        return _verdict("block", reason, detections=dets, detail=detail, **base, **keep)
+        return _verdict("block", reason, detections=dets, detail=detail, **base, **keep), data
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -332,10 +534,12 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--hashes", help="SHA-256 block list (JSON)")
     c.add_argument("--definitions", metavar="STORE", help="active signed definition set")
     c.add_argument("--keys", help="trusted definition-signing keys (with --definitions)")
+    c.add_argument("--with-imports", action="store_true",
+                   help="also gate DLLs from the import and delay-import tables found next to the exe")
     os.umask(0o077)
     args = ap.parse_args(argv)
     doc = check_pe(args.exe, rules=args.rules, hashes=args.hashes,
-                   definitions=args.definitions, keys=args.keys)
+                   definitions=args.definitions, keys=args.keys, with_imports=args.with_imports)
     print(json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False))
     return exit_code(doc)
 

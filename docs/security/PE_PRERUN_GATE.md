@@ -32,15 +32,35 @@ directory); non-zero data after that certificate table blocks as `unscannable`.
 - **Any other overlay** (unknown format, including NSIS/Inno-style installers and a config
   block without an archive): `unscannable`, blocked.
 
+## Imported DLLs
+
+With `--with-imports` the gate also reads the exe's import table and delay-import table and
+looks for each named DLL in the exe's own directory (case-insensitive match). Each DLL found is
+opened with the same no-follow, regular-file and 256 MiB rules and gets the full gate, overlays
+included; the DLLs it imports are followed the same way (all from the exe's directory, each
+name once, at most 128 DLLs). A block on any DLL blocks the whole verdict, with the most severe
+reason winning (`malicious`, then `unscannable`, then the rest) and the DLL named in `detail`.
+
+- Names on the system list (`kernel32.dll`, `user32.dll`, `msvcrt.dll`, `api-ms-win-*`, ...,
+  provided by the loader or Wine) are skipped when no such file sits next to the exe. If a file
+  with a system name does sit there, it is gated like any other DLL.
+- A non-system DLL that is not next to the exe is counted in `dlls_not_found` and does not block;
+  the loader resolves (or fails to resolve) it on its own.
+- `ambiguous_dll_name` (two files differing only in case), `bad_import_table` (an import RVA
+  outside the file, a runaway table) and `bad_import_name` (a path, a drive or a leading dot in
+  a DLL name) block with exit `2`; `too_many_dlls` blocks past 128 DLLs.
+- DLLs loaded at run time by name (`LoadLibrary`) are not covered; that needs the loader.
+
 ## Call
 
 ```bash
 python3 security/scanner-proto/pe_prerun_gate.py check [--rules R]... [--hashes H] \
-    [--definitions STORE --keys KEYS] /path/to/app.exe
+    [--definitions STORE --keys KEYS] [--with-imports] /path/to/app.exe
 ```
 
 Run it as a separate process (do not link it in). Use the same `--definitions`/`--keys` as the
-installed scanner so the gate and on-demand scans agree.
+installed scanner so the gate and on-demand scans agree. `wcos-peload --run` should pass
+`--with-imports`, since the loader maps sibling DLLs from the exe's directory.
 
 ## Result
 
@@ -57,6 +77,9 @@ One line of JSON on stdout, integers only (safe for the shell's strict reader):
 | `detections` | sorted rule / block-list names (empty unless `malicious`) |
 | `engines` | engines that ran, must include `sha256` and `yara` for an `allow` |
 | `overlay_members_scanned` | integer; archive members in the overlay that were scanned (0 when there is no overlay) |
+| `dlls_scanned` | integer; sibling DLLs that got the full gate (0 without `--with-imports`) |
+| `dlls_blocked` | integer; DLLs (or DLL import tables) that blocked |
+| `dlls_not_found` | integer; non-system imported DLLs not present next to the exe |
 | `network_io`, `telemetry_enabled` | always `false` |
 | `detail` | optional short, path-scrubbed hint for logs; never show it as the main message |
 
@@ -64,7 +87,9 @@ Exit codes: `0` allow; `1` malicious; `3` unscannable; `2` every other block.
 
 Fail-closed codes (all exit `2`, decision `block`): `not_pe`, `too_large`, `symlink`,
 `not_regular_file`, `unreadable`, `unsafe_path`, `scanner_missing`, `scanner_timeout`,
-`scanner_error`, `scanner_mismatch`, `scanner_degraded` (YARA unavailable or an engine missing).
+`scanner_error`, `scanner_mismatch`, `scanner_degraded` (YARA unavailable or an engine missing),
+and with `--with-imports` also `ambiguous_dll_name`, `bad_import_table`, `bad_import_name`,
+`too_many_dlls`.
 
 ## Rules for the loader
 
@@ -83,7 +108,8 @@ Fail-closed codes (all exit `2`, decision `block`): `not_pe`, `too_large`, `syml
 
 ## What it does not cover
 
-- DLLs the program loads later are not scanned by this gate.
+- DLLs the program loads at run time by name (`LoadLibrary`) or from other directories are not
+  scanned by this gate.
 - Behaviour after start is the job of the process monitor, not this gate.
 
 ## Tests
@@ -98,3 +124,7 @@ without an SFX config block) and zip overlays are allowed with the member count;
 certificate table are not overlay data; EICAR inside a 7z or zip overlay is `malicious`;
 encrypted, encrypted-header, PPMd, truncated, trailing-data, over-ratio, unknown-format and
 after-certificate overlays are `unscannable`.
+`security/scanner-proto/tests/test_pe_prerun_gate_imports_contract.py`: import and delay-import
+parsing; a clean exe with clean sibling DLLs (followed transitively) is allowed; an EICAR
+sibling DLL, a delay-load DLL with an encrypted overlay, a symlinked DLL, a non-PE `.dll`, a
+case-ambiguous name, a malformed import table and a sibling file shadowing a system DLL all block.
