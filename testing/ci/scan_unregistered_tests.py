@@ -12,6 +12,14 @@ It only reports. It does not register, fix or delete anything; the owning team d
 Owners come from the top-level folder (the WORKBOARD's default ownership). A file that a Makefile,
 shell script or workflow mentions is flagged as `referenced_elsewhere`, because it may run there.
 
+Script-style tests: when the unittest run fails, errors on import or runs no tests, and a
+Makefile/script/workflow runs the file as `python3 PATH`, the scan reruns it once as `python3 PATH`
+from the directory where PATH resolves to that file (the referencing file's folder or one of its
+parents), the way it is referenced. An unreferenced file that unittest cannot load is rerun once as
+`python3 FILE` from the repo root. Its result then counts, and `ran_as` says how it ran
+("unittest", "script:<cwd>" or "script-unreferenced:."), with the unittest status kept in
+`unittest_status`.
+
 Host-only and offline: no QEMU, no network. Run it on a clean clone.
 Output: summary.json (schema wcos.testing.unregistered_tests.v1, integers and strings only) and
 report.md grouped by owner, in --out (default: a git-ignored folder under testing/results/).
@@ -37,6 +45,8 @@ OWNERS = {"kernel": "Kernel", "compat": "Compat", "security": "Security", "shell
           "testing": "Testing", "installer": "Installer (on hold)"}
 DOC_OWNERS = {"docs/compat": "Compat", "docs/security": "Security"}
 TEST_NAME = re.compile(r"(^|/)test_[^/]*\.py$")
+LOAD_PROBLEM = re.compile(r"NO TESTS RAN|^Ran 0 tests|ImportError|ModuleNotFoundError|"
+                          r"Failed to import test module", re.M)
 DISCOVER = re.compile(r"discover\s+(?:.*?\s)?-s\s+(\S+)(?:\s+.*?-p\s+(\S+))?")
 REF_FILES = re.compile(r"(^|/)(Makefile|[^/]*\.mk|[^/]*\.sh|[^/]*\.ya?ml)$")
 
@@ -87,21 +97,67 @@ def referenced_elsewhere(repo: Path, files: list[str], tests: list[str]) -> set[
     return {t for t in tests if t in blob or PurePosixPath(t).name in blob}
 
 
-def run_one(repo: Path, test: str, timeout: int, runner: list[str]) -> dict:
+def script_invocations(repo: Path, files: list[str], test: str) -> list[tuple[str, str]]:
+    """(cwd relative to repo, path argument) for each `python3 PATH` that runs this test file."""
+    name = PurePosixPath(test).name
+    target = (repo / test).resolve()
+    found: list[tuple[str, str]] = []
+    for f in files:
+        if not REF_FILES.search(f) or f == "testing/smoke/suite.toml":
+            continue
+        try:
+            text = (repo / f).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if name not in text:
+            continue
+        dirs = [PurePosixPath(f).parent]
+        while dirs[-1] != PurePosixPath("."):
+            dirs.append(dirs[-1].parent)
+        for line in text.splitlines():
+            m = re.search(r"\bpython3?\s+(?:-\S+\s+)*([\"']?)(\S*" + re.escape(name) + r")\1(?=\s|$|;|&|\|)", line)
+            if not m:
+                continue
+            arg = m.group(2)
+            for d in dirs:
+                cwd = repo / d
+                if (cwd / arg).resolve() == target:
+                    if (str(d), arg) not in found:
+                        found.append((str(d), arg))
+                    break
+    return found
+
+
+def run_cmd(cwd: Path, argv: list[str], timeout: int) -> tuple[str, int, str]:
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     env["HOME"] = "/nonexistent"
     env["PYTHONDONTWRITEBYTECODE"] = "1"  # leave the clone exactly as it was
-    t0 = time.monotonic()
     try:
-        res = subprocess.run(runner + [test], cwd=repo, env=env, capture_output=True, text=True,
-                             timeout=timeout, check=False)
-        rc, out = res.returncode, res.stdout + res.stderr
-        status = "pass" if rc == 0 else "fail"
+        res = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
+        return ("pass" if res.returncode == 0 else "fail"), res.returncode, res.stdout + res.stderr
     except subprocess.TimeoutExpired as e:
-        rc = 124
         raw = e.stdout or b""
-        out = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
-        status = "timeout"
+        return "timeout", 124, raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+
+
+def run_one(repo: Path, test: str, timeout: int, runner: list[str], script_runner: list[str] | None = None,
+            invocations: list[tuple[str, str]] | None = None) -> dict:
+    t0 = time.monotonic()
+    status, rc, out = run_cmd(repo, runner + [test], timeout)
+    ran_as, unittest_status = "unittest", status
+    if script_runner is not None and status != "timeout" and (status == "fail" or LOAD_PROBLEM.search(out)):
+        tries = [(d, a, f"script:{d}") for d, a in (invocations or [])]
+        if not tries and LOAD_PROBLEM.search(out):
+            tries = [(".", test, "script-unreferenced:.")]
+        if tries:
+            d, arg, ran_as = tries[0]
+            status, rc, out = run_cmd(repo / d, script_runner + [arg], timeout)
+    r = _classify(test, status, rc, out, t0)
+    r["ran_as"], r["unittest_status"] = ran_as, unittest_status
+    return r
+
+
+def _classify(test: str, status: str, rc: int, out: str, t0: float) -> dict:
     lines = [l for l in out.splitlines() if l.strip()]
     tail = lines[-1].strip()[:200] if lines else ""
     head = next((i for i, l in enumerate(lines) if l.startswith(("FAIL:", "ERROR:"))), None)
@@ -126,12 +182,15 @@ def report_md(summary: dict) -> str:
         out += [f"## {owner}", ""]
         for r in bad:
             ref = " (mentioned in a Makefile/script/workflow)" if r["referenced_elsewhere"] else ""
+            if r.get("ran_as", "unittest") != "unittest":
+                ref += f" (run as python3 PATH, {r['ran_as']}; unittest: {r['unittest_status']})"
             out.append(f"- `{r['path']}`: {r['status']} exit {r['exit']}{ref}: {r['first_failure'] or r['last_line']}")
         out.append("")
     return "\n".join(out) + "\n"
 
 
-def scan(repo: Path, out: Path, timeout: int, runner: list[str], list_only: bool) -> int:
+def scan(repo: Path, out: Path, timeout: int, runner: list[str], list_only: bool,
+         script_runner: list[str] | None = None) -> int:
     files = tracked_files(repo)
     tests = sorted(f for f in files if TEST_NAME.search(f))
     suite = tomllib.loads((repo / "testing/smoke/suite.toml").read_text(encoding="utf-8"))
@@ -143,9 +202,10 @@ def scan(repo: Path, out: Path, timeout: int, runner: list[str], list_only: bool
                          text=True, check=False).stdout.strip() or "unknown"
     results = []
     for t in unreg:
-        r = {"path": t, "status": "not-run", "exit": -1, "duration_ms": 0, "last_line": "", "first_failure": ""}
+        r = {"path": t, "status": "not-run", "exit": -1, "duration_ms": 0, "last_line": "", "first_failure": "",
+             "ran_as": "not-run", "unittest_status": "not-run"}
         if not list_only:
-            r = run_one(repo, t, timeout, runner)
+            r = run_one(repo, t, timeout, runner, script_runner, script_invocations(repo, files, t) if t in refs else [])
             print(f"{r['status'].upper():15} {t}", flush=True)
         r["owner"] = owner_of(t)
         r["referenced_elsewhere"] = int(t in refs)
@@ -155,6 +215,7 @@ def scan(repo: Path, out: Path, timeout: int, runner: list[str], list_only: bool
                "passed": sum(r["status"] in ("pass", "pass-with-skips") for r in results),
                "failed": sum(r["status"] == "fail" for r in results),
                "timed_out": sum(r["status"] == "timeout" for r in results),
+               "rerun_as_script": sum(r["ran_as"].startswith("script") for r in results),
                "by_owner": {}, "results": results}
     for r in results:
         b = summary["by_owner"].setdefault(r["owner"], {"unregistered": 0, "failed": 0, "timed_out": 0})
@@ -178,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=int, default=300, help="seconds per test file")
     ap.add_argument("--list-only", action="store_true", help="list unregistered files without running them")
     ap.add_argument("--runner", help="JSON argv prefix to run one file (tests use a fake)")
+    ap.add_argument("--script-runner", help="JSON argv prefix to run a script-style file as python3 PATH")
     a = ap.parse_args(argv)
     repo = Path(a.repo).resolve()
     if not (repo / "testing/smoke/suite.toml").is_file():
@@ -185,8 +247,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     runner = json.loads(a.runner) if a.runner else \
         ["nice", "-n", "19", sys.executable, "-W", "error::ResourceWarning", "-m", "unittest"]
+    script_runner = json.loads(a.script_runner) if a.script_runner else \
+        ["nice", "-n", "19", sys.executable, "-W", "error::ResourceWarning"]
     out = Path(a.out) if a.out else repo / "testing/results" / f"unregistered-scan-{datetime.now():%Y%m%d-%H%M%S}"
-    return scan(repo, out, a.timeout, runner, a.list_only)
+    return scan(repo, out, a.timeout, runner, a.list_only, script_runner)
 
 
 if __name__ == "__main__":
