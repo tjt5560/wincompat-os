@@ -12717,3 +12717,30 @@ timeout_sec = 120
 tags = ["fast", "security"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "security.archive-scan-hook-real-7za-archives-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_archive_scan_hook_real_7za_archives_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "security", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.notepad2-pin-and-gui-window-path-doc-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_notepad2_pin_and_gui_window_path_doc_contract.py"
+timeout = 180
+timeout_sec = 180
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.guest-7za-roundtrip-smoke-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_guest_7za_roundtrip_smoke_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
