@@ -70,7 +70,7 @@ class PeGateStagedDisabledContract(unittest.TestCase):
         self.assertIn('need+=("$SP/$m.py"); done', src.split("PE_GATE_MODS_ARR[@]")[1])
         self.assertIn('for m in "${PE_GATE_MODS_ARR[@]}"; do sudo install -o root -g root -m 0644 "$SP/$m.py" "$L/"; done',
                       src)
-        self.assertIn('sudo python3 -B -I "$HERE/pe_gate_stage_check.py" "$D" || {', src)
+        self.assertIn('\npython3 -B -I "$HERE/pe_gate_stage_check.py" "$D" || {', src)
         self.assertNotIn("WCOS_PE_GATE_PATH=", src)
         self.assertNotRegex(src, r"pe[-_]scan[-_a-z]*\.service")
 
@@ -134,6 +134,21 @@ class PeGateStagedDisabledContract(unittest.TestCase):
                 rc, out = run(root)
                 self.assertEqual(rc, 1, out)
                 self.assertIn("pe-gate: FAIL enabled:", out)
+
+    def test_unreadable_config_dir_fails(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root can read everything")
+        with tempfile.TemporaryDirectory() as td:
+            root = staged_root(td)
+            hidden = root / "etc/systemd/system/locked"
+            hidden.mkdir()
+            os.chmod(hidden, 0)
+            try:
+                rc, out = run(root)
+            finally:
+                os.chmod(hidden, 0o700)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("pe-gate: FAIL unreadable: etc/systemd/system/locked", out)
 
     def test_bad_arguments(self) -> None:
         with redirect_stdout(io.StringIO()), _quiet():

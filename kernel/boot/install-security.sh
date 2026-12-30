@@ -247,5 +247,5 @@ sudo install -o root -g root -m 0644 "$SP/dbus/broker.guest.json" "$D/etc/wcos/s
 sudo install -o root -g root -m 0644 "$SP/systemd/wcos-security-broker.service" "$D/usr/lib/systemd/system/"
 sudo install -o root -g root -m 0644 "$SP/dbus/org.wcos.Security1.service" "$D/usr/share/dbus-1/system-services/"
 sudo install -o root -g root -m 0644 "$SP/dbus/org.wcos.Security1.conf" "$D/usr/share/dbus-1/system.d/"
-sudo python3 -B -I "$HERE/pe_gate_stage_check.py" "$D" || { echo "install-security: PE gate staging check failed" >&2; exit 1; }
+python3 -B -I "$HERE/pe_gate_stage_check.py" "$D" || { echo "install-security: PE gate staging check failed" >&2; exit 1; }
 echo "install-security: broker files installed into $(_scrub_path "$D")"

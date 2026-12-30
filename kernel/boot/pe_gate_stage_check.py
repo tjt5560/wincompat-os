@@ -9,7 +9,8 @@ Staged: the gate, the scan service and client, the archive scan hook, and the sc
 call sit in usr/lib/wcos/security as regular, non-executable files.
 Disabled: no systemd unit, drop-in, preset, environment file or binfmt entry in the rootfs names
 them, and nothing sets WCOS_PE_GATE_PATH. Turning them on is a separate, reviewed change.
-Exit 0 when both hold, 1 otherwise. Reads only; never follows symlinks out of ROOTFS.
+Exit 0 when both hold, 1 otherwise; anything it can't read counts as a failure. Runs without sudo,
+reads only, and never follows symlinks out of ROOTFS.
 """
 
 from __future__ import annotations
@@ -50,7 +51,10 @@ def problems(root: Path) -> list[str]:
     for d in CONFIG_DIRS:
         base = root / d
         if base.is_dir() and not base.is_symlink():
-            for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+            def unreadable(err: OSError) -> None:
+                out.append(f"unreadable: {Path(err.filename).relative_to(root).as_posix()}")
+
+            for dirpath, dirnames, filenames in os.walk(base, onerror=unreadable, followlinks=False):
                 for fn in filenames:
                     paths.append(Path(dirpath) / fn)
                 for dn in dirnames:
@@ -72,7 +76,11 @@ def problems(root: Path) -> list[str]:
             continue
         if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_BYTES:
             continue
-        data = p.read_bytes()
+        try:
+            data = p.read_bytes()
+        except OSError:
+            out.append(f"unreadable: {rel}")
+            continue
         for n in NEEDLES:
             if n in data:
                 out.append(f"enabled: {rel} mentions {n.decode()}")
