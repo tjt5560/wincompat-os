@@ -12861,3 +12861,12 @@ timeout_sec = 120
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "testing.unregistered-test-scan-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/contracts/test_unregistered_test_scan_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "testing"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
