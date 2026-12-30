@@ -444,6 +444,7 @@ class Verification:
         self.result = self.private / "result.json"
         self.bin = root / "bin"
         self.bin.mkdir(mode=0o755)
+        self.bin.chmod(0o755)
         self.log = root / "nft-calls.jsonl"
         self.log.touch(mode=0o600)
         wrapper = self.bin / "nft"
@@ -470,6 +471,7 @@ class Verification:
             self.policy.chmod(0o644)
             self.cgroups = root / "cgroups"
             self.cgroups.mkdir(mode=0o755)
+            self.cgroups.chmod(0o755)
 
     def calls(self):
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
@@ -660,6 +662,7 @@ class Verification:
 
 
 def main(argv=None):
+    os.umask(0o077)
     argv = list(sys.argv[1:] if argv is None else argv)
     # Internal child modes pass the remaining arguments unchanged.
     if len(argv) >= 3 and argv[0] in ("--reader", "--child") and argv[2] == "--":

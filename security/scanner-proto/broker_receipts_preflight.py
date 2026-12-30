@@ -601,6 +601,7 @@ def check(raw_root: str) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", help="temporary staged root to inspect without changing it")
     args = parser.parse_args(argv)

@@ -605,6 +605,7 @@ def audit(raw, build_manifest=None):
 
 
 def main(argv=None):
+    os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", help="staged root to inspect without changing it")
     parser.add_argument("--build-manifest", metavar="PATH",

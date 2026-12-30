@@ -1001,6 +1001,7 @@ for p in sys.argv[1:]:
         say("CHECK other-user-access-denied PASS")
 
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description=__doc__)
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--stage", metavar="DIR", help="create a new --extra-units directory")

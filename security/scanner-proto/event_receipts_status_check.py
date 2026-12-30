@@ -220,6 +220,7 @@ def run_check() -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     p.parse_args(argv)
     result = run_check()

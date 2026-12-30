@@ -123,6 +123,11 @@ def stage_bundle(dest: Path) -> None:
     wants_dir = sys_dir / "multi-user.target.wants"
     lib_dir.mkdir(parents=True, mode=0o755)
     wants_dir.mkdir(parents=True, mode=0o755)
+    # mkdir modes are masked by the umask; keep the staged tree traversable (0755 as under 022).
+    for staged_dir in (dest, dest / "usr", dest / "usr/local", dest / "usr/local/lib",
+                       lib_dir,
+                       dest / "etc", dest / "etc/systemd", sys_dir, wants_dir):
+        os.chmod(staged_dir, 0o755)
 
     manifest: dict[str, str] = {}
     for filename in FILES:
@@ -345,6 +350,7 @@ def check_live_status_untouched(before: dict[str, object] | None) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     p = argparse.ArgumentParser(description="Verify Security Center optional --hardware-diagnostics.")
     p.add_argument("--stage", metavar="DIR", help="Stage an --extra-units injection directory at DIR")
     p.add_argument("--guest", action="store_true", help="Run full guest checks (including systemd service and live status.json)")

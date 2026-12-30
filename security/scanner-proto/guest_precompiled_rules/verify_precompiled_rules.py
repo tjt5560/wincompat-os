@@ -152,8 +152,16 @@ def stage(dest_raw: str) -> int:
 
     lib_dir = dest / GUEST_DIR
     sys_dir = dest / "etc" / "systemd" / "system"
+    dest_existed = dest.exists()
     lib_dir.mkdir(parents=True, exist_ok=True)
     sys_dir.mkdir(parents=True, exist_ok=True)
+    # Keep newly staged directories traversable (0755 as under umask 022); leave a
+    # caller-provided existing destination directory's own mode unchanged.
+    if not dest_existed:
+        os.chmod(dest, 0o755)
+    for staged_dir in (dest / "usr", dest / "usr/local", dest / "usr/local/lib",
+                       dest / "etc", dest / "etc/systemd"):
+        os.chmod(staged_dir, 0o755)
     os.chmod(lib_dir, 0o755)
     os.chmod(sys_dir, 0o755)
 
@@ -564,6 +572,7 @@ def run_checks(guest: bool) -> int:
 
         samples_dir = tmp_root / "samples"
         samples_dir.mkdir(mode=0o755)
+        os.chmod(samples_dir, 0o755)
         eicar_path = samples_dir / "eicar.txt"
         alpha_path = samples_dir / "alpha.txt"
         clean_path = samples_dir / "clean.txt"
@@ -897,6 +906,7 @@ def run_checks(guest: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Verify optional precompiled YARA rule packs.")
     ap.add_argument("--stage", metavar="DIR", help="Stage an --extra-units injection directory.")
     ap.add_argument("--guest", action="store_true", help="Run full guest verification inside a disposable VM.")

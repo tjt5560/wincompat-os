@@ -447,6 +447,7 @@ def run_check(installed_root: str | None = None, source_dir: str | None = None) 
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--installed-root", metavar="DIR",
