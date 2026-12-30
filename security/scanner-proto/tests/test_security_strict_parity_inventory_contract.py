@@ -26,6 +26,10 @@ APPROVED_SPDX = (
 # or explicitly offline-gated update-check/TLS-selftest imports.
 ALLOWED_NET_IMPORTS: dict[str, set[str]] = {
     "security/scanner-proto/engine_worker.py": {"socket"},
+    # Deliberate negative probe: reader_child imports socket only to prove non-AF_UNIX
+    # families are refused; testing/ci/test_subprocess_and_offline_module_hygiene_contract.py
+    # pins that import to reader_child.
+    "security/scanner-proto/guest_firewall_collector/verify_firewall_collector.py": {"socket"},
     "security/scanner-proto/ipc.py": {"socket"},
     "security/scanner-proto/pe_scan_service.py": {"socket"},
     "security/scanner-proto/privacy_indicators.py": {"socket"},
