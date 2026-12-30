@@ -203,6 +203,9 @@ struct Widgets {
     export_reason: gtk::Label,
     exported: gtk::Label,
     export_tools: gtk::Box,
+    export_status: gtk::Label,
+    scroll: gtk::ScrolledWindow,
+    content: gtk::Box,
     path: gtk::Entry,
     run: gtk::Button,
     open: gtk::Button,
@@ -306,6 +309,36 @@ fn button(text: &str) -> gtk::Button {
     let b = gtk::Button::with_label(text);
     b.add_css_class("wcos-action");
     b
+}
+
+/// Scroll `widget` fully into view inside the results scroller. Called from an
+/// idle callback so GTK has allocated widgets that were just made visible.
+fn reveal(scroll: &gtk::ScrolledWindow, content: &gtk::Box, widget: &gtk::Widget) {
+    let Some(bounds) = widget.compute_bounds(content) else {
+        return;
+    };
+    let vadj = scroll.vadjustment();
+    let top = f64::from(bounds.y());
+    let bottom = top + f64::from(bounds.height()) + 36.0;
+    let value = vadj.value();
+    let page = vadj.page_size();
+    if bottom > value + page {
+        vadj.set_value((bottom - page).max(vadj.lower()));
+    } else if top < value {
+        vadj.set_value(top.max(vadj.lower()));
+    }
+}
+
+/// Reveal `widget` once GTK has laid it out. A widget shown in this frame has
+/// no final allocation yet (and wrapped labels settle a frame later), so try
+/// again after the next frames instead of trusting the first measurement.
+fn reveal_after_layout(scroll: &gtk::ScrolledWindow, content: &gtk::Box, widget: &gtk::Widget) {
+    for delay_ms in [60_u64, 200, 450, 900, 1500] {
+        let (scroll, content, widget) = (scroll.clone(), content.clone(), widget.clone());
+        glib::timeout_add_local_once(Duration::from_millis(delay_ms), move || {
+            reveal(&scroll, &content, &widget);
+        });
+    }
 }
 
 fn clear(container: &gtk::Box) {
@@ -839,11 +872,17 @@ impl Widgets {
                 self.exported.set_text(summary);
                 self.exported.set_visible(true);
                 self.export_tools.set_visible(true);
+                // Repeat the save/copy result next to the buttons: at 1366x768
+                // the message line at the top is scrolled out of view here.
+                self.export_status.set_text(&state.message);
+                self.export_status.set_visible(!state.message.is_empty());
             }
             None => {
                 self.exported.set_text("");
                 self.exported.set_visible(false);
                 self.export_tools.set_visible(false);
+                self.export_status.set_text("");
+                self.export_status.set_visible(false);
             }
         }
     }
@@ -1368,7 +1407,7 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
     let theme = crate::load_settings().theme;
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&format!(
-        "{}\nwindow.wcos-system-check {{ background-color: @wcos_base; color: @wcos_text; font-family: Inter, \"Noto Sans\", \"DejaVu Sans\", sans-serif; font-size: 14px; }}\nwindow.wcos-system-check button:disabled {{ opacity: 0.45; }}\nwindow.wcos-system-check list.wcos-compare-list {{ background-color: @wcos_raised; color: @wcos_text; border: 1px solid @wcos_line; }}\nwindow.wcos-system-check list.wcos-compare-list row {{ padding: 6px 10px; color: @wcos_text; }}\nwindow.wcos-system-check list.wcos-compare-list row:selected {{ background-color: alpha(@wcos_accent, 0.22); }}\nwindow.wcos-system-check list.wcos-compare-list row:focus-visible {{ outline: 2px solid @wcos_accent; outline-offset: -2px; }}\n",
+        "{}\nwindow.wcos-system-check {{ background-color: @wcos_base; color: @wcos_text; font-family: Inter, \"Noto Sans\", \"DejaVu Sans\", sans-serif; font-size: 14px; }}\nwindow.wcos-system-check button:disabled {{ opacity: 0.45; }}\nwindow.wcos-system-check box.wcos-consent-actions button:focus {{ outline: 2px solid @wcos_accent; outline-offset: 1px; }}\nwindow.wcos-system-check list.wcos-compare-list {{ background-color: @wcos_raised; color: @wcos_text; border: 1px solid @wcos_line; }}\nwindow.wcos-system-check list.wcos-compare-list row {{ padding: 6px 10px; color: @wcos_text; }}\nwindow.wcos-system-check list.wcos-compare-list row:selected {{ background-color: alpha(@wcos_accent, 0.22); }}\nwindow.wcos-system-check list.wcos-compare-list row:focus-visible {{ outline: 2px solid @wcos_accent; outline-offset: -2px; }}\n",
         theme.css()
     ));
     if let Some(display) = gtk::gdk::Display::default() {
@@ -1408,6 +1447,9 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
         ));
     }
     let consent_actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    // Always mark the focused consent button, even before the first Tab, so a
+    // keyboard tester sees that Return activates the fail-closed Cancel.
+    consent_actions.add_css_class("wcos-consent-actions");
     let confirm_run = button(&prompt.confirm_label);
     let confirm_saved = button("View a saved report");
     let cancel = button(&prompt.cancel_label);
@@ -1559,6 +1601,10 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
     export_tools.append(&save);
     export_tools.append(&copy);
     trust.append(&export_tools);
+    let export_status = label("");
+    export_status.set_selectable(true);
+    export_status.set_visible(false);
+    trust.append(&export_status);
     results.append(&trust);
 
     let saved_label = label("Open a saved report.json file");
@@ -1606,6 +1652,9 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
         export_reason,
         exported,
         export_tools,
+        export_status,
+        scroll: scroll.clone(),
+        content: root.clone(),
         path: path.clone(),
         run: run.clone(),
         open: open.clone(),
@@ -2043,7 +2092,17 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
         (export, SystemCheckViewEvent::Export),
     ] {
         let me = ui.clone();
-        control.connect_clicked(move |_| me.dispatch(event));
+        control.connect_clicked(move |_| {
+            me.dispatch(event);
+            // The summary preview opens below the fold at 1366x768; move focus
+            // to "Save summary locally" so the window scrolls to the result.
+            if matches!(event, SystemCheckViewEvent::Export) && me.export_tools.is_visible() {
+                if let Some(first) = me.export_tools.first_child() {
+                    first.grab_focus();
+                }
+                reveal_after_layout(&me.scroll, &me.content, me.export_tools.upcast_ref());
+            }
+        });
     }
     for (control, copy_only) in [(save, false), (copy, true)] {
         let me = ui.clone();
@@ -2078,6 +2137,10 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
                 }
             }
             me.render();
+            // Bring the save/copy result next to the buttons into view.
+            if me.export_status.is_visible() {
+                reveal_after_layout(&me.scroll, &me.content, me.export_status.upcast_ref());
+            }
         });
     }
     {
@@ -2114,6 +2177,20 @@ fn build_window(app: &gtk::Application, requested_run: bool) {
     ui.render();
     cancel.grab_focus();
     window.present();
+    // Keyboard testers must see where Return goes before they press it: the
+    // fail-closed default (Cancel) is re-asserted once the window is mapped
+    // (GTK otherwise moves initial focus to the first button, Run) and its
+    // focus ring is shown from the start instead of only after the first Tab.
+    {
+        let cancel = cancel.clone();
+        let weak = window.downgrade();
+        glib::idle_add_local_once(move || {
+            cancel.grab_focus();
+            if let Some(window) = weak.upgrade() {
+                window.set_focus_visible(true);
+            }
+        });
+    }
 }
 
 /// Open System Check from the Start menu as a separate window process.

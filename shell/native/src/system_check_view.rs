@@ -120,6 +120,32 @@ fn verdict_word(verdict: CheckVerdict) -> &'static str {
     }
 }
 
+/// Headline for a failed report whose six area cards show no FAIL badge (for
+/// example a CPU or memory preflight failure), so a tester is not told that
+/// checks failed while every visible badge reads PASS or WARN.
+fn failed_outside_cards_headline(hints: &[RemediationHint]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for hint in hints {
+        let name = hint.subsystem.trim();
+        if hint.severity.eq_ignore_ascii_case("fail")
+            && !name.is_empty()
+            && name.chars().count() <= 32
+            && !names.contains(&name)
+        {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
+        "Some checks failed outside the six areas below. Open the saved report for details."
+            .to_string()
+    } else {
+        format!(
+            "Some checks failed outside the six areas below ({}). See \u{201c}How to fix these issues\u{201d} further down.",
+            names.join(", ")
+        )
+    }
+}
+
 fn worst(a: CheckVerdict, b: CheckVerdict) -> CheckVerdict {
     match (a, b) {
         (CheckVerdict::Fail, _) | (_, CheckVerdict::Fail) => CheckVerdict::Fail,
@@ -445,7 +471,16 @@ impl SystemCheckViewModel {
                 CheckVerdict::Warn => {
                     "Some checks need attention or have not been reported.".to_string()
                 }
-                CheckVerdict::Fail => "Some checks failed. Review the results below.".to_string(),
+                CheckVerdict::Fail => {
+                    if subsystems
+                        .iter()
+                        .any(|row| row.verdict == CheckVerdict::Fail)
+                    {
+                        "Some checks failed. Review the results below.".to_string()
+                    } else {
+                        failed_outside_cards_headline(&preview.remediation_hints)
+                    }
+                }
             };
             if combined == CheckVerdict::Warn
                 && preview.warn_count == 0
@@ -1706,5 +1741,33 @@ mod tests {
             .unwrap();
         assert_eq!(view.snapshot().subsystems.len(), 6);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_report_without_failed_card_points_at_how_to_fix() {
+        let hint = |subsystem: &str, severity: &str| RemediationHint {
+            subsystem: subsystem.to_string(),
+            severity: severity.to_string(),
+            hint: "x".to_string(),
+        };
+        let text = failed_outside_cards_headline(&[
+            hint("cpu", "fail"),
+            hint("memory", "FAIL"),
+            hint("cpu", "fail"),
+            hint("audio", "warn"),
+            hint("   ", "fail"),
+        ]);
+        assert_eq!(
+            text,
+            "Some checks failed outside the six areas below (cpu, memory). See \u{201c}How to fix these issues\u{201d} further down."
+        );
+        assert!(failed_outside_cards_headline(&[hint("audio", "warn")])
+            .contains("Open the saved report for details"));
+        // A report with a FAIL card keeps the plain headline.
+        let snap = loaded().snapshot();
+        assert_eq!(
+            snap.headline,
+            "Some checks failed. Review the results below."
+        );
     }
 }
