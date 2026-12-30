@@ -101,6 +101,7 @@ checks the record contains "Kernel panic - not syncing: sysrq triggered crash").
 - `/sys/class/watchdog/watchdog0/{identity,state,timeout}` are empty: `CONFIG_WATCHDOG_SYSFS` is not set.
 - No Wine in this image, so no binfmt_misc registration for Wine here (the Wine rootfs is kernel/boot/).
 - Runs without KVM (TCG); timings above are from the shared box.
+- Installer allow-list gap: the desktop graphics packages in `DESKTOP_GFX_PKGS` (`build-image.sh`) are not in `installer/package_allowlist.toml`, because the installer only parses `PKGS=` and `WINE_PKGS=`. Add them when the installer work resumes.
 
 ## systemd security check (2026-12-21)
 Both guest images (`wcos-systemd.img`, `wcos-systemd-wine.img`) contain Debian systemd
