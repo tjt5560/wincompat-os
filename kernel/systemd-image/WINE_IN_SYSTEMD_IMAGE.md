@@ -18,6 +18,13 @@ touches the base image's rootfs or output. The .deb cache `work/apt-cache` is sh
 
 Base PKGS unchanged, plus `WINE_PKGS="wine,wine64,wine32:i386,fonts-dejavu-core,sudo,python3-yara"`.
 
+Wine is pinned to one exact version: `WINE_VERSION="10.0~repack-6"`, added to the package list as
+`WINE_PINS` (`wine`, `wine64`, `wine32:i386`, `libwine`, `libwine:i386`, each `=$WINE_VERSION`). If the
+archive no longer carries that version, mmdebstrap stops. After install, `wine/wine_pin_check.py`
+reads the staged rootfs's dpkg status and stops the build unless every Wine package is at the pinned
+version (`fonts-wine` too, when installed) and Wine's Wayland driver is present for both architectures
+(`winewayland.drv` and `winewayland.so` under `x86_64-windows`/`x86_64-unix` and `i386-windows`/`i386-unix`).
+
 | Package | Version in the built image | Why |
 |---|---|---|
 | wine, wine64, wine32:i386, libwine (amd64+i386) | 10.0~repack-6 | same as kernel/boot/build-rootfs.sh (rootfs-wine 07526b5a). 7zr.exe is x86, so wine32:i386 is needed |

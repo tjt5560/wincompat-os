@@ -435,6 +435,12 @@ PKGS="systemd,systemd-sysv,udev,systemd-boot-efi,systemd-boot,dbus,util-linux,mo
 # launcher rule, python3-yara so Security's rules (already installed by install-security.sh) are used.
 WINE_PKGS="wine,wine64,wine32:i386,fonts-dejavu-core,sudo,python3-yara"
 [ "$WCOS_WINE" != 1 ] || PKGS="$PKGS,$WINE_PKGS"
+# Wine is pinned to one exact Debian version (GPL review: the source offer must match what ships).
+# apt takes name=version; a version the archive no longer has stops mmdebstrap. After install,
+# wine/wine_pin_check.py also requires Wine's Wayland driver (winewayland.drv) in the rootfs.
+WINE_VERSION="10.0~repack-6"
+WINE_PINS="wine=$WINE_VERSION,wine64=$WINE_VERSION,wine32:i386=$WINE_VERSION,libwine=$WINE_VERSION,libwine:i386=$WINE_VERSION"
+[ "$WCOS_WINE" != 1 ] || PKGS="$PKGS,$WINE_PINS"
 [ "$WCOS_DESKTOP" != 1 ] || PKGS="$PKGS,$("$HERE/desktop/install-desktop.sh" --packages)"
 WD="$HERE/wine"; L="$ROOT/compat/launcher"; APP7="$ROOT/kernel/boot/work/apps/7zr.exe"
 WINE_TPL="$ROOT/kernel/boot/build-wine-prefix-template.sh"
@@ -925,6 +931,7 @@ if [ "$WCOS_WINE" = 1 ]; then
   sudo chroot "$DIR" visudo -c >/dev/null || { echo "guest visudo -c failed"; exit 1; }
   sudo chroot "$DIR" sh -c 'test -x "$(readlink -f /usr/bin/wine)" && test -x /usr/lib/wine/wine && test -x "$(readlink -f /usr/bin/wineserver)"'     || { echo "wine / wine32 loader / wineserver missing in the rootfs"; exit 1; }
   sudo chroot "$DIR" python3 -c 'import yara' || { echo "python3-yara not importable in the rootfs"; exit 1; }
+  sudo python3 -B -I "$WD/wine_pin_check.py" "$DIR" "$WINE_VERSION" || { echo "WCOS_WINE=1: Wine version pin or Wayland driver check failed"; exit 1; }
 fi
 sudo chroot "$DIR" systemd-sysusers
 # wcos-users may read the security status (DN-0001). Stops the build if the group's number is in doubt.
