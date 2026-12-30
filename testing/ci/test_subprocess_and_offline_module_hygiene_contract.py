@@ -47,6 +47,7 @@ ALLOWED_NET_IMPORTS: dict[str, frozenset[str]] = {
     "security/scanner-proto/guest_firewall_collector/verify_firewall_collector.py": frozenset({"socket"}),
     "security/scanner-proto/guest_update_check/guest_update_privacy.py": frozenset({"socket", "ssl"}),
     "security/scanner-proto/ipc.py": frozenset({"socket"}),
+    "security/scanner-proto/pe_scan_service.py": frozenset({"socket"}),
     "security/scanner-proto/privacy_indicators.py": frozenset({"socket"}),
     "security/scanner-proto/wcos_broker.py": frozenset({"socket"}),
     "security/scanner-proto/wcos_dbus.py": frozenset({"socket"}),
