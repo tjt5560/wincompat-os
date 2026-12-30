@@ -12879,3 +12879,12 @@ timeout_sec = 120
 tags = ["fast", "kernel"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "compat.notepad2-guest-wayland-smoke-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_notepad2_guest_wayland_smoke_strict_parity_contract.py"
+timeout = 180
+timeout_sec = 180
+tags = ["fast", "compat"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
