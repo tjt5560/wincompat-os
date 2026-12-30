@@ -334,6 +334,10 @@ def parse_installs(script, env, tracked, variant="wine"):
             in_wine = False
         for m in re.finditer(r'(?:^|;\s*)(\w+)="?(\$\w+/[^";\s]*)"?(?=\s*(?:;|#|$))', line):
             env.setdefault(m[1], expand(m[2], env))
+        # stage_system_check_into_rootfs installs through "${_inst[@]}" (sudo install for the image)
+        # into "$dst" (the image root) and ends each line with "|| return $?".
+        if line.startswith('"${_inst[@]}" install ') or line.startswith('"${_inst[@]}" '):
+            line = "sudo install " + line.split(" ", 1)[1].split(" || ", 1)[0]
         if not line.startswith("sudo install ") or (in_wine and variant != "wine"):
             continue
         words = shlex.split(line, comments=True)[2:]
@@ -365,7 +369,7 @@ def expected_files(repo, commit, variant):
             raise CheckError(f"{p} does not exist at {commit}")
     build = git(repo, "show", f"{commit}:{BUILD}").decode()
     # Repo-relative values: $ROOT/x -> x once the leading "@ROOT@/" is dropped below.
-    env = {"ROOT": "@ROOT@", "HERE": "@ROOT@/kernel/systemd-image", "DIR": "@DIR@"}
+    env = {"ROOT": "@ROOT@", "HERE": "@ROOT@/kernel/systemd-image", "DIR": "@DIR@", "dst": "@DIR@"}
     wanted, unchecked = parse_installs(build, env, {f"@ROOT@/{t}" for t in tracked}, variant)
     wanted = {g: s[len("@ROOT@/"):] for g, s in wanted.items()}
 

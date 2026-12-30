@@ -73,5 +73,23 @@ class InstallList(unittest.TestCase):
         self.assertNotIn("/usr/bin/wcos-run", cic.expected_files(ROOT, "HEAD", "systemd")[0])
 
 
+class StagedInstallForm(unittest.TestCase):
+    """build-image.sh stages some files with '"${_inst[@]}" ... "$dst/..." || return $?'."""
+
+    def test_inst_array_lines_are_installs(self):
+        script = ('  "${_inst[@]}" -m 0755 "$ROOT/security/firewall/wcos_fw.py" '
+                  '"$dst/usr/libexec/wcos/wcos_fw.py" || return $?\n')
+        env = {"ROOT": "@ROOT@", "dst": "@DIR@"}
+        wanted, unchecked = cic.parse_installs(script, env, {"@ROOT@/security/firewall/wcos_fw.py"})
+        self.assertEqual(wanted, {"/usr/libexec/wcos/wcos_fw.py": "@ROOT@/security/firewall/wcos_fw.py"})
+        self.assertEqual(unchecked, [])
+
+    def test_untracked_source_stays_unchecked(self):
+        script = '  "${_inst[@]}" -m 0644 "$ROOT/not/tracked.py" "$dst/usr/libexec/wcos/tracked.py" || return $?\n'
+        wanted, unchecked = cic.parse_installs(script, {"ROOT": "@ROOT@", "dst": "@DIR@"}, set())
+        self.assertEqual(wanted, {})
+        self.assertEqual(unchecked, ["@ROOT@/not/tracked.py"])
+
+
 if __name__ == "__main__":
     unittest.main()
