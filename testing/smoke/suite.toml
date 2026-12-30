@@ -12870,3 +12870,12 @@ timeout_sec = 120
 tags = ["fast", "testing"]
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback"]
+
+[[test]]
+name = "kernel.pe-gate-staged-disabled-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/tests/test_pe_gate_staged_disabled_contract.py"
+timeout = 120
+timeout_sec = 120
+tags = ["fast", "kernel"]
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback"]
