@@ -96,6 +96,15 @@ class TesterPathContract(unittest.TestCase):
             body = body[: body.index("\n}\n")]
             self.assertNotRegex(body, r"\.unwrap\(|\.expect\(|panic!\(")
 
+    def test_reveal_never_jumps_back_to_the_top(self) -> None:
+        body = WINDOW[WINDOW.index("fn reveal(scroll") :]
+        body = body[: body.index("\n}\n")]
+        # A zero-sized or top-of-content measurement taken mid-relayout is ignored.
+        self.assertRegex(body, r"bounds\.height\(\)\s*<=\s*0\.0\s*\|\|\s*bounds\.y\(\)\s*<=\s*0\.0")
+        # Only ever scroll down; no branch moves the view up to `top`.
+        self.assertNotIn("top < value", body)
+        self.assertEqual(body.count("set_value("), 1)
+
     def test_export_gate_is_unchanged(self) -> None:
         # The fixes must not loosen the acknowledgement gate.
         self.assertIn("snap.export_action.enabled && !state.running", WINDOW)

@@ -317,6 +317,12 @@ fn reveal(scroll: &gtk::ScrolledWindow, content: &gtk::Box, widget: &gtk::Widget
     let Some(bounds) = widget.compute_bounds(content) else {
         return;
     };
+    // Mid-relayout GTK can report a zero-sized box at the top of the content;
+    // trusting it would jump the window back to the top, so ignore it. Only
+    // ever scroll down: the export controls always sit below the results.
+    if bounds.height() <= 0.0 || bounds.y() <= 0.0 {
+        return;
+    }
     let vadj = scroll.vadjustment();
     let top = f64::from(bounds.y());
     let bottom = top + f64::from(bounds.height()) + 36.0;
@@ -324,8 +330,6 @@ fn reveal(scroll: &gtk::ScrolledWindow, content: &gtk::Box, widget: &gtk::Widget
     let page = vadj.page_size();
     if bottom > value + page {
         vadj.set_value((bottom - page).max(vadj.lower()));
-    } else if top < value {
-        vadj.set_value(top.max(vadj.lower()));
     }
 }
 
