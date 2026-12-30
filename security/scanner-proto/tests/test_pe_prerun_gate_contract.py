@@ -222,7 +222,7 @@ class PePrerunGateContract(unittest.TestCase):
             self.assertIn(f"`{code}`", doc)
             self.assertIn(f'"{code}"', src)
         for field in ("schema", "decision", "reason", "sha256", "size", "machine", "detections",
-                      "engines", "network_io", "telemetry_enabled", "detail"):
+                      "engines", "overlay_members_scanned", "network_io", "telemetry_enabled", "detail"):
             self.assertIn(f"`{field}`", doc)
             self.assertIn(f'"{field}"', src)
 

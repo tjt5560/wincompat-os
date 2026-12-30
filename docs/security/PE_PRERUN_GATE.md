@@ -9,8 +9,28 @@ yet**; that is Compat's step, using the interface below. Offline only: no networ
 `security/scanner-proto/pe_prerun_gate.py` decides whether one Windows executable may run.
 It opens the file without following symlinks, reads it (max 256 MiB) into a private `0700`
 snapshot, checks the `MZ`/`PE\0\0` headers, then scans that exact snapshot with the offline
-scanner (`wcos_scan.py`: SHA-256 block list plus YARA). It never modifies, moves or quarantines
-the input, and it deletes the snapshot before returning.
+scanner (`wcos_scan.py`: SHA-256 block list plus YARA). If the file has an overlay, the overlay
+is scanned too (see Overlays). It never modifies, moves or quarantines the input, and it deletes
+the snapshot and any extracted overlay members before returning.
+
+## Overlays
+
+The overlay is the data after the end of the last section's raw data. Zero padding is ignored,
+and so is an Authenticode certificate table at the end of the file (the security data
+directory); non-zero data after that certificate table blocks as `unscannable`.
+
+- **zip or 7z overlay** (the archive starts the overlay, optionally after a 7z SFX config block
+  `;!@Install@!UTF-8!` ... `;!@InstallEnd@!`): the gate writes the overlay into its private
+  snapshot dir and hands it to the archive scan hook (`archive_scan_hook.py inspect`, then
+  `extract-many` for every file member), so the hook's limits apply unchanged (entry count,
+  total and per-member size, compression ratio, nested depth via the scanner). Every member is
+  extracted to a private dir and scanned with the same `--rules`/`--hashes`/`--definitions`.
+  A malicious member gives `malicious` (detection `WCOS_PE_Overlay_Member_Blocked` when only the
+  hook caught it). `overlay_members_scanned` is the number of members scanned.
+- **Cannot be inspected** (encrypted data or headers, an unsupported codec such as PPMd, a
+  truncated archive, trailing data after the archive, a limit exceeded): `unscannable`, blocked.
+- **Any other overlay** (unknown format, including NSIS/Inno-style installers and a config
+  block without an archive): `unscannable`, blocked.
 
 ## Call
 
@@ -36,6 +56,7 @@ One line of JSON on stdout, integers only (safe for the shell's strict reader):
 | `machine` | PE machine (`x86-64`, `i386`, `arm64`) or null |
 | `detections` | sorted rule / block-list names (empty unless `malicious`) |
 | `engines` | engines that ran, must include `sha256` and `yara` for an `allow` |
+| `overlay_members_scanned` | integer; archive members in the overlay that were scanned (0 when there is no overlay) |
 | `network_io`, `telemetry_enabled` | always `false` |
 | `detail` | optional short, path-scrubbed hint for logs; never show it as the main message |
 
@@ -62,8 +83,6 @@ Fail-closed codes (all exit `2`, decision `block`): `not_pe`, `too_large`, `syml
 
 ## What it does not cover
 
-- Self-extracting archives: an archive appended to a PE without a recognised header at the
-  overlay start may not be inspected. Treat SFX installers through the archive scan hook.
 - DLLs the program loads later are not scanned by this gate.
 - Behaviour after start is the job of the process monitor, not this gate.
 
@@ -74,3 +93,8 @@ a PE32+ built at test time with EICAR in its code section is blocked; a clean sy
 allowed but blocked once its hash is on the block list; a PE with an unreadable overlay is
 `unscannable`; non-PE, symlink, directory, missing and oversized inputs, and every scanner
 problem fail closed; the verdict is integer-only and the gate imports no network modules.
+`security/scanner-proto/tests/test_pe_prerun_gate_overlay_contract.py`: clean 7z (with and
+without an SFX config block) and zip overlays are allowed with the member count; padding and a
+certificate table are not overlay data; EICAR inside a 7z or zip overlay is `malicious`;
+encrypted, encrypted-header, PPMd, truncated, trailing-data, over-ratio, unknown-format and
+after-certificate overlays are `unscannable`.
