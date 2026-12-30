@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MPL-2.0
+# Registered opt-in guest smokes for testing/guest/run_guest_smokes.py (one boot runs them all).
+#
+# Each [[smoke]] needs two host commands, run from the repo root:
+#   stage  writes the smoke's guest files (a root overlay: etc/systemd/system/..., usr/local/...)
+#          into {stage}; exit 77 means "cannot stage on this host" (counted as a skip).
+#   check  reads the guest serial log at {serial} and exits 0 only if the smoke passed.
+# Staged trees are merged into one --extra-units directory; two smokes may not ship the same file.
+# Smokes are checked in the order listed here. Add a new smoke by appending an entry.
+
+[[smoke]]
+name = "compat.guest-7za-roundtrip"
+owner = "Compat (bundle), Kernel (wrapper)"
+stage = ["python3", "-B", "compat/peloader/guest_7za_roundtrip/verify_7za_roundtrip.py", "--stage", "{stage}"]
+check = ["python3", "-B", "kernel/systemd-image/guest_7za_roundtrip_smoke.py", "--check-log", "{serial}"]
