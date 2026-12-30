@@ -128,6 +128,16 @@ class Compat7zaEvidenceContract(unittest.TestCase):
     def setUp(self) -> None:
         self.text = RECORD.read_text(encoding="utf-8")
 
+    def unstable(self) -> str:
+        """The record as it stood before any clean 30-of-30: host rows end at the 24/30 batch, verdicts below PASS."""
+        lines = self.text.splitlines(keepends=True)
+        start = next(i for i, l in enumerate(lines) if l.startswith("| host-30x |"))
+        end = next(i for i, l in enumerate(lines) if l.startswith("| guest-1x |"))
+        text = "".join(lines[:start + 1] + lines[end:])
+        for label in ("Host", "Overall"):
+            text = re.sub(rf"- {label} verdict: \w+\n", f"- {label} verdict: INTERMITTENT\n", text)
+        return text
+
     def check(self, text: str) -> list[str]:
         try:
             return validate(text)
@@ -146,7 +156,8 @@ class Compat7zaEvidenceContract(unittest.TestCase):
         self.assertTrue((ROOT / "testing/contracts/test_peloader_7za_archive_roundtrip_contract.py").is_file())
 
     def test_overall_pass_with_a_failing_row_is_refused(self) -> None:
-        bad = self.text.replace("- Overall verdict: INTERMITTENT", "- Overall verdict: PASS")
+        self.assertEqual(self.check(self.unstable()), [])
+        bad = self.unstable().replace("- Overall verdict: INTERMITTENT", "- Overall verdict: PASS")
         self.assertIn("Overall verdict must be INTERMITTENT", self.check(bad))
 
     def test_pass_without_recorded_run_is_refused(self) -> None:
@@ -178,12 +189,12 @@ class Compat7zaEvidenceContract(unittest.TestCase):
         self.assertEqual(host_verdict(["0/30"]), "FAIL")
 
     def test_stable_claims_are_refused_until_clean_thirty(self) -> None:
-        stable = (self.text.replace("- Host verdict: INTERMITTENT", "- Host verdict: PASS")
+        stable = (self.unstable().replace("- Host verdict: INTERMITTENT", "- Host verdict: PASS")
                   .replace("- Overall verdict: INTERMITTENT", "- Overall verdict: PASS"))
         errors = self.check(stable)
         self.assertIn("Host verdict must be INTERMITTENT", errors)
         self.assertIn("Overall verdict must be INTERMITTENT", errors)
-        no_sig = self.text.replace("Data Error : #0", "data problem")
+        no_sig = self.unstable().replace("Data Error : #0", "data problem")
         self.assertTrue(any("failure signature 'Data Error : #0'" in e for e in self.check(no_sig)))
 
     def test_verdict_rules(self) -> None:

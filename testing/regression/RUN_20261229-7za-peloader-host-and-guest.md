@@ -19,20 +19,25 @@ below against the journal commit it cites, so a result can't be listed here with
 |---|---|---|---|---|
 | host-clean-clone | host | PASS | `8c020f04` | `passed on a clean clone with the binary staged` |
 | host-30x | host | 24/30 | `41614ff6` | `24 passed and 6 failed` |
+| host-30x-after-fix | host | 30/30 | `17754aa0` | `30 passed and 0 failed` |
 | guest-1x | guest | PASS | `e3f685fd` | `7ZA-ROUNDTRIP: RESULT GUEST PASS` |
 
 ## Verdict
 
-- Host verdict: INTERMITTENT
+- Host verdict: PASS
 - Guest verdict: PASS
-- Overall verdict: INTERMITTENT
+- Overall verdict: PASS
 
-The host round trip is not stable yet, and the contract keeps the host verdict below PASS until the latest
-repeat run is a clean 30 of 30 or more. In 30 back-to-back runs, 6 failed, always while reading a `.7z` back
-(`t` or `x`): a SIGSEGV, a `Data Error : #0`, or the loader stopping on an invalid or freed MSVCRT allocation.
-`.zip` and archive creation never failed. The single guest boot passed all 12 steps, but one run can't rule out
-the same fault. The failure is tracked in [FLAKES.md](FLAKES.md) and owned by Compat.
+The host round trip was not stable before Compat's StackLimit fix (`52e2422e`). In 30 back-to-back runs, 6 failed,
+always while reading a `.7z` back (`t` or `x`): a SIGSEGV, a `Data Error : #0`, or the loader stopping on an
+invalid or freed MSVCRT allocation. Stress batches then showed it only with 7za's default threads (6 of 60 decode runs failed,
+0 of 60 with `-mmt1`). The cause was the TEB `StackLimit` pointing at the install-time stack page, so 7za's stack
+probe zeroed bytes in live frames. After the fix, the stress runner on a clean clone of `main` at `841b6a95`, using
+the same reference archive (SHA-256 `0146a63a2207a164a9d643533948e94bc4b0c6b7fd974d153e461ef407cd1781`), passed
+30 of 30 default-thread decodes and 30 of 30 default-thread encodes. The contract only allows host PASS because the
+latest repeat run is a clean 30 of 30. The guest boot ran before the fix; it passed, but it has not been repeated.
 
-Logs are git-ignored in `testing/evidence/20261229-7za-host-30x/` (`summary.txt` SHA-256
+Logs are git-ignored in `testing/evidence/20261229-7za-stress/`, `testing/evidence/20261229-7za-stress-after-fix/` and
+`testing/evidence/20261229-7za-host-30x/` (the last one's `summary.txt` SHA-256
 `6b67d224c295a6f27e7b3f45e703c812cdad9f0e21f0c1a82ca2bd65c6558216`). Kernel's guest serial and runner logs are
 git-ignored under `kernel/systemd-image/work/7za-guest-run-20261229/`.
