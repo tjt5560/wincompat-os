@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MPL-2.0
+# WCOS app candidates: apps pinned by SHA-256 for host-only study (PE coverage reports, design notes)
+# before they join the guest corpus. They are NOT part of compat/apps/corpus.toml, so fetch-apps.sh does not
+# fetch them, they are not copied into any guest image, and they have no guest status.
+# Binaries are NOT committed (docs/CLEAN_ROOM_AND_IP_GUIDELINES.md section 2.2). Download the url by hand into
+# kernel/boot/work/app-cache/ (git-ignored) and check both pins before use:
+#   sha256 = the official download; member_sha256 = the extracted exe.
+# Only free/open-source apps from their official sources; no Microsoft binaries.
+
+[[candidate]]
+id = "notepad2-x64-4.2.25"
+name = "Notepad2 text editor (Notepad2.exe, x64)"
+display_name = "Notepad2"
+version = "4.2.25"
+license = "BSD-3-Clause (Notepad2, License.txt in the archive; Scintilla is under its own permissive licence)"
+release_page = "https://www.flos-freeware.ch/notepad2.html"
+url = "https://www.flos-freeware.ch/zip/notepad2_4.2.25_x64.zip"
+sha256 = "37a62f7e891335a1e671f444cefe761fcd814a2fa1a3141fe2501d8433d8920b"
+archive = "zip"
+member = "Notepad2.exe"
+member_sha256 = "c6086336a827a9852ee5cf6f46ffb7b1fccf82f194132a0c8a217d1240654f9f"
+member_size = 919552
+cache_file = "kernel/boot/work/app-cache/notepad2_4.2.25_x64.zip"
+kind = "gui"
+arch = "x64"
+pin_note = "Trust-on-first-use: the vendor publishes no checksum file; the pin is the SHA-256 of the official download fetched on 2026-12-29."
+purpose = "Smallest-import x64 Win32 GUI editor for the first GUI app; see docs/compat/GUI_EDITOR_WINDOW_PATH.md"
