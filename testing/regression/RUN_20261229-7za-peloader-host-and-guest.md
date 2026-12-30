@@ -21,6 +21,7 @@ below against the journal commit it cites, so a result can't be listed here with
 | host-30x | host | 24/30 | `41614ff6` | `24 passed and 6 failed` |
 | host-30x-after-fix | host | 30/30 | `17754aa0` | `30 passed and 0 failed` |
 | guest-1x | guest | PASS | `e3f685fd` | `7ZA-ROUNDTRIP: RESULT GUEST PASS` |
+| guest-2x-after-fix | guest | PASS | `2d312881` | `7ZA-ROUNDTRIP: RESULT GUEST PASS` |
 
 ## Verdict
 
@@ -35,9 +36,12 @@ invalid or freed MSVCRT allocation. Stress batches then showed it only with 7za'
 probe zeroed bytes in live frames. After the fix, the stress runner on a clean clone of `main` at `841b6a95`, using
 the same reference archive (SHA-256 `0146a63a2207a164a9d643533948e94bc4b0c6b7fd974d153e461ef407cd1781`), passed
 30 of 30 default-thread decodes and 30 of 30 default-thread encodes. The contract only allows host PASS because the
-latest repeat run is a clean 30 of 30. The guest boot ran before the fix; it passed, but it has not been repeated.
+latest repeat run is a clean 30 of 30. The first guest boot ran before the fix. A second boot, on a newer testing-only image (SHA-256
+`a193c05a96802114b4b0bae6960575ea86aee5db0cb875ced8f83385f9d48b55`, recorded in journal `2d312881`) with a clean clone of
+`main` at `58127f78`, which includes the fix, also passed all 12 steps. Two guest boots are a smoke result, not a stability run.
 
 Logs are git-ignored in `testing/evidence/20261229-7za-stress/`, `testing/evidence/20261229-7za-stress-after-fix/` and
 `testing/evidence/20261229-7za-host-30x/` (the last one's `summary.txt` SHA-256
 `6b67d224c295a6f27e7b3f45e703c812cdad9f0e21f0c1a82ca2bd65c6558216`). Kernel's guest serial and runner logs are
-git-ignored under `kernel/systemd-image/work/7za-guest-run-20261229/`.
+git-ignored under `kernel/systemd-image/work/7za-guest-run-20261229/`; the second guest run's logs are in
+`testing/evidence/20261229-7za-guest-after-fix/`.
