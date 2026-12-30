@@ -31,9 +31,9 @@ from testing.phase6.tests.test_fast_suite_hygiene_and_budgets import ALLOWED_FAS
 
 REQUIRED_SECURITY_PREFLIGHT_PACKAGES = ("python3-yara", "cpio", "busybox-static", "openssl")
 VALID_OWNER_PREFIXES = (
-    "boot.", "compat.", "installer.", "kernel.", "peloader.",
+    "boot.", "compat.", "contracts.", "installer.", "kernel.", "peloader.",
     "phase1.", "repo.", "security.", "shell.", "testing.",
-)
+)  # contracts.: entries for testing/contracts/ (cross-team contracts kept by Testing)
 MAX_TIMEOUT_SECONDS = 7200
 
 FORBIDDEN_NET_MODULES = frozenset(
@@ -67,6 +67,14 @@ class CIContainerAndSuiteParityContractTests(unittest.TestCase):
         for pkg in REQUIRED_SECURITY_PREFLIGHT_PACKAGES:
             self.assertIn(pkg, installed_tokens, f"Dockerfile missing required security_env_preflight package {pkg!r}")
             self.assertIn(pkg, pf_text, f"security_env_preflight.py no longer references {pkg!r}")
+
+    def test_owner_prefix_rule_rejects_unknown_prefixes(self) -> None:
+        for good in ("contracts.compat-corpus-7za-evidence", "testing.guest-smoke-runner-contract",
+                     "security.pe-scan-service-contract"):
+            self.assertTrue(good.startswith(VALID_OWNER_PREFIXES), good)
+        for bad in ("ci.prerun-gate-strict-contract", "contract.typo", "contractsx.no-dot",
+                    "Contracts.case", "misc.thing", "contracts"):
+            self.assertFalse(bad.startswith(VALID_OWNER_PREFIXES), bad)
 
     def test_suite_toml_entries_have_valid_owners_tags_timeouts_unique_ids_and_paths(self) -> None:
         suite_path = REPO_ROOT / "testing" / "smoke" / "suite.toml"
