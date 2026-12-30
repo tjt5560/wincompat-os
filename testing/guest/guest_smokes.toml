@@ -13,3 +13,9 @@ name = "compat.guest-7za-roundtrip"
 owner = "Compat (bundle), Kernel (wrapper)"
 stage = ["python3", "-B", "compat/peloader/guest_7za_roundtrip/verify_7za_roundtrip.py", "--stage", "{stage}"]
 check = ["python3", "-B", "kernel/systemd-image/guest_7za_roundtrip_smoke.py", "--check-log", "{serial}"]
+
+[[smoke]]
+name = "kernel.guest-notepad-wayland"
+owner = "Kernel"
+stage = ["python3", "-B", "kernel/systemd-image/guest_notepad_wayland_smoke.py", "--stage", "{stage}"]
+check = ["python3", "-B", "kernel/systemd-image/guest_notepad_wayland_smoke.py", "--check-log", "{serial}"]
