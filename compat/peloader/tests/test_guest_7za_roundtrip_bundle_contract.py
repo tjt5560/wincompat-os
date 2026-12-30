@@ -80,6 +80,10 @@ class Guest7zaRoundtripBundleContractTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE((lib / "wcos-peload").stat().st_mode), 0o755)
             self.assertEqual(stat.S_IMODE((lib / "verify_7za_roundtrip.py").stat().st_mode), 0o755)
             self.assertEqual(stat.S_IMODE((lib / "7za.exe").stat().st_mode), 0o644)
+            # The script runs under umask 077, but every staged directory stays 0755.
+            for d in [dest, *[p for p in dest.rglob("*") if p.is_dir()]]:
+                self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o755, str(d))
+            self.assertIn("os.umask(0o077)", SCRIPT.read_text(encoding="utf-8"))
             manifest = json.loads((lib / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["schema"], "wcos.guest_7za_roundtrip.manifest.v1")
             for name, digest in manifest["files"].items():

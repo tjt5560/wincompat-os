@@ -104,6 +104,9 @@ def stage_bundle(dest: Path, loader: Path | None) -> None:
     wants_dir = sys_dir / "multi-user.target.wants"
     lib_dir.mkdir(parents=True, mode=0o755)
     wants_dir.mkdir(parents=True, mode=0o755)
+    # main() runs under umask 077; staged directories must still be 0755.
+    for d in [dest, *(p for p in dest.rglob("*") if p.is_dir())]:
+        os.chmod(d, 0o755)
     if loader is None:
         build_loader(lib_dir / LOADER)
     else:
@@ -203,6 +206,7 @@ def roundtrip(loader: Path, app: Path, work: Path, names: list[str]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     p = argparse.ArgumentParser(description="Round-trip pinned 7za.exe under wcos-peload.")
     p.add_argument("--stage", metavar="DIR", help="Stage an --extra-units injection directory at DIR")
     p.add_argument("--peload", metavar="PATH", help="With --stage, copy this wcos-peload instead of building one")

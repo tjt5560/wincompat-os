@@ -48,6 +48,41 @@ From `wcos-peload --coverage --json Notepad2.exe`:
 Running it fails closed before the entry point: `wcos-peload --run Notepad2.exe` exits 2 with
 `load failed: 418 unresolved import(s)`.
 
+## Host run under Wine's Wayland driver (2026-12-29)
+
+Pinned Notepad2 (`Notepad2.exe` SHA-256 `c6086336…`) was run on the build host under Wine's Wayland driver, with no
+X server and no QEMU. `compat/apps/wayland_host/notepad2_wayland_host.py` repeats the whole run and writes a JSON
+summary plus three screenshots to a git-ignored folder.
+
+**Setup.** Debian packages from Debian's own archive only (trixie main, no third-party repositories), amd64 only:
+`wine`, `wine64` and `libwine` `10.0~repack-6` (installed with `--no-install-recommends`), `labwc 0.8.3-1`,
+`libwlroots-0.18 0.18.2-3`, `grim 1.4.0+ds-2+b1`, `libxkbcommon0 1.7.0-2` and `libwayland-client0 1.23.1-3`.
+`labwc` runs on the headless wlroots backend with the pixman renderer and a private runtime directory. Each run
+creates a fresh Wine prefix with the graphics driver set to `wayland`. The app's environment has `WAYLAND_DISPLAY`
+and no `DISPLAY`.
+
+**What works.**
+- The prefix is created in about 5 seconds. Notepad2 maps a toplevel window (`identifier=notepad2.exe`) and the
+  screenshot shows its menus, toolbar, editing area and status bar drawn correctly.
+- A line typed through the virtual-keyboard protocol appears in the window, including capitals, and the title shows
+  the unsaved `*` marker.
+- Ctrl+S saves it: the file on disk holds exactly `Hello from Notepad2 on Wine Wayland` (35 bytes), the `*` marker
+  clears, and the app keeps running. The whole run takes about 18 seconds.
+
+**What fails or is missing.**
+- Wine's Wayland driver ends the app (`Failed to read events from the compositor, terminating process`) when its
+  read thread faults on a NULL pointer after the keymap sent by the stock `wtype` tool, which uploads a small keymap
+  with only the keys it types. The full keymaps labwc sends are handled fine. Our own helper
+  `compat/apps/wayland_host/wcos_vkbd_type.c` uploads a complete, named `us` keymap built by xkbcommon instead, and
+  it also presses Shift and Ctrl as keys, because Wine ignored modifier state that was sent without key presses.
+  Real keyboards are not affected; this matters only for test automation.
+- The caption buttons draw as the letters `0`, `1` and `r`, because the symbol font Wine expects for them is
+  missing from the prefix. That is a font gap, not a driver bug.
+- Without the 32-bit Wine packages, `wineboot` prints that `wine32` is missing and cannot start
+  `syswow64\rundll32.exe`. That doesn't affect a 64-bit app.
+- Not tested yet: Save As through the common file dialog, closing from the window frame, and the guest image. The
+  guest still lacks the EGL and compositor pieces that Kernel is adding.
+
 ## Two ways to show its window on our Wayland shell
 
 **A. Wine's Wayland driver (`winewayland.drv`).** Debian Wine `10.0~repack-6` already ships it in our images
@@ -57,8 +92,8 @@ Running it fails closed before the entry point: `wcos-peload --run Notepad2.exe`
   `WAYLAND_DISPLAY` and no `DISPLAY`. `npp_desktop_test.py` checks the Wayland driver is loaded, the compositor
   lists the window, and the app closes cleanly.
 - Notepad++ already passes window, text, save-as and close checks in the guest under Wine, but on `Xvfb`, not yet
-  on Wayland. The Wayland desktop test has never run on an image. Notepad2 should be a smaller step on the same
-  path.
+  on Wayland. The Wayland desktop test has never run on an image. Notepad2 now opens, types and saves under the
+  Wayland driver on the host (see above), but not yet in the guest.
 - Costs: the image needs EGL and the compositor (the P0 gaps). The driver is still marked experimental upstream.
   We depend on Wine's release cadence, under the LGPL.
 
