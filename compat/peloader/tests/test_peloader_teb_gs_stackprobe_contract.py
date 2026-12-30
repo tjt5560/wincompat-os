@@ -5,6 +5,7 @@
 import hashlib
 import os
 import pathlib
+import random
 import subprocess
 import tempfile
 import unittest
@@ -59,6 +60,12 @@ class PeloaderTebGsStackprobeContractTest(unittest.TestCase):
         self.assertIn("static void teb_remove(void)", text)
         self.assertGreaterEqual(text.count("teb_install()"), 2)
         self.assertGreaterEqual(text.count("teb_remove();"), 2)
+        # StackLimit is the stack floor, not the page of the current sp: the
+        # guest probe zeroes a byte per page below StackLimit, so a StackLimit
+        # above live frames corrupted them (intermittent multi-threaded .7z
+        # decode failures).
+        self.assertIn("uintptr_t limit = (lo + page - 1) & ~(page - 1);", text)
+        self.assertNotIn("uintptr_t limit = sp & ~(page - 1);", text)
 
     def test_pinned_7za_tests_and_extracts_7z_when_present(self) -> None:
         if not SEVENZA.is_file():
@@ -82,6 +89,33 @@ class PeloaderTebGsStackprobeContractTest(unittest.TestCase):
                 r = run(*args)
                 self.assertEqual(r.returncode, 0, f"{args}: stdout={r.stdout[-400:]!r} stderr={r.stderr[-400:]!r}")
             self.assertEqual((work / "out" / "in.txt").read_bytes(), payload)
+
+    def test_pinned_7za_multithreaded_7z_test_is_stable_when_present(self) -> None:
+        """Repeated multi-threaded LZMA2 `t` runs; about 1 in 20 failed before the StackLimit fix."""
+        if not SEVENZA.is_file():
+            self.skipTest("pinned 7za.exe is not staged on this host")
+        if hashlib.sha256(SEVENZA.read_bytes()).hexdigest() != SEVENZA_SHA256:
+            self.skipTest("staged 7za.exe does not match the pinned SHA-256")
+        with tempfile.TemporaryDirectory(prefix="wcos-peload-teb-7za-mt-") as td:
+            work = pathlib.Path(td)
+            peload = work / "wcos-peload"
+            _gcc(peload, "-O2", "-g", *WARN, *COMMON_SRCS, str(SRC / "main.c"))
+            (work / "big.bin").write_bytes(random.Random(0x7A7A).randbytes(300 * 1024))
+
+            def run(*args: str) -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    [str(peload), "--run", str(SEVENZA), *args],
+                    cwd=work, capture_output=True, text=True, timeout=120,
+                )
+
+            r = run("a", "-t7z", "mt.7z", "big.bin")
+            self.assertEqual(r.returncode, 0, f"create: stdout={r.stdout[-400:]!r} stderr={r.stderr[-400:]!r}")
+            failures = []
+            for i in range(60):
+                r = run("t", "mt.7z")
+                if r.returncode != 0 or "Everything is Ok" not in r.stdout:
+                    failures.append(f"run {i}: rc={r.returncode} stderr={r.stderr[-200:]!r}")
+            self.assertEqual(failures, [])
 
 
 if __name__ == "__main__":

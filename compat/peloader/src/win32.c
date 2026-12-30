@@ -100,10 +100,17 @@ static int teb_install(void)
         lo = 0;
         hi = (sp + page) & ~(page - 1);
     }
-    /* StackLimit is the lowest page known to be in use; stack probes walk
-     * down from it one page at a time, which is always safe on Linux. */
-    uintptr_t limit = sp & ~(page - 1);
-    if (limit < lo) limit = lo;
+    /* StackLimit must be the lowest usable stack address, never the page
+     * of the current sp. The guest stack-probe helper stores a zero byte at
+     * every page from StackLimit down to the new stack pointer; Windows
+     * moves StackLimit down as its guard page is touched, but nothing does
+     * that here. A StackLimit above live frames therefore had those probes
+     * zero bytes inside active callers' frames once the stack grew past
+     * it, which corrupted multi-threaded decoding at random. Linux stacks
+     * are mapped (or grow on demand) down to lo, so with StackLimit at lo
+     * probes only run on a real overflow. With no known floor, 0 makes
+     * every probe a no-op. */
+    uintptr_t limit = (lo + page - 1) & ~(page - 1);
     teb_put(t, TEB_EXCEPTION_LIST, UINTPTR_MAX);
     teb_put(t, TEB_STACK_BASE, hi);
     teb_put(t, TEB_STACK_LIMIT, limit);

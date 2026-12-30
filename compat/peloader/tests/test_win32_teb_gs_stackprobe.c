@@ -76,23 +76,51 @@ static int teb_fields_sane(void)
     ok &= self != 0 && self == (uintptr_t)gs_base();
     ok &= base > sp;
     ok &= limit < base && (limit & 0xfffu) == 0;
-    ok &= sp >= limit ? sp - limit < 0x100000u : limit - sp < 0x100000u;
+    /* StackLimit is the stack floor, well below the current frame. */
+    ok &= limit <= sp && sp - limit >= 0x10000u;
     ok &= gs_read(0x60) != 0;
     ok &= gs_read(0x48) == (uintptr_t)p_tid();
     return ok;
+}
+
+/* Emulates the guest stack-probe helper: if the target is below StackLimit
+ * it stores a zero byte at every page from StackLimit down to the target.
+ * With StackLimit at the page of an outer frame (the old behaviour) those
+ * stores landed inside live frames; with StackLimit at the stack floor an
+ * in-range target never probes. */
+static __attribute__((noinline)) void guest_probe_emulation(size_t bytes)
+{
+    uintptr_t target = ((uintptr_t)__builtin_frame_address(0) - bytes) & ~(uintptr_t)0xfffu;
+    uintptr_t r11 = gs_read(0x10);
+    if (target >= r11) return;
+    do {
+        r11 -= 0x1000u;
+        *(volatile uint8_t *)r11 = 0;
+    } while (r11 != target);
+}
+
+static __attribute__((noinline)) int probe_spares_live_frames(void)
+{
+    volatile uint8_t live[3 * 0x1000];
+    for (size_t i = 0; i < sizeof live; i++) live[i] = 0xa5;
+    guest_probe_emulation(0x3000u);
+    for (size_t i = 0; i < sizeof live; i++)
+        if (live[i] != 0xa5) return 0;
+    return 1;
 }
 
 static unsigned WINAPI thread_body(void *arg)
 {
     (void)arg;
     g_thread_ran = 1;
-    g_thread_ok = teb_fields_sane() && gs_read(0x30) != g_main_self;
+    g_thread_ok = teb_fields_sane() && gs_read(0x30) != g_main_self && probe_spares_live_frames();
     return 0;
 }
 
 static DWORD WINAPI host_entry(void)
 {
     check(teb_fields_sane(), "main-thread TEB: Self/StackBase/StackLimit/PEB/ClientId");
+    check(probe_spares_live_frames(), "stack probe below the entry frame leaves live frames intact");
     g_main_self = gs_read(0x30);
     unsigned tid = 0;
     uintptr_t h = p_begin(NULL, 0, thread_body, NULL, 0, &tid);
