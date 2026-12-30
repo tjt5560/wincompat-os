@@ -177,6 +177,8 @@ $(B)/test_win32_kernel32_mapsync: $(SRC) tests/test_win32_kernel32_mapsync.c $(H
 	$(CC) $(CFLAGS) -Werror -Isrc -o $@ $(SRC) tests/test_win32_kernel32_mapsync.c
 $(B)/test_win32_kernel32_mapsync_asan: $(SRC) tests/test_win32_kernel32_mapsync.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -Werror $(SAN) -Isrc -o $@ $(SRC) tests/test_win32_kernel32_mapsync.c
+$(B)/test_win32_kernel32_threads: $(SRC) tests/test_win32_kernel32_threads.c $(HDR) | $(B)
+	$(CC) $(CFLAGS) -Werror -Isrc -o $@ $(SRC) tests/test_win32_kernel32_threads.c
 $(B)/test_win32_kernel32_threads_asan: $(SRC) tests/test_win32_kernel32_threads.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -Werror $(SAN) -Isrc -o $@ $(SRC) tests/test_win32_kernel32_threads.c
 $(B)/test_win32_msvcrt_startup_extra: $(SRC) tests/test_win32_msvcrt_startup_extra.c $(HDR) | $(B)
